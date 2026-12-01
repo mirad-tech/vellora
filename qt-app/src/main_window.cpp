@@ -1688,7 +1688,9 @@ bool MainWindow::toolbarAutoHideAllowed() const {
 bool MainWindow::toolbarMayHide() const {
   // Nor while the pointer or keyboard focus is on the bar.
   if (!toolbarAutoHideAllowed()) return false;
-  if (toolbar_->isVisible() && toolbar_->underMouse()) return false;
+  // Ask where the pointer really is: underMouse() can stay set after the
+  // pointer has left (seen on X11 when the bar reappears under it).
+  if (toolbar_->isVisible() && toolbar_->rect().contains(toolbar_->mapFromGlobal(QCursor::pos()))) return false;
   QWidget* focused = QApplication::focusWidget();
   return !(focused && (focused == toolbar_ || toolbar_->isAncestorOf(focused)));
 }
