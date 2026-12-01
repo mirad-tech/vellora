@@ -663,6 +663,7 @@ class SettingsRegressions : public QObject {
     pointAtDocument(w);
     auto* view = w.findChild<DocumentView*>();
     view->setFocus();
+    view->verticalScrollBar()->setValue(200);  // away from the top
     w.autoHideToolbarNow();
     QVERIFY(w.toolbarHidden());
     // Opening settings shows the bar, and it stays while the page is open.
@@ -939,6 +940,57 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(tabTop() >= barBottom());
   }
 
+  void autoHideNeverMakesTheTextJumpNearTheTop() {
+    // The first hide scrolls the document by the bar's height. Near the top,
+    // or in a short document, that scroll would be cut short, so the bar waits.
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    QScrollBar* bar = view->verticalScrollBar();
+    const auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+    QVERIFY(toolbar->height() > 20);
+    bar->setValue(20);
+    const int before = textTop();
+    QVERIFY(!w.toolbarHidden());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    QCOMPARE(textTop(), before);
+    // Further down it hides, and the text stays where it was.
+    bar->setValue(toolbar->height() + 40);
+    const int further = textTop();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    QCOMPARE(textTop(), further);
+
+    // A document shorter than the window never hides the bar.
+    const QString shortPath = files_.filePath(QStringLiteral("short.md"));
+    write(shortPath, "# Short\n\nOne paragraph.\n");
+    MainWindow small;
+    small.resize(1200, 700);
+    small.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&small));
+    small.openPath(shortPath);
+    waitIdle(small);
+    small.setPreferences(prefs);
+    pointAtDocument(small);
+    auto* shortView = small.findChild<DocumentView*>();
+    QCOMPARE(shortView->verticalScrollBar()->maximum(), 0);
+    const int shortTop = shortView->viewport()->mapTo(&small, QPoint(0, 0)).y();
+    small.autoHideToolbarNow();
+    QVERIFY(!small.toolbarHidden());
+    QCOMPARE(shortView->viewport()->mapTo(&small, QPoint(0, 0)).y(), shortTop);
+  }
+
   void autoHideBarNeverCoversTheFloatingSidebar() {
     // Narrow windows float the sidebar over the document; it follows the
     // bar the same way, and the bar keeps hiding while it is open.
@@ -992,6 +1044,7 @@ class SettingsRegressions : public QObject {
     pointAtDocument(w);
     auto* view = w.findChild<DocumentView*>();
     view->setFocus();
+    view->verticalScrollBar()->setValue(200);  // away from the top
     // Clean and idle: it may hide.
     w.autoHideToolbarNow();
     QVERIFY(w.toolbarHidden());

@@ -1687,6 +1687,11 @@ bool MainWindow::toolbarAutoHideAllowed() const {
 bool MainWindow::toolbarMayHide() const {
   // Nor while the pointer or keyboard focus is on the bar.
   if (!toolbarAutoHideAllowed()) return false;
+  // The first hide gives the bar's space to the document and scrolls it by the
+  // bar's height to keep the text still. Near the top, or in a document too
+  // short to scroll that far, the scroll would be cut short and the text would
+  // jump, so the bar stays until the reader is further down.
+  if (!toolbarFloating_ && documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
   // Ask where the pointer really is: underMouse() can stay set after the
   // pointer has left (seen on X11 when the bar reappears under it).
   if (toolbar_->isVisible() && toolbar_->rect().contains(toolbar_->mapFromGlobal(QCursor::pos()))) return false;

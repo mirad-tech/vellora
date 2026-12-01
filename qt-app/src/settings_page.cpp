@@ -332,7 +332,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   theme_ = new SegmentedControl({ui::tr("跟随系统"), ui::tr("浅色"), ui::tr("深色")}, body);
   theme_->setObjectName(QStringLiteral("themeChoice"));
   theme_->setAccessibleName(ui::tr("主题"));
-    connect(theme_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(theme_, &SegmentedControl::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.theme = static_cast<app_settings::ThemeChoice>(index);
     publish();
@@ -355,7 +355,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   language_ = new SegmentedControl({ui::tr("跟随系统"), kChineseName, kEnglishName}, body);
   language_->setObjectName(QStringLiteral("languageChoice"));
   language_->setAccessibleName(ui::tr("界面语言"));
-    connect(language_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(language_, &SegmentedControl::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.language = static_cast<app_settings::LanguageChoice>(index);
     refreshLanguageHint();
