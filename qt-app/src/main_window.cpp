@@ -998,7 +998,6 @@ void MainWindow::layoutSidebar() {
     bodyLayout_->activate();
   }
   if (floating) {
-    side_->setGeometry(12, 8, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16));
     if (side_->isVisible()) side_->raise();
   }
   updateSidebarInset();
@@ -1682,7 +1681,6 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
   if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
-  if (sideFloating_ && side_->isVisible()) return false;
   return true;
 }
 
@@ -1767,11 +1765,16 @@ void MainWindow::setToolbarFloating(bool floating) {
 }
 
 void MainWindow::updateSidebarInset() {
-  // While the bar floats in view, the docked sidebar starts below it, so the
-  // bar never covers its tabs. The document stays where it is.
-  if (!side_ || !toolbar_) return;
-  const bool covered = toolbarFloating_ && !toolbarHidden_ && !sideFloating_;
-  side_->setTopInset(covered ? theme::toolbarHeight() : 0);
+  // While the bar floats in view, the sidebar starts below it, docked or
+  // floating, so the bar never covers it. The document stays where it is.
+  if (!side_ || !toolbar_ || !body_) return;
+  const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+  if (sideFloating_) {
+    side_->setTopInset(0);
+    side_->setGeometry(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
+  } else {
+    side_->setTopInset(inset);
+  }
 }
 
 void MainWindow::placeFloatingToolbar() {

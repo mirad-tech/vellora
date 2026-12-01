@@ -939,6 +939,46 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(tabTop() >= barBottom());
   }
 
+  void autoHideBarNeverCoversTheFloatingSidebar() {
+    // Narrow windows float the sidebar over the document; it follows the
+    // bar the same way, and the bar keeps hiding while it is open.
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    const auto sideTop = [&] { return side->mapTo(&w, QPoint(0, 0)).y(); };
+    const auto barBottom = [&] { return toolbar->mapTo(&w, QPoint(0, toolbar->height())).y(); };
+    QScrollBar* bar = view->verticalScrollBar();
+    bar->setValue(bar->value() + 120);
+    QVERIFY(w.toolbarHidden());
+    QTRY_VERIFY(!toolbar->isVisible());
+    // Opened while the bar is hidden: it takes the top.
+    if (side->isHidden()) w.toggleSidebar();
+    QVERIFY(side->isVisible() && side->isFloating());
+    QVERIFY(w.toolbarHidden());
+    const int topHidden = sideTop();
+    QVERIFY(topHidden < toolbar->height());
+    // The bar shows: the sidebar moves below it at once.
+    w.revealToolbar();
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY(sideTop() >= barBottom());
+    shot(&w, QStringLiteral("topbar-floating-sidebar-revealed"));
+    // It still hides while the sidebar is open, and the sidebar goes back up.
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    QTRY_COMPARE(sideTop(), topHidden);
+  }
+
   void autoHideWaitsForUnsavedChangesAndComposition() {
     MainWindow w;
     w.resize(900, 700);
