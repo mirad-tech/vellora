@@ -85,11 +85,6 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   if (!isEnabled()) painter.setOpacity(0.4);
   // 36 x 20 track centred in the 40 x 24 box, leaving room for the focus ring.
   const QRectF track(2, 2, 36, 20);
-  if (hasFocus()) {
-    painter.setPen(QPen(theme::focusRing(), 2));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(track.adjusted(-1, -1, 1, 1), 11, 11);
-  }
   const bool on = isChecked();
   painter.setPen(on ? Qt::NoPen : QPen(theme::borderStrong(), 1));
   painter.setBrush(on ? (underMouse() ? theme::primaryHover() : theme::text())
@@ -170,13 +165,6 @@ class CategoryDelegate final : public QStyledItemDelegate {
       painter->setPen(Qt::NoPen);
       painter->setBrush(chosen ? theme::pressed() : theme::hover());
       painter->drawRoundedRect(box, theme::radiusControl(), theme::radiusControl());
-    }
-    if (list_->hasFocus() && list_->property("focusRing").toBool() &&
-        index.row() == list_->currentRow()) {
-      painter->setPen(QPen(theme::focusRing(), 2));
-      painter->setBrush(Qt::NoBrush);
-      painter->drawRoundedRect(QRectF(option.rect).adjusted(1, 1, -1, -1), theme::radiusControl(),
-                               theme::radiusControl());
     }
     const QRect text = option.rect.adjusted(12, 0, wide ? -12 : -36, 0);
     painter->setFont(theme::uiFont(14, chosen ? QFont::DemiBold : QFont::Normal));
@@ -344,8 +332,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   theme_ = new SegmentedControl({ui::tr("跟随系统"), ui::tr("浅色"), ui::tr("深色")}, body);
   theme_->setObjectName(QStringLiteral("themeChoice"));
   theme_->setAccessibleName(ui::tr("主题"));
-  theme_->setFocusRingVisible(true);
-  connect(theme_, &SegmentedControl::currentChanged, this, [this](int index) {
+    connect(theme_, &SegmentedControl::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.theme = static_cast<app_settings::ThemeChoice>(index);
     publish();
@@ -368,8 +355,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   language_ = new SegmentedControl({ui::tr("跟随系统"), kChineseName, kEnglishName}, body);
   language_->setObjectName(QStringLiteral("languageChoice"));
   language_->setAccessibleName(ui::tr("界面语言"));
-  language_->setFocusRingVisible(true);
-  connect(language_, &SegmentedControl::currentChanged, this, [this](int index) {
+    connect(language_, &SegmentedControl::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.language = static_cast<app_settings::LanguageChoice>(index);
     refreshLanguageHint();
@@ -589,26 +575,21 @@ void SettingsPage::applyTheme() {
           "QPushButton:hover { background: %5; }"
           "QPushButton:pressed { background: %9; }"
           "QPushButton:disabled { color: %10; }"
-          "QPushButton:focus { outline: 0; border: 2px solid %7; padding: 0 11px; }"
+          "QPushButton:focus { outline: 0; }"
           "QPushButton[primary=\"true\"] { background: %3; color: %1; border-color: %3; }"
           "QPushButton[primary=\"true\"]:hover { background: %6; }"
-          "QPushButton[primary=\"true\"]:focus { border: 2px solid %7; }"
           "QPushButton[link=\"true\"] { border: 0; background: transparent; color: %11;"
           "  padding: 0 6px; font-size: 13px; }"
           "QPushButton[link=\"true\"]:hover { background: %5; }"
-          "QPushButton[link=\"true\"]:focus { border: 2px solid %7; padding: 0 4px; }")
+          "QPushButton[link=\"true\"]:focus { outline: 0; }")
           .arg(theme::surface().name(), border, theme::text().name(), theme::muted().name(),
                theme::rgbaCss(theme::hover()), theme::primaryHover().name(),
-               theme::focusRing().name(), theme::dangerText().name(),
+               theme::dangerText().name(),
                theme::rgbaCss(theme::pressed()))
           .arg(theme::disabled().name(), theme::accent().name(), theme::bg().name(),
                theme::raised().name()));
-  // The back arrows look and behave like the top bar's icon buttons, with a
-  // focus ring for the keyboard.
-  const QString backCss = chromeToolButtonStyle() +
-                          QStringLiteral("QToolButton { padding: 0; }"
-                                         "QToolButton:focus { border: 2px solid %1; }")
-                              .arg(theme::focusRing().name());
+  // The back arrows look and behave like the top bar's icon buttons.
+  const QString backCss = chromeToolButtonStyle() + QStringLiteral("QToolButton { padding: 0; }");
   for (QToolButton* button : {backButton_, listBackButton_}) {
     button->setIcon(chromeStrokeIcon(kBackIcon));
     button->setStyleSheet(backCss);
@@ -845,13 +826,12 @@ void UpdateNotice::applyTheme() {
           "QPushButton { border: 0; border-radius: 8px; background: transparent; color: %4;"
           "  padding: 0 10px; font-size: 13px; }"
           "QPushButton:hover { background: %5; color: %3; }"
-          "QPushButton:focus { outline: 0; border: 2px solid %6; padding: 0 8px; }"
+          "QPushButton:focus { outline: 0; }"
           "QPushButton#updateNoticeOpen { background: %3; color: %1; font-weight: 500; }"
           "QPushButton#updateNoticeOpen:hover { background: %7; }"
           "QPushButton#updateNoticeClose { padding: 0; }")
           .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
-               theme::muted().name(), theme::rgbaCss(theme::hover()), theme::focusRing().name(),
-               theme::primaryHover().name()));
+               theme::muted().name(), theme::rgbaCss(theme::hover()), theme::primaryHover().name()));
   if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) {
     shadow->setColor(theme::shadowColor());
   }
