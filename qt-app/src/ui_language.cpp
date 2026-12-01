@@ -19,6 +19,8 @@ QString primarySubtag(const QString& tag) {
   return trimmed.left(end);
 }
 
+Language appliedLanguage = Language::Chinese;
+
 }  // namespace
 
 bool isChineseTag(const QString& tag) {
@@ -39,12 +41,22 @@ Language systemChoice() {
   return choose(QLocale::system().uiLanguages(), qEnvironmentVariable("VELLORA_LANG"));
 }
 
+Language startupChoice(const QString& preference) {
+  const QString forced = qEnvironmentVariable("VELLORA_LANG");
+  const QString subtag = primarySubtag(forced);
+  const bool pinned = subtag == QStringLiteral("zh") || subtag == QStringLiteral("en");
+  return choose(QLocale::system().uiLanguages(), pinned ? forced : preference);
+}
+
+Language applied() { return appliedLanguage; }
+
 QString tag(Language language) {
   return language == Language::English ? QStringLiteral("en") : QStringLiteral("zh");
 }
 
 bool apply(QCoreApplication& app, Language language) {
   bridge::setLanguage(tag(language));
+  appliedLanguage = language;
   // Applying again replaces the previous choice, so tests can switch languages.
   const QString name = QStringLiteral("vellora-english");
   if (auto* previous = app.findChild<QTranslator*>(name, Qt::FindDirectChildrenOnly)) {

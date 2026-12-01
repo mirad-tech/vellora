@@ -60,8 +60,8 @@ fetch "linuxdeploy-plugin-qt-$arch.AppImage" \
 # Containers and CI runners often lack FUSE; extract-and-run works without it.
 export APPIMAGE_EXTRACT_AND_RUN=1
 export PATH="$tools:$PATH"
-# linuxdeploy-plugin-qt deploys the platform, image format, icon engine (SVG)
-# and style plugins Qt needs; it finds them through $QMAKE.
+# linuxdeploy-plugin-qt deploys the platform, image format, icon engine (SVG),
+# style and TLS backend plugins Qt needs; it finds them through $QMAKE.
 export ARCH="$arch"
 export LINUXDEPLOY_OUTPUT_VERSION="$version"
 export LDAI_OUTPUT="$out_dir/Vellora-$version-$arch.AppImage"
@@ -73,5 +73,12 @@ export OUTPUT="$LDAI_OUTPUT"
   --desktop-file "$appdir/usr/share/applications/vellora.desktop" \
   --plugin qt \
   --output appimage
+
+# Settings > Check for Updates reads the GitHub API over HTTPS: QtNetwork needs
+# a TLS backend plugin (the OpenSSL one uses the system's libssl).
+if ! compgen -G "$appdir/usr/plugins/tls/*.so" >/dev/null; then
+  echo "Missing Qt TLS backend plugin under $appdir/usr/plugins/tls" >&2
+  exit 1
+fi
 
 echo "AppImage: $OUTPUT"

@@ -27,11 +27,25 @@ class QScrollArea;
 // which respects the system's reduced-motion setting. Shared by the sidebar.
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
 
+// The dimmed in-window backdrop the modal dialogs use, covering `host` and
+// following its size. `onDismiss` runs on a click outside every card or Esc.
+QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss);
+
+// The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
+// the settings page so its back buttons match the bar.
+QIcon chromeStrokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20);
+QString chromeToolButtonStyle();
+
 class SegmentedControl : public QWidget {
   Q_OBJECT
   Q_PROPERTY(qreal slider READ slider WRITE setSlider)
  public:
+  // The toolbar's Doc / Source switch: two fixed 56 px segments.
   explicit SegmentedControl(QWidget* parent = nullptr);
+  // Any number of choices, each segment as wide as the widest label needs.
+  explicit SegmentedControl(const QStringList& labels, QWidget* parent = nullptr);
+  int count() const { return labels_.size(); }
+  QString label(int index) const { return labels_.value(index); }
   void setCurrent(int index, bool animate = true);
   int current() const { return current_; }
   qreal slider() const { return slider_; }
@@ -52,8 +66,10 @@ class SegmentedControl : public QWidget {
 
  private:
   QRect segmentRect(int index) const;
+  void createSegments();
   QStringList labels_{ui::tr("文档"), ui::tr("源码")};
   QVector<QPushButton*> segments_;
+  QSize preferredSize_{114, 32};
   int current_ = 0;
   qreal slider_ = 0.0;
   int hovered_ = -1;
@@ -153,8 +169,11 @@ class Toolbar : public QWidget {
   void setSaveEnabled(bool enabled);
   void setSidebarChecked(bool checked);
   void setSearchChecked(bool checked);
+  // The gear shows as pressed (property "active") while the settings page is open.
+  void setSettingsChecked(bool checked);
   void applyTheme();
   SegmentedControl* modeSwitch() const { return mode_; }
+  QToolButton* settingsButton() const { return settingsButton_; }
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -164,6 +183,7 @@ class Toolbar : public QWidget {
   void saveRequested();
   void searchRequested();
   void sidebarRequested();
+  void settingsRequested();
   void modeChanged(int mode);
 
  private:
@@ -184,6 +204,7 @@ class Toolbar : public QWidget {
   QIcon saveIconFaint_;
   QToolButton* searchButton_ = nullptr;
   QToolButton* outlineButton_ = nullptr;
+  QToolButton* settingsButton_ = nullptr;
   SegmentedControl* mode_ = nullptr;
 };
 

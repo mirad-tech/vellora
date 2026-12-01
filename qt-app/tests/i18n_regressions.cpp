@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QtWidgets>
 
+#include "app_style.h"
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
@@ -171,7 +172,7 @@ class I18nRegressions : public QObject {
     QVERIFY(files_.isValid());
     // The application's own font and style (main.cpp), so text is measured as shown.
     QApplication::setFont(theme::uiFont(14));
-    QApplication::setStyle(QStringLiteral("Fusion"));
+    QApplication::setStyle(new AppStyle);
     QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
     QApplication::setQuitOnLastWindowClosed(false);
     folder_ = files_.filePath(QStringLiteral("notes"));

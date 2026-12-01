@@ -1,0 +1,1172 @@
+#include <QtTest>
+#include <QtWidgets>
+#include <QNetworkAccessManager>
+
+#include "app_settings.h"
+#include "app_style.h"
+#include "bridge.h"
+#include "chrome.h"
+#include "document_view.h"
+#include "file_tree_panel.h"
+#include "main_window.h"
+#include "settings_page.h"
+#include "source_view.h"
+#include "theme.h"
+#include "ui_language.h"
+#include "ui_text.h"
+#include "update_check.h"
+
+using app_settings::LanguageChoice;
+using app_settings::Preferences;
+using app_settings::ThemeChoice;
+
+// Settings (0.2.0): theme, top bar auto-hide, UI language, update check and
+// About. Defaults must reproduce the earlier behaviour exactly, changes apply
+// at once and persist through app_settings (Vellora.ini when portable).
+// Settings is a page in place of the document area, laid out by width.
+// VELLORA_SETTINGS_SHOTS=<folder> saves screenshots of the page and bar.
+class SettingsRegressions : public QObject {
+  Q_OBJECT
+  QTemporaryDir files_;
+  QTemporaryDir settingsDir_;
+  QString guide_;
+  QSettings::Format format_ = QSettings::NativeFormat;
+
+  static void write(const QString& path, const QByteArray& bytes) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) qFatal("fixture folder");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+      qFatal("fixture write");
+  }
+  static void waitIdle(MainWindow& w) {
+    QElapsedTimer timer;
+    timer.start();
+    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    QTest::qWait(50);
+  }
+  static QToolButton* named(QWidget* parent, const QString& name) {
+    for (auto* button : parent->findChildren<QToolButton*>()) {
+      if (button->accessibleName() == name) return button;
+    }
+    return nullptr;
+  }
+  static void clearStore() {
+    QSettings settings;
+    settings.clear();
+    settings.sync();
+  }
+  // Offscreen windows open under the pointer's (0, 0): move it onto the
+  // document, as a reader's pointer would be, so the bar is not "under mouse".
+  static void pointAtDocument(MainWindow& w) {
+    auto* view = w.findChild<DocumentView*>();
+    const QPoint centre = view->viewport()->rect().center();
+    auto* toolbar = w.findChild<Toolbar*>();
+    QTest::mouseMove(toolbar, toolbar->rect().center());
+    QTest::mouseMove(view->viewport(), centre - QPoint(7, 7));
+    QTest::mouseMove(view->viewport(), centre);
+    QTRY_VERIFY(!w.findChild<Toolbar*>()->underMouse());
+  }
+  static void ctrlComma(QWidget* target) {
+    QTest::keyClick(target, Qt::Key_Comma, Qt::ControlModifier);
+  }
+  void shot(QWidget* widget, const QString& name) {
+    const QString folder = qEnvironmentVariable("VELLORA_SETTINGS_SHOTS");
+    if (folder.isEmpty()) return;
+    QDir().mkpath(folder);
+    QCoreApplication::processEvents();
+    widget->grab().save(QDir(folder).filePath(name + QStringLiteral(".png")));
+  }
+
+  // Every visible label or button in `root` whose text does not fit its box.
+  static QStringList clipped(QWidget* root) {
+    QStringList problems;
+    for (auto* label : root->findChildren<QLabel*>()) {
+      if (!label->isVisibleTo(root) || label->text().isEmpty()) continue;
+      const QFontMetrics metrics(label->font());
+      const QRect box = label->contentsRect();
+      if (label->wordWrap()) {
+        const int needed = label->heightForWidth(label->width());
+        if (needed > label->height() + 1)
+          problems << QStringLiteral("wrapped label %1 needs %2px, has %3px")
+                          .arg(label->text()).arg(needed).arg(label->height());
+      } else if (metrics.horizontalAdvance(label->text()) > box.width() + 1) {
+        problems << QStringLiteral("label %1 needs %2px, has %3px")
+                        .arg(label->text()).arg(metrics.horizontalAdvance(label->text())).arg(box.width());
+      }
+    }
+    for (auto* button : root->findChildren<QPushButton*>()) {
+      if (!button->isVisibleTo(root) || button->text().isEmpty()) continue;
+      if (qobject_cast<SegmentedControl*>(button->parentWidget())) continue;
+      const int needed = button->fontMetrics().horizontalAdvance(button->text()) + 12;
+      if (needed > button->width())
+        problems << QStringLiteral("button %1 needs %2px, has %3px")
+                        .arg(button->text()).arg(needed).arg(button->width());
+    }
+    for (auto* list : root->findChildren<QListWidget*>()) {
+      if (!list->isVisibleTo(root)) continue;
+      const QFontMetrics metrics(theme::uiFont(14, QFont::DemiBold));
+      for (int i = 0; i < list->count(); ++i) {
+        const QRect rect = list->visualItemRect(list->item(i));
+        // 12 px inset each side, plus room for the chevron when narrow.
+        const int room = rect.width() - 24 - (rect.width() > 300 ? 24 : 0);
+        if (metrics.horizontalAdvance(list->item(i)->text()) > room)
+          problems << QStringLiteral("category %1 needs %2px, has %3px")
+                          .arg(list->item(i)->text()).arg(metrics.horizontalAdvance(list->item(i)->text())).arg(room);
+        if (rect.bottom() >= list->viewport()->height())
+          problems << QStringLiteral("category %1 is cut off").arg(list->item(i)->text());
+      }
+    }
+    for (auto* control : root->findChildren<SegmentedControl*>()) {
+      if (!control->isVisibleTo(root)) continue;
+      const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
+      const int segment = (control->width() - 2) / control->count();
+      for (int i = 0; i < control->count(); ++i) {
+        if (metrics.horizontalAdvance(control->label(i)) + 8 > segment)
+          problems << QStringLiteral("segment %1 needs %2px, has %3px")
+                          .arg(control->label(i)).arg(metrics.horizontalAdvance(control->label(i)) + 8).arg(segment);
+      }
+    }
+    // Nothing sticks out past the right edge of the box it sits in.
+    for (auto* widget : root->findChildren<QWidget*>()) {
+      if (!widget->isVisibleTo(root) || !widget->parentWidget() || widget->isWindow()) continue;
+      if (qobject_cast<QScrollBar*>(widget)) continue;
+      QWidget* parent = widget->parentWidget();
+      if (qobject_cast<SegmentedControl*>(parent) || parent->objectName() == QStringLiteral("qt_scrollarea_viewport"))
+        continue;
+      if (widget->geometry().right() > parent->rect().right() + 1)
+        problems << QStringLiteral("%1 %2 overflows its parent by %3px")
+                        .arg(QString::fromLatin1(widget->metaObject()->className()),
+                             widget->objectName().isEmpty() ? widget->accessibleName() : widget->objectName())
+                        .arg(widget->geometry().right() - parent->rect().right());
+    }
+    return problems;
+  }
+
+ private slots:
+  void initTestCase() {
+    QVERIFY(files_.isValid());
+    QVERIFY(settingsDir_.isValid());
+    // Never the user's settings: an INI store private to this run.
+    format_ = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir_.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("Vellora Settings Tests"));
+    QCoreApplication::setApplicationName(QStringLiteral("Vellora"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    // As main.cpp sets up the application, so screenshots match the app.
+    QApplication::setFont(theme::uiFont(14));
+    QApplication::setStyle(new AppStyle);
+    QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp, [] {
+      QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
+    });
+    guide_ = files_.filePath(QStringLiteral("guide.md"));
+    QByteArray text = "# Guide\n\n";
+    for (int i = 0; i < 80; ++i) text += "Paragraph " + QByteArray::number(i) + " of the reading test.\n\n";
+    write(guide_, text);
+  }
+  void cleanupTestCase() { QSettings::setDefaultFormat(format_); }
+  void init() {
+    clearStore();
+    theme::setMode(theme::Mode::System);
+    app_settings::configure(QString());
+    ui_language::apply(*qApp, ui_language::startupChoice(QString()));
+  }
+
+  // -------------------------------------------------------------- versions
+
+  void versionsCompareNumerically() {
+    using update_check::compareVersions;
+    using update_check::parseVersion;
+    QCOMPARE(parseVersion(QStringLiteral("v0.2.0")), (QVector<int>{0, 2, 0}));
+    QCOMPARE(parseVersion(QStringLiteral("0.10.1")), (QVector<int>{0, 10, 1}));
+    QCOMPARE(parseVersion(QStringLiteral("V1.2-beta.1")), (QVector<int>{1, 2}));
+    QVERIFY(parseVersion(QStringLiteral("latest")).isEmpty());
+    QVERIFY(parseVersion(QStringLiteral("1..2")).isEmpty());
+    QVERIFY(parseVersion(QString()).isEmpty());
+    QCOMPARE(compareVersions(QStringLiteral("v0.2.1"), QStringLiteral("0.2.0")), 1);
+    QCOMPARE(compareVersions(QStringLiteral("v0.2.0"), QStringLiteral("0.2.0")), 0);
+    QCOMPARE(compareVersions(QStringLiteral("v0.1.8"), QStringLiteral("0.2.0")), -1);
+    // Numeric, not text: 0.10 is newer than 0.9.
+    QCOMPARE(compareVersions(QStringLiteral("0.10.0"), QStringLiteral("0.9.9")), 1);
+    QCOMPARE(compareVersions(QStringLiteral("1.2"), QStringLiteral("1.2.0")), 0);
+    QCOMPARE(compareVersions(QStringLiteral("1.0.0"), QStringLiteral("0.99.99")), 1);
+    // A pre-release precedes its release; build metadata does not order.
+    QCOMPARE(compareVersions(QStringLiteral("0.3.0-rc1"), QStringLiteral("0.3.0")), -1);
+    QCOMPARE(compareVersions(QStringLiteral("0.3.0"), QStringLiteral("0.3.0-rc1")), 1);
+    QCOMPARE(compareVersions(QStringLiteral("0.3.0+linux"), QStringLiteral("0.3.0")), 0);
+    // Garbage never claims to be newer.
+    QCOMPARE(compareVersions(QStringLiteral("nightly"), QStringLiteral("0.2.0")), 0);
+  }
+
+  void releaseResponseIsInterpreted() {
+    using update_check::interpret;
+    using Status = update_check::Result::Status;
+    const auto newer = interpret(
+        R"({"tag_name":"v0.3.0","html_url":"https://github.com/mirad-tech/vellora/releases/tag/v0.3.0"})",
+        QStringLiteral("0.2.0"));
+    QCOMPARE(newer.status, Status::NewVersion);
+    QCOMPARE(newer.version, QStringLiteral("0.3.0"));
+    QCOMPARE(newer.page, QUrl(QStringLiteral("https://github.com/mirad-tech/vellora/releases/tag/v0.3.0")));
+    const auto same = interpret(R"({"tag_name":"v0.2.0","html_url":""})", QStringLiteral("0.2.0"));
+    QCOMPARE(same.status, Status::UpToDate);
+    const auto older = interpret(R"({"tag_name":"v0.1.8"})", QStringLiteral("0.2.0"));
+    QCOMPARE(older.status, Status::UpToDate);
+    // Only the project's own release pages are ever opened.
+    const auto foreign = interpret(R"({"tag_name":"v9.0.0","html_url":"https://example.com/x"})",
+                                   QStringLiteral("0.2.0"));
+    QCOMPARE(foreign.status, Status::NewVersion);
+    QCOMPARE(foreign.page, update_check::releasesPage());
+    QCOMPARE(interpret("not json", QStringLiteral("0.2.0")).status, Status::Error);
+    QCOMPARE(interpret(R"({"message":"Not Found"})", QStringLiteral("0.2.0")).status, Status::Error);
+    QVERIFY(!interpret("{}", QStringLiteral("0.2.0")).error.isEmpty());
+  }
+
+  // -------------------------------------------------------------- defaults
+
+  void defaultsReproduceEarlierBehaviour() {
+    const Preferences defaults;
+    QCOMPARE(defaults.theme, ThemeChoice::System);
+    QVERIFY(!defaults.autoHideToolbar);
+    QCOMPARE(defaults.language, LanguageChoice::System);
+    QVERIFY(!defaults.checkUpdatesAtStartup);
+    {
+      QSettings settings;
+      QCOMPARE(app_settings::loadPreferences(settings), defaults);
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    w.resize(900, 700);
+    w.show();
+    w.openPath(guide_);
+    waitIdle(w);
+    QCOMPARE(w.preferences(), defaults);
+    QCOMPARE(theme::mode(), theme::Mode::System);
+    // Without the setting the bar never fades and carries no effect at all.
+    auto* toolbar = w.findChild<Toolbar*>();
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY(toolbar->graphicsEffect() == nullptr);
+    QVERIFY(toolbar->isVisible());
+    // No network unless the user asks or turns on the startup check.
+    QTest::qWait(3300);
+    QVERIFY(w.findChild<QNetworkAccessManager*>() == nullptr);
+    // Restoring and saving the workspace stores no preference keys.
+    w.close();
+    QSettings settings;
+    for (const QString& key : settings.allKeys()) {
+      QVERIFY2(!key.startsWith(QStringLiteral("appearance/")) && !key.startsWith(QStringLiteral("ui/")) &&
+                   !key.startsWith(QStringLiteral("updates/")) && key != QStringLiteral("toolbar/autoHide"),
+               qPrintable(key));
+    }
+  }
+
+  void unknownStoredValuesReadAsDefaults() {
+    QSettings settings;
+    settings.setValue(QStringLiteral("appearance/theme"), QStringLiteral("purple"));
+    settings.setValue(QStringLiteral("ui/language"), QStringLiteral("fr"));
+    QCOMPARE(app_settings::loadPreferences(settings), Preferences());
+  }
+
+  // -------------------------------------------------------------- persistence
+
+  void preferencesPersistAndRestore() {
+    Preferences chosen;
+    chosen.theme = ThemeChoice::Dark;
+    chosen.autoHideToolbar = true;
+    chosen.language = LanguageChoice::English;
+    // Kept off here: on would start a real network check after restore.
+    chosen.checkUpdatesAtStartup = false;
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.setPreferences(chosen);
+      QCOMPARE(theme::mode(), theme::Mode::Dark);
+      QVERIFY(theme::isDark());
+    }
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("appearance/theme")).toString(), QStringLiteral("dark"));
+      QCOMPARE(settings.value(QStringLiteral("toolbar/autoHide")).toBool(), true);
+      QCOMPARE(settings.value(QStringLiteral("ui/language")).toString(), QStringLiteral("en"));
+      QVERIFY(!settings.contains(QStringLiteral("updates/checkAtStartup")));
+    }
+    theme::setMode(theme::Mode::System);
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      QCOMPARE(w.preferences(), chosen);
+      QCOMPARE(theme::mode(), theme::Mode::Dark);
+      QVERIFY(theme::isDark());
+      // Startup check toggled on is stored too.
+      Preferences withCheck = chosen;
+      withCheck.checkUpdatesAtStartup = true;
+      w.setPreferences(withCheck);
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("updates/checkAtStartup")).toBool(), true);
+      // Restore Defaults removes every key again.
+      w.setPreferences(Preferences());
+    }
+    QSettings settings;
+    QVERIFY(!settings.contains(QStringLiteral("appearance/theme")));
+    QVERIFY(!settings.contains(QStringLiteral("toolbar/autoHide")));
+    QVERIFY(!settings.contains(QStringLiteral("ui/language")));
+    QVERIFY(!settings.contains(QStringLiteral("updates/checkAtStartup")));
+    QCOMPARE(theme::mode(), theme::Mode::System);
+  }
+
+  void testWindowsNeverWriteSettings() {
+    // Without restoreWorkspace() (every other suite) choices apply but are not stored.
+    MainWindow w;
+    Preferences chosen;
+    chosen.theme = ThemeChoice::Light;
+    w.setPreferences(chosen);
+    QCOMPARE(theme::mode(), theme::Mode::Light);
+    QVERIFY(!theme::isDark());
+    QSettings settings;
+    QVERIFY(settings.allKeys().isEmpty());
+  }
+
+  void portableModeWritesVelloraIni() {
+    const auto reset = qScopeGuard([] { app_settings::configure(QString()); });
+    const QString program = files_.filePath(QStringLiteral("portable-app"));
+    QVERIFY(QDir().mkpath(program));
+    write(QDir(program).filePath(QStringLiteral("portable.txt")), QByteArray());
+    app_settings::configure(program);
+    QVERIFY(app_settings::isPortable());
+    const QString ini = QDir(program).filePath(QStringLiteral("Vellora.ini"));
+    QCOMPARE(QDir::fromNativeSeparators(app_settings::storageLocation()), QDir::cleanPath(ini));
+    Preferences chosen;
+    chosen.autoHideToolbar = true;
+    chosen.theme = ThemeChoice::Light;
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.setPreferences(chosen);
+    }
+    QSettings portable(ini, QSettings::IniFormat);
+    QCOMPARE(portable.value(QStringLiteral("toolbar/autoHide")).toBool(), true);
+    QCOMPARE(portable.value(QStringLiteral("appearance/theme")).toString(), QStringLiteral("light"));
+    // Nothing reached the per-user store.
+    QSettings user;
+    QVERIFY(!user.contains(QStringLiteral("toolbar/autoHide")));
+    MainWindow again;
+    again.restoreWorkspace();
+    QCOMPARE(again.preferences(), chosen);
+  }
+
+  // -------------------------------------------------------------- settings page
+
+  void gearAndShortcutOpenSettingsPage() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto* toolbar = w.findChild<Toolbar*>();
+    QToolButton* gear = named(toolbar, ui::tr("设置"));
+    QVERIFY(gear);
+    QCOMPARE(gear->size(), QSize(32, 32));
+    // Right edge of the bar, the other buttons one slot further left.
+    QCOMPARE(gear->x(), toolbar->width() - 44);
+    QCOMPARE(named(toolbar, ui::tr("侧边栏"))->x(), toolbar->width() - 80);
+    QCOMPARE(named(toolbar, ui::tr("查找"))->x(), toolbar->width() - 116);
+    QVERIFY(gear->toolTip().contains(QStringLiteral("Ctrl+,")));
+    auto* view = w.findChild<DocumentView*>();
+
+    gear->click();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(page->isVisible());
+    QCOMPARE(page->accessibleName(), ui::tr("设置"));
+    QVERIFY(gear->property("active").toBool());
+    // In place of the document area, below the top bar, which stays.
+    QVERIFY(!view->isVisible());
+    QVERIFY(toolbar->isVisible());
+    QCOMPARE(page->geometry().top(), toolbar->geometry().bottom() + 1);
+    QCOMPARE(page->width(), w.centralWidget()->width());
+    QCOMPARE(page->geometry().bottom(), w.centralWidget()->height() - 1);
+    QVERIFY(page->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(!gear->property("active").toBool());
+    QVERIFY(view->isVisible());
+
+    w.activateWindow();
+    view->setFocus();
+    ctrlComma(view);
+    QTRY_VERIFY(w.settingsPage());
+    // Ctrl+, again keeps the one page.
+    SettingsPage* first = w.settingsPage();
+    ctrlComma(QApplication::focusWidget());
+    QCOMPARE(w.settingsPage(), first);
+    // The gear closes it again.
+    gear->click();
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(!gear->property("active").toBool());
+    // So does the back arrow.
+    w.openSettings();
+    auto* back = w.settingsPage()->findChild<QToolButton*>(QStringLiteral("settingsBackButton"));
+    QVERIFY(back && back->isVisible());
+    QCOMPARE(back->accessibleName(), ui::tr("返回文档"));
+    back->click();
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(view->isVisible());
+  }
+
+  void settingsPageKeepsDocumentStateAndUnsavedEdits() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    QToolButton* save = named(toolbar, ui::tr("保存"));
+    QVERIFY(save);
+    QVERIFY(!save->isEnabled());
+
+    // Reading position in the document view.
+    view->verticalScrollBar()->setValue(600);
+    QCoreApplication::processEvents();
+    const int scroll = view->verticalScrollBar()->value();
+    QVERIFY(scroll > 0);
+    view->setFocus();
+    ctrlComma(view);
+    QTRY_VERIFY(w.settingsPage());
+    QTest::qWait(50);
+    // Opening settings never marks the document changed.
+    QVERIFY(!save->isEnabled());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(view->isVisible());
+    QCOMPARE(toolbar->modeSwitch()->current(), 0);
+    QCOMPARE(view->verticalScrollBar()->value(), scroll);
+    QVERIFY(!save->isEnabled());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+    // Source mode with unsaved text, cursor and scroll.
+    w.showSourceMode();
+    waitIdle(w);
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source->isVisible());
+    QTextCursor cursor(source->document());
+    cursor.movePosition(QTextCursor::End);
+    source->setTextCursor(cursor);
+    source->setFocus();
+    QTest::keyClicks(source, QStringLiteral("unsaved tail"));
+    QTRY_VERIFY(save->isEnabled());
+    source->verticalScrollBar()->setValue(source->verticalScrollBar()->maximum() / 2);
+    QCoreApplication::processEvents();
+    const int sourceScroll = source->verticalScrollBar()->value();
+    QVERIFY(sourceScroll > 0);
+    const QString text = source->toPlainText();
+    const int position = source->textCursor().position();
+    named(toolbar, ui::tr("设置"))->click();
+    QVERIFY(w.settingsPage());
+    // A change made on the page applies without touching the draft.
+    w.settingsPage()->findChild<SegmentedControl*>(QStringLiteral("themeChoice"))->setCurrent(2);
+    QCOMPARE(w.preferences().theme, ThemeChoice::Dark);
+    QTest::qWait(50);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(source->isVisible());
+    QCOMPARE(toolbar->modeSwitch()->current(), 1);
+    QCOMPARE(source->toPlainText(), text);
+    QVERIFY(text.endsWith(QStringLiteral("unsaved tail")));
+    QCOMPARE(source->textCursor().position(), position);
+    QCOMPARE(source->verticalScrollBar()->value(), sourceScroll);
+    QVERIFY(save->isEnabled());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(source));
+    w.setPreferences(Preferences());
+  }
+
+  void documentShortcutsLeaveSettingsPage() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    w.openSettings();
+    QVERIFY(w.settingsPage());
+    // Find shows the document again with the search open.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(w.findChild<SearchPanel*>()->isVisible());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.findChild<SearchPanel*>()->isVisible());
+    // The mode switch in the top bar does too.
+    w.openSettings();
+    w.findChild<Toolbar*>()->modeSwitch()->setCurrent(1);
+    QTRY_VERIFY(!w.settingsPage());
+    waitIdle(w);
+    QVERIFY(w.findChild<SourceView*>()->isVisible());
+  }
+
+  void wideLayoutListsCategoriesBesideContent() {
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(page->width() >= SettingsPage::kWideWidth);
+    QVERIFY(page->isWide());
+    QListWidget* list = page->categoryList();
+    QVERIFY(list->isVisible());
+    QCOMPARE(list->accessibleName(), ui::tr("设置分类"));
+    QCOMPARE(list->count(), 4);
+    QCOMPARE(list->item(0)->text(), ui::tr("外观"));
+    QCOMPARE(list->item(1)->text(), ui::tr("界面"));
+    QCOMPARE(list->item(2)->text(), ui::tr("更新"));
+    QCOMPARE(list->item(3)->text(), ui::tr("关于"));
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
+    auto* version = page->findChild<QLabel*>(QStringLiteral("versionLabel"));
+    QVERIFY(themeChoice->isVisible());
+    // The list on the left, the category on the right; no back to a list.
+    QTRY_VERIFY(list->mapTo(page, QPoint()).x() + list->width() <= themeChoice->mapTo(page, QPoint()).x());
+    QVERIFY(!page->findChild<QToolButton*>(QStringLiteral("settingsListBackButton"))->isVisible());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+
+    // Up/Down move through the categories and show each at once.
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+    QVERIFY(autoHide->isVisible());
+    QVERIFY(!themeChoice->isVisible());
+    QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    QVERIFY(page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::About);
+    QVERIFY(version->isVisible());
+    QVERIFY(version->text().contains(QStringLiteral("0.2.0")));
+    QVERIFY(page->findChild<QLabel*>(QStringLiteral("storageLocation"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Up);
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    // Enter goes into the category; the list stays beside it.
+    QTest::keyClick(list, Qt::Key_Return);
+    QVERIFY(check->hasFocus());
+    QVERIFY(list->isVisible());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    // Reopening returns to the same category.
+    w.openSettings();
+    QCOMPARE(w.settingsPage()->currentCategory(), SettingsPage::Updates);
+    w.closeSettings();
+  }
+
+  void narrowLayoutShowsListThenCategory() {
+    MainWindow w;
+    w.resize(640, 700);  // the window's minimum width
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(!page->isWide());
+    QVERIFY(page->showingCategoryList());
+    QListWidget* list = page->categoryList();
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
+    auto* listBack = page->findChild<QToolButton*>(QStringLiteral("settingsListBackButton"));
+    auto* title = page->findChild<QLabel*>(QStringLiteral("categoryTitle"));
+    QCOMPARE(listBack->accessibleName(), ui::tr("返回设置列表"));
+    // The list alone, across the page.
+    QVERIFY(list->isVisible());
+    QVERIFY(list->width() > page->width() - 40);
+    // Narrow from the start: the list is only as tall as its rows, with
+    // Restore Defaults right below it.
+    auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
+    QTRY_VERIFY(reset->isVisible());
+    QTRY_VERIFY(reset->mapTo(page, QPoint()).y() < list->mapTo(page, QPoint()).y() + list->height() + 40);
+    QVERIFY(list->height() < 4 * 48 + 16);
+    QVERIFY(!themeChoice->isVisible());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+
+    // Down only selects; Enter opens the category with its back arrow.
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+    QVERIFY(page->showingCategoryList());
+    QVERIFY(!autoHide->isVisible());
+    QTest::keyClick(list, Qt::Key_Return);
+    QVERIFY(!page->showingCategoryList());
+    QVERIFY(!list->isVisible());
+    QVERIFY(autoHide->isVisible());
+    QVERIFY(autoHide->hasFocus());
+    QVERIFY(listBack->isVisible());
+    QCOMPARE(title->text(), ui::tr("界面"));
+    QVERIFY(listBack->mapTo(page, QPoint()).x() < 20);
+    QVERIFY(listBack->mapTo(page, QPoint()).y() < 20);
+    // Esc goes back one level: to the list, then to the document.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QVERIFY(w.settingsPage());
+    QVERIFY(page->showingCategoryList());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+
+    // A click opens a category; the back arrow returns to the list.
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(3)).center());
+    QVERIFY(!page->showingCategoryList());
+    QCOMPARE(page->currentCategory(), SettingsPage::About);
+    QVERIFY(page->findChild<QLabel*>(QStringLiteral("versionLabel"))->isVisible());
+    listBack->click();
+    QVERIFY(page->showingCategoryList());
+
+    // Resizing between the layouts keeps the category.
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    w.resize(1000, 700);
+    QTRY_VERIFY(page->isWide());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(list->isVisible());
+    QVERIFY(check->isVisible());
+    QCOMPARE(list->currentRow(), int(SettingsPage::Updates));
+    w.resize(640, 700);
+    QTRY_VERIFY(!page->isWide());
+    QVERIFY(!page->showingCategoryList());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    QVERIFY(!list->isVisible());
+    listBack->setFocus();
+    QTest::keyClick(listBack, Qt::Key_Escape);
+    QVERIFY(page->showingCategoryList());
+    QCOMPARE(list->currentRow(), int(SettingsPage::Updates));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(w.findChild<DocumentView*>()->isVisible());
+  }
+
+  void topBarStaysVisibleWhileSettingsOpen() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    view->verticalScrollBar()->setValue(200);  // away from the top
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    // Opening settings shows the bar, and it stays while the page is open.
+    w.openSettings();
+    QVERIFY(!w.toolbarHidden());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    QTest::qWait(2800);
+    QVERIFY(!w.toolbarHidden());
+    // Turning auto-hide on from the page does not hide it either.
+    w.settingsPage()->setCurrentCategory(SettingsPage::Interface);
+    auto* toggle = w.settingsPage()->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    toggle->click();
+    toggle->click();
+    QVERIFY(w.preferences().autoHideToolbar);
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    // Back to reading, it may hide again.
+    w.closeSettings();
+    view->setFocus();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    w.setPreferences(Preferences());
+  }
+
+  void pageChangesApplyImmediatelyAndReset() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* startup = page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"));
+    auto* language = page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"));
+    QVERIFY(themeChoice && autoHide && startup && language);
+    QCOMPARE(themeChoice->accessibleName(), ui::tr("主题"));
+    QCOMPARE(language->accessibleName(), ui::tr("界面语言"));
+    QVERIFY(!autoHide->accessibleName().isEmpty());
+    QVERIFY(!startup->accessibleName().isEmpty());
+    QCOMPARE(themeChoice->current(), 0);
+    QVERIFY(!autoHide->isChecked());
+    QVERIFY(!startup->isChecked());
+
+    // Keyboard: Right picks the next theme, applied at once.
+    themeChoice->setFocus();
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
+    QCOMPARE(themeChoice->current(), 1);
+    QCOMPARE(w.preferences().theme, ThemeChoice::Light);
+    QCOMPARE(theme::mode(), theme::Mode::Light);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
+    QCOMPARE(w.preferences().theme, ThemeChoice::Dark);
+    QVERIFY(theme::isDark());
+    page->setCurrentCategory(SettingsPage::Interface);
+    autoHide->setFocus();
+    QTest::keyClick(autoHide, Qt::Key_Space);
+    QVERIFY(w.preferences().autoHideToolbar);
+    page->setCurrentCategory(SettingsPage::Updates);
+    startup->click();
+    QVERIFY(w.preferences().checkUpdatesAtStartup);
+
+    // Language changes wait for a restart and say so.
+    page->setCurrentCategory(SettingsPage::Interface);
+    auto* hint = page->findChild<QLabel*>(QStringLiteral("languageHint"));
+    QVERIFY(hint->isHidden());
+    const bool english = ui_language::applied() == ui_language::Language::English;
+    language->setCurrent(english ? 1 : 2);
+    QCOMPARE(w.preferences().language, english ? LanguageChoice::Chinese : LanguageChoice::English);
+    if (qEnvironmentVariable("VELLORA_LANG").isEmpty()) QVERIFY(!hint->isHidden());
+
+    // Tab stays on the page, never reaching the hidden document.
+    autoHide->setFocus();
+    for (int i = 0; i < 20; ++i) {
+      QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+      QVERIFY(page->isAncestorOf(QApplication::focusWidget()));
+    }
+
+    auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
+    QVERIFY(reset->isVisible());
+    reset->click();
+    QCOMPARE(w.preferences(), Preferences());
+    QCOMPARE(themeChoice->current(), 0);
+    QVERIFY(!autoHide->isChecked());
+    QVERIFY(!startup->isChecked());
+    QCOMPARE(language->current(), 0);
+    QVERIFY(hint->isHidden());
+    QCOMPARE(theme::mode(), theme::Mode::System);
+    w.closeSettings();
+  }
+
+  void themeChoiceRestylesOpenWidgets() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.openPath(guide_);
+    waitIdle(w);
+    Preferences dark;
+    dark.theme = ThemeChoice::Dark;
+    w.setPreferences(dark);
+    QCoreApplication::processEvents();
+    const QImage darkImage = w.grab().toImage();
+    QCOMPARE(darkImage.pixelColor(w.width() / 2, w.height() - 20), theme::surface());
+    Preferences light;
+    light.theme = ThemeChoice::Light;
+    w.setPreferences(light);
+    QCoreApplication::processEvents();
+    const QImage lightImage = w.grab().toImage();
+    QCOMPARE(lightImage.pixelColor(w.width() / 2, w.height() - 20), theme::surface());
+    QVERIFY(darkImage.pixelColor(w.width() / 2, w.height() - 20) !=
+            lightImage.pixelColor(w.width() / 2, w.height() - 20));
+  }
+
+  // -------------------------------------------------------------- auto-hide
+
+  void autoHideNeverHidesWhileSearchIsOpen() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+
+    w.openSearchPanel(false);
+    QVERIFY(w.findChild<SearchPanel*>()->isVisible());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() + 200);
+    QVERIFY(!w.toolbarHidden());
+    QTest::qWait(2800);
+    QVERIFY(!w.toolbarHidden());
+
+    // Closing the search lets it hide again.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.findChild<SearchPanel*>()->isVisible());
+    view->setFocus();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    // Opening search shows the bar at once.
+    w.openSearchPanel(false);
+    QVERIFY(!w.toolbarHidden());
+  }
+
+  void autoHideHidesWhileReadingAndRevealsWithoutMovingTheDocument() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    shot(&w, QStringLiteral("topbar-shown"));
+    QScrollBar* bar = view->verticalScrollBar();
+    // Where the document's first pixel sits in the window: the text on screen.
+    const auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+    const int viewportTopShown = view->viewport()->mapTo(&w, QPoint(0, 0)).y();
+
+    // Scrolling down hides it, and the document takes its space: nothing is
+    // left behind, and the text does not jump.
+    const int textBefore = textTop() - 120;
+    bar->setValue(bar->value() + 120);
+    QVERIFY(w.toolbarHidden());
+    QCOMPARE(textTop(), textBefore);
+    QTRY_VERIFY(!toolbar->isVisible());
+    QCOMPARE(textTop(), textBefore);
+    QVERIFY(view->viewport()->mapTo(&w, QPoint(0, 0)).y() < viewportTopShown);
+    shot(&w, QStringLiteral("topbar-hidden"));
+    // Scrolling up keeps it hidden too.
+    bar->setValue(bar->value() - 40);
+    QVERIFY(w.toolbarHidden());
+    // Alt shows it over the document; the text stays where it is.
+    const int textHidden = textTop();
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY(toolbar->isVisible());
+    QCOMPARE(textTop(), textHidden);
+    QTest::qWait(300);
+    QCOMPARE(textTop(), textHidden);
+    shot(&w, QStringLiteral("topbar-revealed"));
+    // Idle for ~2.5 s hides it.
+    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    // The pointer reaching the top edge shows it.
+    QTRY_VERIFY(!toolbar->isVisible());
+    auto* hotZone = w.findChild<QWidget*>(QStringLiteral("toolbarHotZone"));
+    QVERIFY(hotZone && hotZone->isVisible());
+    QCOMPARE(hotZone->mapTo(&w, QPoint(0, 0)).y(), w.centralWidget()->mapTo(&w, QPoint(0, 0)).y());
+    QEvent enter(QEvent::Enter);
+    QCoreApplication::sendEvent(hotZone, &enter);
+    QVERIFY(!w.toolbarHidden());
+    QCOMPARE(textTop(), textHidden);
+
+    // Source mode never hides it.
+    w.showSourceMode();
+    waitIdle(w);
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    // ... and puts it back in its own place above the text.
+    QTRY_VERIFY(toolbar->isVisible());
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source->mapTo(&w, QPoint(0, 0)).y() >= toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+
+    // Turning the setting off shows the bar with no effect left behind.
+    Preferences off;
+    w.setPreferences(off);
+    QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(toolbar->graphicsEffect() == nullptr);
+  }
+
+  void autoHideBarNeverCoversTheDockedSidebar() {
+    MainWindow w;
+    w.resize(1200, 760);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    if (side->isHidden()) w.toggleSidebar();
+    QVERIFY(side->isVisible() && !side->isFloating());
+    view->setFocus();
+    pointAtDocument(w);
+    QTest::qWait(50);
+    QAbstractButton* tab = nullptr;
+    for (auto* button : side->findChildren<QAbstractButton*>(QStringLiteral("sideTab")))
+      if (!tab || button->mapTo(&w, QPoint(0, 0)).y() < tab->mapTo(&w, QPoint(0, 0)).y()) tab = button;
+    QVERIFY(tab);
+    const auto tabTop = [&] { return tab->mapTo(&w, QPoint(0, 0)).y(); };
+    const auto barBottom = [&] { return toolbar->mapTo(&w, QPoint(0, toolbar->height())).y(); };
+
+    // Hidden: the sidebar takes the top too.
+    QScrollBar* bar = view->verticalScrollBar();
+    bar->setValue(bar->value() + 120);
+    QVERIFY(w.toolbarHidden());
+    QTRY_VERIFY(!toolbar->isVisible());
+    const int tabHidden = tabTop();
+    QVERIFY(tabHidden < toolbar->height());
+    // Shown over the document (Alt here; the top edge works the same way):
+    // the sidebar's tabs move below the bar, the document stays put.
+    const int textTop = view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value();
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(tabTop() >= barBottom());
+    QCOMPARE(view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(), textTop);
+    shot(&w, QStringLiteral("topbar-sidebar-revealed"));
+    // Hidden again: the tabs go back up.
+    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    QTRY_COMPARE(tabTop(), tabHidden);
+    // Opening the sidebar while the bar is shown puts it below the bar too.
+    w.toggleSidebar();
+    QVERIFY(side->isHidden());
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    w.toggleSidebar();
+    QVERIFY(side->isVisible());
+    QTRY_VERIFY(tabTop() >= barBottom());
+  }
+
+  void autoHideNeverMakesTheTextJumpNearTheTop() {
+    // The first hide scrolls the document by the bar's height. Near the top,
+    // or in a short document, that scroll would be cut short, so the bar waits.
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    QScrollBar* bar = view->verticalScrollBar();
+    const auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+    QVERIFY(toolbar->height() > 20);
+    bar->setValue(20);
+    const int before = textTop();
+    QVERIFY(!w.toolbarHidden());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    QCOMPARE(textTop(), before);
+    // Further down it hides, and the text stays where it was.
+    bar->setValue(toolbar->height() + 40);
+    const int further = textTop();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    QCOMPARE(textTop(), further);
+
+    // A document shorter than the window never hides the bar.
+    const QString shortPath = files_.filePath(QStringLiteral("short.md"));
+    write(shortPath, "# Short\n\nOne paragraph.\n");
+    MainWindow small;
+    small.resize(1200, 700);
+    small.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&small));
+    small.openPath(shortPath);
+    waitIdle(small);
+    small.setPreferences(prefs);
+    pointAtDocument(small);
+    auto* shortView = small.findChild<DocumentView*>();
+    QCOMPARE(shortView->verticalScrollBar()->maximum(), 0);
+    const int shortTop = shortView->viewport()->mapTo(&small, QPoint(0, 0)).y();
+    small.autoHideToolbarNow();
+    QVERIFY(!small.toolbarHidden());
+    QCOMPARE(shortView->viewport()->mapTo(&small, QPoint(0, 0)).y(), shortTop);
+  }
+
+  void autoHideBarNeverCoversTheFloatingSidebar() {
+    // Narrow windows float the sidebar over the document; it follows the
+    // bar the same way, and the bar keeps hiding while it is open.
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    const auto sideTop = [&] { return side->mapTo(&w, QPoint(0, 0)).y(); };
+    const auto barBottom = [&] { return toolbar->mapTo(&w, QPoint(0, toolbar->height())).y(); };
+    QScrollBar* bar = view->verticalScrollBar();
+    bar->setValue(bar->value() + 120);
+    QVERIFY(w.toolbarHidden());
+    QTRY_VERIFY(!toolbar->isVisible());
+    // Opened while the bar is hidden: it takes the top.
+    if (side->isHidden()) w.toggleSidebar();
+    QVERIFY(side->isVisible() && side->isFloating());
+    QVERIFY(w.toolbarHidden());
+    const int topHidden = sideTop();
+    QVERIFY(topHidden < toolbar->height());
+    // The bar shows: the sidebar moves below it at once.
+    w.revealToolbar();
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY(sideTop() >= barBottom());
+    shot(&w, QStringLiteral("topbar-floating-sidebar-revealed"));
+    // It still hides while the sidebar is open, and the sidebar goes back up.
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    QTRY_COMPARE(sideTop(), topHidden);
+  }
+
+  void autoHideWaitsForUnsavedChangesAndComposition() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    view->verticalScrollBar()->setValue(200);  // away from the top
+    // Clean and idle: it may hide.
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    w.revealToolbar();
+    // IME composition in progress.
+    QInputMethodEvent preedit(QStringLiteral("zhong"), {});
+    QCoreApplication::sendEvent(view, &preedit);
+    if (view->isComposing()) {
+      w.autoHideToolbarNow();
+      QVERIFY(!w.toolbarHidden());
+      QInputMethodEvent commit;
+      commit.setCommitString(QString());
+      QCoreApplication::sendEvent(view, &commit);
+    }
+    // Unsaved changes keep the bar (and its unsaved marker) on screen.
+    QTest::keyClicks(view, QStringLiteral("x"));
+    QCoreApplication::processEvents();
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+  }
+
+  // -------------------------------------------------------------- screenshots
+
+  // Every category of `page` fits: no clipped text, nothing overflowing.
+  QStringList pageProblems(SettingsPage* page) {
+    QStringList problems;
+    const auto before = page->currentCategory();
+    const bool list = page->showingCategoryList();
+    for (int i = 0; i < SettingsPage::CategoryCount; ++i) {
+      page->setCurrentCategory(static_cast<SettingsPage::Category>(i));
+      QCoreApplication::processEvents();
+      for (const QString& problem : clipped(page))
+        problems << page->categoryList()->item(i)->text() + QStringLiteral(": ") + problem;
+    }
+    page->setCurrentCategory(before);
+    if (list) page->showCategoryList();
+    QCoreApplication::processEvents();
+    if (list) problems << clipped(page);
+    return problems;
+  }
+
+  void pageTextFitsInBothLanguagesThemesAndWidths() {
+    const QStringList languages{QStringLiteral("zh"), QStringLiteral("en")};
+    for (const QString& tag : languages) {
+      QVERIFY(ui_language::apply(*qApp, tag == QStringLiteral("en") ? ui_language::Language::English
+                                                                    : ui_language::Language::Chinese));
+      for (const auto mode : {theme::Mode::Light, theme::Mode::Dark}) {
+        theme::setMode(mode);
+        const QString name = QStringLiteral("settings-page-%1-%2")
+                                 .arg(tag, mode == theme::Mode::Dark ? QStringLiteral("dark")
+                                                                     : QStringLiteral("light"));
+        MainWindow w;
+        w.resize(900, 640);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        w.openPath(guide_);
+        waitIdle(w);
+        w.openSettings();
+        SettingsPage* page = w.settingsPage();
+        QVERIFY(page);
+        page->setUpdateState(SettingsPage::UpdateState::NewVersion, QStringLiteral("0.3.0"),
+                             update_check::releasesPage());
+        QCoreApplication::processEvents();
+
+        // Wide: list beside the category.
+        QVERIFY(page->isWide());
+        QStringList problems = pageProblems(page);
+        QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" wide: ") + problems.join(QStringLiteral("; "))));
+        page->setCurrentCategory(SettingsPage::Interface);
+        page->categoryList()->setFocus();
+        shot(&w, name + QStringLiteral("-wide"));
+        page->setCurrentCategory(SettingsPage::Updates);
+        shot(&w, name + QStringLiteral("-wide-updates"));
+
+        // Narrow at the window's minimum width, and narrower still (480 px,
+        // below what the window allows) to show the layout holds.
+        for (const int width : {640, 480}) {
+          if (width < w.minimumWidth()) w.setMinimumWidth(width);
+          w.resize(width, 640);
+          QTRY_VERIFY(!page->isWide());
+          QTRY_COMPARE(page->width(), width);
+          page->setCurrentCategory(SettingsPage::Appearance, false);
+          page->showCategoryList();
+          QCoreApplication::processEvents();
+          problems = pageProblems(page);
+          QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" %1: ").arg(width) +
+                                                  problems.join(QStringLiteral("; "))));
+          const QString suffix = QStringLiteral("-narrow%1").arg(width == 480 ? QStringLiteral("480") : QString());
+          shot(&w, name + suffix + QStringLiteral("-list"));
+          page->setCurrentCategory(SettingsPage::Interface);
+          QCoreApplication::processEvents();
+          shot(&w, name + suffix + QStringLiteral("-interface"));
+          page->setCurrentCategory(SettingsPage::About);
+          QCoreApplication::processEvents();
+          shot(&w, name + suffix + QStringLiteral("-about"));
+        }
+        // A short window: the category scrolls instead of clipping.
+        w.resize(640, 400);
+        page->setCurrentCategory(SettingsPage::Updates);
+        QCoreApplication::processEvents();
+        QTest::qWait(30);
+        problems = pageProblems(page);
+        QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" short: ") + problems.join(QStringLiteral("; "))));
+        w.closeSettings();
+        // The notice a startup check shows for a newer version.
+        if (mode == theme::Mode::Light) {
+          w.resize(900, 640);
+          QCoreApplication::processEvents();
+          auto* notice = new UpdateNotice(w.findChild<DocumentView*>()->parentWidget(),
+                                          QStringLiteral("0.3.0"), update_check::releasesPage());
+          notice->show();
+          notice->place();
+          QVERIFY2(clipped(notice).isEmpty(), qPrintable(clipped(notice).join(QStringLiteral("; "))));
+          shot(&w, QStringLiteral("update-notice-") + tag);
+          delete notice;
+        }
+      }
+    }
+    theme::setMode(theme::Mode::System);
+    ui_language::apply(*qApp, ui_language::Language::Chinese);
+  }
+};
+
+QTEST_MAIN(SettingsRegressions)
+#include "settings_regressions.moc"

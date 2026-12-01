@@ -22,12 +22,20 @@ The open document will be closed.</translation>
 The current document has unsaved changes. They will be lost when it is deleted.</translation>
     </message>
     <message>
+        <source>GitHub 暂时限制了查询次数，请稍后再试。</source>
+        <translation>GitHub is limiting requests right now. Try again later.</translation>
+    </message>
+    <message>
         <source>Markdown 文件 (*.md *.markdown)</source>
         <translation>Markdown Files (*.md *.markdown)</translation>
     </message>
     <message>
         <source>Markdown 文档</source>
         <translation>Markdown document</translation>
+    </message>
+    <message>
+        <source>Vellora %1 已发布</source>
+        <translation>Vellora %1 is available</translation>
     </message>
     <message>
         <source>“%1”所在的位置不支持回收站，或者内容太大，回收站放不下。
@@ -72,6 +80,10 @@ Move anyway?</translation>
         <translation>Don&apos;t Save</translation>
     </message>
     <message>
+        <source>主题</source>
+        <translation>Theme</translation>
+    </message>
+    <message>
         <source>之后可以从回收站还原。</source>
         <comment>recycle-bin</comment>
         <translation> You can restore it from the Recycle Bin later.</translation>
@@ -98,6 +110,10 @@ Move anyway?</translation>
         <translation>Sidebar (Ctrl+\)</translation>
     </message>
     <message>
+        <source>便携版</source>
+        <translation>Portable</translation>
+    </message>
+    <message>
         <source>保存</source>
         <translation>Save</translation>
     </message>
@@ -122,8 +138,16 @@ Move anyway?</translation>
         <translation>Replace All</translation>
     </message>
     <message>
+        <source>关于</source>
+        <translation>About</translation>
+    </message>
+    <message>
         <source>关闭侧边栏</source>
         <translation>Close Sidebar</translation>
+    </message>
+    <message>
+        <source>关闭提示</source>
+        <translation>Dismiss</translation>
     </message>
     <message>
         <source>关闭查找</source>
@@ -158,6 +182,18 @@ Move anyway?</translation>
         <translation>Cancel</translation>
     </message>
     <message>
+        <source>只在有新版本时提示，不会自动下载或安装。</source>
+        <translation>Only tells you about new versions. Never downloads or installs.</translation>
+    </message>
+    <message>
+        <source>向下滚动或片刻不操作后隐藏；指针移到顶部、向上滚动或按 Alt 时显示。</source>
+        <translation>Hides when you scroll down or pause. Shows again at the top edge, when you scroll up, or with Alt.</translation>
+    </message>
+    <message>
+        <source>启动时自动检查更新</source>
+        <translation>Check for updates at startup</translation>
+    </message>
+    <message>
         <source>图片缺失：%1</source>
         <translation>Missing image: %1</translation>
     </message>
@@ -174,12 +210,20 @@ Move anyway?</translation>
         <translation>Copy Path</translation>
     </message>
     <message>
+        <source>外观</source>
+        <translation>Appearance</translation>
+    </message>
+    <message>
         <source>大纲</source>
         <translation>Outline</translation>
     </message>
     <message>
         <source>安全提示</source>
         <translation>Security Notice</translation>
+    </message>
+    <message>
+        <source>安装版</source>
+        <translation>Installed</translation>
     </message>
     <message numerus="yes">
         <source>将替换当前文档的 %n 处内容。</source>
@@ -200,6 +244,10 @@ Move anyway?</translation>
         <source>已复制</source>
         <translation>Copied</translation>
     </message>
+    <message>
+        <source>已是最新版本。</source>
+        <translation>You&apos;re up to date.</translation>
+    </message>
     <message numerus="yes">
         <source>已替换 %n 处</source>
         <translation>
@@ -218,6 +266,10 @@ Move anyway?</translation>
     <message>
         <source>当前文档正在处理中，请稍后再重命名。</source>
         <translation>The document is busy. Try renaming again in a moment.</translation>
+    </message>
+    <message>
+        <source>恢复默认</source>
+        <translation>Restore Defaults</translation>
     </message>
     <message>
         <source>您即将访问外部链接，确认离开此应用程序吗？
@@ -330,6 +382,18 @@ Move anyway?</translation>
         <translation>Can&apos;t Move to Trash</translation>
     </message>
     <message>
+        <source>无法识别最新版本信息。</source>
+        <translation>Couldn&apos;t read the latest release information.</translation>
+    </message>
+    <message>
+        <source>无法连接到 GitHub，请检查网络后重试。</source>
+        <translation>Couldn&apos;t reach GitHub. Check your connection and try again.</translation>
+    </message>
+    <message>
+        <source>更新</source>
+        <translation>Updates</translation>
+    </message>
+    <message>
         <source>替换</source>
         <translation>Replace</translation>
     </message>
@@ -344,6 +408,10 @@ Move anyway?</translation>
     <message>
         <source>有序列表</source>
         <translation>Numbered list</translation>
+    </message>
+    <message>
+        <source>有新版本：%1</source>
+        <translation>New version: %1</translation>
     </message>
     <message>
         <source>有未保存更改</source>
@@ -370,8 +438,24 @@ Move anyway?</translation>
         <translation>Find (Ctrl+F)</translation>
     </message>
     <message>
+        <source>查看</source>
+        <translation>View</translation>
+    </message>
+    <message>
+        <source>查看新版本</source>
+        <translation>View Release</translation>
+    </message>
+    <message>
         <source>查看方式</source>
         <translation>View Mode</translation>
+    </message>
+    <message>
+        <source>检查更新</source>
+        <translation>Check for Updates</translation>
+    </message>
+    <message>
+        <source>检查更新失败。</source>
+        <translation>Couldn&apos;t check for updates.</translation>
     </message>
     <message>
         <source>正在保存</source>
@@ -380,6 +464,10 @@ Move anyway?</translation>
     <message>
         <source>正在打开文件</source>
         <translation>Opening file…</translation>
+    </message>
+    <message>
+        <source>正在检查…</source>
+        <translation>Checking…</translation>
     </message>
     <message>
         <source>此内容无法预览，请切换源码查看。</source>
@@ -398,8 +486,24 @@ Move anyway?</translation>
         <translation>No headings</translation>
     </message>
     <message>
+        <source>浅色</source>
+        <translation>Light</translation>
+    </message>
+    <message>
+        <source>深色</source>
+        <translation>Dark</translation>
+    </message>
+    <message>
         <source>源码</source>
         <translation>Source</translation>
+    </message>
+    <message>
+        <source>界面</source>
+        <translation>Interface</translation>
+    </message>
+    <message>
+        <source>界面语言</source>
+        <translation>Interface language</translation>
     </message>
     <message>
         <source>目录</source>
@@ -462,12 +566,48 @@ Move anyway?</translation>
         <translation>Overwrite</translation>
     </message>
     <message>
+        <source>许可证 (MIT)</source>
+        <translation>License (MIT)</translation>
+    </message>
+    <message>
+        <source>设置</source>
+        <translation>Settings</translation>
+    </message>
+    <message>
+        <source>设置 (Ctrl+,)</source>
+        <translation>Settings (Ctrl+,)</translation>
+    </message>
+    <message>
+        <source>设置保存位置</source>
+        <translation>Settings stored in</translation>
+    </message>
+    <message>
+        <source>设置分类</source>
+        <translation>Settings Categories</translation>
+    </message>
+    <message>
         <source>请选择 .md 或 .markdown 文件。</source>
         <translation>Choose a .md or .markdown file.</translation>
     </message>
     <message>
+        <source>跟随系统</source>
+        <translation>System</translation>
+    </message>
+    <message>
+        <source>返回文档</source>
+        <translation>Back to Document</translation>
+    </message>
+    <message>
+        <source>返回设置列表</source>
+        <translation>Back to Settings</translation>
+    </message>
+    <message>
         <source>还没有打开文件夹。</source>
         <translation>No folder open yet.</translation>
+    </message>
+    <message>
+        <source>还没有找到已发布的版本。</source>
+        <translation>No published release found yet.</translation>
     </message>
     <message>
         <source>重做</source>
@@ -486,8 +626,24 @@ Move anyway?</translation>
         <translation>Reloading discards your current draft. Continue?</translation>
     </message>
     <message>
+        <source>重新启动 Vellora 后生效。</source>
+        <translation>Takes effect after restarting Vellora.</translation>
+    </message>
+    <message>
         <source>重新选择</source>
         <translation>Choose Again</translation>
+    </message>
+    <message>
+        <source>问题反馈</source>
+        <translation>Report Issue</translation>
+    </message>
+    <message>
+        <source>阅读时自动隐藏顶部栏</source>
+        <translation>Auto-hide top bar while reading</translation>
+    </message>
+    <message>
+        <source>项目主页</source>
+        <translation>Homepage</translation>
     </message>
 </context>
 </TS>

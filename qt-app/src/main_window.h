@@ -5,15 +5,26 @@
 #include <QJsonObject>
 #include <QStringList>
 #include <QMainWindow>
+#include <QPointer>
 #include <QTextCursor>
 #include <QTimer>
 #include <QVector>
 #include <functional>
 
+#include "app_settings.h"
+
 class DocumentView;
 class FileTreePanel;
 class SidePanel;
 class OutlinePanel;
+class QGraphicsOpacityEffect;
+class QPropertyAnimation;
+class SettingsPage;
+class UpdateNotice;
+namespace update_check {
+class Checker;
+struct Result;
+}
 class QStackedLayout;
 class QHBoxLayout;
 class SearchPanel;
@@ -45,6 +56,27 @@ class MainWindow : public QMainWindow {
   bool splicePendingEdits(QString* content);
   void openSearchPanel(bool replaceMode);
   void applyTheme();
+  // Settings (gear button, Ctrl+,): a page in place of the document area,
+  // the top bar staying. Leaving it (Esc, the back arrow, the gear) shows the
+  // document exactly as it was: mode, scroll, selection and unsaved edits.
+  // Changes apply at once and, once
+  // restoreWorkspace() enabled the store, are saved like the workspace.
+  void openSettings();
+  void closeSettings();
+  SettingsPage* settingsPage() const;
+  const app_settings::Preferences& preferences() const { return preferences_; }
+  void setPreferences(const app_settings::Preferences& preferences);
+  // Asks GitHub for the newest release. Silent checks (the startup check)
+  // only ever show the small notice for a newer version.
+  void checkForUpdates(bool silent);
+  UpdateNotice* updateNotice() const;
+  // Top bar auto-hide (off by default). Hidden, the bar gives its space to
+  // the document; shown again (pointer at the top, Alt), it floats over the
+  // document, so the text never moves.
+  bool toolbarHidden() const { return toolbarHidden_; }
+  // What the idle timer does: hides the bar now when nothing needs it.
+  void autoHideToolbarNow();
+  void revealToolbar();
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::function<QJsonObject(const QString&, const QString&, const QString&)> conflictSaveHook;
@@ -66,6 +98,18 @@ class MainWindow : public QMainWindow {
  private:
   void syncWindowFrameTheme();
   void buildUi();
+  void applyPreferences(const app_settings::Preferences& preferences);
+  bool toolbarMayHide() const;
+  bool toolbarAutoHideAllowed() const;
+  void setToolbarFloating(bool floating);
+  void placeFloatingToolbar();
+  void updateSidebarInset();
+  void keepDocumentStill(int documentTopShift);
+  bool pointerAtTop() const;
+  void setToolbarHidden(bool hidden, bool animate = true);
+  void updateToolbarAutoHide();
+  void showUpdateResult(const update_check::Result& result, bool silent);
+  void positionUpdateNotice();
   void chooseFile();
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void finishAsync();
@@ -156,6 +200,25 @@ class MainWindow : public QMainWindow {
   QString pendingMovePath_;
   QString pendingMoveDirectory_;
   QTimer treeWorkTimer_;
+
+  app_settings::Preferences preferences_;
+  QPointer<SettingsPage> settingsPage_;
+  QPointer<QWidget> settingsFocus_;
+  // The category shown last, so reopening settings returns to it.
+  int settingsCategory_ = 0;
+  update_check::Checker* updateChecker_ = nullptr;
+  bool updateCheckSilent_ = false;
+  QPointer<UpdateNotice> updateNotice_;
+  bool toolbarHidden_ = false;
+  // Out of the layout, over the document (auto-hide only).
+  bool toolbarFloating_ = false;
+  bool keepingDocumentStill_ = false;
+  // A thin strip along the top edge: the pointer entering it shows the bar.
+  QWidget* toolbarHotZone_ = nullptr;
+  int lastDocumentScroll_ = 0;
+  QPointer<QGraphicsOpacityEffect> toolbarOpacity_;
+  QPointer<QPropertyAnimation> toolbarFade_;
+  QTimer toolbarIdleTimer_;
 
   QString documentPath_;
   QString documentName_;

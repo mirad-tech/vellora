@@ -4,12 +4,15 @@
 #include <utility>
 #include <limits>
 #include <QCloseEvent>
+#include <QCursor>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
 #include <QFutureWatcher>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
 #include <QHash>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
@@ -36,9 +39,11 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
+#include "settings_page.h"
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
+#include "update_check.h"
 
 namespace {
 constexpr int kModeDocument = 0;
@@ -117,6 +122,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   });
   treeWorkTimer_.setInterval(40);
   connect(&treeWorkTimer_, &QTimer::timeout, this, [this] { runTreeWork(true); });
+  // Auto-hide: the top bar fades after this long without mouse or key input.
+  toolbarIdleTimer_.setSingleShot(true);
+  toolbarIdleTimer_.setInterval(2500);
+  connect(&toolbarIdleTimer_, &QTimer::timeout, this, &MainWindow::autoHideToolbarNow);
   qApp->installEventFilter(this);
 }
 
@@ -155,12 +164,18 @@ void MainWindow::buildUi() {
   search_ = new SearchPanel(content_);
   search_->hide();
 
-  connect(toolbar_, &Toolbar::openRequested, this, &MainWindow::chooseFile);
+  // Top bar actions that are about the document leave the settings page first.
+  connect(toolbar_, &Toolbar::openRequested, this, [this] { closeSettings(); chooseFile(); });
   connect(toolbar_, &Toolbar::saveRequested, this, [this] { afterComposition([this] { save(); }); });
   connect(toolbar_, &Toolbar::searchRequested, this, [this] {
+    closeSettings();
     if (search_->isVisible()) closeSearch(); else openSearchPanel(false);
   });
-  connect(toolbar_, &Toolbar::sidebarRequested, this, &MainWindow::toggleSidebar);
+  connect(toolbar_, &Toolbar::sidebarRequested, this, [this] { closeSettings(); toggleSidebar(); });
+  // The gear toggles the page.
+  connect(toolbar_, &Toolbar::settingsRequested, this, [this] {
+    if (settingsPage_) closeSettings(); else openSettings();
+  });
   connect(side_, &SidePanel::closeRequested, this, [this] { setSidebarVisible(false, true); });
   connect(side_, &SidePanel::tabChosen, this, [this] { saveWorkspace(); });
   // Queued: the outline tab becomes available from inside refreshIdentity().
@@ -171,7 +186,7 @@ void MainWindow::buildUi() {
   connect(fileTree_, &FileTreePanel::deleteRequested, this, &MainWindow::deleteFromTree);
   connect(fileTree_, &FileTreePanel::moveRequested, this, &MainWindow::moveFromTree);
   connect(fileTree_, &FileTreePanel::newFileRequested, this, &MainWindow::createFileIn);
-  connect(toolbar_, &Toolbar::modeChanged, this, &MainWindow::setMode);
+  connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(documentView_, &DocumentView::openRequested, this, &MainWindow::chooseFile);
   connect(documentView_, &DocumentView::linkActivated, this, &MainWindow::openLink);
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
@@ -235,7 +250,13 @@ void MainWindow::buildUi() {
     outline_->setCurrentHeading(index);
     if (sideFloating_) setSidebarVisible(false, false);
   });
-  connect(documentView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
+  connect(documentView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+    updateActiveHeading();
+    // Auto-hide: scrolling either way while reading hides the top bar.
+    const int previous = std::exchange(lastDocumentScroll_, value);
+    if (!preferences_.autoHideToolbar || applying_ || keepingDocumentStill_) return;
+    if (value != previous) autoHideToolbarNow();
+  });
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
   refreshIdentity();
 }
@@ -310,6 +331,9 @@ void MainWindow::chooseFile() {
 
 void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) {
   if (path.isEmpty()) return;
+  // A document opened from elsewhere (another instance, a drop, the file
+  // panel) is shown, so the settings page gives way to it.
+  closeSettings();
   const quint64 request = ++openRequestId_;
   if (modalOpen_ || busy_ || opening_ || planning_) {
     // A started native open already owns the Rust session. Apply its result
@@ -654,6 +678,7 @@ void MainWindow::refreshIdentity() {
   setWindowTitle(QStringLiteral("Vellora"));
   if (fileTree_) fileTree_->setCurrentFile(documentPath_, dirty_);
   if (side_) side_->setOutlineAvailable(!documentPath_.isEmpty());
+  updateToolbarAutoHide();
 }
 
 void MainWindow::markDirtyIfNeeded() { collectDraft(false); }
@@ -834,6 +859,7 @@ void MainWindow::openSearchPanel(bool replaceMode) {
   search_->openWith(replaceMode,replaceMode ? QString() : selection);
   refreshSearch(true);
   positionSearchPanel();
+  updateToolbarAutoHide();
 }
 
 void MainWindow::refreshSearch(bool resetIndex) {
@@ -954,6 +980,7 @@ void MainWindow::closeSearch() {
   documentView_->setSearchQuery(QString(),false);
   sourceView_->setExtraSelections({});
   if(!applying_) {if(documentMode_)documentView_->setFocus();else sourceView_->setFocus();}
+  updateToolbarAutoHide();
 }
 
 void MainWindow::layoutSidebar() {
@@ -971,9 +998,9 @@ void MainWindow::layoutSidebar() {
     bodyLayout_->activate();
   }
   if (floating) {
-    side_->setGeometry(12, 8, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16));
     if (side_->isVisible()) side_->raise();
   }
+  updateSidebarInset();
 }
 
 void MainWindow::setSidebarVisible(bool visible, bool remember) {
@@ -1023,6 +1050,7 @@ void MainWindow::showFiles(bool focus) {
 void MainWindow::openFolder(const QString& path) {
   const QFileInfo info(path);
   if (path.isEmpty() || !info.isDir()) return;
+  closeSettings();
   fileTree_->setRootPath(info.absoluteFilePath());
   showFiles(false);
   saveWorkspace();
@@ -1288,6 +1316,11 @@ void MainWindow::restoreWorkspace() {
                            ? SidePanel::Outline
                            : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
+  applyPreferences(app_settings::loadPreferences(*settings));
+  // Off by default: no network access at startup unless the user turned it on.
+  if (preferences_.checkUpdatesAtStartup) {
+    QTimer::singleShot(3000, this, [this] { checkForUpdates(true); });
+  }
   layoutSidebar();
   // Decided in showEvent(), once a maximised window has its real width. A
   // remembered sidebar opens only where it docks, never over the document.
@@ -1340,13 +1373,50 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     QTimer::singleShot(0, this, [this] { avoidSearchPanel(); });
   }
   if ((widget == body_ || widget == content_) && event->type() == QEvent::Resize) {
-    QTimer::singleShot(0, this, [this] { layoutSidebar(); positionSearchPanel(); });
+    QTimer::singleShot(0, this, [this] { layoutSidebar(); positionSearchPanel(); positionUpdateNotice(); });
+  }
+  if (widget && widget == centralWidget() && event->type() == QEvent::Resize) placeFloatingToolbar();
+  if (preferences_.autoHideToolbar && widget && widget->window() == this) {
+    switch (event->type()) {
+      case QEvent::Enter:
+      case QEvent::FocusIn:
+        // The pointer reached the top edge, or Tab reached the bar.
+        if (widget == toolbarHotZone_ || widget == toolbar_ || toolbar_->isAncestorOf(widget)) revealToolbar();
+        break;
+      case QEvent::Leave:
+        // Leaving through the top edge (into the title bar) also counts.
+        if (toolbarHidden_ && pointerAtTop()) revealToolbar();
+        else if (widget == toolbar_ && !toolbarHidden_) toolbarIdleTimer_.start();
+        break;
+      case QEvent::KeyPress:
+        if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Alt) revealToolbar();
+        [[fallthrough]];
+      case QEvent::MouseMove:
+        if (event->type() == QEvent::MouseMove && toolbarHidden_ && pointerAtTop()) {
+          revealToolbar();
+          break;
+        }
+        [[fallthrough]];
+      case QEvent::MouseButtonPress:
+      case QEvent::Wheel:
+        if (toolbarIdleTimer_.isActive() || !toolbarHidden_) toolbarIdleTimer_.start();
+        break;
+      default:
+        break;
+    }
   }
   if(widget && widget->window()==this && event->type()==QEvent::KeyPress) {
     auto* key=static_cast<QKeyEvent*>(event);
     if(modalOpen_)return false;
+    // Esc on the settings page: back to its list (narrow), else to the document.
+    if(key->key()==Qt::Key_Escape&&key->modifiers()==Qt::NoModifier&&settingsPage_&&
+       (widget==settingsPage_||settingsPage_->isAncestorOf(widget))) {
+      if(!settingsPage_->goBack())closeSettings();
+      return true;
+    }
     if(compositionActive()&&(key->key()==Qt::Key_Escape||key->key()==Qt::Key_Return))return false;
     if(key->matches(QKeySequence::Open)||key->matches(QKeySequence::Save)||key->matches(QKeySequence::Find)||
+       (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_Comma)||
        (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_H)||key->key()==Qt::Key_F6||
        (key->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&key->key()==Qt::Key_E)||
        (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_Backslash)) {
@@ -1367,10 +1437,20 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
   if(modalOpen_){event->ignore();return;}
+  // Document shortcuts (open, find, mode, sidebar) leave the settings page first;
+  // saving works from either.
+  if(settingsPage_&&!(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Comma)&&
+     !event->matches(QKeySequence::Save)&&
+     (event->matches(QKeySequence::Open)||event->matches(QKeySequence::Find)||
+      (event->modifiers()==Qt::ControlModifier&&(event->key()==Qt::Key_H||event->key()==Qt::Key_Backslash))||
+      event->key()==Qt::Key_F6||
+      (event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_E)))
+    closeSettings();
   if(event->key()==Qt::Key_Escape){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
   if(event->matches(QKeySequence::Open)){chooseFile();return;}
   if(event->matches(QKeySequence::Save)){afterComposition([this]{save();});return;}
   if(event->matches(QKeySequence::Find)){openSearchPanel(false);return;}
+  if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Comma){openSettings();return;}
   if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_H){openSearchPanel(true);return;}
   if(event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_E){showFiles(true);return;}
   if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Backslash){toggleSidebar();return;}
@@ -1379,6 +1459,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+  if (settingsPage_) closeSettings();
   if(modalOpen_||busy_||isAsyncBusy()){event->ignore();return;}
   if(compositionActive()) {
     event->ignore();
@@ -1466,4 +1547,296 @@ void MainWindow::syncWindowFrameTheme() {
     setAttr(hwnd, kDwmwaUseImmersiveDarkModeLegacy, &dark, sizeof(dark));
   }
 #endif
+}
+
+// ---------------------------------------------------------------- Settings
+
+SettingsPage* MainWindow::settingsPage() const { return settingsPage_; }
+UpdateNotice* MainWindow::updateNotice() const { return updateNotice_; }
+
+void MainWindow::openSettings() {
+  if (settingsPage_) {
+    // Already open (Ctrl+, again): just bring the keyboard back to it.
+    if (!settingsPage_->isAncestorOf(QApplication::focusWidget())) settingsPage_->focusFirst();
+    return;
+  }
+  if (modalOpen_ || compositionActive()) return;
+  settingsFocus_ = QApplication::focusWidget();
+  if (sideFloating_ && side_->isVisible()) setSidebarVisible(false, false);
+  // The page takes the document area's place below the top bar. The document
+  // widgets are only hidden: their text, undo history, mode, scroll and
+  // selection stay exactly as they are, and nothing marks the document changed.
+  auto* page = new SettingsPage(preferences_, centralWidget());
+  settingsPage_ = page;
+  connect(page, &SettingsPage::preferencesChanged, this, &MainWindow::setPreferences);
+  connect(page, &SettingsPage::checkForUpdatesRequested, this, [this] { checkForUpdates(false); });
+  connect(page, &SettingsPage::closeRequested, this, &MainWindow::closeSettings, Qt::QueuedConnection);
+  if (updateChecker_ && updateChecker_->isRunning() && !updateCheckSilent_)
+    page->setUpdateState(SettingsPage::UpdateState::Checking);
+  page->resize(body_->size());
+  page->setCurrentCategory(static_cast<SettingsPage::Category>(settingsCategory_), false);
+  static_cast<QBoxLayout*>(centralWidget()->layout())->addWidget(page, 1);
+  body_->hide();
+  page->show();
+  centralWidget()->layout()->activate();
+  toolbar_->setSettingsChecked(true);
+  // The bar stays visible for as long as the page is open (toolbarMayHide).
+  revealToolbar();
+  page->focusFirst();
+}
+
+void MainWindow::closeSettings() {
+  if (!settingsPage_) return;
+  SettingsPage* page = settingsPage_;
+  settingsCategory_ = page->currentCategory();
+  settingsPage_.clear();
+  body_->show();
+  page->hide();
+  page->deleteLater();
+  toolbar_->setSettingsChecked(false);
+  if (settingsFocus_ && settingsFocus_->isVisible()) settingsFocus_->setFocus(Qt::OtherFocusReason);
+  else if (documentMode_) documentView_->setFocus();
+  else sourceView_->setFocus();
+  updateToolbarAutoHide();
+}
+
+void MainWindow::setPreferences(const app_settings::Preferences& preferences) {
+  applyPreferences(preferences);
+  if (settingsPage_ && settingsPage_->preferences() != preferences)
+    settingsPage_->setPreferences(preferences);
+  if (!settingsEnabled_) return;
+  const auto settings = app_settings::open();
+  app_settings::savePreferences(*settings, preferences_);
+}
+
+void MainWindow::applyPreferences(const app_settings::Preferences& preferences) {
+  preferences_ = preferences;
+  theme::setMode(preferences.theme == app_settings::ThemeChoice::Light  ? theme::Mode::Light
+                 : preferences.theme == app_settings::ThemeChoice::Dark ? theme::Mode::Dark
+                                                                        : theme::Mode::System);
+  // The language is read once at startup (main.cpp); the settings page says so.
+  if (!preferences.autoHideToolbar) {
+    toolbarIdleTimer_.stop();
+    setToolbarHidden(false, false);
+    setToolbarFloating(false);
+  } else {
+    lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
+    updateToolbarAutoHide();
+  }
+}
+
+// ---------------------------------------------------------------- Update check
+
+void MainWindow::checkForUpdates(bool silent) {
+  if (!updateChecker_) {
+    updateChecker_ = new update_check::Checker(this);
+    connect(updateChecker_, &update_check::Checker::finished, this,
+            [this](const update_check::Result& result) { showUpdateResult(result, updateCheckSilent_); });
+  }
+  // A manual check while the silent one runs takes over its result.
+  if (updateChecker_->isRunning()) {
+    if (!silent) updateCheckSilent_ = false;
+  } else {
+    updateCheckSilent_ = silent;
+    updateChecker_->check(QCoreApplication::applicationVersion());
+  }
+  if (!silent && settingsPage_) settingsPage_->setUpdateState(SettingsPage::UpdateState::Checking);
+}
+
+void MainWindow::showUpdateResult(const update_check::Result& result, bool silent) {
+  using Status = update_check::Result::Status;
+  if (silent) {
+    // The startup check stays quiet unless there is something new.
+    if (result.status != Status::NewVersion || updateNotice_) return;
+    updateNotice_ = new UpdateNotice(content_, result.version, result.page);
+    connect(updateNotice_, &UpdateNotice::dismissed, this, [this] {
+      if (updateNotice_) updateNotice_->deleteLater();
+      updateNotice_.clear();
+      updateToolbarAutoHide();
+    });
+    updateNotice_->show();
+    positionUpdateNotice();
+    revealToolbar();
+    return;
+  }
+  if (!settingsPage_) return;
+  settingsPage_->setUpdateState(
+      result.status == Status::NewVersion ? SettingsPage::UpdateState::NewVersion
+      : result.status == Status::UpToDate ? SettingsPage::UpdateState::UpToDate
+                                          : SettingsPage::UpdateState::Failed,
+      result.status == Status::Error ? result.error : result.version, result.page);
+}
+
+void MainWindow::positionUpdateNotice() {
+  if (updateNotice_) updateNotice_->place();
+}
+
+// ---------------------------------------------------------------- Top bar auto-hide
+
+bool MainWindow::toolbarAutoHideAllowed() const {
+  // Only while reading a document with nothing that needs the bar: never in
+  // source mode, with search open, during IME composition, with unsaved
+  // changes or an error in the bar, with a dialog, the settings page or a
+  // notice up. Then the bar goes back into its place above the document.
+  if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
+  if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
+  if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
+  return true;
+}
+
+bool MainWindow::toolbarMayHide() const {
+  // Nor while the pointer or keyboard focus is on the bar.
+  if (!toolbarAutoHideAllowed()) return false;
+  // The first hide gives the bar's space to the document and scrolls it by the
+  // bar's height to keep the text still. Near the top, or in a document too
+  // short to scroll that far, the scroll would be cut short and the text would
+  // jump, so the bar stays until the reader is further down.
+  if (!toolbarFloating_ && documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
+  // Ask where the pointer really is: underMouse() can stay set after the
+  // pointer has left (seen on X11 when the bar reappears under it).
+  if (toolbar_->isVisible() && toolbar_->rect().contains(toolbar_->mapFromGlobal(QCursor::pos()))) return false;
+  QWidget* focused = QApplication::focusWidget();
+  return !(focused && (focused == toolbar_ || toolbar_->isAncestorOf(focused)));
+}
+
+bool MainWindow::pointerAtTop() const {
+  QWidget* central = centralWidget();
+  if (!central || !isActiveWindow()) return false;
+  const QPoint at = central->mapFromGlobal(QCursor::pos());
+  return at.x() >= 0 && at.x() < central->width() && at.y() < 6;
+}
+
+void MainWindow::autoHideToolbarNow() {
+  if (toolbarMayHide()) setToolbarHidden(true);
+}
+
+void MainWindow::revealToolbar() {
+  setToolbarHidden(false);
+  if (!toolbarAutoHideAllowed()) setToolbarFloating(false);
+  if (preferences_.autoHideToolbar) toolbarIdleTimer_.start();
+}
+
+void MainWindow::updateToolbarAutoHide() {
+  if (!toolbar_ || !search_) return;
+  if (!preferences_.autoHideToolbar) return;
+  // Something now needs the bar: show it at once, in its own place.
+  if (!toolbarAutoHideAllowed()) {
+    setToolbarHidden(false);
+    setToolbarFloating(false);
+  } else if (toolbarHidden_ && !toolbarMayHide()) {
+    setToolbarHidden(false);
+  }
+  toolbarIdleTimer_.start();
+}
+
+void MainWindow::keepDocumentStill(int documentTopShift) {
+  // The document area's top edge moved by this much (up is negative): scroll
+  // by the same amount so the text stays exactly where it was on screen.
+  QWidget* central = centralWidget();
+  if (central && central->layout()) central->layout()->activate();
+  if (!documentMode_ || !documentView_->isVisible() || documentTopShift == 0) return;
+  QScrollBar* bar = documentView_->verticalScrollBar();
+  const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
+  bar->setValue(bar->value() + documentTopShift);
+  lastDocumentScroll_ = bar->value();
+}
+
+void MainWindow::setToolbarFloating(bool floating) {
+  if (floating == toolbarFloating_ || !toolbar_) return;
+  QWidget* central = centralWidget();
+  auto* layout = central ? static_cast<QBoxLayout*>(central->layout()) : nullptr;
+  if (!layout) return;
+  const int height = toolbar_->height();
+  toolbarFloating_ = floating;
+  if (floating) {
+    // The document takes the bar's space.
+    layout->removeWidget(toolbar_);
+    if (!toolbarHotZone_) {
+      toolbarHotZone_ = new QWidget(central);
+      toolbarHotZone_->setObjectName(QStringLiteral("toolbarHotZone"));
+      toolbarHotZone_->setAttribute(Qt::WA_NoSystemBackground, true);
+      toolbarHotZone_->setAttribute(Qt::WA_TranslucentBackground, true);
+      toolbarHotZone_->hide();
+    }
+    placeFloatingToolbar();
+    keepDocumentStill(-height);
+  } else {
+    if (toolbarHotZone_) toolbarHotZone_->hide();
+    toolbar_->show();
+    layout->insertWidget(0, toolbar_);
+    keepDocumentStill(height);
+  }
+  updateSidebarInset();
+}
+
+void MainWindow::updateSidebarInset() {
+  // While the bar floats in view, the sidebar starts below it, docked or
+  // floating, so the bar never covers it. The document stays where it is.
+  if (!side_ || !toolbar_ || !body_) return;
+  const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+  if (sideFloating_) {
+    side_->setTopInset(0);
+    side_->setGeometry(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
+  } else {
+    side_->setTopInset(inset);
+  }
+}
+
+void MainWindow::placeFloatingToolbar() {
+  QWidget* central = centralWidget();
+  if (!central || !toolbarFloating_) return;
+  toolbar_->setGeometry(0, 0, central->width(), toolbar_->sizeHint().height());
+  toolbar_->raise();
+  if (toolbarHotZone_) {
+    toolbarHotZone_->setGeometry(0, 0, central->width(), 6);
+    toolbarHotZone_->raise();
+  }
+}
+
+void MainWindow::setToolbarHidden(bool hidden, bool animate) {
+  if (hidden == toolbarHidden_ && (!toolbarFade_ || toolbarFade_->state() != QAbstractAnimation::Running)) return;
+  toolbarHidden_ = hidden;
+  if (toolbarFade_) toolbarFade_->stop();
+  // Hiding hands the bar's space to the document. Showing it again floats
+  // the bar over the document (the text stays put) until something needs it
+  // in its own place again (updateToolbarAutoHide).
+  if (hidden) setToolbarFloating(true);
+  if (toolbarHotZone_) toolbarHotZone_->hide();
+  if (!hidden) updateSidebarInset();
+  const bool wasHidden = toolbar_->isHidden();
+  toolbar_->show();
+  if (toolbarFloating_) placeFloatingToolbar();
+  if (!toolbarOpacity_) {
+    if (!hidden && !wasHidden) return;
+    toolbarOpacity_ = new QGraphicsOpacityEffect(toolbar_);
+    toolbarOpacity_->setOpacity(wasHidden ? 0.0 : 1.0);
+    toolbar_->setGraphicsEffect(toolbarOpacity_);
+  }
+  const qreal target = hidden ? 0.0 : 1.0;
+  auto finish = [this] {
+    if (toolbarHidden_) {
+      // Gone: nothing of it stays on screen, and the top edge listens.
+      toolbar_->hide();
+      updateSidebarInset();
+      if (toolbarHotZone_ && toolbarFloating_) {
+        placeFloatingToolbar();
+        toolbarHotZone_->show();
+      }
+    } else if (toolbarOpacity_) {
+      toolbar_->setGraphicsEffect(nullptr);
+    }
+  };
+  if (!animate || !isVisible()) {
+    toolbarOpacity_->setOpacity(target);
+    finish();
+    return;
+  }
+  auto* fade = new QPropertyAnimation(toolbarOpacity_, "opacity", toolbarOpacity_);
+  toolbarFade_ = fade;
+  fade->setDuration(hidden ? 200 : 120);
+  fade->setEasingCurve(QEasingCurve::OutCubic);
+  fade->setStartValue(toolbarOpacity_->opacity());
+  fade->setEndValue(target);
+  connect(fade, &QPropertyAnimation::finished, this, finish);
+  fade->start(QAbstractAnimation::DeleteWhenStopped);
 }
