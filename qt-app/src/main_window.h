@@ -19,7 +19,7 @@ class SidePanel;
 class OutlinePanel;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
-class SettingsDialog;
+class SettingsPage;
 class UpdateNotice;
 namespace update_check {
 class Checker;
@@ -56,11 +56,14 @@ class MainWindow : public QMainWindow {
   bool splicePendingEdits(QString* content);
   void openSearchPanel(bool replaceMode);
   void applyTheme();
-  // Settings (gear button, Ctrl+,). Changes apply at once and, once
+  // Settings (gear button, Ctrl+,): a page in place of the document area,
+  // the top bar staying. Leaving it (Esc, the back arrow, the gear) shows the
+  // document exactly as it was: mode, scroll, selection and unsaved edits.
+  // Changes apply at once and, once
   // restoreWorkspace() enabled the store, are saved like the workspace.
   void openSettings();
   void closeSettings();
-  SettingsDialog* settingsDialog() const;
+  SettingsPage* settingsPage() const;
   const app_settings::Preferences& preferences() const { return preferences_; }
   void setPreferences(const app_settings::Preferences& preferences);
   // Asks GitHub for the newest release. Silent checks (the startup check)
@@ -192,9 +195,10 @@ class MainWindow : public QMainWindow {
   QTimer treeWorkTimer_;
 
   app_settings::Preferences preferences_;
-  QPointer<QWidget> settingsScrim_;
-  QPointer<SettingsDialog> settingsDialog_;
+  QPointer<SettingsPage> settingsPage_;
   QPointer<QWidget> settingsFocus_;
+  // The category shown last, so reopening settings returns to it.
+  int settingsCategory_ = 0;
   update_check::Checker* updateChecker_ = nullptr;
   bool updateCheckSilent_ = false;
   QPointer<UpdateNotice> updateNotice_;

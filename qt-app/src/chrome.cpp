@@ -1125,7 +1125,10 @@ void Toolbar::applyTheme() {
       "<circle cx='10' cy='10' r='2.5'/>"
       "<path d='M8.6 2.5h2.8l.4 2.1 1.5.9 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.9-.4 2.1H8.6"
       "l-.4-2.1-1.5-.9-2 .8-1.4-2.4 1.6-1.4V9.1L3.3 7.7l1.4-2.4 2 .8 1.5-.9Z'/>"));
-  settingsButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0; }"));
+  settingsButton_->setStyleSheet(
+      buttonCss + QStringLiteral("QToolButton { padding: 0; }"
+                                 "QToolButton[active=\"true\"] { background: %1; color: %2; }")
+                      .arg(theme::rgbaCss(theme::pressed()), theme::text().name()));
 
   mode_->update();
   update();
@@ -1202,6 +1205,13 @@ void Toolbar::setSaveEnabled(bool enabled) {
 }
 void Toolbar::setSidebarChecked(bool checked) { outlineButton_->setChecked(checked); }
 void Toolbar::setSearchChecked(bool checked) { searchButton_->setChecked(checked); }
+void Toolbar::setSettingsChecked(bool checked) {
+  // Not a checkable button (a click toggles the page in MainWindow); the
+  // "active" property draws the same pressed look as the checked buttons.
+  settingsButton_->setProperty("active", checked);
+  settingsButton_->style()->unpolish(settingsButton_);
+  settingsButton_->style()->polish(settingsButton_);
+}
 
 // ---------------------------------------------------------------- ModalDialog
 
@@ -1587,6 +1597,12 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
 }
 
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) { return new SurfaceEnterEffect(owner); }
+
+QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
+  return strokeIcon(body, colour, extent);
+}
+
+QString chromeToolButtonStyle() { return toolButtonStyle(); }
 
 QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss) {
   auto* scrim = new Scrim(host);

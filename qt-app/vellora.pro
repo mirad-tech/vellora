@@ -53,9 +53,9 @@ HEADERS += $$PWD/src/file_tree_panel.h
 SOURCES += $$PWD/src/app_settings.cpp
 HEADERS += $$PWD/src/app_settings.h
 
-# Settings dialog and the opt-in update check (QtNetwork, above).
-SOURCES += $$PWD/src/settings_dialog.cpp $$PWD/src/update_check.cpp
-HEADERS += $$PWD/src/settings_dialog.h $$PWD/src/update_check.h
+# Settings page and the opt-in update check (QtNetwork, above).
+SOURCES += $$PWD/src/settings_page.cpp $$PWD/src/update_check.cpp
+HEADERS += $$PWD/src/settings_page.h $$PWD/src/update_check.h
 
 # UI language: Simplified Chinese source text, English from translations/.
 # lrelease compiles the .ts and embed_translations puts the .qm in the

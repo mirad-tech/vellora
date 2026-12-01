@@ -33,6 +33,6 @@ HEADERS += $$PWD/../src/ui_language.h $$PWD/../src/ui_text.h
 TRANSLATIONS += $$PWD/../translations/vellora_en.ts
 CONFIG += lrelease embed_translations
 
-# Settings dialog and update check, used by MainWindow.
-SOURCES += $$PWD/../src/settings_dialog.cpp $$PWD/../src/update_check.cpp
-HEADERS += $$PWD/../src/settings_dialog.h $$PWD/../src/update_check.h
+# Settings page and update check, used by MainWindow.
+SOURCES += $$PWD/../src/settings_page.cpp $$PWD/../src/update_check.cpp
+HEADERS += $$PWD/../src/settings_page.h $$PWD/../src/update_check.h

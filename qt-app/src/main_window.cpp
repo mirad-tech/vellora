@@ -38,7 +38,7 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
-#include "settings_dialog.h"
+#include "settings_page.h"
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -163,13 +163,18 @@ void MainWindow::buildUi() {
   search_ = new SearchPanel(content_);
   search_->hide();
 
-  connect(toolbar_, &Toolbar::openRequested, this, &MainWindow::chooseFile);
+  // Top bar actions that are about the document leave the settings page first.
+  connect(toolbar_, &Toolbar::openRequested, this, [this] { closeSettings(); chooseFile(); });
   connect(toolbar_, &Toolbar::saveRequested, this, [this] { afterComposition([this] { save(); }); });
   connect(toolbar_, &Toolbar::searchRequested, this, [this] {
+    closeSettings();
     if (search_->isVisible()) closeSearch(); else openSearchPanel(false);
   });
-  connect(toolbar_, &Toolbar::sidebarRequested, this, &MainWindow::toggleSidebar);
-  connect(toolbar_, &Toolbar::settingsRequested, this, &MainWindow::openSettings);
+  connect(toolbar_, &Toolbar::sidebarRequested, this, [this] { closeSettings(); toggleSidebar(); });
+  // The gear toggles the page.
+  connect(toolbar_, &Toolbar::settingsRequested, this, [this] {
+    if (settingsPage_) closeSettings(); else openSettings();
+  });
   connect(side_, &SidePanel::closeRequested, this, [this] { setSidebarVisible(false, true); });
   connect(side_, &SidePanel::tabChosen, this, [this] { saveWorkspace(); });
   // Queued: the outline tab becomes available from inside refreshIdentity().
@@ -180,7 +185,7 @@ void MainWindow::buildUi() {
   connect(fileTree_, &FileTreePanel::deleteRequested, this, &MainWindow::deleteFromTree);
   connect(fileTree_, &FileTreePanel::moveRequested, this, &MainWindow::moveFromTree);
   connect(fileTree_, &FileTreePanel::newFileRequested, this, &MainWindow::createFileIn);
-  connect(toolbar_, &Toolbar::modeChanged, this, &MainWindow::setMode);
+  connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(documentView_, &DocumentView::openRequested, this, &MainWindow::chooseFile);
   connect(documentView_, &DocumentView::linkActivated, this, &MainWindow::openLink);
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
@@ -326,6 +331,9 @@ void MainWindow::chooseFile() {
 
 void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) {
   if (path.isEmpty()) return;
+  // A document opened from elsewhere (another instance, a drop, the file
+  // panel) is shown, so the settings page gives way to it.
+  closeSettings();
   const quint64 request = ++openRequestId_;
   if (modalOpen_ || busy_ || opening_ || planning_) {
     // A started native open already owns the Rust session. Apply its result
@@ -1042,6 +1050,7 @@ void MainWindow::showFiles(bool focus) {
 void MainWindow::openFolder(const QString& path) {
   const QFileInfo info(path);
   if (path.isEmpty() || !info.isDir()) return;
+  closeSettings();
   fileTree_->setRootPath(info.absoluteFilePath());
   showFiles(false);
   saveWorkspace();
@@ -1388,6 +1397,12 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
   if(widget && widget->window()==this && event->type()==QEvent::KeyPress) {
     auto* key=static_cast<QKeyEvent*>(event);
     if(modalOpen_)return false;
+    // Esc on the settings page: back to its list (narrow), else to the document.
+    if(key->key()==Qt::Key_Escape&&key->modifiers()==Qt::NoModifier&&settingsPage_&&
+       (widget==settingsPage_||settingsPage_->isAncestorOf(widget))) {
+      if(!settingsPage_->goBack())closeSettings();
+      return true;
+    }
     if(compositionActive()&&(key->key()==Qt::Key_Escape||key->key()==Qt::Key_Return))return false;
     if(key->matches(QKeySequence::Open)||key->matches(QKeySequence::Save)||key->matches(QKeySequence::Find)||
        (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_Comma)||
@@ -1411,6 +1426,15 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
   if(modalOpen_){event->ignore();return;}
+  // Document shortcuts (open, find, mode, sidebar) leave the settings page first;
+  // saving works from either.
+  if(settingsPage_&&!(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Comma)&&
+     !event->matches(QKeySequence::Save)&&
+     (event->matches(QKeySequence::Open)||event->matches(QKeySequence::Find)||
+      (event->modifiers()==Qt::ControlModifier&&(event->key()==Qt::Key_H||event->key()==Qt::Key_Backslash))||
+      event->key()==Qt::Key_F6||
+      (event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_E)))
+    closeSettings();
   if(event->key()==Qt::Key_Escape){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
   if(event->matches(QKeySequence::Open)){chooseFile();return;}
   if(event->matches(QKeySequence::Save)){afterComposition([this]{save();});return;}
@@ -1424,7 +1448,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-  if (settingsDialog_) closeSettings();
+  if (settingsPage_) closeSettings();
   if(modalOpen_||busy_||isAsyncBusy()){event->ignore();return;}
   if(compositionActive()) {
     event->ignore();
@@ -1516,40 +1540,50 @@ void MainWindow::syncWindowFrameTheme() {
 
 // ---------------------------------------------------------------- Settings
 
-SettingsDialog* MainWindow::settingsDialog() const { return settingsDialog_; }
+SettingsPage* MainWindow::settingsPage() const { return settingsPage_; }
 UpdateNotice* MainWindow::updateNotice() const { return updateNotice_; }
 
 void MainWindow::openSettings() {
-  if (settingsDialog_ || modalOpen_ || compositionActive()) return;
-  // Like the other dialogs: window shortcuts and queued opens wait behind it.
-  modalOpen_ = true;
+  if (settingsPage_) {
+    // Already open (Ctrl+, again): just bring the keyboard back to it.
+    if (!settingsPage_->isAncestorOf(QApplication::focusWidget())) settingsPage_->focusFirst();
+    return;
+  }
+  if (modalOpen_ || compositionActive()) return;
   settingsFocus_ = QApplication::focusWidget();
-  settingsScrim_ = createModalScrim(this, [this] { closeSettings(); });
-  auto* dialog = new SettingsDialog(settingsScrim_, preferences_);
-  settingsDialog_ = dialog;
-  connect(dialog, &SettingsDialog::preferencesChanged, this, &MainWindow::setPreferences);
-  connect(dialog, &SettingsDialog::checkForUpdatesRequested, this, [this] { checkForUpdates(false); });
-  connect(dialog, &SettingsDialog::closeRequested, this, &MainWindow::closeSettings, Qt::QueuedConnection);
+  if (sideFloating_ && side_->isVisible()) setSidebarVisible(false, false);
+  // The page takes the document area's place below the top bar. The document
+  // widgets are only hidden: their text, undo history, mode, scroll and
+  // selection stay exactly as they are, and nothing marks the document changed.
+  auto* page = new SettingsPage(preferences_, centralWidget());
+  settingsPage_ = page;
+  connect(page, &SettingsPage::preferencesChanged, this, &MainWindow::setPreferences);
+  connect(page, &SettingsPage::checkForUpdatesRequested, this, [this] { checkForUpdates(false); });
+  connect(page, &SettingsPage::closeRequested, this, &MainWindow::closeSettings, Qt::QueuedConnection);
   if (updateChecker_ && updateChecker_->isRunning() && !updateCheckSilent_)
-    dialog->setUpdateState(SettingsDialog::UpdateState::Checking);
+    page->setUpdateState(SettingsPage::UpdateState::Checking);
+  page->resize(body_->size());
+  page->setCurrentCategory(static_cast<SettingsPage::Category>(settingsCategory_), false);
+  static_cast<QBoxLayout*>(centralWidget()->layout())->addWidget(page, 1);
+  body_->hide();
+  page->show();
+  centralWidget()->layout()->activate();
+  toolbar_->setSettingsChecked(true);
+  // The bar stays visible for as long as the page is open (toolbarMayHide).
   revealToolbar();
-  settingsScrim_->show();
-  settingsScrim_->raise();
-  dialog->show();
-  dialog->raise();
-  dialog->fitToParent();
-  dialog->focusFirst();
+  page->focusFirst();
 }
 
 void MainWindow::closeSettings() {
-  if (!settingsScrim_) return;
-  QWidget* scrim = settingsScrim_;
-  settingsScrim_.clear();
-  settingsDialog_.clear();
-  scrim->hide();
-  scrim->deleteLater();
-  modalOpen_ = false;
-  if (settingsFocus_) settingsFocus_->setFocus(Qt::OtherFocusReason);
+  if (!settingsPage_) return;
+  SettingsPage* page = settingsPage_;
+  settingsCategory_ = page->currentCategory();
+  settingsPage_.clear();
+  body_->show();
+  page->hide();
+  page->deleteLater();
+  toolbar_->setSettingsChecked(false);
+  if (settingsFocus_ && settingsFocus_->isVisible()) settingsFocus_->setFocus(Qt::OtherFocusReason);
   else if (documentMode_) documentView_->setFocus();
   else sourceView_->setFocus();
   updateToolbarAutoHide();
@@ -1557,8 +1591,8 @@ void MainWindow::closeSettings() {
 
 void MainWindow::setPreferences(const app_settings::Preferences& preferences) {
   applyPreferences(preferences);
-  if (settingsDialog_ && settingsDialog_->preferences() != preferences)
-    settingsDialog_->setPreferences(preferences);
+  if (settingsPage_ && settingsPage_->preferences() != preferences)
+    settingsPage_->setPreferences(preferences);
   if (!settingsEnabled_) return;
   const auto settings = app_settings::open();
   app_settings::savePreferences(*settings, preferences_);
@@ -1569,7 +1603,7 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   theme::setMode(preferences.theme == app_settings::ThemeChoice::Light  ? theme::Mode::Light
                  : preferences.theme == app_settings::ThemeChoice::Dark ? theme::Mode::Dark
                                                                         : theme::Mode::System);
-  // The language is read once at startup (main.cpp); the dialog says so.
+  // The language is read once at startup (main.cpp); the settings page says so.
   if (!preferences.autoHideToolbar) {
     toolbarIdleTimer_.stop();
     setToolbarHidden(false, false);
@@ -1594,7 +1628,7 @@ void MainWindow::checkForUpdates(bool silent) {
     updateCheckSilent_ = silent;
     updateChecker_->check(QCoreApplication::applicationVersion());
   }
-  if (!silent && settingsDialog_) settingsDialog_->setUpdateState(SettingsDialog::UpdateState::Checking);
+  if (!silent && settingsPage_) settingsPage_->setUpdateState(SettingsPage::UpdateState::Checking);
 }
 
 void MainWindow::showUpdateResult(const update_check::Result& result, bool silent) {
@@ -1613,11 +1647,11 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
     revealToolbar();
     return;
   }
-  if (!settingsDialog_) return;
-  settingsDialog_->setUpdateState(
-      result.status == Status::NewVersion ? SettingsDialog::UpdateState::NewVersion
-      : result.status == Status::UpToDate ? SettingsDialog::UpdateState::UpToDate
-                                          : SettingsDialog::UpdateState::Failed,
+  if (!settingsPage_) return;
+  settingsPage_->setUpdateState(
+      result.status == Status::NewVersion ? SettingsPage::UpdateState::NewVersion
+      : result.status == Status::UpToDate ? SettingsPage::UpdateState::UpToDate
+                                          : SettingsPage::UpdateState::Failed,
       result.status == Status::Error ? result.error : result.version, result.page);
 }
 
@@ -1630,11 +1664,11 @@ void MainWindow::positionUpdateNotice() {
 bool MainWindow::toolbarMayHide() const {
   // Only while reading a document with nothing that needs the bar: never in
   // source mode, with search open, during IME composition, with unsaved
-  // changes or an error in the bar, with a dialog or notice up, or while the
-  // pointer or keyboard focus is on the bar.
+  // changes or an error in the bar, with a dialog, the settings page or a
+  // notice up, or while the pointer or keyboard focus is on the bar.
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
-  if (modalOpen_ || busy_ || isAsyncBusy() || settingsDialog_ || updateNotice_) return false;
+  if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
   if (sideFloating_ && side_->isVisible()) return false;
   if (toolbar_->underMouse()) return false;
   QWidget* focused = QApplication::focusWidget();

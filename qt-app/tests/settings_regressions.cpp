@@ -7,7 +7,8 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "main_window.h"
-#include "settings_dialog.h"
+#include "settings_page.h"
+#include "source_view.h"
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
@@ -20,7 +21,8 @@ using app_settings::ThemeChoice;
 // Settings (0.2.0): theme, top bar auto-hide, UI language, update check and
 // About. Defaults must reproduce the earlier behaviour exactly, changes apply
 // at once and persist through app_settings (Vellora.ini when portable).
-// VELLORA_SETTINGS_SHOTS=<folder> saves screenshots of the dialog and bar.
+// Settings is a page in place of the document area, laid out by width.
+// VELLORA_SETTINGS_SHOTS=<folder> saves screenshots of the page and bar.
 class SettingsRegressions : public QObject {
   Q_OBJECT
   QTemporaryDir files_;
@@ -100,6 +102,20 @@ class SettingsRegressions : public QObject {
         problems << QStringLiteral("button %1 needs %2px, has %3px")
                         .arg(button->text()).arg(needed).arg(button->width());
     }
+    for (auto* list : root->findChildren<QListWidget*>()) {
+      if (!list->isVisibleTo(root)) continue;
+      const QFontMetrics metrics(theme::uiFont(14, QFont::DemiBold));
+      for (int i = 0; i < list->count(); ++i) {
+        const QRect rect = list->visualItemRect(list->item(i));
+        // 12 px inset each side, plus room for the chevron when narrow.
+        const int room = rect.width() - 24 - (rect.width() > 300 ? 24 : 0);
+        if (metrics.horizontalAdvance(list->item(i)->text()) > room)
+          problems << QStringLiteral("category %1 needs %2px, has %3px")
+                          .arg(list->item(i)->text()).arg(metrics.horizontalAdvance(list->item(i)->text())).arg(room);
+        if (rect.bottom() >= list->viewport()->height())
+          problems << QStringLiteral("category %1 is cut off").arg(list->item(i)->text());
+      }
+    }
     for (auto* control : root->findChildren<SegmentedControl*>()) {
       if (!control->isVisibleTo(root)) continue;
       const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
@@ -109,6 +125,19 @@ class SettingsRegressions : public QObject {
           problems << QStringLiteral("segment %1 needs %2px, has %3px")
                           .arg(control->label(i)).arg(metrics.horizontalAdvance(control->label(i)) + 8).arg(segment);
       }
+    }
+    // Nothing sticks out past the right edge of the box it sits in.
+    for (auto* widget : root->findChildren<QWidget*>()) {
+      if (!widget->isVisibleTo(root) || !widget->parentWidget() || widget->isWindow()) continue;
+      if (qobject_cast<QScrollBar*>(widget)) continue;
+      QWidget* parent = widget->parentWidget();
+      if (qobject_cast<SegmentedControl*>(parent) || parent->objectName() == QStringLiteral("qt_scrollarea_viewport"))
+        continue;
+      if (widget->geometry().right() > parent->rect().right() + 1)
+        problems << QStringLiteral("%1 %2 overflows its parent by %3px")
+                        .arg(QString::fromLatin1(widget->metaObject()->className()),
+                             widget->objectName().isEmpty() ? widget->accessibleName() : widget->objectName())
+                        .arg(widget->geometry().right() - parent->rect().right());
     }
     return problems;
   }
@@ -326,9 +355,9 @@ class SettingsRegressions : public QObject {
     QCOMPARE(again.preferences(), chosen);
   }
 
-  // -------------------------------------------------------------- dialog
+  // -------------------------------------------------------------- settings page
 
-  void gearAndShortcutOpenSettings() {
+  void gearAndShortcutOpenSettingsPage() {
     MainWindow w;
     w.resize(900, 700);
     w.show();
@@ -342,39 +371,334 @@ class SettingsRegressions : public QObject {
     QCOMPARE(named(toolbar, ui::tr("侧边栏"))->x(), toolbar->width() - 80);
     QCOMPARE(named(toolbar, ui::tr("查找"))->x(), toolbar->width() - 116);
     QVERIFY(gear->toolTip().contains(QStringLiteral("Ctrl+,")));
+    auto* view = w.findChild<DocumentView*>();
 
     gear->click();
-    QVERIFY(w.settingsDialog());
-    QVERIFY(w.settingsDialog()->isVisible());
-    QVERIFY(w.settingsDialog()->isAncestorOf(QApplication::focusWidget()));
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(page->isVisible());
+    QCOMPARE(page->accessibleName(), ui::tr("设置"));
+    QVERIFY(gear->property("active").toBool());
+    // In place of the document area, below the top bar, which stays.
+    QVERIFY(!view->isVisible());
+    QVERIFY(toolbar->isVisible());
+    QCOMPARE(page->geometry().top(), toolbar->geometry().bottom() + 1);
+    QCOMPARE(page->width(), w.centralWidget()->width());
+    QCOMPARE(page->geometry().bottom(), w.centralWidget()->height() - 1);
+    QVERIFY(page->isAncestorOf(QApplication::focusWidget()));
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
-    QTRY_VERIFY(!w.settingsDialog());
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(!gear->property("active").toBool());
+    QVERIFY(view->isVisible());
 
     w.activateWindow();
-    w.setFocus();
-    ctrlComma(&w);
-    QTRY_VERIFY(w.settingsDialog());
-    // Window shortcuts stay inert behind it; Ctrl+, does not open a second one.
-    SettingsDialog* first = w.settingsDialog();
+    view->setFocus();
+    ctrlComma(view);
+    QTRY_VERIFY(w.settingsPage());
+    // Ctrl+, again keeps the one page.
+    SettingsPage* first = w.settingsPage();
     ctrlComma(QApplication::focusWidget());
-    QCOMPARE(w.settingsDialog(), first);
-    w.settingsDialog()->findChild<QPushButton*>(QStringLiteral("doneButton"))->click();
-    QTRY_VERIFY(!w.settingsDialog());
+    QCOMPARE(w.settingsPage(), first);
+    // The gear closes it again.
+    gear->click();
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(!gear->property("active").toBool());
+    // So does the back arrow.
+    w.openSettings();
+    auto* back = w.settingsPage()->findChild<QToolButton*>(QStringLiteral("settingsBackButton"));
+    QVERIFY(back && back->isVisible());
+    QCOMPARE(back->accessibleName(), ui::tr("返回文档"));
+    back->click();
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(view->isVisible());
   }
 
-  void dialogChangesApplyImmediatelyAndReset() {
+  void settingsPageKeepsDocumentStateAndUnsavedEdits() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    QToolButton* save = named(toolbar, ui::tr("保存"));
+    QVERIFY(save);
+    QVERIFY(!save->isEnabled());
+
+    // Reading position in the document view.
+    view->verticalScrollBar()->setValue(600);
+    QCoreApplication::processEvents();
+    const int scroll = view->verticalScrollBar()->value();
+    QVERIFY(scroll > 0);
+    view->setFocus();
+    ctrlComma(view);
+    QTRY_VERIFY(w.settingsPage());
+    QTest::qWait(50);
+    // Opening settings never marks the document changed.
+    QVERIFY(!save->isEnabled());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(view->isVisible());
+    QCOMPARE(toolbar->modeSwitch()->current(), 0);
+    QCOMPARE(view->verticalScrollBar()->value(), scroll);
+    QVERIFY(!save->isEnabled());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(view));
+
+    // Source mode with unsaved text, cursor and scroll.
+    w.showSourceMode();
+    waitIdle(w);
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source->isVisible());
+    QTextCursor cursor(source->document());
+    cursor.movePosition(QTextCursor::End);
+    source->setTextCursor(cursor);
+    source->setFocus();
+    QTest::keyClicks(source, QStringLiteral("unsaved tail"));
+    QTRY_VERIFY(save->isEnabled());
+    source->verticalScrollBar()->setValue(source->verticalScrollBar()->maximum() / 2);
+    QCoreApplication::processEvents();
+    const int sourceScroll = source->verticalScrollBar()->value();
+    QVERIFY(sourceScroll > 0);
+    const QString text = source->toPlainText();
+    const int position = source->textCursor().position();
+    named(toolbar, ui::tr("设置"))->click();
+    QVERIFY(w.settingsPage());
+    // A change made on the page applies without touching the draft.
+    w.settingsPage()->findChild<SegmentedControl*>(QStringLiteral("themeChoice"))->setCurrent(2);
+    QCOMPARE(w.preferences().theme, ThemeChoice::Dark);
+    QTest::qWait(50);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(source->isVisible());
+    QCOMPARE(toolbar->modeSwitch()->current(), 1);
+    QCOMPARE(source->toPlainText(), text);
+    QVERIFY(text.endsWith(QStringLiteral("unsaved tail")));
+    QCOMPARE(source->textCursor().position(), position);
+    QCOMPARE(source->verticalScrollBar()->value(), sourceScroll);
+    QVERIFY(save->isEnabled());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(source));
+    w.setPreferences(Preferences());
+  }
+
+  void documentShortcutsLeaveSettingsPage() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    w.openSettings();
+    QVERIFY(w.settingsPage());
+    // Find shows the document again with the search open.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(w.findChild<SearchPanel*>()->isVisible());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.findChild<SearchPanel*>()->isVisible());
+    // The mode switch in the top bar does too.
+    w.openSettings();
+    w.findChild<Toolbar*>()->modeSwitch()->setCurrent(1);
+    QTRY_VERIFY(!w.settingsPage());
+    waitIdle(w);
+    QVERIFY(w.findChild<SourceView*>()->isVisible());
+  }
+
+  void wideLayoutListsCategoriesBesideContent() {
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(page->width() >= SettingsPage::kWideWidth);
+    QVERIFY(page->isWide());
+    QListWidget* list = page->categoryList();
+    QVERIFY(list->isVisible());
+    QCOMPARE(list->accessibleName(), ui::tr("设置分类"));
+    QCOMPARE(list->count(), 4);
+    QCOMPARE(list->item(0)->text(), ui::tr("外观"));
+    QCOMPARE(list->item(1)->text(), ui::tr("界面"));
+    QCOMPARE(list->item(2)->text(), ui::tr("更新"));
+    QCOMPARE(list->item(3)->text(), ui::tr("关于"));
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
+    auto* version = page->findChild<QLabel*>(QStringLiteral("versionLabel"));
+    QVERIFY(themeChoice->isVisible());
+    // The list on the left, the category on the right; no back to a list.
+    QTRY_VERIFY(list->mapTo(page, QPoint()).x() + list->width() <= themeChoice->mapTo(page, QPoint()).x());
+    QVERIFY(!page->findChild<QToolButton*>(QStringLiteral("settingsListBackButton"))->isVisible());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+
+    // Up/Down move through the categories and show each at once.
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+    QVERIFY(autoHide->isVisible());
+    QVERIFY(!themeChoice->isVisible());
+    QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    QVERIFY(page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::About);
+    QVERIFY(version->isVisible());
+    QVERIFY(version->text().contains(QStringLiteral("0.2.0")));
+    QVERIFY(page->findChild<QLabel*>(QStringLiteral("storageLocation"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Up);
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    // Enter goes into the category; the list stays beside it.
+    QTest::keyClick(list, Qt::Key_Return);
+    QVERIFY(check->hasFocus());
+    QVERIFY(list->isVisible());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    // Reopening returns to the same category.
+    w.openSettings();
+    QCOMPARE(w.settingsPage()->currentCategory(), SettingsPage::Updates);
+    w.closeSettings();
+  }
+
+  void narrowLayoutShowsListThenCategory() {
+    MainWindow w;
+    w.resize(640, 700);  // the window's minimum width
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QVERIFY(!page->isWide());
+    QVERIFY(page->showingCategoryList());
+    QListWidget* list = page->categoryList();
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
+    auto* listBack = page->findChild<QToolButton*>(QStringLiteral("settingsListBackButton"));
+    auto* title = page->findChild<QLabel*>(QStringLiteral("categoryTitle"));
+    QCOMPARE(listBack->accessibleName(), ui::tr("返回设置列表"));
+    // The list alone, across the page.
+    QVERIFY(list->isVisible());
+    QVERIFY(list->width() > page->width() - 40);
+    // Narrow from the start: the list is only as tall as its rows, with
+    // Restore Defaults right below it.
+    auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
+    QTRY_VERIFY(reset->isVisible());
+    QTRY_VERIFY(reset->mapTo(page, QPoint()).y() < list->mapTo(page, QPoint()).y() + list->height() + 40);
+    QVERIFY(list->height() < 4 * 48 + 16);
+    QVERIFY(!themeChoice->isVisible());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+
+    // Down only selects; Enter opens the category with its back arrow.
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+    QVERIFY(page->showingCategoryList());
+    QVERIFY(!autoHide->isVisible());
+    QTest::keyClick(list, Qt::Key_Return);
+    QVERIFY(!page->showingCategoryList());
+    QVERIFY(!list->isVisible());
+    QVERIFY(autoHide->isVisible());
+    QVERIFY(autoHide->hasFocus());
+    QVERIFY(listBack->isVisible());
+    QCOMPARE(title->text(), ui::tr("界面"));
+    QVERIFY(listBack->mapTo(page, QPoint()).x() < 20);
+    QVERIFY(listBack->mapTo(page, QPoint()).y() < 20);
+    // Esc goes back one level: to the list, then to the document.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QVERIFY(w.settingsPage());
+    QVERIFY(page->showingCategoryList());
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
+    QCOMPARE(page->currentCategory(), SettingsPage::Interface);
+
+    // A click opens a category; the back arrow returns to the list.
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(3)).center());
+    QVERIFY(!page->showingCategoryList());
+    QCOMPARE(page->currentCategory(), SettingsPage::About);
+    QVERIFY(page->findChild<QLabel*>(QStringLiteral("versionLabel"))->isVisible());
+    listBack->click();
+    QVERIFY(page->showingCategoryList());
+
+    // Resizing between the layouts keeps the category.
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    w.resize(1000, 700);
+    QTRY_VERIFY(page->isWide());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(list->isVisible());
+    QVERIFY(check->isVisible());
+    QCOMPARE(list->currentRow(), int(SettingsPage::Updates));
+    w.resize(640, 700);
+    QTRY_VERIFY(!page->isWide());
+    QVERIFY(!page->showingCategoryList());
+    QCOMPARE(page->currentCategory(), SettingsPage::Updates);
+    QVERIFY(check->isVisible());
+    QVERIFY(!list->isVisible());
+    listBack->setFocus();
+    QTest::keyClick(listBack, Qt::Key_Escape);
+    QVERIFY(page->showingCategoryList());
+    QCOMPARE(list->currentRow(), int(SettingsPage::Updates));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.settingsPage());
+    QVERIFY(w.findChild<DocumentView*>()->isVisible());
+  }
+
+  void topBarStaysVisibleWhileSettingsOpen() {
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    // Opening settings shows the bar, and it stays while the page is open.
+    w.openSettings();
+    QVERIFY(!w.toolbarHidden());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    QTest::qWait(2800);
+    QVERIFY(!w.toolbarHidden());
+    // Turning auto-hide on from the page does not hide it either.
+    w.settingsPage()->setCurrentCategory(SettingsPage::Interface);
+    auto* toggle = w.settingsPage()->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    toggle->click();
+    toggle->click();
+    QVERIFY(w.preferences().autoHideToolbar);
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    // Back to reading, it may hide again.
+    w.closeSettings();
+    view->setFocus();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    w.setPreferences(Preferences());
+  }
+
+  void pageChangesApplyImmediatelyAndReset() {
     MainWindow w;
     w.resize(900, 700);
     w.show();
     w.activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(&w));
     w.openSettings();
-    SettingsDialog* dialog = w.settingsDialog();
-    QVERIFY(dialog);
-    auto* themeChoice = dialog->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
-    auto* autoHide = dialog->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
-    auto* startup = dialog->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"));
-    auto* language = dialog->findChild<SegmentedControl*>(QStringLiteral("languageChoice"));
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* startup = page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"));
+    auto* language = page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"));
     QVERIFY(themeChoice && autoHide && startup && language);
     QCOMPARE(themeChoice->accessibleName(), ui::tr("主题"));
     QCOMPARE(language->accessibleName(), ui::tr("界面语言"));
@@ -393,27 +717,33 @@ class SettingsRegressions : public QObject {
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
     QCOMPARE(w.preferences().theme, ThemeChoice::Dark);
     QVERIFY(theme::isDark());
+    page->setCurrentCategory(SettingsPage::Interface);
     autoHide->setFocus();
     QTest::keyClick(autoHide, Qt::Key_Space);
     QVERIFY(w.preferences().autoHideToolbar);
+    page->setCurrentCategory(SettingsPage::Updates);
     startup->click();
     QVERIFY(w.preferences().checkUpdatesAtStartup);
 
     // Language changes wait for a restart and say so.
-    auto* hint = dialog->findChild<QLabel*>(QStringLiteral("languageHint"));
+    page->setCurrentCategory(SettingsPage::Interface);
+    auto* hint = page->findChild<QLabel*>(QStringLiteral("languageHint"));
     QVERIFY(hint->isHidden());
     const bool english = ui_language::applied() == ui_language::Language::English;
     language->setCurrent(english ? 1 : 2);
     QCOMPARE(w.preferences().language, english ? LanguageChoice::Chinese : LanguageChoice::English);
     if (qEnvironmentVariable("VELLORA_LANG").isEmpty()) QVERIFY(!hint->isHidden());
 
-    // Tab stays inside the dialog.
+    // Tab stays on the page, never reaching the hidden document.
+    autoHide->setFocus();
     for (int i = 0; i < 20; ++i) {
       QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
-      QVERIFY(dialog->isAncestorOf(QApplication::focusWidget()));
+      QVERIFY(page->isAncestorOf(QApplication::focusWidget()));
     }
 
-    dialog->findChild<QPushButton*>(QStringLiteral("resetButton"))->click();
+    auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
+    QVERIFY(reset->isVisible());
+    reset->click();
     QCOMPARE(w.preferences(), Preferences());
     QCOMPARE(themeChoice->current(), 0);
     QVERIFY(!autoHide->isChecked());
@@ -571,43 +901,91 @@ class SettingsRegressions : public QObject {
 
   // -------------------------------------------------------------- screenshots
 
-  void dialogTextFitsInBothLanguagesAndThemes() {
+  // Every category of `page` fits: no clipped text, nothing overflowing.
+  QStringList pageProblems(SettingsPage* page) {
+    QStringList problems;
+    const auto before = page->currentCategory();
+    const bool list = page->showingCategoryList();
+    for (int i = 0; i < SettingsPage::CategoryCount; ++i) {
+      page->setCurrentCategory(static_cast<SettingsPage::Category>(i));
+      QCoreApplication::processEvents();
+      for (const QString& problem : clipped(page))
+        problems << page->categoryList()->item(i)->text() + QStringLiteral(": ") + problem;
+    }
+    page->setCurrentCategory(before);
+    if (list) page->showCategoryList();
+    QCoreApplication::processEvents();
+    if (list) problems << clipped(page);
+    return problems;
+  }
+
+  void pageTextFitsInBothLanguagesThemesAndWidths() {
     const QStringList languages{QStringLiteral("zh"), QStringLiteral("en")};
     for (const QString& tag : languages) {
       QVERIFY(ui_language::apply(*qApp, tag == QStringLiteral("en") ? ui_language::Language::English
                                                                     : ui_language::Language::Chinese));
       for (const auto mode : {theme::Mode::Light, theme::Mode::Dark}) {
         theme::setMode(mode);
+        const QString name = QStringLiteral("settings-page-%1-%2")
+                                 .arg(tag, mode == theme::Mode::Dark ? QStringLiteral("dark")
+                                                                     : QStringLiteral("light"));
         MainWindow w;
-        w.resize(900, 760);
+        w.resize(900, 640);
         w.show();
         QVERIFY(QTest::qWaitForWindowExposed(&w));
         w.openPath(guide_);
         waitIdle(w);
         w.openSettings();
-        SettingsDialog* dialog = w.settingsDialog();
-        QVERIFY(dialog);
-        dialog->setUpdateState(SettingsDialog::UpdateState::NewVersion, QStringLiteral("0.3.0"),
-                               update_check::releasesPage());
+        SettingsPage* page = w.settingsPage();
+        QVERIFY(page);
+        page->setUpdateState(SettingsPage::UpdateState::NewVersion, QStringLiteral("0.3.0"),
+                             update_check::releasesPage());
         QCoreApplication::processEvents();
-        const QString name = QStringLiteral("settings-%1-%2")
-                                 .arg(tag, mode == theme::Mode::Dark ? QStringLiteral("dark")
-                                                                     : QStringLiteral("light"));
-        const QStringList problems = clipped(dialog);
-        QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(": ") + problems.join(QStringLiteral("; "))));
-        // The card fits in the window.
-        QVERIFY(QRect(QPoint(0, 0), w.size()).contains(dialog->geometry()));
-        shot(&w, name);
-        // Narrowest window: the body scrolls instead of clipping.
+
+        // Wide: list beside the category.
+        QVERIFY(page->isWide());
+        QStringList problems = pageProblems(page);
+        QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" wide: ") + problems.join(QStringLiteral("; "))));
+        page->setCurrentCategory(SettingsPage::Interface);
+        page->categoryList()->setFocus();
+        shot(&w, name + QStringLiteral("-wide"));
+        page->setCurrentCategory(SettingsPage::Updates);
+        shot(&w, name + QStringLiteral("-wide-updates"));
+
+        // Narrow at the window's minimum width, and narrower still (480 px,
+        // below what the window allows) to show the layout holds.
+        for (const int width : {640, 480}) {
+          if (width < w.minimumWidth()) w.setMinimumWidth(width);
+          w.resize(width, 640);
+          QTRY_VERIFY(!page->isWide());
+          QTRY_COMPARE(page->width(), width);
+          page->setCurrentCategory(SettingsPage::Appearance, false);
+          page->showCategoryList();
+          QCoreApplication::processEvents();
+          problems = pageProblems(page);
+          QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" %1: ").arg(width) +
+                                                  problems.join(QStringLiteral("; "))));
+          const QString suffix = QStringLiteral("-narrow%1").arg(width == 480 ? QStringLiteral("480") : QString());
+          shot(&w, name + suffix + QStringLiteral("-list"));
+          page->setCurrentCategory(SettingsPage::Interface);
+          QCoreApplication::processEvents();
+          shot(&w, name + suffix + QStringLiteral("-interface"));
+          page->setCurrentCategory(SettingsPage::About);
+          QCoreApplication::processEvents();
+          shot(&w, name + suffix + QStringLiteral("-about"));
+        }
+        // A short window: the category scrolls instead of clipping.
         w.resize(640, 400);
+        page->setCurrentCategory(SettingsPage::Updates);
         QCoreApplication::processEvents();
         QTest::qWait(30);
-        QVERIFY(QRect(QPoint(0, 0), w.size()).contains(dialog->geometry()));
-        QVERIFY2(clipped(dialog).isEmpty(), qPrintable(clipped(dialog).join(QStringLiteral("; "))));
-        shot(&w, name + QStringLiteral("-small"));
+        problems = pageProblems(page);
+        QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" short: ") + problems.join(QStringLiteral("; "))));
         w.closeSettings();
         // The notice a startup check shows for a newer version.
         if (mode == theme::Mode::Light) {
+          w.resize(900, 640);
+          QCoreApplication::processEvents();
           auto* notice = new UpdateNotice(w.findChild<DocumentView*>()->parentWidget(),
                                           QStringLiteral("0.3.0"), update_check::releasesPage());
           notice->show();

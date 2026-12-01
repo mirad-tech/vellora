@@ -31,6 +31,11 @@ QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
 // following its size. `onDismiss` runs on a click outside every card or Esc.
 QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss);
 
+// The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
+// the settings page so its back buttons match the bar.
+QIcon chromeStrokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20);
+QString chromeToolButtonStyle();
+
 class SegmentedControl : public QWidget {
   Q_OBJECT
   Q_PROPERTY(qreal slider READ slider WRITE setSlider)
@@ -167,6 +172,8 @@ class Toolbar : public QWidget {
   void setSaveEnabled(bool enabled);
   void setSidebarChecked(bool checked);
   void setSearchChecked(bool checked);
+  // The gear shows as pressed (property "active") while the settings page is open.
+  void setSettingsChecked(bool checked);
   void applyTheme();
   SegmentedControl* modeSwitch() const { return mode_; }
   QToolButton* settingsButton() const { return settingsButton_; }

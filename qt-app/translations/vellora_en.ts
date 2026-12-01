@@ -158,10 +158,6 @@ Move anyway?</translation>
         <translation>Close Outline</translation>
     </message>
     <message>
-        <source>关闭设置</source>
-        <translation>Close Settings</translation>
-    </message>
-    <message>
         <source>内容未变化</source>
         <translation>No changes</translation>
     </message>
@@ -228,10 +224,6 @@ Move anyway?</translation>
     <message>
         <source>安装版</source>
         <translation>Installed</translation>
-    </message>
-    <message>
-        <source>完成</source>
-        <translation>Done</translation>
     </message>
     <message numerus="yes">
         <source>将替换当前文档的 %n 处内容。</source>
@@ -506,6 +498,10 @@ Move anyway?</translation>
         <translation>Source</translation>
     </message>
     <message>
+        <source>界面</source>
+        <translation>Interface</translation>
+    </message>
+    <message>
         <source>界面语言</source>
         <translation>Interface language</translation>
     </message>
@@ -586,8 +582,8 @@ Move anyway?</translation>
         <translation>Settings stored in</translation>
     </message>
     <message>
-        <source>语言</source>
-        <translation>Language</translation>
+        <source>设置分类</source>
+        <translation>Settings Categories</translation>
     </message>
     <message>
         <source>请选择 .md 或 .markdown 文件。</source>
@@ -596,6 +592,14 @@ Move anyway?</translation>
     <message>
         <source>跟随系统</source>
         <translation>System</translation>
+    </message>
+    <message>
+        <source>返回文档</source>
+        <translation>Back to Document</translation>
+    </message>
+    <message>
+        <source>返回设置列表</source>
+        <translation>Back to Settings</translation>
     </message>
     <message>
         <source>还没有打开文件夹。</source>
@@ -636,10 +640,6 @@ Move anyway?</translation>
     <message>
         <source>阅读时自动隐藏顶部栏</source>
         <translation>Auto-hide top bar while reading</translation>
-    </message>
-    <message>
-        <source>顶部栏</source>
-        <translation>Top Bar</translation>
     </message>
     <message>
         <source>项目主页</source>
