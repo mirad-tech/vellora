@@ -124,6 +124,13 @@ class SettingsRegressions : public QObject {
     QCoreApplication::setOrganizationName(QStringLiteral("Vellora Settings Tests"));
     QCoreApplication::setApplicationName(QStringLiteral("Vellora"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    // As main.cpp sets up the application, so screenshots match the app.
+    QApplication::setFont(theme::uiFont(14));
+    QApplication::setStyle(QStringLiteral("Fusion"));
+    QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp, [] {
+      QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
+    });
     guide_ = files_.filePath(QStringLiteral("guide.md"));
     QByteArray text = "# Guide\n\n";
     for (int i = 0; i < 80; ++i) text += "Paragraph " + QByteArray::number(i) + " of the reading test.\n\n";
