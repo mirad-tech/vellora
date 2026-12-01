@@ -16,6 +16,7 @@
 #include <QTimer>
 
 #include "app_settings.h"
+#include "app_style.h"
 #include "chrome.h"
 #include "document_view.h"
 #include "main_window.h"
@@ -50,7 +51,7 @@ int main(int argc, char** argv) {
     ui_language::apply(app, ui_language::startupChoice(preference));
   }
   app.setFont(theme::uiFont(14));
-  app.setStyle(QStringLiteral("Fusion"));
+  app.setStyle(new AppStyle);
   app.setPalette(theme::appPalette(app.style()->standardPalette()));
   QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [&app] {
     app.setPalette(theme::appPalette(app.style()->standardPalette()));

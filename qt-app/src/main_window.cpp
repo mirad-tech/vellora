@@ -4,6 +4,7 @@
 #include <utility>
 #include <limits>
 #include <QCloseEvent>
+#include <QCursor>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QDir>
@@ -251,11 +252,10 @@ void MainWindow::buildUi() {
   });
   connect(documentView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
     updateActiveHeading();
-    // Auto-hide: scrolling down while reading hides the top bar, up shows it.
+    // Auto-hide: scrolling either way while reading hides the top bar.
     const int previous = std::exchange(lastDocumentScroll_, value);
-    if (!preferences_.autoHideToolbar || applying_) return;
-    if (value > previous) autoHideToolbarNow();
-    else if (value < previous) revealToolbar();
+    if (!preferences_.autoHideToolbar || applying_ || keepingDocumentStill_) return;
+    if (value != previous) autoHideToolbarNow();
   });
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
   refreshIdentity();
@@ -1375,17 +1375,28 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
   if ((widget == body_ || widget == content_) && event->type() == QEvent::Resize) {
     QTimer::singleShot(0, this, [this] { layoutSidebar(); positionSearchPanel(); positionUpdateNotice(); });
   }
+  if (widget && widget == centralWidget() && event->type() == QEvent::Resize) placeFloatingToolbar();
   if (preferences_.autoHideToolbar && widget && widget->window() == this) {
     switch (event->type()) {
       case QEvent::Enter:
       case QEvent::FocusIn:
-        // The pointer reached the top of the window, or Tab reached the bar.
-        if (widget == toolbar_ || toolbar_->isAncestorOf(widget)) revealToolbar();
+        // The pointer reached the top edge, or Tab reached the bar.
+        if (widget == toolbarHotZone_ || widget == toolbar_ || toolbar_->isAncestorOf(widget)) revealToolbar();
+        break;
+      case QEvent::Leave:
+        // Leaving through the top edge (into the title bar) also counts.
+        if (toolbarHidden_ && pointerAtTop()) revealToolbar();
+        else if (widget == toolbar_ && !toolbarHidden_) toolbarIdleTimer_.start();
         break;
       case QEvent::KeyPress:
         if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Alt) revealToolbar();
         [[fallthrough]];
       case QEvent::MouseMove:
+        if (event->type() == QEvent::MouseMove && toolbarHidden_ && pointerAtTop()) {
+          revealToolbar();
+          break;
+        }
+        [[fallthrough]];
       case QEvent::MouseButtonPress:
       case QEvent::Wheel:
         if (toolbarIdleTimer_.isActive() || !toolbarHidden_) toolbarIdleTimer_.start();
@@ -1607,6 +1618,7 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   if (!preferences.autoHideToolbar) {
     toolbarIdleTimer_.stop();
     setToolbarHidden(false, false);
+    setToolbarFloating(false);
   } else {
     lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
     updateToolbarAutoHide();
@@ -1661,18 +1673,31 @@ void MainWindow::positionUpdateNotice() {
 
 // ---------------------------------------------------------------- Top bar auto-hide
 
-bool MainWindow::toolbarMayHide() const {
+bool MainWindow::toolbarAutoHideAllowed() const {
   // Only while reading a document with nothing that needs the bar: never in
   // source mode, with search open, during IME composition, with unsaved
   // changes or an error in the bar, with a dialog, the settings page or a
-  // notice up, or while the pointer or keyboard focus is on the bar.
+  // notice up. Then the bar goes back into its place above the document.
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
   if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
   if (sideFloating_ && side_->isVisible()) return false;
-  if (toolbar_->underMouse()) return false;
+  return true;
+}
+
+bool MainWindow::toolbarMayHide() const {
+  // Nor while the pointer or keyboard focus is on the bar.
+  if (!toolbarAutoHideAllowed()) return false;
+  if (toolbar_->isVisible() && toolbar_->underMouse()) return false;
   QWidget* focused = QApplication::focusWidget();
   return !(focused && (focused == toolbar_ || toolbar_->isAncestorOf(focused)));
+}
+
+bool MainWindow::pointerAtTop() const {
+  QWidget* central = centralWidget();
+  if (!central || !isActiveWindow()) return false;
+  const QPoint at = central->mapFromGlobal(QCursor::pos());
+  return at.x() >= 0 && at.x() < central->width() && at.y() < 6;
 }
 
 void MainWindow::autoHideToolbarNow() {
@@ -1681,32 +1706,103 @@ void MainWindow::autoHideToolbarNow() {
 
 void MainWindow::revealToolbar() {
   setToolbarHidden(false);
+  if (!toolbarAutoHideAllowed()) setToolbarFloating(false);
   if (preferences_.autoHideToolbar) toolbarIdleTimer_.start();
 }
 
 void MainWindow::updateToolbarAutoHide() {
   if (!toolbar_ || !search_) return;
   if (!preferences_.autoHideToolbar) return;
-  // Something now needs the bar: show it at once.
-  if (toolbarHidden_ && !toolbarMayHide()) setToolbarHidden(false);
+  // Something now needs the bar: show it at once, in its own place.
+  if (!toolbarAutoHideAllowed()) {
+    setToolbarHidden(false);
+    setToolbarFloating(false);
+  } else if (toolbarHidden_ && !toolbarMayHide()) {
+    setToolbarHidden(false);
+  }
   toolbarIdleTimer_.start();
+}
+
+void MainWindow::keepDocumentStill(int documentTopShift) {
+  // The document area's top edge moved by this much (up is negative): scroll
+  // by the same amount so the text stays exactly where it was on screen.
+  QWidget* central = centralWidget();
+  if (central && central->layout()) central->layout()->activate();
+  if (!documentMode_ || !documentView_->isVisible() || documentTopShift == 0) return;
+  QScrollBar* bar = documentView_->verticalScrollBar();
+  const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
+  bar->setValue(bar->value() + documentTopShift);
+  lastDocumentScroll_ = bar->value();
+}
+
+void MainWindow::setToolbarFloating(bool floating) {
+  if (floating == toolbarFloating_ || !toolbar_) return;
+  QWidget* central = centralWidget();
+  auto* layout = central ? static_cast<QBoxLayout*>(central->layout()) : nullptr;
+  if (!layout) return;
+  const int height = toolbar_->height();
+  toolbarFloating_ = floating;
+  if (floating) {
+    // The document takes the bar's space.
+    layout->removeWidget(toolbar_);
+    if (!toolbarHotZone_) {
+      toolbarHotZone_ = new QWidget(central);
+      toolbarHotZone_->setObjectName(QStringLiteral("toolbarHotZone"));
+      toolbarHotZone_->setAttribute(Qt::WA_NoSystemBackground, true);
+      toolbarHotZone_->setAttribute(Qt::WA_TranslucentBackground, true);
+      toolbarHotZone_->hide();
+    }
+    placeFloatingToolbar();
+    keepDocumentStill(-height);
+  } else {
+    if (toolbarHotZone_) toolbarHotZone_->hide();
+    toolbar_->show();
+    layout->insertWidget(0, toolbar_);
+    keepDocumentStill(height);
+  }
+}
+
+void MainWindow::placeFloatingToolbar() {
+  QWidget* central = centralWidget();
+  if (!central || !toolbarFloating_) return;
+  toolbar_->setGeometry(0, 0, central->width(), toolbar_->sizeHint().height());
+  toolbar_->raise();
+  if (toolbarHotZone_) {
+    toolbarHotZone_->setGeometry(0, 0, central->width(), 6);
+    toolbarHotZone_->raise();
+  }
 }
 
 void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   if (hidden == toolbarHidden_ && (!toolbarFade_ || toolbarFade_->state() != QAbstractAnimation::Running)) return;
   toolbarHidden_ = hidden;
   if (toolbarFade_) toolbarFade_->stop();
-  // The bar keeps its place in the layout, so nothing below it moves. While
-  // fully shown it has no effect at all, exactly as without auto-hide.
+  // Hiding hands the bar's space to the document. Showing it again floats
+  // the bar over the document (the text stays put) until something needs it
+  // in its own place again (updateToolbarAutoHide).
+  if (hidden) setToolbarFloating(true);
+  if (toolbarHotZone_) toolbarHotZone_->hide();
+  const bool wasHidden = toolbar_->isHidden();
+  toolbar_->show();
+  if (toolbarFloating_) placeFloatingToolbar();
   if (!toolbarOpacity_) {
-    if (!hidden) return;
+    if (!hidden && !wasHidden) return;
     toolbarOpacity_ = new QGraphicsOpacityEffect(toolbar_);
-    toolbarOpacity_->setOpacity(1.0);
+    toolbarOpacity_->setOpacity(wasHidden ? 0.0 : 1.0);
     toolbar_->setGraphicsEffect(toolbarOpacity_);
   }
   const qreal target = hidden ? 0.0 : 1.0;
   auto finish = [this] {
-    if (!toolbarHidden_ && toolbarOpacity_) toolbar_->setGraphicsEffect(nullptr);
+    if (toolbarHidden_) {
+      // Gone: nothing of it stays on screen, and the top edge listens.
+      toolbar_->hide();
+      if (toolbarHotZone_ && toolbarFloating_) {
+        placeFloatingToolbar();
+        toolbarHotZone_->show();
+      }
+    } else if (toolbarOpacity_) {
+      toolbar_->setGraphicsEffect(nullptr);
+    }
   };
   if (!animate || !isVisible()) {
     toolbarOpacity_->setOpacity(target);

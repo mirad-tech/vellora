@@ -519,8 +519,8 @@ void FileTreePanel::applyTheme() {
       "QPushButton { border: 1px solid %1; border-radius: 8px; padding: 0 12px; background: transparent;"
       "  color: %2; font-size: 13px; }"
       "QPushButton:hover { background: %3; }"
-      "QPushButton:focus { outline: 0; border-color: %4; }")
-      .arg(theme::rgbaCss(theme::borderStrong()), theme::text().name(), hover, theme::focusRing().name()));
+      "QPushButton:focus { outline: 0; }")
+      .arg(theme::rgbaCss(theme::borderStrong()), theme::text().name(), hover));
   newButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted())));
   folderButton_->setIcon(QIcon(strokePixmap(QString::fromLatin1(kFolderOpenSvg), theme::muted())));
   collapseButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted())));
@@ -1081,12 +1081,12 @@ void SidePanel::applyTheme() {
       "QToolButton#sideTab:hover:enabled { background: %2; }"
       "QToolButton#sideTab:checked { background: %3; color: %4; font-weight: 500; }"
       "QToolButton#sideTab:disabled { color: %5; }"
-      "QToolButton#sideTab:focus { outline: 0; border-color: %6; }"
+      "QToolButton#sideTab:focus { outline: 0; }"
       "QToolButton#sideClose { border: 0; border-radius: 6px; background: transparent; }"
       "QToolButton#sideClose:hover { background: %2; }"
       "QToolButton#sideClose:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
-           theme::disabled().name(), theme::focusRing().name()));
+           theme::disabled().name()));
   closeButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted())));
   if (auto* effect = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) effect->setColor(theme::shadowColor());
   update();

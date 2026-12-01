@@ -83,7 +83,7 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   if (!isEnabled()) painter.setOpacity(0.4);
-  // 36 x 20 track centred in the 40 x 24 box, leaving room for the focus ring.
+  // 36 x 20 track centred in the 40 x 24 box, with a 2px margin.
   const QRectF track(2, 2, 36, 20);
   const bool on = isChecked();
   painter.setPen(on ? Qt::NoPen : QPen(theme::borderStrong(), 1));
@@ -678,7 +678,6 @@ void SettingsPage::showCategoryList() {
   if (wide_ || !narrowShowsCategory_) return;
   narrowShowsCategory_ = false;
   showCategory(current_);
-  list_->setProperty("focusRing", true);
   list_->setFocus(Qt::OtherFocusReason);
 }
 
@@ -695,7 +694,6 @@ void SettingsPage::focusFirst() {
     focusContent();
     return;
   }
-  list_->setProperty("focusRing", true);
   list_->setFocus(Qt::TabFocusReason);
 }
 
@@ -713,7 +711,6 @@ void SettingsPage::focusContent() {
 bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
   if (watched == list_ && event->type() == QEvent::KeyPress) {
     auto* key = static_cast<QKeyEvent*>(event);
-    list_->setProperty("focusRing", true);
     const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter ||
                        key->key() == Qt::Key_Space;
     // Enter (or Right, beside the content) goes into the chosen category.
@@ -722,9 +719,6 @@ bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
       openCategory(static_cast<Category>(qMax(0, list_->currentRow())), true);
       return true;
     }
-  }
-  if (watched == list_->viewport() && event->type() == QEvent::MouseButtonPress) {
-    list_->setProperty("focusRing", false);
   }
   if (watched == list_ && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
     list_->viewport()->update();
@@ -769,7 +763,6 @@ bool SettingsPage::focusNextPrevChild(bool next) {
   const int count = chain.size();
   const int target = index < 0 ? (next ? 0 : count - 1) : (index + (next ? 1 : -1) + count) % count;
   QWidget* widget = chain.at(target);
-  if (widget == list_) list_->setProperty("focusRing", true);
   widget->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
   // Keep the focused control on screen when the category scrolls.
   for (QScrollArea* scroll : scrolls_) {

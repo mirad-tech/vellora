@@ -18,6 +18,7 @@ SOURCES += \
     src/source_view.cpp
 
 HEADERS += \
+    src/app_style.h \
     src/bridge.h \
     src/code_highlight.h \
     src/chrome.h \

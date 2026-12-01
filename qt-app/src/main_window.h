@@ -70,8 +70,9 @@ class MainWindow : public QMainWindow {
   // only ever show the small notice for a newer version.
   void checkForUpdates(bool silent);
   UpdateNotice* updateNotice() const;
-  // Top bar auto-hide (off by default). The bar fades but keeps its space,
-  // so the document never moves.
+  // Top bar auto-hide (off by default). Hidden, the bar gives its space to
+  // the document; shown again (pointer at the top, Alt), it floats over the
+  // document, so the text never moves.
   bool toolbarHidden() const { return toolbarHidden_; }
   // What the idle timer does: hides the bar now when nothing needs it.
   void autoHideToolbarNow();
@@ -99,6 +100,11 @@ class MainWindow : public QMainWindow {
   void buildUi();
   void applyPreferences(const app_settings::Preferences& preferences);
   bool toolbarMayHide() const;
+  bool toolbarAutoHideAllowed() const;
+  void setToolbarFloating(bool floating);
+  void placeFloatingToolbar();
+  void keepDocumentStill(int documentTopShift);
+  bool pointerAtTop() const;
   void setToolbarHidden(bool hidden, bool animate = true);
   void updateToolbarAutoHide();
   void showUpdateResult(const update_check::Result& result, bool silent);
@@ -203,6 +209,11 @@ class MainWindow : public QMainWindow {
   bool updateCheckSilent_ = false;
   QPointer<UpdateNotice> updateNotice_;
   bool toolbarHidden_ = false;
+  // Out of the layout, over the document (auto-hide only).
+  bool toolbarFloating_ = false;
+  bool keepingDocumentStill_ = false;
+  // A thin strip along the top edge: the pointer entering it shows the bar.
+  QWidget* toolbarHotZone_ = nullptr;
   int lastDocumentScroll_ = 0;
   QPointer<QGraphicsOpacityEffect> toolbarOpacity_;
   QPointer<QPropertyAnimation> toolbarFade_;

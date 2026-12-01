@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 
 #include "app_settings.h"
+#include "app_style.h"
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
@@ -155,7 +156,7 @@ class SettingsRegressions : public QObject {
     QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
     // As main.cpp sets up the application, so screenshots match the app.
     QApplication::setFont(theme::uiFont(14));
-    QApplication::setStyle(QStringLiteral("Fusion"));
+    QApplication::setStyle(new AppStyle);
     QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp, [] {
       QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
@@ -822,41 +823,59 @@ class SettingsRegressions : public QObject {
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     view->setFocus();
-    const QPoint viewportBefore = view->viewport()->mapTo(&w, QPoint(0, 0));
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
     pointAtDocument(w);
     shot(&w, QStringLiteral("topbar-shown"));
+    QScrollBar* bar = view->verticalScrollBar();
+    // Where the document's first pixel sits in the window: the text on screen.
+    const auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+    const int viewportTopShown = view->viewport()->mapTo(&w, QPoint(0, 0)).y();
 
-    // Scrolling down hides it; the document does not move.
-    view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() + 120);
+    // Scrolling down hides it, and the document takes its space: nothing is
+    // left behind, and the text does not jump.
+    const int textBefore = textTop() - 120;
+    bar->setValue(bar->value() + 120);
     QVERIFY(w.toolbarHidden());
-    QTest::qWait(400);
-    QCOMPARE(view->viewport()->mapTo(&w, QPoint(0, 0)), viewportBefore);
-    QCOMPARE(toolbar->geometry().height() > 0, true);
+    QCOMPARE(textTop(), textBefore);
+    QTRY_VERIFY(!toolbar->isVisible());
+    QCOMPARE(textTop(), textBefore);
+    QVERIFY(view->viewport()->mapTo(&w, QPoint(0, 0)).y() < viewportTopShown);
     shot(&w, QStringLiteral("topbar-hidden"));
-    // Scrolling up shows it.
-    view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() - 40);
-    QVERIFY(!w.toolbarHidden());
-    // Idle for ~2.5 s hides it.
-    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
-    // Alt shows it.
+    // Scrolling up keeps it hidden too.
+    bar->setValue(bar->value() - 40);
+    QVERIFY(w.toolbarHidden());
+    // Alt shows it over the document; the text stays where it is.
+    const int textHidden = textTop();
     QTest::keyClick(view, Qt::Key_Alt);
     QVERIFY(!w.toolbarHidden());
-    // The pointer reaching the bar shows it.
-    w.autoHideToolbarNow();
-    QVERIFY(w.toolbarHidden());
+    QVERIFY(toolbar->isVisible());
+    QCOMPARE(textTop(), textHidden);
+    QTest::qWait(300);
+    QCOMPARE(textTop(), textHidden);
+    shot(&w, QStringLiteral("topbar-revealed"));
+    // Idle for ~2.5 s hides it.
+    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    // The pointer reaching the top edge shows it.
+    QTRY_VERIFY(!toolbar->isVisible());
+    auto* hotZone = w.findChild<QWidget*>(QStringLiteral("toolbarHotZone"));
+    QVERIFY(hotZone && hotZone->isVisible());
+    QCOMPARE(hotZone->mapTo(&w, QPoint(0, 0)).y(), w.centralWidget()->mapTo(&w, QPoint(0, 0)).y());
     QEvent enter(QEvent::Enter);
-    QCoreApplication::sendEvent(toolbar, &enter);
+    QCoreApplication::sendEvent(hotZone, &enter);
     QVERIFY(!w.toolbarHidden());
-    QCOMPARE(view->viewport()->mapTo(&w, QPoint(0, 0)), viewportBefore);
+    QCOMPARE(textTop(), textHidden);
 
     // Source mode never hides it.
     w.showSourceMode();
     waitIdle(w);
     w.autoHideToolbarNow();
     QVERIFY(!w.toolbarHidden());
+    // ... and puts it back in its own place above the text.
+    QTRY_VERIFY(toolbar->isVisible());
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source->mapTo(&w, QPoint(0, 0)).y() >= toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
 
     // Turning the setting off shows the bar with no effect left behind.
     Preferences off;

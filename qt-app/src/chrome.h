@@ -46,8 +46,6 @@ class SegmentedControl : public QWidget {
   explicit SegmentedControl(const QStringList& labels, QWidget* parent = nullptr);
   int count() const { return labels_.size(); }
   QString label(int index) const { return labels_.value(index); }
-  // Draws a focus ring while a segment has keyboard focus (settings dialog).
-  void setFocusRingVisible(bool visible) { focusRing_ = visible; update(); }
   void setCurrent(int index, bool animate = true);
   int current() const { return current_; }
   qreal slider() const { return slider_; }
@@ -72,7 +70,6 @@ class SegmentedControl : public QWidget {
   QStringList labels_{ui::tr("文档"), ui::tr("源码")};
   QVector<QPushButton*> segments_;
   QSize preferredSize_{114, 32};
-  bool focusRing_ = false;
   int current_ = 0;
   qreal slider_ = 0.0;
   int hovered_ = -1;

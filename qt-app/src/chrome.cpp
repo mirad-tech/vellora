@@ -267,7 +267,7 @@ class SegmentButton final : public QPushButton {
   using QPushButton::QPushButton;
  protected:
   void paintEvent(QPaintEvent*) override {}
-  // The parent paints the segments, including an optional focus ring.
+  // The parent paints the segments. No focus ring.
   void focusInEvent(QFocusEvent* event) override {
     QPushButton::focusInEvent(event);
     if (parentWidget()) parentWidget()->update();
@@ -446,14 +446,6 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
     painter.drawText(segmentRect(i), Qt::AlignCenter, labels_.at(i));
   }
 
-  if (focusRing_) {
-    for (int i = 0; i < segments_.size(); ++i) {
-      if (!segments_[i]->hasFocus()) continue;
-      painter.setBrush(Qt::NoBrush);
-      painter.setPen(QPen(theme::focusRing(), 2));
-      painter.drawRoundedRect(QRectF(segmentRect(i)).adjusted(1, 1, -1, -1), 6, 6);
-    }
-  }
 }
 
 // ---------------------------------------------------------------- SearchPanel
