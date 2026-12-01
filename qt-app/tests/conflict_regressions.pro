@@ -27,3 +27,9 @@ HEADERS += $$PWD/../src/file_tree_panel.h
 
 SOURCES += $$PWD/../src/app_settings.cpp
 HEADERS += $$PWD/../src/app_settings.h
+
+# Settings dialog and update check, used by MainWindow.
+SOURCES += $$PWD/../src/settings_dialog.cpp $$PWD/../src/update_check.cpp
+HEADERS += $$PWD/../src/settings_dialog.h $$PWD/../src/update_check.h
+SOURCES += $$PWD/../src/ui_language.cpp
+HEADERS += $$PWD/../src/ui_language.h $$PWD/../src/ui_text.h

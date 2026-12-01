@@ -103,4 +103,47 @@ QString loadFolder(const QSettings& settings, const QString& key) {
   return resolvePath(settings.value(key).toString());
 }
 
+QString storageLocation() {
+  if (!iniFile.isEmpty()) return QDir::toNativeSeparators(iniFile);
+  const QSettings settings;
+  return QDir::toNativeSeparators(settings.fileName());
+}
+
+namespace {
+
+const QString kThemeKey = QStringLiteral("appearance/theme");
+const QString kAutoHideKey = QStringLiteral("toolbar/autoHide");
+const QString kLanguageKey = QStringLiteral("ui/language");
+const QString kUpdateKey = QStringLiteral("updates/checkAtStartup");
+
+}  // namespace
+
+Preferences loadPreferences(const QSettings& settings) {
+  Preferences preferences;
+  const QString theme = settings.value(kThemeKey).toString();
+  if (theme == QStringLiteral("light")) preferences.theme = ThemeChoice::Light;
+  else if (theme == QStringLiteral("dark")) preferences.theme = ThemeChoice::Dark;
+  const QString language = settings.value(kLanguageKey).toString();
+  if (language == QStringLiteral("zh")) preferences.language = LanguageChoice::Chinese;
+  else if (language == QStringLiteral("en")) preferences.language = LanguageChoice::English;
+  preferences.autoHideToolbar = settings.value(kAutoHideKey, false).toBool();
+  preferences.checkUpdatesAtStartup = settings.value(kUpdateKey, false).toBool();
+  return preferences;
+}
+
+void savePreferences(QSettings& settings, const Preferences& preferences) {
+  const Preferences defaults;
+  auto store = [&settings](const QString& key, bool isDefault, const QVariant& value) {
+    if (isDefault) settings.remove(key);
+    else settings.setValue(key, value);
+  };
+  store(kThemeKey, preferences.theme == defaults.theme,
+        preferences.theme == ThemeChoice::Light ? QStringLiteral("light") : QStringLiteral("dark"));
+  store(kAutoHideKey, preferences.autoHideToolbar == defaults.autoHideToolbar, true);
+  store(kLanguageKey, preferences.language == defaults.language,
+        preferences.language == LanguageChoice::Chinese ? QStringLiteral("zh") : QStringLiteral("en"));
+  store(kUpdateKey, preferences.checkUpdatesAtStartup == defaults.checkUpdatesAtStartup, true);
+  settings.sync();
+}
+
 }  // namespace app_settings

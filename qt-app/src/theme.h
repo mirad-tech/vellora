@@ -6,6 +6,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QMetaObject>
 #include <QPalette>
 #include <QString>
 #include <QStringList>
@@ -15,14 +16,44 @@
 
 namespace theme {
 
+// The user's theme choice (Settings > Theme). System follows the platform's
+// colour scheme, which is the behaviour before the setting existed.
+enum class Mode { System = 0, Light = 1, Dark = 2 };
+
+inline Mode mode() {
+  if (QGuiApplication::instance() == nullptr) return Mode::System;
+  const int value = QGuiApplication::instance()->property("velloraThemeMode").toInt();
+  return value == 1 ? Mode::Light : value == 2 ? Mode::Dark : Mode::System;
+}
+
 inline bool isDark() {
   if (QGuiApplication::instance() == nullptr) return false;
 #ifdef VELLORA_THEME_TEST_HOOKS
   const QVariant override = QGuiApplication::instance()->property("velloraTestDark");
   if (override.isValid()) return override.toBool();
 #endif
+  if (mode() != Mode::System) return mode() == Mode::Dark;
   const QStyleHints* hints = QGuiApplication::styleHints();
   return hints != nullptr && hints->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+// Applies a theme choice. Every themed widget already re-styles itself on
+// QStyleHints::colorSchemeChanged, so that signal is emitted with the effective
+// scheme: the same path a system light/dark switch takes. The request is also
+// passed to Qt, so platforms that support it theme their native parts too.
+inline void setMode(Mode next) {
+  auto* app = QGuiApplication::instance();
+  QStyleHints* hints = QGuiApplication::styleHints();
+  if (app == nullptr || hints == nullptr) return;
+  // Choosing System when nothing else was chosen changes nothing at all.
+  if (mode() == next) return;
+  app->setProperty("velloraThemeMode", static_cast<int>(next));
+  hints->setColorScheme(next == Mode::Light  ? Qt::ColorScheme::Light
+                        : next == Mode::Dark ? Qt::ColorScheme::Dark
+                                             : Qt::ColorScheme::Unknown);
+  const Qt::ColorScheme effective = isDark() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light;
+  QMetaObject::invokeMethod(hints, "colorSchemeChanged", Qt::DirectConnection,
+                            Q_ARG(Qt::ColorScheme, effective));
 }
 
 inline QColor pick(const QColor& light, const QColor& dark) {

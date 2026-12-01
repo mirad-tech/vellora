@@ -267,6 +267,15 @@ class SegmentButton final : public QPushButton {
   using QPushButton::QPushButton;
  protected:
   void paintEvent(QPaintEvent*) override {}
+  // The parent paints the segments, including an optional focus ring.
+  void focusInEvent(QFocusEvent* event) override {
+    QPushButton::focusInEvent(event);
+    if (parentWidget()) parentWidget()->update();
+  }
+  void focusOutEvent(QFocusEvent* event) override {
+    QPushButton::focusOutEvent(event);
+    if (parentWidget()) parentWidget()->update();
+  }
   void keyPressEvent(QKeyEvent* event) override {
     if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
         event->key() == Qt::Key_Home || event->key() == Qt::Key_End) {
@@ -283,12 +292,28 @@ class SegmentButton final : public QPushButton {
 // ---------------------------------------------------------------- SegmentedControl
 
 SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
-  setFixedSize(114, 32);
+  setAccessibleName(ui::tr("查看方式"));
+  createSegments();
+}
+
+SegmentedControl::SegmentedControl(const QStringList& labels, QWidget* parent)
+    : QWidget(parent) {
+  labels_ = labels.isEmpty() ? QStringList{QString()} : labels;
+  // Every segment as wide as the widest (medium-weight) label plus 12 px each
+  // side, never narrower than the toolbar's 56 px segments.
+  const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
+  int segment = 56;
+  for (const QString& label : labels_) segment = qMax(segment, metrics.horizontalAdvance(label) + 24);
+  preferredSize_ = QSize(2 + segment * labels_.size(), 32);
+  createSegments();
+}
+
+void SegmentedControl::createSegments() {
+  setFixedSize(preferredSize_);
   setCursor(Qt::PointingHandCursor);
   setAttribute(Qt::WA_Hover, true);
   setMouseTracking(true);
   setFocusPolicy(Qt::NoFocus);
-  setAccessibleName(ui::tr("查看方式"));
   for (int index = 0; index < labels_.size(); ++index) {
     auto* button = new SegmentButton(labels_[index], this);
     button->setAccessibleName(labels_[index]);
@@ -310,12 +335,12 @@ SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
   }
 }
 
-QSize SegmentedControl::sizeHint() const { return QSize(114, 32); }
+QSize SegmentedControl::sizeHint() const { return preferredSize_; }
 
 QRect SegmentedControl::segmentRect(int index) const {
-  // 1px track padding, then equal halves: the stylesheet's 56px button plus the
-  // 1px inset on each side.
-  const int width = (this->width() - 2) / 2;
+  // 1px track padding, then equal segments: for the toolbar switch the
+  // stylesheet's 56px button plus the 1px inset on each side.
+  const int width = (this->width() - 2) / qMax(1, int(labels_.size()));
   return QRect(1 + index * width, 1, width, height() - 2);
 }
 
@@ -369,15 +394,22 @@ void SegmentedControl::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void SegmentedControl::mouseMoveEvent(QMouseEvent* event) {
-  hovered_ = segmentRect(0).contains(event->pos()) ? 0 : 1;
+  hovered_ = labels_.size() - 1;
+  for (int index = 0; index < labels_.size() - 1; ++index) {
+    if (event->pos().x() < segmentRect(index).right() + 1) { hovered_ = index; break; }
+  }
   update();
   QWidget::mouseMoveEvent(event);
 }
 
 void SegmentedControl::keyPressEvent(QKeyEvent* event) {
-  if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Home) setCurrent(0);
-  else if (event->key() == Qt::Key_Right || event->key() == Qt::Key_End) setCurrent(1);
-  else if (event->key() == Qt::Key_Space) setCurrent(1 - current_);
+  // With two segments Left/Right pick the first/last and Space toggles.
+  const int last = labels_.size() - 1;
+  if (event->key() == Qt::Key_Home) setCurrent(0);
+  else if (event->key() == Qt::Key_End) setCurrent(last);
+  else if (event->key() == Qt::Key_Left) setCurrent(qMax(0, current_ - 1));
+  else if (event->key() == Qt::Key_Right) setCurrent(qMin(last, current_ + 1));
+  else if (event->key() == Qt::Key_Space) setCurrent((current_ + 1) % labels_.size());
   else { QWidget::keyPressEvent(event); return; }
   event->accept();
 }
@@ -412,6 +444,15 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
     painter.setFont(theme::uiFont(12, active ? QFont::Medium : QFont::Normal));
     painter.setPen(active || hovered_ == i ? theme::text() : theme::muted());
     painter.drawText(segmentRect(i), Qt::AlignCenter, labels_.at(i));
+  }
+
+  if (focusRing_) {
+    for (int i = 0; i < segments_.size(); ++i) {
+      if (!segments_[i]->hasFocus()) continue;
+      painter.setBrush(Qt::NoBrush);
+      painter.setPen(QPen(theme::focusRing(), 2));
+      painter.drawRoundedRect(QRectF(segmentRect(i)).adjusted(1, 1, -1, -1), 6, 6);
+    }
   }
 }
 
@@ -1010,6 +1051,14 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
   outlineButton_->setCursor(Qt::PointingHandCursor);
   connect(outlineButton_, &QToolButton::clicked, this, &Toolbar::sidebarRequested);
 
+  settingsButton_ = new QToolButton(this);
+  settingsButton_->setAccessibleName(ui::tr("设置"));
+  settingsButton_->setToolTip(ui::tr("设置 (Ctrl+,)"));
+  settingsButton_->setIconSize(QSize(16, 16));
+  settingsButton_->setFixedSize(32, 32);
+  settingsButton_->setCursor(Qt::PointingHandCursor);
+  connect(settingsButton_, &QToolButton::clicked, this, &Toolbar::settingsRequested);
+
   applyTheme();
   if (auto* hints = QGuiApplication::styleHints()) {
     connect(hints, &QStyleHints::colorSchemeChanged, this, &Toolbar::applyTheme);
@@ -1071,6 +1120,13 @@ void Toolbar::applyTheme() {
   outlineButton_->setIcon(strokeIcon("<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>"));
   outlineButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0; }"));
 
+  // Gear: six teeth around a ring, drawn in the same 1.5 px stroke.
+  settingsButton_->setIcon(strokeIcon(
+      "<circle cx='10' cy='10' r='2.5'/>"
+      "<path d='M8.6 2.5h2.8l.4 2.1 1.5.9 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.9-.4 2.1H8.6"
+      "l-.4-2.1-1.5-.9-2 .8-1.4-2.4 1.6-1.4V9.1L3.3 7.7l1.4-2.4 2 .8 1.5-.9Z'/>"));
+  settingsButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0; }"));
+
   mode_->update();
   update();
 }
@@ -1081,15 +1137,18 @@ void Toolbar::resizeEvent(QResizeEvent* event) {
 }
 
 void Toolbar::layoutControls() {
-  if (!mode_ || !outlineButton_) return;
+  if (!mode_ || !outlineButton_ || !settingsButton_) return;
   const bool narrow = width() < 760;
   setFixedHeight(narrow ? 80 : 52);
   const int y = narrow ? 7 : 10;
   openButton_->move(12, y);
   mode_->move((width() - mode_->width()) / 2, y);
-  outlineButton_->move(width() - 44, y);
-  searchButton_->move(width() - 80, y);
-  saveButton_->move(width() - 156, y);
+  // The settings gear takes the right edge; the other buttons keep their 4 px
+  // gaps one slot further left.
+  settingsButton_->move(width() - 44, y);
+  outlineButton_->move(width() - 80, y);
+  searchButton_->move(width() - 116, y);
+  saveButton_->move(width() - 192, y);
   identity_->setGeometry(narrow ? QRect(20, 43, width() - 40, 28)
                                : QRect(88, 10, qMax(0, mode_->x() - 96), 32));
   if (narrow) {
@@ -1528,3 +1587,10 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
 }
 
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) { return new SurfaceEnterEffect(owner); }
+
+QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss) {
+  auto* scrim = new Scrim(host);
+  if (host != nullptr) scrim->setGeometry(host->rect());
+  scrim->onDismiss = std::move(onDismiss);
+  return scrim;
+}

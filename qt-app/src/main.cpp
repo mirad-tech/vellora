@@ -28,13 +28,27 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.1.8"));
+  app.setApplicationVersion(QStringLiteral("0.2.0"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
-  // Before any widget exists: a Chinese system UI language keeps the Chinese UI,
-  // any other shows English. VELLORA_LANG=zh|en overrides it.
-  ui_language::apply(app, ui_language::systemChoice());
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
+  // Before any widget exists: a Chinese system UI language keeps the Chinese UI,
+  // any other shows English. The Settings choice pins one, and VELLORA_LANG=zh|en
+  // overrides both.
+  {
+    QString preference;
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+    // Isolated automated launches must not read the user's settings.
+    if (qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty())
+#endif
+    {
+      const auto settings = app_settings::open();
+      const auto language = app_settings::loadPreferences(*settings).language;
+      if (language == app_settings::LanguageChoice::Chinese) preference = QStringLiteral("zh");
+      else if (language == app_settings::LanguageChoice::English) preference = QStringLiteral("en");
+    }
+    ui_language::apply(app, ui_language::startupChoice(preference));
+  }
   app.setFont(theme::uiFont(14));
   app.setStyle(QStringLiteral("Fusion"));
   app.setPalette(theme::appPalette(app.style()->standardPalette()));

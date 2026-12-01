@@ -30,7 +30,7 @@ HEADERS += \
 include($$PWD/bridge.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
-VERSION = 0.1.8
+VERSION = 0.2.0
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"
@@ -52,6 +52,10 @@ HEADERS += $$PWD/src/file_tree_panel.h
 
 SOURCES += $$PWD/src/app_settings.cpp
 HEADERS += $$PWD/src/app_settings.h
+
+# Settings dialog and the opt-in update check (QtNetwork, above).
+SOURCES += $$PWD/src/settings_dialog.cpp $$PWD/src/update_check.cpp
+HEADERS += $$PWD/src/settings_dialog.h $$PWD/src/update_check.h
 
 # UI language: Simplified Chinese source text, English from translations/.
 # lrelease compiles the .ts and embed_translations puts the .qm in the

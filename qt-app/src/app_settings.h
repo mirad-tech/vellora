@@ -36,4 +36,34 @@ void saveFolder(QSettings& settings, const QString& key, const QString& path);
 // letter), otherwise the one as written (the program moved on its drive).
 QString loadFolder(const QSettings& settings, const QString& key);
 
+// Where open() keeps the settings, for the About section: the Vellora.ini
+// path in portable mode, otherwise the per-user store's location (a registry
+// key on Windows, a .conf file elsewhere).
+QString storageLocation();
+
+// Settings dialog choices. Every default reproduces Vellora before the
+// dialog existed: system theme, top bar always shown, system UI language and
+// no network access at startup.
+enum class ThemeChoice { System, Light, Dark };
+enum class LanguageChoice { System, Chinese, English };
+
+struct Preferences {
+  ThemeChoice theme = ThemeChoice::System;
+  bool autoHideToolbar = false;
+  LanguageChoice language = LanguageChoice::System;
+  bool checkUpdatesAtStartup = false;
+
+  bool operator==(const Preferences& other) const {
+    return theme == other.theme && autoHideToolbar == other.autoHideToolbar &&
+           language == other.language && checkUpdatesAtStartup == other.checkUpdatesAtStartup;
+  }
+  bool operator!=(const Preferences& other) const { return !(*this == other); }
+};
+
+// Unknown or missing values read as the defaults.
+Preferences loadPreferences(const QSettings& settings);
+// Writes every choice; a default is stored by removing its key, so a reset
+// leaves the store as it was before any choice was made.
+void savePreferences(QSettings& settings, const Preferences& preferences);
+
 }  // namespace app_settings
