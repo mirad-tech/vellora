@@ -7,6 +7,7 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "file_tree_panel.h"
 #include "main_window.h"
 #include "settings_page.h"
 #include "source_view.h"
@@ -882,6 +883,60 @@ class SettingsRegressions : public QObject {
     w.setPreferences(off);
     QVERIFY(!w.toolbarHidden());
     QTRY_VERIFY(toolbar->graphicsEffect() == nullptr);
+  }
+
+  void autoHideBarNeverCoversTheDockedSidebar() {
+    MainWindow w;
+    w.resize(1200, 760);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    if (side->isHidden()) w.toggleSidebar();
+    QVERIFY(side->isVisible() && !side->isFloating());
+    view->setFocus();
+    pointAtDocument(w);
+    QTest::qWait(50);
+    QAbstractButton* tab = nullptr;
+    for (auto* button : side->findChildren<QAbstractButton*>(QStringLiteral("sideTab")))
+      if (!tab || button->mapTo(&w, QPoint(0, 0)).y() < tab->mapTo(&w, QPoint(0, 0)).y()) tab = button;
+    QVERIFY(tab);
+    const auto tabTop = [&] { return tab->mapTo(&w, QPoint(0, 0)).y(); };
+    const auto barBottom = [&] { return toolbar->mapTo(&w, QPoint(0, toolbar->height())).y(); };
+
+    // Hidden: the sidebar takes the top too.
+    QScrollBar* bar = view->verticalScrollBar();
+    bar->setValue(bar->value() + 120);
+    QVERIFY(w.toolbarHidden());
+    QTRY_VERIFY(!toolbar->isVisible());
+    const int tabHidden = tabTop();
+    QVERIFY(tabHidden < toolbar->height());
+    // Shown over the document (Alt here; the top edge works the same way):
+    // the sidebar's tabs move below the bar, the document stays put.
+    const int textTop = view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value();
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(tabTop() >= barBottom());
+    QCOMPARE(view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(), textTop);
+    shot(&w, QStringLiteral("topbar-sidebar-revealed"));
+    // Hidden again: the tabs go back up.
+    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    QTRY_COMPARE(tabTop(), tabHidden);
+    // Opening the sidebar while the bar is shown puts it below the bar too.
+    w.toggleSidebar();
+    QVERIFY(side->isHidden());
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    w.toggleSidebar();
+    QVERIFY(side->isVisible());
+    QTRY_VERIFY(tabTop() >= barBottom());
   }
 
   void autoHideWaitsForUnsavedChangesAndComposition() {

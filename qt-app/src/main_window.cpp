@@ -1001,6 +1001,7 @@ void MainWindow::layoutSidebar() {
     side_->setGeometry(12, 8, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16));
     if (side_->isVisible()) side_->raise();
   }
+  updateSidebarInset();
 }
 
 void MainWindow::setSidebarVisible(bool visible, bool remember) {
@@ -1762,6 +1763,15 @@ void MainWindow::setToolbarFloating(bool floating) {
     layout->insertWidget(0, toolbar_);
     keepDocumentStill(height);
   }
+  updateSidebarInset();
+}
+
+void MainWindow::updateSidebarInset() {
+  // While the bar floats in view, the docked sidebar starts below it, so the
+  // bar never covers its tabs. The document stays where it is.
+  if (!side_ || !toolbar_) return;
+  const bool covered = toolbarFloating_ && !toolbarHidden_ && !sideFloating_;
+  side_->setTopInset(covered ? theme::toolbarHeight() : 0);
 }
 
 void MainWindow::placeFloatingToolbar() {
@@ -1784,6 +1794,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   // in its own place again (updateToolbarAutoHide).
   if (hidden) setToolbarFloating(true);
   if (toolbarHotZone_) toolbarHotZone_->hide();
+  if (!hidden) updateSidebarInset();
   const bool wasHidden = toolbar_->isHidden();
   toolbar_->show();
   if (toolbarFloating_) placeFloatingToolbar();
@@ -1798,6 +1809,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
     if (toolbarHidden_) {
       // Gone: nothing of it stays on screen, and the top edge listens.
       toolbar_->hide();
+      updateSidebarInset();
       if (toolbarHotZone_ && toolbarFloating_) {
         placeFloatingToolbar();
         toolbarHotZone_->show();

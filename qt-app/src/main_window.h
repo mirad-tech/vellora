@@ -103,6 +103,7 @@ class MainWindow : public QMainWindow {
   bool toolbarAutoHideAllowed() const;
   void setToolbarFloating(bool floating);
   void placeFloatingToolbar();
+  void updateSidebarInset();
   void keepDocumentStill(int documentTopShift);
   bool pointerAtTop() const;
   void setToolbarHidden(bool hidden, bool animate = true);

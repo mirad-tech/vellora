@@ -169,6 +169,8 @@ class SidePanel : public QFrame {
   void setOutlineAvailable(bool available);
   void setFloating(bool floating);
   bool isFloating() const { return floating_; }
+  // Room kept above the tabs while the top bar floats over the window.
+  void setTopInset(int inset);
   void applyTheme();
   void focusCurrent();
 

@@ -1058,6 +1058,13 @@ void SidePanel::focusCurrent() {
   else outlineTab_->setFocus(Qt::OtherFocusReason);
 }
 
+void SidePanel::setTopInset(int inset) {
+  QMargins margins = layout()->contentsMargins();
+  if (margins.top() == 10 + inset) return;
+  margins.setTop(10 + inset);
+  layout()->setContentsMargins(margins);
+}
+
 void SidePanel::setFloating(bool floating) {
   if (floating_ == floating) return;
   floating_ = floating;
