@@ -1779,9 +1779,11 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
 bool MainWindow::updateInstallable() const {
   if (latestRelease_.status != update_check::Result::Status::NewVersion) return false;
   const app_update::Kind kind = app_update::currentKind();
-  return app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
-                               app_update::appImageArch())
-      .has_value();
+  const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
+                                           app_update::appImageArch());
+  // An AppImage is replaced in its own folder, which must be writable.
+  return asset && (kind != app_update::Kind::AppImage ||
+                   QFileInfo(QFileInfo(app_update::downloadPath(kind, *asset)).absolutePath()).isWritable());
 }
 
 void MainWindow::syncUpdateState() {
@@ -1802,8 +1804,9 @@ void MainWindow::startUpdateDownload() {
   const app_update::Kind kind = app_update::currentKind();
   const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
                                            app_update::appImageArch());
-  if (!asset) {
-    // Portable copy or no file for this build: the release page instead.
+  // Portable copy, no file for this build, or an AppImage in a folder this
+  // user cannot write: the release page instead.
+  if (!asset || !updateInstallable()) {
     if (latestRelease_.page.isValid()) QDesktopServices::openUrl(latestRelease_.page);
     return;
   }
@@ -1836,7 +1839,9 @@ void MainWindow::restartToUpdate() {
   // closeEvent asks about unsaved changes first, then installs.
   installOnClose_ = true;
   close();
-  if (isVisible()) installOnClose_ = false;
+  // Still open: the user kept editing (a close waiting for the input method
+  // to finish composing still installs once it closes).
+  if (isVisible() && !deferredClose_) installOnClose_ = false;
 }
 
 void MainWindow::positionUpdateNotice() {

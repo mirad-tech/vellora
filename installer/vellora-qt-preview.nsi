@@ -241,6 +241,15 @@ Function RegisterMarkdownAssociations
   MessageBox MB_ICONEXCLAMATION|MB_OK "$(AssocFailed)" /SD IDOK
 FunctionEnd
 
+; A failed in-app update (silent, so its message boxes are skipped) must not
+; leave the user without Vellora: open the copy that is still installed.
+Function .onInstFailed
+  ${If} $UpdateMode == 1
+  ${AndIf} ${FileExists} "$INSTDIR\vellora.exe"
+    Exec '"$INSTDIR\vellora.exe"'
+  ${EndIf}
+FunctionEnd
+
 Function .onInstSuccess
   ${If} $UpdateMode == 1
     ; Only for the in-app update the user started: reopen the updated Vellora.

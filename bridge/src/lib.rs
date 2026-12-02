@@ -122,6 +122,10 @@ fn link_json(link: &vellora_md::Link) -> Value {
   json!({ "href": link.href, "title": link.title, "reference": link.reference.as_ref().map(reference_json) })
 }
 
+fn aligns_as_block(map: &serde_json::Map<String, Value>) -> bool {
+  matches!(map.get("type").and_then(Value::as_str), Some("paragraph" | "heading" | "raw"))
+}
+
 fn wrapper_alignment(wrappers: &[(String, Option<String>)]) -> Option<&'static str> {
   wrappers.iter().rev().find_map(|(_, align)| match align.as_deref() {
     Some("center") | Some("middle") => Some("center"),
@@ -143,7 +147,9 @@ fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
       Alignment::None => continue,
     };
     if let Value::Object(map) = block {
-      map.insert("align".to_string(), json!(align));
+      if aligns_as_block(map) {
+        map.insert("align".to_string(), json!(align));
+      }
     }
   }
   if !preview.pictures.is_empty() {
@@ -266,7 +272,9 @@ fn plan_json(document: &Document) -> Value {
           _ => None,
         };
         if let Some(align) = wrapper_alignment(&wrappers) {
-          if wrapper.is_none() {
+          // Paragraphs, headings and HTML blocks only: a table's "align" is
+          // its column alignment, kept for serialization.
+          if wrapper.is_none() && aligns_as_block(map) {
             map.insert("align".to_string(), json!(align));
           }
         }
@@ -1172,6 +1180,9 @@ mod tests {
     assert_eq!(blocks[3]["align"], "center");
     assert_eq!(blocks[4]["hidden"], true);
     assert!(blocks[5].get("align").is_none(), "{plan}");
+    let table =
+      plan_json(&vellora_md::parse("<div align=\"center\">\n\n| a | b |\n|:-:|--:|\n| 1 | 2 |\n\n</div>\n"));
+    assert_eq!(table["blocks"][1]["align"], json!(["center", "right"]), "{table}");
     for text in ["<div>text</div>\n", "<div><img src=a.png></div>\n", "<br>\n"] {
       let plan = plan_json(&vellora_md::parse(text));
       assert!(plan["blocks"].as_array().unwrap().iter().all(|b| b["hidden"] != true), "{text}: {plan}");
