@@ -19,6 +19,7 @@
 #include "app_style.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "heap_trim.h"
 #include "main_window.h"
 #include "source_view.h"
 #include "theme.h"
@@ -26,6 +27,7 @@
 #include "ui_text.h"
 
 int main(int argc, char** argv) {
+  heap_trim::configure();
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));

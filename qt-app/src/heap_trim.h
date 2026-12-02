@@ -25,6 +25,20 @@
 
 namespace heap_trim {
 
+// Call once at startup, before threads exist. glibc raises its trim and mmap
+// thresholds each time a large block is freed (up to 32 MB / 64 MB), after
+// which freed memory at the top of a heap is kept and later large buffers are
+// carved from the heaps instead of being unmapped on free. Fixing the trim
+// threshold at its 128 KB default turns that off, so freed tops shrink and
+// the big transient buffers of a load (document text, bridge JSON) go back to
+// the system when freed. Large allocations then always use mmap; that costs a
+// few page faults per buffer, which is noise next to parsing or layout.
+inline void configure() {
+#if defined(__GLIBC__)
+  mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+#endif
+}
+
 inline void releaseFreedMemory() {
 #if defined(__GLIBC__)
   malloc_trim(0);
