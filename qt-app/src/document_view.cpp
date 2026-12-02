@@ -615,9 +615,12 @@ void DocumentView::applyReadingWidth() {
     viewport()->update();
     return;
   }
+  // At the very top the anchor would land below the top padding: stay at 0.
+  const bool atTop = scrollValue() <= 0;
   const QJsonObject anchor = readingAnchor();
   relayout();
-  if (!anchor.isEmpty()) restoreReadingAnchor(anchor);
+  if (atTop) setScrollValue(0);
+  else if (!anchor.isEmpty()) restoreReadingAnchor(anchor);
   viewport()->update();
 }
 

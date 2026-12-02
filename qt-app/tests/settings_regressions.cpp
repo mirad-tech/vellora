@@ -997,12 +997,18 @@ class SettingsRegressions : public QObject {
     w.autoHideToolbarNow();
     QVERIFY(w.toolbarHidden());
     QCOMPARE(textTop(), further);
-    // Back near the top it shows and stays, even over the document.
+    // Scrolling back up near the top: the bar shows in its own place above
+    // the text, never over the first lines, and the text does not jump.
     bar->setValue(10);
+    const int nearTop = textTop();
     QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(toolbar->isVisible());
+    QVERIFY(view->viewport()->mapTo(&w, QPoint(0, 0)).y() >= toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+    QCOMPARE(textTop(), nearTop);
+    bar->setValue(0);
+    QVERIFY(!w.toolbarHidden());
+    QCOMPARE(textTop(), view->viewport()->mapTo(&w, QPoint(0, 0)).y());
     w.autoHideToolbarNow();
-    QVERIFY(!w.toolbarHidden());
-    bar->setValue(12);
     QVERIFY(!w.toolbarHidden());
 
     // A document shorter than the window never hides the bar.
@@ -1138,6 +1144,27 @@ class SettingsRegressions : public QObject {
     QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
     QSettings settings;
     QVERIFY(!settings.contains(QStringLiteral("appearance/textSize")));
+  }
+
+  void sizeAndWidthChangesAtTheTopStayAtTheTop() {
+    MainWindow w;
+    w.restoreWorkspace();
+    w.resize(1400, 760);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+    Preferences prefs;
+    prefs.textSize = TextSize::Larger;
+    w.setPreferences(prefs);
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+    prefs.readingWidth = ReadingWidth::Narrow;
+    w.setPreferences(prefs);
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+    w.setPreferences(Preferences());
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
   }
 
   void textSizeWaitsForUnsavedEditsInTheReadingView() {

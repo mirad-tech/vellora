@@ -252,8 +252,18 @@ void MainWindow::buildUi() {
     // bar, scrolling back up shows it again.
     const int previous = std::exchange(lastDocumentScroll_, value);
     if (!preferences_.autoHideToolbar || applying_ || keepingDocumentStill_) return;
-    if (value > previous) autoHideToolbarNow();
-    else if (value < previous && toolbarHidden_) revealToolbar();
+    if (value > previous) {
+      autoHideToolbarNow();
+    } else if (value < previous) {
+      // Back near the top the bar returns to its own place above the text,
+      // which stays still, so it never covers the first lines.
+      if (toolbarFloating_ && value < toolbar_->height()) {
+        setToolbarHidden(false);
+        setToolbarFloating(false);
+      } else if (toolbarHidden_) {
+        revealToolbar();
+      }
+    }
   });
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
   refreshIdentity();
@@ -1362,6 +1372,7 @@ void MainWindow::applyTextSize() {
   const QJsonObject result = bridge::planFor(markdown);
   if (!result.value("ok").toBool()) return;
   textSizeStale_ = false;
+  const bool atTop = documentView_->scrollValue() <= 0;
   const QJsonObject anchor = documentView_->readingAnchor();
   const auto selection = documentView_->selectionState();
   {
@@ -1370,7 +1381,8 @@ void MainWindow::applyTextSize() {
     documentView_->setPlan(result.value("plan").toObject(), documentPath_);
     documentView_->setPreviewContext(markdown);
     documentView_->restoreSelectionState(selection);
-    if (!anchor.isEmpty()) documentView_->restoreReadingAnchor(anchor);
+    if (atTop) documentView_->setScrollValue(0);
+    else if (!anchor.isEmpty()) documentView_->restoreReadingAnchor(anchor);
   }
   lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
   if (!documentMode_) documentScroll_ = documentView_->scrollValue();
@@ -1746,8 +1758,8 @@ bool MainWindow::toolbarMayHide() const {
   // The first hide gives the bar's space to the document and scrolls it by the
   // bar's height to keep the text still. Near the top, or in a document too
   // short to scroll that far, the scroll would be cut short and the text would
-  // jump, so the bar stays until the reader is further down. Back near the
-  // top it stays too, where it covers nothing but the page's top margin.
+  // jump, so the bar stays until the reader is further down. (Scrolling back
+  // up near the top puts it back in its place; see the scroll handler.)
   if (documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
   // Ask where the pointer really is: underMouse() can stay set after the
   // pointer has left (seen on X11 when the bar reappears under it).

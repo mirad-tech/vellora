@@ -50,6 +50,8 @@ rm -rf "$appdir"
 make -C "$build_root/app" install INSTALL_ROOT="$appdir"
 
 mkdir -p "$tools" "$out_dir"
+out_dir="$(cd "$out_dir" && pwd)"
+tools="$(cd "$tools" && pwd)"
 fetch() {
   local name="$1" url="$2"
   if [[ ! -x "$tools/$name" ]]; then
@@ -79,12 +81,13 @@ if [[ -n "$update_repo" ]]; then
   export LDAI_UPDATE_INFORMATION="gh-releases-zsync|${update_repo%%/*}|${update_repo#*/}|latest|Vellora-*-$arch.AppImage.zsync"
 fi
 
-"$tools/linuxdeploy-$arch.AppImage" \
+# appimagetool writes the .zsync into the working directory, so run it there.
+(cd "$out_dir" && "$tools/linuxdeploy-$arch.AppImage" \
   --appdir "$appdir" \
   --executable "$appdir/usr/bin/vellora" \
   --desktop-file "$appdir/usr/share/applications/vellora.desktop" \
   --plugin qt \
-  --output appimage
+  --output appimage)
 
 # Settings > Check for Updates reads the GitHub API over HTTPS: QtNetwork needs
 # a TLS backend plugin (the OpenSSL one uses the system's libssl).
