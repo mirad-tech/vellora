@@ -73,31 +73,46 @@ fn guarded(f: impl FnOnce() -> Value) -> *mut c_char {
   into_c_string(result)
 }
 
+// Inline marks are written only when set: `bold`, `italic` and `strike` are
+// omitted when false and `link` when absent. Plain runs dominate a large
+// document and every key is stored again in each run object on the Qt side
+// (QJsonObject keeps no shared key table), so writing defaults cost about a
+// third of the plan's size and parse memory. The Qt shell reads all four with
+// toBool()/toObject(), where a missing key means false/none.
+fn insert_marks(run: &mut Value, marks: &vellora_md::Marks) {
+  if let Value::Object(map) = run {
+    for (key, set) in [("bold", marks.bold), ("italic", marks.italic), ("strike", marks.strike)] {
+      if set {
+        map.insert(key.to_string(), Value::Bool(true));
+      }
+    }
+    if let Some(link) = &marks.link {
+      map.insert("link".to_string(), link_json(link));
+    }
+  }
+}
+
 fn runs_json(inlines: &[Inline]) -> Value {
   let mut runs = Vec::new();
   for inline in inlines {
     match inline {
-      Inline::Text { text, marks } => runs.push(json!({
-        "kind": "text",
-        "text": text,
-        "bold": marks.bold,
-        "italic": marks.italic,
-        "strike": marks.strike,
-        "link": marks.link.as_ref().map(link_json),
-      })),
-      Inline::Code { text, marks } => runs.push(json!({
-        "kind": "code",
-        "text": text,
-        "bold": marks.bold,
-        "italic": marks.italic,
-        "strike": marks.strike,
-        "link": marks.link.as_ref().map(link_json),
-      })),
-      Inline::HardBreak { marks } | Inline::SoftBreak { marks } => runs.push(json!({
-        "kind": if matches!(inline, Inline::HardBreak { .. }) { "hardBreak" } else { "softBreak" },
-        "bold": marks.bold, "italic": marks.italic, "strike": marks.strike,
-        "link": marks.link.as_ref().map(link_json),
-      })),
+      Inline::Text { text, marks } => {
+        let mut run = json!({ "kind": "text", "text": text });
+        insert_marks(&mut run, marks);
+        runs.push(run);
+      }
+      Inline::Code { text, marks } => {
+        let mut run = json!({ "kind": "code", "text": text });
+        insert_marks(&mut run, marks);
+        runs.push(run);
+      }
+      Inline::HardBreak { marks } | Inline::SoftBreak { marks } => {
+        let mut run = json!({
+          "kind": if matches!(inline, Inline::HardBreak { .. }) { "hardBreak" } else { "softBreak" },
+        });
+        insert_marks(&mut run, marks);
+        runs.push(run);
+      }
       Inline::Image { src, alt, title, marks, alt_source, reference } => runs.push(json!({
         "kind": "image",
         "src": src,

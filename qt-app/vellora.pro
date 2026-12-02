@@ -47,6 +47,7 @@ win32-msvc* {
 }
 
 HEADERS += $$PWD/src/image_decode.h
+HEADERS += $$PWD/src/heap_trim.h
 
 SOURCES += $$PWD/src/file_tree_panel.cpp
 HEADERS += $$PWD/src/file_tree_panel.h
