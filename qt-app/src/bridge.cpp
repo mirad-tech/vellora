@@ -56,9 +56,11 @@ QJsonObject consume(char* raw) {
   if (raw == nullptr) {
     return QJsonObject{{"ok", false}, {"code", "BRIDGE"}, {"message", "native bridge returned null"}};
   }
-  const QByteArray bytes(raw);
+  // Parse the Rust buffer in place: a plan is several MB of JSON for a large
+  // document, and copying it into a QByteArray first doubled that at the peak.
+  // fromJson copies every value it keeps, so the buffer can go right after.
+  const QJsonDocument document = QJsonDocument::fromJson(QByteArray::fromRawData(raw, qstrlen(raw)));
   vellora_free(raw);
-  const QJsonDocument document = QJsonDocument::fromJson(bytes);
   if (!document.isObject()) {
     return QJsonObject{{"ok", false}, {"code", "BRIDGE"}, {"message", "invalid bridge payload"}};
   }

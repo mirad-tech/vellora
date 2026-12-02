@@ -39,6 +39,7 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
+#include "heap_trim.h"
 #include "settings_page.h"
 #include "source_view.h"
 #include "theme.h"
@@ -54,6 +55,34 @@ constexpr int kModeDocument = 0;
 constexpr int kModeSource = 1;
 QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
+}
+
+// Moves the result out of a finished watcher. watcher->result() returns a copy
+// and the future keeps its own until the watcher is deleted, which would keep a
+// large plan alive through the whole apply step.
+QJsonObject takeResult(QFutureWatcher<QJsonObject>* watcher) {
+  QFuture<QJsonObject> future = watcher->future();
+  return future.isValid() && future.resultCount() > 0 ? future.takeResult() : QJsonObject();
+}
+
+// What sourceOffsetForReadingAnchor() reads from a plan: each top-level block's
+// segment and retained source. Kept instead of the whole plan when only the
+// source-mode switch after an open still needs it.
+QJsonObject anchorPlan(const QJsonObject& plan) {
+  QJsonArray blocks;
+  for (const auto& value : plan.value("blocks").toArray()) {
+    const QJsonObject block = value.toObject();
+    blocks.append(QJsonObject{{"segment", block.value("segment")}, {"source", block.value("source")}});
+  }
+  return QJsonObject{{"blocks", blocks}};
+}
+
+// A plan built on a worker thread, with that thread's arena trimmed after the
+// parse temporaries are freed (see heap_trim.h).
+QJsonObject planOnWorker(const QString& markdown) {
+  QJsonObject result = bridge::planFor(markdown);
+  heap_trim::releaseFreedMemory();
+  return result;
 }
 
 int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& plan) {
@@ -422,13 +451,15 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
   auto* watcher = new QFutureWatcher<QJsonObject>(this);
   connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
           [this, watcher, sourceMode] {
-            const QJsonObject payload = watcher->result();
+            QJsonObject payload = takeResult(watcher);
             watcher->deleteLater();
             if (payload.value("ok").toBool()) {
-              applyDocument(payload);
+              const QJsonObject openedPlan =
+                  sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
+              applyDocument(std::move(payload));
               opening_ = false;
+              heap_trim::releaseSoon(this);
               if (sourceMode) {
-                const QJsonObject openedPlan = payload.value("plan").toObject();
                 setModeWithPlan(kModeSource, &openedPlan);
                 return;
               }
@@ -438,9 +469,15 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
             }
             finishAsync();
           });
-  watcher->setFuture(QtConcurrent::run(std::move(openDocument)));
+  watcher->setFuture(QtConcurrent::run([openDocument = std::move(openDocument)] {
+    QJsonObject payload = openDocument();
+    // The parse tree, the JSON text and the parser's scratch were freed on
+    // this worker thread, into its own malloc arena: return those pages now.
+    heap_trim::releaseFreedMemory();
+    return payload;
+  }));
 }
-void MainWindow::applyDocument(const QJsonObject& payload) {
+void MainWindow::applyDocument(QJsonObject payload) {
   QScopedValueRollback<bool> applying(applying_, true);
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
@@ -456,8 +493,12 @@ void MainWindow::applyDocument(const QJsonObject& payload) {
   documentViewMarkdown_ = savedMarkdown_;
   sourceBaselineMarkdown_ = savedMarkdown_;
   lineEnding_ = payload.value("lineEnding").toString(QStringLiteral("\n"));
-  const QJsonObject plan = payload.value("plan").toObject();
-  documentView_->setPlan(plan, documentPath_);
+  // Only the outline is read from the plan after the view is built; keep that
+  // and move the plan itself into the view so it is freed before layout.
+  const QJsonObject outlinePlan{{"outline", payload.value("plan").toObject().value("outline")}};
+  QJsonObject plan = payload.take("plan").toObject();
+  payload = QJsonObject();
+  documentView_->setPlan(std::move(plan), documentPath_);
   textSizeStale_ = false;
   documentView_->setPreviewContext(draftMarkdown_);
   sourceView_->setMarkdown(savedMarkdown_);
@@ -476,7 +517,7 @@ void MainWindow::applyDocument(const QJsonObject& payload) {
   sourceMatches_.clear();
   sourceSearchIndex_ = -1;
   // The sidebar stays open: its file panel is how documents are switched.
-  refreshOutline(plan);
+  refreshOutline(outlinePlan);
   updateActiveHeading();
   refreshIdentity();
   documentView_->setFocus();
@@ -619,7 +660,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       auto* watcher = new QFutureWatcher<QJsonObject>(this);
       connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
               [this, watcher, anchor, applySourceSwitch] {
-                const QJsonObject parsed = watcher->result();
+                const QJsonObject parsed = takeResult(watcher);
                 watcher->deleteLater();
                 planning_ = false;
                 if (!parsed.value("ok").toBool()) {
@@ -629,8 +670,9 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
                   return;
                 }
                 applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject()));
+                heap_trim::releaseSoon(this);
               });
-      watcher->setFuture(QtConcurrent::run([markdown] { return bridge::planFor(markdown); }));
+      watcher->setFuture(QtConcurrent::run([markdown] { return planOnWorker(markdown); }));
     } else {
       sourceScroll_ = sourceView_->verticalScrollBar()->value();
       sourceTopInset_ = sourceView_->topInset();
@@ -656,7 +698,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       auto* watcher = new QFutureWatcher<QJsonObject>(this);
       connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
               [this, watcher, markdown, documentSelection, applyDocumentSwitch] {
-                const QJsonObject result = watcher->result();
+                QJsonObject result = takeResult(watcher);
                 watcher->deleteLater();
                 planning_ = false;
                 if (!result.value("ok").toBool()) {
@@ -665,16 +707,19 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
                   finishAsync();
                   return;
                 }
-                const QJsonObject plan = result.value("plan").toObject();
                 documentBaselineMarkdown_ = markdown;
                 documentViewMarkdown_ = markdown;
-                documentView_->setPlan(plan, documentPath_);
+                // Moved in as the only reference: freed before layout.
+                QJsonObject plan = result.take("plan").toObject();
+                result = QJsonObject();
+                documentView_->setPlan(std::move(plan), documentPath_);
+                heap_trim::releaseSoon(this);
                 textSizeStale_ = false;
                 documentView_->setPreviewContext(markdown);
                 documentView_->restoreSelectionState(documentSelection);
                 applyDocumentSwitch();
               });
-      watcher->setFuture(QtConcurrent::run([markdown] { return bridge::planFor(markdown); }));
+      watcher->setFuture(QtConcurrent::run([markdown] { return planOnWorker(markdown); }));
     }
   });
 }
@@ -726,7 +771,11 @@ bool MainWindow::save(QString conflictToken) {
     if (!current()) return {};
     if (result.value("ok").toBool()) {
       if (reload) {
-        applyDocument(result);
+        // The caller only reads ok/code/message: hand the plan to the view alone.
+        QJsonObject payload = result;
+        result.remove(QStringLiteral("plan"));
+        applyDocument(std::move(payload));
+        heap_trim::releaseSoon(this);
       } else {
         savedMarkdown_ = content;
         savedFeedback_ = true;
@@ -825,6 +874,7 @@ void MainWindow::refreshOutlineForDraft(bool force) {
     return;
   const QJsonObject result = bridge::planFor(draftMarkdown_);
   if (result.value("ok").toBool()) refreshOutline(result.value("plan").toObject());
+  heap_trim::releaseSoon(this);
 }
 
 void MainWindow::refreshOutline(const QJsonObject& plan) {
@@ -1373,7 +1423,7 @@ void MainWindow::applyTextSize() {
   // would drop them, so wait for the next save or open.
   if (compositionActive() || busy_ || planning_ || (documentMode_ && dirty_)) return;
   const QString markdown = documentViewMarkdown_;
-  const QJsonObject result = bridge::planFor(markdown);
+  QJsonObject result = bridge::planFor(markdown);
   if (!result.value("ok").toBool()) return;
   textSizeStale_ = false;
   const bool atTop = documentView_->scrollValue() <= 0;
@@ -1382,12 +1432,15 @@ void MainWindow::applyTextSize() {
   {
     QScopedValueRollback<bool> applying(applying_, true);
     documentBaselineMarkdown_ = markdown;
-    documentView_->setPlan(result.value("plan").toObject(), documentPath_);
+    QJsonObject plan = result.take("plan").toObject();
+    result = QJsonObject();
+    documentView_->setPlan(std::move(plan), documentPath_);
     documentView_->setPreviewContext(markdown);
     documentView_->restoreSelectionState(selection);
     if (atTop) documentView_->setScrollValue(0);
     else if (!anchor.isEmpty()) documentView_->restoreReadingAnchor(anchor);
   }
+  heap_trim::releaseSoon(this);
   lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
   if (!documentMode_) documentScroll_ = documentView_->scrollValue();
   if (search_->isVisible()) refreshSearch(true);

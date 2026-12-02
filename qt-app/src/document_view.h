@@ -59,7 +59,9 @@ class DocumentView : public QAbstractScrollArea {
  public:
   explicit DocumentView(QWidget* parent = nullptr);
 
-  void setPlan(const QJsonObject& plan, const QString& documentPath);
+  // By value: a caller that std::moves its only reference lets the parsed plan
+  // be freed before the document is laid out, instead of after.
+  void setPlan(QJsonObject plan, const QString& documentPath);
   // Rebases image and link resolution after the open file, or a folder that
   // contains it, was renamed in place. The document, undo history, selection
   // and image caches stay: cache keys are identities only, and every read

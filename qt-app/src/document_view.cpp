@@ -738,7 +738,7 @@ void DocumentView::setReadOnly(bool readOnly) {
   if (auto* method = QGuiApplication::inputMethod()) method->update(Qt::ImEnabled);
 }
 
-void DocumentView::setPlan(const QJsonObject& plan, const QString& documentPath) {
+void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   clearPreeditLayout(); preedit_.clear();
   stopHeadingScroll();
   resetCodeCopyFeedback();
@@ -756,16 +756,18 @@ void DocumentView::setPlan(const QJsonObject& plan, const QString& documentPath)
   }
   documentPath_ = documentPath;
   previewContext_.clear();
-  const QJsonArray planBlocks = plan.value("blocks").toArray();
-  bool hasRawBlock = false;
-  for (const auto& block : planBlocks) {
-    if (block.toObject().value("type").toString() == QStringLiteral("raw")) {
-      hasRawBlock = true;
-      break;
+  {
+    const QJsonArray planBlocks = plan.value("blocks").toArray();
+    bool hasRawBlock = false;
+    for (const auto& block : planBlocks) {
+      if (block.toObject().value("type").toString() == QStringLiteral("raw")) {
+        hasRawBlock = true;
+        break;
+      }
     }
-  }
-  if (hasRawBlock) {
-    for (const auto& block : planBlocks) previewContext_ += block.toObject().value("source").toString();
+    if (hasRawBlock) {
+      for (const auto& block : planBlocks) previewContext_ += block.toObject().value("source").toString();
+    }
   }
   typingContinuation_ = false;
   cachedDocumentHeight_=-1; pendingGeometryBlock_=QTextBlock(); fullGeometryPending_=false;
@@ -779,6 +781,10 @@ void DocumentView::setPlan(const QJsonObject& plan, const QString& documentPath)
   document_->setLayoutEnabled(false);
   document_->setUndoRedoEnabled(false);
   buildDocument(plan);
+  // Everything below reads the document and the slimmed modelTree_. Dropping
+  // this reference (the last one when the caller moved it in) frees the parsed
+  // plan before layout allocates, which lowers the peak for large files.
+  plan = QJsonObject();
   originalReferenceFingerprints_.clear();
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -834,6 +840,34 @@ QJsonArray annotatePlanNodes(const QJsonArray& input, int& nextNode) {
         }
         items.append(annotatePlanNodes(children, nextNode));
       }
+      node.insert(QStringLiteral("items"), items);
+    }
+    result.append(node);
+  }
+  return result;
+}
+
+// After the document is built, modelTree_ is only read for structure: segment
+// and node ids, the retained segment `source`, list numbering, nesting, table
+// column alignment and the original text of hidden raw HTML (serializeNode,
+// serializeFlatSegment, segmentBounds, readingAnchor, protectNestedStructure).
+// The inline runs, table cells, code text and raw previews were turned into
+// QTextDocument content and are never read from the model again; they made up
+// most of a large document's model, kept for the life of the document.
+QJsonArray slimBuiltModel(const QJsonArray& input) {
+  static const QLatin1StringView renderOnly[] = {
+      QLatin1StringView("runs"), QLatin1StringView("header"), QLatin1StringView("rows"),
+      QLatin1StringView("cellHeaders"), QLatin1StringView("spans"), QLatin1StringView("preview")};
+  QJsonArray result;
+  for (const auto& value : input) {
+    QJsonObject node = value.toObject();
+    for (const auto key : renderOnly) node.remove(key);
+    if (node.value(QStringLiteral("type")).toString() == QStringLiteral("code")) node.remove(QStringLiteral("text"));
+    if (node.contains(QStringLiteral("blocks")))
+      node.insert(QStringLiteral("blocks"), slimBuiltModel(node.value(QStringLiteral("blocks")).toArray()));
+    if (node.contains(QStringLiteral("items"))) {
+      QJsonArray items;
+      for (const auto& item : node.value(QStringLiteral("items")).toArray()) items.append(slimBuiltModel(item.toArray()));
       node.insert(QStringLiteral("items"), items);
     }
     result.append(node);
@@ -1631,6 +1665,7 @@ void DocumentView::buildDocument(const QJsonObject& plan) {
     editableSegments_.insert(ctx.hiddenInsertionSegment);
   }
   ctx.cursor.endEditBlock();
+  modelTree_ = slimBuiltModel(modelTree_);
 }
 
 bool DocumentView::refreshParagraphIndents(const QTextBlock& only) {

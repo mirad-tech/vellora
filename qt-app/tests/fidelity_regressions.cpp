@@ -225,7 +225,7 @@ class FidelityRegressions : public QObject {
   }
   void nestedReferenceMarksSurviveNeighborEdit() {
     QFETCH(QString,label);const QString source="before ["+label+"][r] tail\n\n[r]: https://example.com/\n";
-    auto linkedCharacters=[](const QString& md){QJsonArray chars;for(const auto& value:blocks(md).first().toObject().value("runs").toArray()){const auto run=value.toObject();if(run.value("link").isNull())continue;for(QChar ch:run.value("text").toString())chars.append(QJsonObject{{"text",QString(ch)},{"bold",run.value("bold")},{"italic",run.value("italic")},{"strike",run.value("strike")},{"href",run.value("link").toObject().value("href")}});}return chars;};
+    auto linkedCharacters=[](const QString& md){QJsonArray chars;for(const auto& value:blocks(md).first().toObject().value("runs").toArray()){const auto run=value.toObject();if(run.value("link").toObject().isEmpty())continue;for(QChar ch:run.value("text").toString())chars.append(QJsonObject{{"text",QString(ch)},{"bold",run.value("bold")},{"italic",run.value("italic")},{"strike",run.value("strike")},{"href",run.value("link").toObject().value("href")}});}return chars;};
     DocumentView v;load(v,source);QVERIFY(appendAfter(v,"tail"));const QString saved=save(v,source);QVERIFY2(linkedCharacters(saved)==linkedCharacters(source),qPrintable(saved));
   }
   void referenceReplacementBoundaries_data() {

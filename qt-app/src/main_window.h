@@ -126,7 +126,9 @@ class MainWindow : public QMainWindow {
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void finishAsync();
   bool save(QString conflictToken = QString());
-  void applyDocument(const QJsonObject& payload);
+  // Takes the payload by value so its plan can be handed to the view as the
+  // only reference and freed as soon as the view is built (see setPlan).
+  void applyDocument(QJsonObject payload);
   void setMode(int mode);
   void setModeWithPlan(int mode, const QJsonObject* precomputedPlan);
   void refreshIdentity();
