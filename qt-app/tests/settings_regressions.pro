@@ -36,3 +36,11 @@ CONFIG += lrelease embed_translations
 # Settings page and update check, used by MainWindow.
 SOURCES += $$PWD/../src/settings_page.cpp $$PWD/../src/update_check.cpp
 HEADERS += $$PWD/../src/settings_page.h $$PWD/../src/update_check.h
+
+# Network images (off unless the user turns them on).
+SOURCES += $$PWD/../src/remote_images.cpp
+HEADERS += $$PWD/../src/remote_images.h
+
+# In-app update (download, verify, install on restart).
+SOURCES += $$PWD/../src/app_update.cpp
+HEADERS += $$PWD/../src/app_update.h

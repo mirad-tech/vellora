@@ -14,6 +14,7 @@
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
+#include "app_update.h"
 #include "update_check.h"
 
 using app_settings::LanguageChoice;
@@ -1391,6 +1392,101 @@ class SettingsRegressions : public QObject {
     theme::setMode(theme::Mode::System);
     ui_language::apply(*qApp, ui_language::Language::Chinese);
   }
+  // -------------------------------------------------------------- 0.2.2
+
+  void networkImagesAreOffByDefaultAndPersist() {
+    clearStore();
+    QSettings settings;
+    QVERIFY(!app_settings::loadPreferences(settings).showNetworkImages);
+    Preferences on;
+    on.showNetworkImages = true;
+    app_settings::savePreferences(settings, on);
+    QCOMPARE(settings.value(QStringLiteral("appearance/networkImages")).toBool(), true);
+    QVERIFY(app_settings::loadPreferences(settings).showNetworkImages);
+    app_settings::savePreferences(settings, Preferences());
+    QVERIFY(!settings.contains(QStringLiteral("appearance/networkImages")));
+    SettingsPage page(Preferences{});
+    auto* toggle = page.findChild<ToggleSwitch*>(QStringLiteral("networkImagesToggle"));
+    QVERIFY(toggle);
+    QVERIFY(!toggle->isChecked());
+    QSignalSpy changed(&page, &SettingsPage::preferencesChanged);
+    toggle->click();
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(page.preferences().showNetworkImages);
+  }
+
+  void releaseAssetsNeedADigestAndAProjectDownload() {
+    const QByteArray hash(64, 'a');
+    const QString download = QStringLiteral("https://github.com/mirad-tech/vellora/releases/download/v9.0.0/");
+    auto asset = [](const QString& name, const QString& url, const QString& digest) {
+      QJsonObject object{{QStringLiteral("name"), name}, {QStringLiteral("size"), 10},
+                         {QStringLiteral("browser_download_url"), url}};
+      if (!digest.isEmpty()) object.insert(QStringLiteral("digest"), digest);
+      return object;
+    };
+    const QString sha = QStringLiteral("sha256:") + QString::fromLatin1(hash);
+    const QJsonObject release{
+        {QStringLiteral("tag_name"), QStringLiteral("v9.0.0")},
+        {QStringLiteral("html_url"), QStringLiteral("https://github.com/mirad-tech/vellora/releases/tag/v9.0.0")},
+        {QStringLiteral("assets"),
+         QJsonArray{asset(QStringLiteral("Vellora-Setup-9.0.0.exe"), download + QStringLiteral("Vellora-Setup-9.0.0.exe"), sha),
+                    // No digest: cannot be verified.
+                    asset(QStringLiteral("Vellora-9.0.0-x86_64.AppImage"), download + QStringLiteral("Vellora-9.0.0-x86_64.AppImage"), QString()),
+                    // Not the project's release downloads.
+                    asset(QStringLiteral("Vellora-9.0.0-aarch64.AppImage"), QStringLiteral("https://example.com/Vellora-9.0.0-aarch64.AppImage"), sha),
+                    // Not a SHA-256.
+                    asset(QStringLiteral("x.zsync"), download + QStringLiteral("x.zsync"), QStringLiteral("sha256:zz"))}}};
+    const QByteArray json = QJsonDocument(release).toJson();
+    const auto result = update_check::interpret(json, QStringLiteral("0.2.2"));
+    QCOMPARE(result.status, update_check::Result::Status::NewVersion);
+    QCOMPARE(result.assets.size(), 1);
+    QCOMPARE(result.assets.first().name, QStringLiteral("Vellora-Setup-9.0.0.exe"));
+    QCOMPARE(result.assets.first().sha256, hash);
+    QVERIFY(!update_check::isProjectDownload(QUrl(QStringLiteral("http://github.com/mirad-tech/vellora/releases/download/v1/x"))));
+    QVERIFY(!update_check::isProjectDownload(QUrl(QStringLiteral("https://github.com/mirad-tech/vellora-evil/releases/download/v1/x"))));
+    using app_update::Kind;
+    QVERIFY(app_update::pickAsset(result.assets, QStringLiteral("9.0.0"), Kind::WindowsInstaller, QString()));
+    QVERIFY(!app_update::pickAsset(result.assets, QStringLiteral("9.0.0"), Kind::AppImage, QStringLiteral("x86_64")));
+    QVERIFY(!app_update::pickAsset(result.assets, QStringLiteral("9.0.0"), Kind::None, QString()));
+    update_check::Asset image{QStringLiteral("Vellora-9.0.0-aarch64.AppImage"), QUrl(), 1, hash};
+    QCOMPARE(app_update::pickAsset({image}, QStringLiteral("9.0.0"), Kind::AppImage, QStringLiteral("aarch64"))->name,
+             image.name);
+  }
+
+  void installableUpdateDownloadsThenRestarts() {
+    SettingsPage page(Preferences{});
+    page.resize(900, 600);
+    page.show();
+    page.setCurrentCategory(SettingsPage::Updates);
+    auto* button = page.findChild<QPushButton*>(QStringLiteral("openReleaseButton"));
+    auto* status = page.findChild<QLabel*>(QStringLiteral("updateStatus"));
+    QVERIFY(button && status);
+    QSignalSpy action(&page, &SettingsPage::updateActionRequested);
+    page.setUpdateInstallable(true);
+    page.setUpdateState(SettingsPage::UpdateState::NewVersion, QStringLiteral("9.0.0"),
+                        QUrl(QStringLiteral("https://github.com/mirad-tech/vellora/releases/tag/v9.0.0")));
+    QCOMPARE(button->text(), ui::tr("下载并安装"));
+    QVERIFY(button->isVisible() && button->isEnabled());
+    button->click();
+    QCOMPARE(action.count(), 1);
+    page.setUpdateState(SettingsPage::UpdateState::Downloading, QStringLiteral("42"));
+    QVERIFY(!button->isEnabled());
+    QVERIFY(status->text().contains(QStringLiteral("42")));
+    page.setUpdateState(SettingsPage::UpdateState::ReadyToInstall);
+    QCOMPARE(button->text(), ui::tr("重新启动并更新"));
+    QVERIFY(button->isEnabled());
+    button->click();
+    QCOMPARE(action.count(), 2);
+    page.setUpdateState(SettingsPage::UpdateState::DownloadFailed, ui::tr("下载失败，请稍后重试。"));
+    QCOMPARE(button->text(), ui::tr("下载并安装"));
+    QCOMPARE(status->property("error").toBool(), true);
+    QVERIFY2(clipped(&page).isEmpty(), qPrintable(clipped(&page).join(QLatin1Char('\n'))));
+    // A portable copy only opens the release page: no download is asked for.
+    page.setUpdateInstallable(false);
+    page.setUpdateState(SettingsPage::UpdateState::NewVersion, QStringLiteral("9.0.0"));
+    QCOMPARE(button->text(), ui::tr("查看新版本"));
+  }
+
 };
 
 QTEST_MAIN(SettingsRegressions)

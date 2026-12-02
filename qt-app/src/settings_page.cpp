@@ -356,6 +356,17 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
     publish();
   });
   layout->addWidget(row(body, ui::tr("阅读宽度"), readingWidth_));
+  layout->addSpacing(16);
+  networkImages_ = new ToggleSwitch(body);
+  networkImages_->setObjectName(QStringLiteral("networkImagesToggle"));
+  networkImages_->setAccessibleName(ui::tr("显示网络图片"));
+  connect(networkImages_, &ToggleSwitch::toggled, this, [this](bool on) {
+    if (updating_) return;
+    preferences_.showNetworkImages = on;
+    publish();
+  });
+  layout->addWidget(row(body, ui::tr("显示网络图片"), networkImages_));
+  layout->addWidget(hint(body, ui::tr("从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。")));
 
   // ---- Interface: top bar and language.
   body = buildPage(Interface, &layout);
@@ -413,7 +424,8 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   releaseButton_->setCursor(Qt::PointingHandCursor);
   releaseButton_->hide();
   connect(releaseButton_, &QPushButton::clicked, this, [this] {
-    if (releasePage_.isValid()) QDesktopServices::openUrl(releasePage_);
+    if (installable_ || updateState_ == UpdateState::ReadyToInstall) emit updateActionRequested();
+    else if (releasePage_.isValid()) QDesktopServices::openUrl(releasePage_);
   });
   checkLayout->addWidget(releaseButton_);
   checkLayout->addStretch(1);
@@ -548,6 +560,7 @@ void SettingsPage::setPreferences(const app_settings::Preferences& preferences) 
   textSize_->setCurrent(static_cast<int>(preferences.textSize), false);
   readingWidth_->setCurrent(static_cast<int>(preferences.readingWidth), false);
   restoreLastFile_->setChecked(preferences.restoreLastFile);
+  networkImages_->setChecked(preferences.showNetworkImages);
   autoHide_->setChecked(preferences.autoHideToolbar);
   language_->setCurrent(static_cast<int>(preferences.language), false);
   startupCheck_->setChecked(preferences.checkUpdatesAtStartup);
@@ -565,10 +578,24 @@ void SettingsPage::refreshLanguageHint() {
   languageHint_->setVisible(restart);
 }
 
+void SettingsPage::setUpdateInstallable(bool installable) {
+  installable_ = installable;
+  if (updateState_ == UpdateState::NewVersion || updateState_ == UpdateState::DownloadFailed)
+    releaseButton_->setText(installable ? ui::tr("下载并安装") : ui::tr("查看新版本"));
+}
+
 void SettingsPage::setUpdateState(UpdateState state, const QString& detail, const QUrl& page) {
-  releasePage_ = page;
-  checkButton_->setEnabled(state != UpdateState::Checking);
-  releaseButton_->setVisible(state == UpdateState::NewVersion);
+  updateState_ = state;
+  if (page.isValid()) releasePage_ = page;
+  const bool downloading = state == UpdateState::Downloading;
+  checkButton_->setEnabled(state != UpdateState::Checking && !downloading);
+  releaseButton_->setVisible(state == UpdateState::NewVersion || downloading ||
+                             state == UpdateState::ReadyToInstall || state == UpdateState::DownloadFailed);
+  releaseButton_->setEnabled(!downloading);
+  releaseButton_->setText(downloading                                 ? ui::tr("正在下载…")
+                          : state == UpdateState::ReadyToInstall       ? ui::tr("重新启动并更新")
+                          : installable_                               ? ui::tr("下载并安装")
+                                                                       : ui::tr("查看新版本"));
   QString text;
   switch (state) {
     case UpdateState::Idle: break;
@@ -576,11 +603,16 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
     case UpdateState::UpToDate: text = ui::tr("已是最新版本。"); break;
     case UpdateState::NewVersion: text = ui::tr("有新版本：%1").arg(detail); break;
     case UpdateState::Failed: text = detail.isEmpty() ? ui::tr("检查更新失败。") : detail; break;
+    case UpdateState::Downloading: text = ui::tr("正在下载新版本… %1%").arg(detail); break;
+    case UpdateState::ReadyToInstall:
+      text = ui::tr("新版本已下载并通过校验，重新启动 Vellora 即可完成更新。");
+      break;
+    case UpdateState::DownloadFailed: text = detail; break;
   }
   updateStatus_->setText(text);
   updateStatus_->setAccessibleName(text);
   updateStatus_->setVisible(!text.isEmpty());
-  updateStatus_->setProperty("error", state == UpdateState::Failed);
+  updateStatus_->setProperty("error", state == UpdateState::Failed || state == UpdateState::DownloadFailed);
   updateStatus_->style()->unpolish(updateStatus_);
   updateStatus_->style()->polish(updateStatus_);
   if (state == UpdateState::NewVersion && releaseButton_->isVisible())
@@ -804,7 +836,7 @@ bool SettingsPage::focusNextPrevChild(bool next) {
 
 // ---------------------------------------------------------------- UpdateNotice
 
-UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& page)
+UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& page, bool installable)
     : QFrame(parent) {
   setObjectName(QStringLiteral("updateNotice"));
   setAttribute(Qt::WA_StyledBackground, true);
@@ -815,12 +847,13 @@ UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& 
   text_ = new QLabel(ui::tr("Vellora %1 已发布").arg(version), this);
   text_->setTextFormat(Qt::PlainText);
   layout->addWidget(text_);
-  open_ = new QPushButton(ui::tr("查看"), this);
+  open_ = new QPushButton(installable ? ui::tr("立即更新") : ui::tr("查看"), this);
   open_->setObjectName(QStringLiteral("updateNoticeOpen"));
   open_->setFixedHeight(28);
   open_->setCursor(Qt::PointingHandCursor);
-  connect(open_, &QPushButton::clicked, this, [this, page] {
-    QDesktopServices::openUrl(page);
+  connect(open_, &QPushButton::clicked, this, [this, page, installable] {
+    if (installable) emit updateRequested();
+    else QDesktopServices::openUrl(page);
     emit dismissed();
   });
   layout->addWidget(open_);

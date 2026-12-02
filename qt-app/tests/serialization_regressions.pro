@@ -15,3 +15,7 @@ win32-msvc* {
 }
 
 HEADERS += $$PWD/../src/image_decode.h
+
+# Network images (off unless the user turns them on).
+SOURCES += $$PWD/../src/remote_images.cpp
+HEADERS += $$PWD/../src/remote_images.h

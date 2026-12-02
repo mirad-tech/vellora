@@ -41,7 +41,11 @@ class ToggleSwitch : public QAbstractButton {
 class SettingsPage : public QWidget {
   Q_OBJECT
  public:
-  enum class UpdateState { Idle, Checking, UpToDate, NewVersion, Failed };
+  // Downloading: `detail` is the percent. ReadyToInstall: the download is
+  // verified and waits for a restart. DownloadFailed: `detail` is the reason;
+  // the download button stays so it can be tried again.
+  enum class UpdateState { Idle, Checking, UpToDate, NewVersion, Failed, Downloading, ReadyToInstall,
+                           DownloadFailed };
   enum Category { Appearance = 0, Interface, Updates, About, CategoryCount };
   // Page width from which the list and the category sit side by side.
   static constexpr int kWideWidth = 720;
@@ -54,6 +58,10 @@ class SettingsPage : public QWidget {
   // `detail` is the new version for NewVersion and the reason for Failed.
   void setUpdateState(UpdateState state, const QString& detail = QString(),
                       const QUrl& page = QUrl());
+  // This copy can download and install the new version itself (installed
+  // Windows copy, AppImage): the new-version button downloads instead of
+  // opening the release page.
+  void setUpdateInstallable(bool installable);
   void applyTheme();
 
   bool isWide() const { return wide_; }
@@ -74,6 +82,8 @@ class SettingsPage : public QWidget {
  signals:
   void preferencesChanged(const app_settings::Preferences& preferences);
   void checkForUpdatesRequested();
+  // Download the new version, or (once downloaded) restart to install it.
+  void updateActionRequested();
   void closeRequested();
 
  protected:
@@ -118,6 +128,7 @@ class SettingsPage : public QWidget {
   SegmentedControl* textSize_ = nullptr;
   SegmentedControl* readingWidth_ = nullptr;
   ToggleSwitch* restoreLastFile_ = nullptr;
+  ToggleSwitch* networkImages_ = nullptr;
   ToggleSwitch* autoHide_ = nullptr;
   SegmentedControl* language_ = nullptr;
   QLabel* languageHint_ = nullptr;
@@ -126,6 +137,8 @@ class SettingsPage : public QWidget {
   QLabel* updateStatus_ = nullptr;
   QPushButton* releaseButton_ = nullptr;
   QUrl releasePage_;
+  bool installable_ = false;
+  UpdateState updateState_ = UpdateState::Idle;
 };
 
 // The quiet note a startup check shows when a newer release exists: bottom
@@ -133,12 +146,15 @@ class SettingsPage : public QWidget {
 class UpdateNotice : public QFrame {
   Q_OBJECT
  public:
-  UpdateNotice(QWidget* parent, const QString& version, const QUrl& page);
+  // `installable`: the button reads "Update" and asks for the in-app update
+  // instead of opening the release page.
+  UpdateNotice(QWidget* parent, const QString& version, const QUrl& page, bool installable = false);
   void applyTheme();
   void place();
 
  signals:
   void dismissed();
+  void updateRequested();
 
  private:
   QLabel* text_ = nullptr;

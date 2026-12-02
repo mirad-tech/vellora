@@ -11,7 +11,8 @@ A Markdown reader and editor for Windows and Linux.
 - Find and replace, undo and redo, and saving; when switching files you can choose "Save and Switch".
 - Headings, block quotes, ordered and unordered lists, task lists, tables, images, and code blocks.
 - Chinese input methods and first-line indent for Chinese paragraphs.
-- Settings (gear in the top bar, or `Ctrl+,`): theme (system, light, dark), text size, reading width, auto-hiding the top bar while reading, interface language, reopening the last file at startup, and checking for updates. The defaults follow the system and never go online.
+- Settings (gear in the top bar, or `Ctrl+,`): theme (system, light, dark), text size, reading width, showing network images, auto-hiding the top bar while reading, interface language, reopening the last file at startup, and checking for updates. The defaults follow the system and never go online.
+- In-app updates: the installed version and the AppImage download the new release in Settings → Updates, verify its SHA-256 and finish updating on restart; the portable version opens the release page.
 - By default the interface language follows the system: Simplified Chinese when the display language is Chinese (Simplified or Traditional), English otherwise; you can change it in Settings. The installer picks Chinese or English from the Windows display language.
 - A portable version: unzip and run, with settings kept in the program folder.
 

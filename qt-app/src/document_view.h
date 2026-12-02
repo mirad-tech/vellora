@@ -203,6 +203,8 @@ class DocumentView : public QAbstractScrollArea {
     QPointer<DocumentView> preview;
     bool source = false;
     QJsonObject plan;
+    // The authored alignment of the wrapper around this HTML block.
+    QString align;
   };
   QHash<int, RawSurface> rawSurfaces_;
   bool previewMode_ = false;
@@ -210,6 +212,7 @@ class DocumentView : public QAbstractScrollArea {
   bool readOnly_ = false;
   void layoutRawSurfaces();
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
+  bool showPreviewsAwayFromCaret();
   int contentLeft() const;
   QPointF toDocument(const QPoint& viewportPosition) const;
   QPointF hitDocumentPoint(const QPoint& viewportPosition) const;
@@ -292,6 +295,9 @@ class DocumentView : public QAbstractScrollArea {
   };
   QHash<QString, ImageStat> imageStats_;
   bool refreshImagesOnFocus();
+  // A network image finished downloading: size it wherever this document
+  // (or one of its HTML previews) shows it. True when anything changed.
+  bool applyRemoteImage(const QString& url);
   struct AnimatedImage { QBuffer buffer; QMovie movie; AnimatedImage(const QByteArray& bytes): movie(&buffer) { buffer.setData(bytes); buffer.open(QIODevice::ReadOnly); } };
   QCache<QString,AnimatedImage> animationCache_{32 * 1024};
   QSet<QString> paintedImages_;

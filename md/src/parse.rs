@@ -720,6 +720,113 @@ pub fn is_nonvisual_source(source: &str) -> bool {
   rest.is_empty()
 }
 
+/// One tag of an HTML block that holds nothing but layout wrappers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrapperTag {
+  pub name: String,
+  pub closing: bool,
+  /// The tag's `align` value, lower-cased ("center" for `<center>`).
+  pub align: Option<String>,
+}
+
+const WRAPPER_TAGS: &[&str] = &[
+  "div", "section", "center", "details", "span", "p", "article", "header", "footer", "main", "aside", "nav",
+];
+
+/// The tags of an HTML block made only of wrapper start/end tags (and
+/// comments), such as a lone `<div align="center">` or `</div>`. Such a block
+/// shows nothing by itself; the reader hides it and applies its alignment to
+/// the blocks it wraps. `None` for anything with text, images or other tags.
+pub fn wrapper_tags(source: &str) -> Option<Vec<WrapperTag>> {
+  let mut html = String::new();
+  for event in Parser::new(source) {
+    match event {
+      Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+      Event::Html(value) | Event::InlineHtml(value) => html.push_str(&value),
+      _ => return None,
+    }
+  }
+  let mut rest = html.trim_start();
+  let mut tags = Vec::new();
+  while !rest.is_empty() {
+    if let Some(comment) = rest.strip_prefix("<!--") {
+      let end = comment.find("-->")?;
+      rest = comment[end + 3..].trim_start();
+      continue;
+    }
+    let body = rest.strip_prefix('<')?;
+    let (closing, body) = match body.strip_prefix('/') {
+      Some(after) => (true, after),
+      None => (false, body),
+    };
+    let name_len = body.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(body.len());
+    if name_len == 0 || !body.as_bytes()[0].is_ascii_alphabetic() {
+      return None;
+    }
+    let name = body[..name_len].to_ascii_lowercase();
+    if !WRAPPER_TAGS.contains(&name.as_str()) {
+      return None;
+    }
+    // Find the tag's end, skipping quoted attribute values.
+    let mut quote = None;
+    let mut end = None;
+    for (index, ch) in body[name_len..].char_indices() {
+      match (quote, ch) {
+        (Some(q), c) if c == q => quote = None,
+        (Some(_), _) => {}
+        (None, '"' | '\'') => quote = Some(ch),
+        (None, '<') => return None,
+        (None, '>') => {
+          end = Some(name_len + index);
+          break;
+        }
+        _ => {}
+      }
+    }
+    let end = end?;
+    let attributes = body[name_len..end].trim_end_matches('/');
+    if closing && !attributes.trim().is_empty() {
+      return None;
+    }
+    if body[name_len..end].trim_end().ends_with('/') {
+      return None;
+    }
+    let align = if name == "center" { Some("center".to_string()) } else { attribute(attributes, "align") };
+    tags.push(WrapperTag { name, closing, align });
+    rest = body[end + 1..].trim_start();
+  }
+  (!tags.is_empty()).then_some(tags)
+}
+
+fn attribute(attributes: &str, wanted: &str) -> Option<String> {
+  let mut rest = attributes.trim_start();
+  while !rest.is_empty() {
+    let name_len = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+    let name = &rest[..name_len];
+    rest = rest[name_len..].trim_start();
+    let mut value = "";
+    if let Some(after) = rest.strip_prefix('=') {
+      let after = after.trim_start();
+      if let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let close = after[1..].find(q).map(|i| i + 1).unwrap_or(after.len());
+        value = &after[1..close.min(after.len())];
+        rest = after.get(close + 1..).unwrap_or("").trim_start();
+      } else {
+        let len = after.find(char::is_whitespace).unwrap_or(after.len());
+        value = &after[..len];
+        rest = after[len..].trim_start();
+      }
+    }
+    if name.eq_ignore_ascii_case(wanted) {
+      return Some(value.trim().to_ascii_lowercase());
+    }
+    if name_len == 0 {
+      break;
+    }
+  }
+  None
+}
+
 fn heading_level(level: HeadingLevel) -> u8 {
   match level {
     HeadingLevel::H1 => 1,

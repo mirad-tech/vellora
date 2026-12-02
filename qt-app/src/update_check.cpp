@@ -1,5 +1,6 @@
 #include "update_check.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -33,6 +34,12 @@ QUrl latestReleaseApi() {
 }
 
 QUrl releasesPage() { return QUrl(kReleasesPrefix.chopped(1)); }
+
+bool isProjectDownload(const QUrl& url) {
+  return url.isValid() && url.scheme() == QStringLiteral("https") && url.userInfo().isEmpty() &&
+         url.toString().startsWith(kReleasesPrefix + QStringLiteral("download/")) &&
+         !url.path().contains(QStringLiteral(".."));
+}
 
 QVector<int> parseVersion(const QString& text) {
   QString numbers;
@@ -84,6 +91,21 @@ Result interpret(const QByteArray& json, const QString& currentVersion) {
   result.page = page.isValid() && page.toString().startsWith(kReleasesPrefix) ? page : releasesPage();
   result.status = compareVersions(tag, currentVersion) > 0 ? Result::Status::NewVersion
                                                            : Result::Status::UpToDate;
+  static const QRegularExpression hex(QStringLiteral("^[0-9a-f]{64}$"));
+  for (const QJsonValue& value : release.value(QStringLiteral("assets")).toArray()) {
+    const QJsonObject object = value.toObject();
+    Asset asset;
+    asset.name = object.value(QStringLiteral("name")).toString();
+    asset.url = QUrl(object.value(QStringLiteral("browser_download_url")).toString());
+    asset.size = object.value(QStringLiteral("size")).toInteger();
+    const QString digest = object.value(QStringLiteral("digest")).toString().toLower();
+    if (!digest.startsWith(QStringLiteral("sha256:"))) continue;
+    asset.sha256 = digest.mid(7).toLatin1();
+    if (asset.name.isEmpty() || asset.size <= 0 || !isProjectDownload(asset.url) ||
+        !hex.match(QString::fromLatin1(asset.sha256)).hasMatch())
+      continue;
+    result.assets.append(asset);
+  }
   return result;
 }
 
