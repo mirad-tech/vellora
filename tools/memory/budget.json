@@ -1,5 +1,39 @@
 {
   "_comment": "Most memory, in MB, Vellora may use opening each tools/memory/gen_docs.py document (measured by measure.py in the Memory budget CI job). Limits are measured-after-fix x1.15, rounded up. Raise one only with a reason in the PR.",
-  "linux": {},
-  "windows": {}
+  "linux": {
+    "small": {
+      "peak_mb": 71,
+      "settled_mb": 71
+    },
+    "medium": {
+      "peak_mb": 94,
+      "settled_mb": 92
+    },
+    "large": {
+      "peak_mb": 317,
+      "settled_mb": 294
+    },
+    "xlarge": {
+      "peak_mb": 1224,
+      "settled_mb": 1117
+    }
+  },
+  "windows": {
+    "small": {
+      "peak_mb": 68,
+      "settled_mb": 67
+    },
+    "medium": {
+      "peak_mb": 102,
+      "settled_mb": 88
+    },
+    "large": {
+      "peak_mb": 282,
+      "settled_mb": 269
+    },
+    "xlarge": {
+      "peak_mb": 999,
+      "settled_mb": 994
+    }
+  }
 }
