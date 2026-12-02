@@ -435,6 +435,13 @@ jobs:
         run: |
           python -m pip install psutil
           python tools/memory/gen_docs.py "$env:RUNNER_TEMP\docs"
+          # Deploy this build the way the portable zip ships it, so it loads
+          # the same Qt plugins as the release it is compared with.
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\build" | Out-Null
+          Copy-Item app\vellora.exe "$env:RUNNER_TEMP\build\"
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --concurrent --no-translations --no-system-d3d-compiler `
+            --no-opengl-sw --no-compiler-runtime "$env:RUNNER_TEMP\build\vellora.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
           $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
           if ($LASTEXITCODE -eq 0 -and $previous) {
             gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
@@ -460,10 +467,8 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         shell: pwsh
         run: |
-          # This build's vellora.exe uses the Qt installed above, from PATH.
-          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
           $label = $env:GITHUB_SHA.Substring(0, 7)
-          python tools/memory/measure.py --app app\vellora.exe --docs "$env:RUNNER_TEMP\docs" `
+          python tools/memory/measure.py --app "$env:RUNNER_TEMP\build\vellora.exe" --docs "$env:RUNNER_TEMP\docs" `
             --label $label --budget tools/memory/budget.json `
             --baseline memory-baseline.json --results memory-results.json --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
