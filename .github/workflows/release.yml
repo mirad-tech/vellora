@@ -115,7 +115,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.zsync
           if-no-files-found: error
 
   draft:
@@ -142,6 +144,8 @@ jobs:
           test -f "Vellora-$VERSION-portable-x64.zip"
           test -f "Vellora-$VERSION-x86_64.AppImage"
           test -f "Vellora-$VERSION-aarch64.AppImage"
+          test -s "Vellora-$VERSION-x86_64.AppImage.zsync"
+          test -s "Vellora-$VERSION-aarch64.AppImage.zsync"
           sha256sum * | awk '{ print $2; print toupper($1); print "" }' > ../SHA256.txt
           { echo "# Vellora $VERSION"; echo; echo "Draft. Release notes to be written."; echo; echo '```text'; cat ../SHA256.txt; echo '```'; } > ../notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \

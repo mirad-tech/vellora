@@ -1,4 +1,5 @@
-// Settings: theme, top bar auto-hide, UI language, update check and About.
+// Settings: theme, text size, reading width, top bar auto-hide, UI language,
+// reopening the last file, update check and About.
 // An in-window page that takes the place of the document area below the top
 // bar. Every change is reported at once (preferencesChanged); MainWindow
 // applies and stores it, so there is no OK/Cancel step.
@@ -114,6 +115,9 @@ class SettingsPage : public QWidget {
   QList<QWidget*> bodies_;
 
   SegmentedControl* theme_ = nullptr;
+  SegmentedControl* textSize_ = nullptr;
+  SegmentedControl* readingWidth_ = nullptr;
+  ToggleSwitch* restoreLastFile_ = nullptr;
   ToggleSwitch* autoHide_ = nullptr;
   SegmentedControl* language_ = nullptr;
   QLabel* languageHint_ = nullptr;

@@ -26,11 +26,12 @@ class SourceDocumentLayout final : public QPlainTextDocumentLayout {
     QRectF bounds = QPlainTextDocumentLayout::blockBoundingRect(block);
     if (!block.isVisible()) return bounds;
     QTextLayout* layout = block.layout();
+    const qreal lineBox = theme::scaled(23.8);
     for (int index = 0; index < layout->lineCount(); ++index) {
       QTextLine line = layout->lineAt(index);
-      line.setPosition(QPointF(line.x(), index * 23.8 + (23.8 - line.height()) / 2));
+      line.setPosition(QPointF(line.x(), index * lineBox + (lineBox - line.height()) / 2));
     }
-    bounds.setHeight(qMax(1, layout->lineCount()) * 23.8);
+    bounds.setHeight(qMax(1, layout->lineCount()) * lineBox);
     return bounds;
   }
 };
@@ -72,7 +73,7 @@ void SourceView::applyTheme() {
   setStyleSheet(QStringLiteral(
                     "QPlainTextEdit { background: %1; color: %2; border: 0;"
                     "  font-family: %5;"
-                    "  font-size: 14px; }"
+                    "  font-size: %6px; }"
                     "QScrollBar:vertical { width: 10px; background: transparent; margin: 0; border: 0; }"
                     "QScrollBar::handle:vertical { background: %3; border-radius: 2px; margin: 0 1px 0 5px; min-height: 32px; }"
                     "QScrollBar::handle:vertical:hover { background: %4; }"
@@ -80,9 +81,19 @@ void SourceView::applyTheme() {
                     "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
                     .arg(theme::surface().name(), theme::text().name(),
                          theme::rgbaCss(theme::scrollbarThumb()),
-                         theme::rgbaCss(theme::scrollbarThumbHover()), theme::cssFamilies(theme::monoFamilies())));
+                         theme::rgbaCss(theme::scrollbarThumbHover()), theme::cssFamilies(theme::monoFamilies()))
+                    .arg(theme::monoFont(14).pixelSize()));
   updateSelectionPalette();
   viewport()->update();
+}
+
+void SourceView::applyTextSize() {
+  // Settings > Text size: the same steps as the constructor, at the new size.
+  setTabStopDistance(QFontMetricsF(theme::monoFont(14)).horizontalAdvance(QLatin1Char(' ')) * 2);
+  document()->setDefaultFont(theme::monoFont(14));
+  setFont(theme::monoFont(14));
+  applyTheme();
+  rebuildMargins();
 }
 
 void SourceView::setExtraSelections(const QList<QTextEdit::ExtraSelection>& selections) {
@@ -122,7 +133,7 @@ QVector<QRectF> SourceView::activeSearchMatchRects() const {
 
 void SourceView::scrollSearchMatchDown(int pixels) {
   // The native scrollbar counts visual lines; SourceDocumentLayout spaces them at 23.8px.
-  verticalScrollBar()->setValue(verticalScrollBar()->value() - qCeil(pixels / 23.8));
+  verticalScrollBar()->setValue(verticalScrollBar()->value() - qCeil(pixels / theme::scaled(23.8)));
 }
 
 void SourceView::updateSelectionPalette() {
@@ -200,7 +211,7 @@ void SourceView::revealOffset(int offset) {
   const int desiredY = qMax(0, 24 - viewport()->geometry().top());
   QScrollBar* bar = verticalScrollBar();
   for (int pass = 0; pass < 3; ++pass) {
-    const int lines = qRound((cursorRect().top() - desiredY) / 23.8);
+    const int lines = qRound((cursorRect().top() - desiredY) / theme::scaled(23.8));
     if (lines == 0) break;
     const int before = bar->value();
     bar->setValue(before + lines);

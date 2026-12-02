@@ -7,6 +7,11 @@
 #   VELLORA_ARCH     x86_64 or aarch64 (default: from uname -m)
 #   LINUXDEPLOY_DIR  where linuxdeploy tools are cached (default: target/linuxdeploy)
 #   SKIP_BUILD=1     reuse an existing target/qt-release/app build
+#   VELLORA_UPDATE_REPO  owner/repo whose GitHub releases carry updates
+#                    (default: $GITHUB_REPOSITORY, set on GitHub Actions). When
+#                    set, the AppImage embeds update information and a .zsync
+#                    file is written beside it, so AppImageUpdate and similar
+#                    tools download only what changed. Empty: neither.
 #
 # The AppImage runs on distributions whose glibc is at least the one it was built
 # against, so build on the oldest distribution you want to support.
@@ -66,6 +71,13 @@ export ARCH="$arch"
 export LINUXDEPLOY_OUTPUT_VERSION="$version"
 export LDAI_OUTPUT="$out_dir/Vellora-$version-$arch.AppImage"
 export OUTPUT="$LDAI_OUTPUT"
+update_repo="${VELLORA_UPDATE_REPO-${GITHUB_REPOSITORY:-}}"
+if [[ -n "$update_repo" ]]; then
+  [[ "$update_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Bad VELLORA_UPDATE_REPO: '$update_repo'" >&2; exit 1; }
+  # The latest release's .zsync for this architecture; the AppImage plugin
+  # embeds it and writes $LDAI_OUTPUT.zsync.
+  export LDAI_UPDATE_INFORMATION="gh-releases-zsync|${update_repo%%/*}|${update_repo#*/}|latest|Vellora-*-$arch.AppImage.zsync"
+fi
 
 "$tools/linuxdeploy-$arch.AppImage" \
   --appdir "$appdir" \
@@ -78,6 +90,11 @@ export OUTPUT="$LDAI_OUTPUT"
 # a TLS backend plugin (the OpenSSL one uses the system's libssl).
 if ! compgen -G "$appdir/usr/plugins/tls/*.so" >/dev/null; then
   echo "Missing Qt TLS backend plugin under $appdir/usr/plugins/tls" >&2
+  exit 1
+fi
+
+if [[ -n "$update_repo" && ! -s "$OUTPUT.zsync" ]]; then
+  echo "Missing $OUTPUT.zsync (update information was requested)" >&2
   exit 1
 fi
 

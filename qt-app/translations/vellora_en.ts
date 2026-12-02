@@ -186,8 +186,12 @@ Move anyway?</translation>
         <translation>Only tells you about new versions. Never downloads or installs.</translation>
     </message>
     <message>
-        <source>向下滚动或片刻不操作后隐藏；指针移到顶部、向上滚动或按 Alt 时显示。</source>
-        <translation>Hides when you scroll down or pause. Shows again at the top edge, when you scroll up, or with Alt.</translation>
+        <source>向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。</source>
+        <translation>Hides when you scroll down. Shows when you scroll up, point at the top edge, or press Alt.</translation>
+    </message>
+    <message>
+        <source>启动时打开上次的文件</source>
+        <translation>Reopen last file at startup</translation>
     </message>
     <message>
         <source>启动时自动检查更新</source>
@@ -214,8 +218,16 @@ Move anyway?</translation>
         <translation>Appearance</translation>
     </message>
     <message>
+        <source>大</source>
+        <translation>Large</translation>
+    </message>
+    <message>
         <source>大纲</source>
         <translation>Outline</translation>
+    </message>
+    <message>
+        <source>字号</source>
+        <translation>Text size</translation>
     </message>
     <message>
         <source>安全提示</source>
@@ -225,12 +237,20 @@ Move anyway?</translation>
         <source>安装版</source>
         <translation>Installed</translation>
     </message>
+    <message>
+        <source>宽</source>
+        <translation>Wide</translation>
+    </message>
     <message numerus="yes">
         <source>将替换当前文档的 %n 处内容。</source>
         <translation>
             <numerusform>This will replace %n match in the document.</numerusform>
             <numerusform>This will replace %n matches in the document.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>小</source>
+        <translation>Small</translation>
     </message>
     <message>
         <source>展开替换</source>
@@ -450,6 +470,10 @@ Move anyway?</translation>
         <translation>View Mode</translation>
     </message>
     <message>
+        <source>标准</source>
+        <translation>Default</translation>
+    </message>
+    <message>
         <source>检查更新</source>
         <translation>Check for Updates</translation>
     </message>
@@ -498,6 +522,10 @@ Move anyway?</translation>
         <translation>Source</translation>
     </message>
     <message>
+        <source>特大</source>
+        <translation>Larger</translation>
+    </message>
+    <message>
         <source>界面</source>
         <translation>Interface</translation>
     </message>
@@ -524,6 +552,10 @@ Move anyway?</translation>
     <message>
         <source>移动文件</source>
         <translation>Move File</translation>
+    </message>
+    <message>
+        <source>窄</source>
+        <translation>Narrow</translation>
     </message>
     <message>
         <source>粘贴</source>
@@ -636,6 +668,10 @@ Move anyway?</translation>
     <message>
         <source>问题反馈</source>
         <translation>Report Issue</translation>
+    </message>
+    <message>
+        <source>阅读宽度</source>
+        <translation>Reading width</translation>
     </message>
     <message>
         <source>阅读时自动隐藏顶部栏</source>

@@ -510,7 +510,7 @@ void FileTreePanel::applyTheme() {
       "QLineEdit#fileTreeRenameEditor { border: 1px solid %5; border-radius: 6px; padding: 0 5px;"
       "  background: %6; color: %7; font-size: 13px; selection-background-color: %8; selection-color: %7; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::scrollbarThumb()),
-           theme::rgbaCss(theme::scrollbarThumbHover()), theme::focusRing().name(), theme::raised().name(),
+           theme::rgbaCss(theme::scrollbarThumbHover()), theme::rgbaCss(theme::borderStrong()), theme::raised().name(),
            theme::text().name(), theme::selectionBg().name()));
   titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
   emptyLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));

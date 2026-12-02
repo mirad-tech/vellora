@@ -338,6 +338,24 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
     publish();
   });
   layout->addWidget(row(body, ui::tr("主题"), theme_));
+  textSize_ = new SegmentedControl({ui::tr("小"), ui::tr("标准"), ui::tr("大"), ui::tr("特大")}, body);
+  textSize_->setObjectName(QStringLiteral("textSizeChoice"));
+  textSize_->setAccessibleName(ui::tr("字号"));
+  connect(textSize_, &SegmentedControl::currentChanged, this, [this](int index) {
+    if (updating_) return;
+    preferences_.textSize = static_cast<app_settings::TextSize>(index);
+    publish();
+  });
+  layout->addWidget(row(body, ui::tr("字号"), textSize_));
+  readingWidth_ = new SegmentedControl({ui::tr("窄"), ui::tr("标准"), ui::tr("宽")}, body);
+  readingWidth_->setObjectName(QStringLiteral("readingWidthChoice"));
+  readingWidth_->setAccessibleName(ui::tr("阅读宽度"));
+  connect(readingWidth_, &SegmentedControl::currentChanged, this, [this](int index) {
+    if (updating_) return;
+    preferences_.readingWidth = static_cast<app_settings::ReadingWidth>(index);
+    publish();
+  });
+  layout->addWidget(row(body, ui::tr("阅读宽度"), readingWidth_));
 
   // ---- Interface: top bar and language.
   body = buildPage(Interface, &layout);
@@ -350,7 +368,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
     publish();
   });
   layout->addWidget(row(body, ui::tr("阅读时自动隐藏顶部栏"), autoHide_));
-  layout->addWidget(hint(body, ui::tr("向下滚动或片刻不操作后隐藏；指针移到顶部、向上滚动或按 Alt 时显示。")));
+  layout->addWidget(hint(body, ui::tr("向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。")));
   layout->addSpacing(16);
   language_ = new SegmentedControl({ui::tr("跟随系统"), kChineseName, kEnglishName}, body);
   language_->setObjectName(QStringLiteral("languageChoice"));
@@ -365,6 +383,16 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   languageHint_ = hint(body, ui::tr("重新启动 Vellora 后生效。"));
   languageHint_->setObjectName(QStringLiteral("languageHint"));
   layout->addWidget(languageHint_);
+  layout->addSpacing(16);
+  restoreLastFile_ = new ToggleSwitch(body);
+  restoreLastFile_->setObjectName(QStringLiteral("restoreLastFileToggle"));
+  restoreLastFile_->setAccessibleName(ui::tr("启动时打开上次的文件"));
+  connect(restoreLastFile_, &ToggleSwitch::toggled, this, [this](bool on) {
+    if (updating_) return;
+    preferences_.restoreLastFile = on;
+    publish();
+  });
+  layout->addWidget(row(body, ui::tr("启动时打开上次的文件"), restoreLastFile_));
 
   // ---- Updates.
   body = buildPage(Updates, &layout);
@@ -517,6 +545,9 @@ void SettingsPage::setPreferences(const app_settings::Preferences& preferences) 
   const bool previous = std::exchange(updating_, true);
   preferences_ = preferences;
   theme_->setCurrent(static_cast<int>(preferences.theme), false);
+  textSize_->setCurrent(static_cast<int>(preferences.textSize), false);
+  readingWidth_->setCurrent(static_cast<int>(preferences.readingWidth), false);
+  restoreLastFile_->setChecked(preferences.restoreLastFile);
   autoHide_->setChecked(preferences.autoHideToolbar);
   language_->setCurrent(static_cast<int>(preferences.language), false);
   startupCheck_->setChecked(preferences.checkUpdatesAtStartup);

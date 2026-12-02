@@ -18,6 +18,8 @@
 
 using app_settings::LanguageChoice;
 using app_settings::Preferences;
+using app_settings::ReadingWidth;
+using app_settings::TextSize;
 using app_settings::ThemeChoice;
 
 // Settings (0.2.0): theme, top bar auto-hide, UI language, update check and
@@ -171,6 +173,8 @@ class SettingsRegressions : public QObject {
   void init() {
     clearStore();
     theme::setMode(theme::Mode::System);
+    theme::setTextScale(1.0);
+    theme::setDocumentMaxWidth(800);
     app_settings::configure(QString());
     ui_language::apply(*qApp, ui_language::startupChoice(QString()));
   }
@@ -232,6 +236,11 @@ class SettingsRegressions : public QObject {
     QVERIFY(!defaults.autoHideToolbar);
     QCOMPARE(defaults.language, LanguageChoice::System);
     QVERIFY(!defaults.checkUpdatesAtStartup);
+    QCOMPARE(defaults.textSize, TextSize::Standard);
+    QCOMPARE(defaults.readingWidth, ReadingWidth::Standard);
+    QVERIFY(!defaults.restoreLastFile);
+    QCOMPARE(app_settings::textScale(defaults.textSize), 1.0);
+    QCOMPARE(app_settings::readingWidthPixels(defaults.readingWidth), 800);
     {
       QSettings settings;
       QCOMPARE(app_settings::loadPreferences(settings), defaults);
@@ -244,6 +253,9 @@ class SettingsRegressions : public QObject {
     waitIdle(w);
     QCOMPARE(w.preferences(), defaults);
     QCOMPARE(theme::mode(), theme::Mode::System);
+    QCOMPARE(theme::textScale(), 1.0);
+    QCOMPARE(theme::documentMaxWidth(), 800);
+    QCOMPARE(w.findChild<DocumentView*>()->document()->defaultFont().pixelSize(), 16);
     // Without the setting the bar never fades and carries no effect at all.
     auto* toolbar = w.findChild<Toolbar*>();
     w.autoHideToolbarNow();
@@ -258,7 +270,8 @@ class SettingsRegressions : public QObject {
     QSettings settings;
     for (const QString& key : settings.allKeys()) {
       QVERIFY2(!key.startsWith(QStringLiteral("appearance/")) && !key.startsWith(QStringLiteral("ui/")) &&
-                   !key.startsWith(QStringLiteral("updates/")) && key != QStringLiteral("toolbar/autoHide"),
+                   !key.startsWith(QStringLiteral("updates/")) && !key.startsWith(QStringLiteral("session/")) &&
+                   key != QStringLiteral("toolbar/autoHide"),
                qPrintable(key));
     }
   }
@@ -845,8 +858,18 @@ class SettingsRegressions : public QObject {
     QCOMPARE(textTop(), textBefore);
     QVERIFY(view->viewport()->mapTo(&w, QPoint(0, 0)).y() < viewportTopShown);
     shot(&w, QStringLiteral("topbar-hidden"));
-    // Scrolling up keeps it hidden too.
+    // Scrolling back up shows it over the document; the text stays put.
+    bar->setValue(bar->value() + 200);
+    QVERIFY(w.toolbarHidden());
+    const int textBeforeUp = textTop() + 40;
     bar->setValue(bar->value() - 40);
+    QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(toolbar->isVisible());
+    QCOMPARE(textTop(), textBeforeUp);
+    // Pausing never hides it: only scrolling down does.
+    QTest::qWait(3000);
+    QVERIFY(!w.toolbarHidden());
+    bar->setValue(bar->value() + 40);
     QVERIFY(w.toolbarHidden());
     // Alt shows it over the document; the text stays where it is.
     const int textHidden = textTop();
@@ -857,8 +880,10 @@ class SettingsRegressions : public QObject {
     QTest::qWait(300);
     QCOMPARE(textTop(), textHidden);
     shot(&w, QStringLiteral("topbar-revealed"));
-    // Idle for ~2.5 s hides it.
-    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    // Scrolling down hides it again.
+    bar->setValue(bar->value() + 40);
+    QVERIFY(w.toolbarHidden());
+    const int textHiddenAgain = textTop();
     // The pointer reaching the top edge shows it.
     QTRY_VERIFY(!toolbar->isVisible());
     auto* hotZone = w.findChild<QWidget*>(QStringLiteral("toolbarHotZone"));
@@ -867,7 +892,7 @@ class SettingsRegressions : public QObject {
     QEvent enter(QEvent::Enter);
     QCoreApplication::sendEvent(hotZone, &enter);
     QVERIFY(!w.toolbarHidden());
-    QCOMPARE(textTop(), textHidden);
+    QCOMPARE(textTop(), textHiddenAgain);
 
     // Source mode never hides it.
     w.showSourceMode();
@@ -927,8 +952,9 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(tabTop() >= barBottom());
     QCOMPARE(view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(), textTop);
     shot(&w, QStringLiteral("topbar-sidebar-revealed"));
-    // Hidden again: the tabs go back up.
-    QTRY_VERIFY_WITH_TIMEOUT(w.toolbarHidden(), 4000);
+    // Hidden again by scrolling down: the tabs go back up.
+    bar->setValue(bar->value() + 60);
+    QVERIFY(w.toolbarHidden());
     QTRY_COMPARE(tabTop(), tabHidden);
     // Opening the sidebar while the bar is shown puts it below the bar too.
     w.toggleSidebar();
@@ -971,6 +997,13 @@ class SettingsRegressions : public QObject {
     w.autoHideToolbarNow();
     QVERIFY(w.toolbarHidden());
     QCOMPARE(textTop(), further);
+    // Back near the top it shows and stays, even over the document.
+    bar->setValue(10);
+    QVERIFY(!w.toolbarHidden());
+    w.autoHideToolbarNow();
+    QVERIFY(!w.toolbarHidden());
+    bar->setValue(12);
+    QVERIFY(!w.toolbarHidden());
 
     // A document shorter than the window never hides the bar.
     const QString shortPath = files_.filePath(QStringLiteral("short.md"));
@@ -1066,6 +1099,166 @@ class SettingsRegressions : public QObject {
     QVERIFY(!w.toolbarHidden());
   }
 
+  // -------------------------------------------------- text size, width, last file
+
+  void textSizeScalesDocumentAndSourceAndKeepsThePlace() {
+    MainWindow w;
+    w.restoreWorkspace();
+    w.resize(1100, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto* source = w.findChild<SourceView*>();
+    QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
+    view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() / 2);
+    const int heading = view->currentHeadingIndex();
+    const QJsonObject before = view->readingAnchor();
+    const int heightBefore = qRound(view->document()->size().height());
+    Preferences prefs;
+    prefs.textSize = TextSize::Larger;
+    w.setPreferences(prefs);
+    QCOMPARE(theme::textScale(), 1.25);
+    QCOMPARE(view->document()->defaultFont().pixelSize(), 20);
+    QCOMPARE(source->font().pixelSize(), qRound(14 * 1.25));
+    // Taller lines, and the same paragraph still at the top of the view.
+    QVERIFY(qRound(view->document()->size().height()) > heightBefore);
+    QCOMPARE(view->currentHeadingIndex(), heading);
+    QCOMPARE(view->readingAnchor().value("source").toString(), before.value("source").toString());
+    // Stored, and read back by the next window.
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("appearance/textSize")).toString(), QStringLiteral("larger"));
+    }
+    prefs.textSize = TextSize::Small;
+    w.setPreferences(prefs);
+    QCOMPARE(view->document()->defaultFont().pixelSize(), 14);
+    w.setPreferences(Preferences());
+    QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
+    QSettings settings;
+    QVERIFY(!settings.contains(QStringLiteral("appearance/textSize")));
+  }
+
+  void textSizeWaitsForUnsavedEditsInTheReadingView() {
+    const QString path = files_.filePath(QStringLiteral("edit-size.md"));
+    write(path, "# Edit\n\nSome text.\n");
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(path);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    QTest::keyClicks(view, QStringLiteral("x"));
+    QCoreApplication::processEvents();
+    QVERIFY(view->hasPendingEdits());
+    Preferences prefs;
+    prefs.textSize = TextSize::Large;
+    w.setPreferences(prefs);
+    // The edit is not thrown away by a new layout.
+    QVERIFY(view->hasPendingEdits());
+    QVERIFY(view->document()->toPlainText().contains(QLatin1Char('x')));
+    QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
+    // Saving applies the size, with the saved text.
+    QTest::keySequence(view, QKeySequence::Save);
+    QTRY_COMPARE(view->document()->defaultFont().pixelSize(), 18);
+    QFile saved(path);
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QVERIFY(saved.readAll().contains("x"));
+    QVERIFY(view->document()->toPlainText().contains(QLatin1Char('x')));
+    w.setPreferences(Preferences());
+  }
+
+  void readingWidthChangesTheColumnAndKeepsThePlace() {
+    MainWindow w;
+    w.restoreWorkspace();
+    w.resize(1400, 760);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.openPath(guide_);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    const qreal standard = view->document()->textWidth();
+    QCOMPARE(qRound(standard), 800 - 2 * theme::documentPaddingInline());
+    view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() / 2);
+    const QString reading = view->readingAnchor().value("source").toString();
+    Preferences prefs;
+    prefs.readingWidth = ReadingWidth::Wide;
+    w.setPreferences(prefs);
+    QCOMPARE(qRound(view->document()->textWidth()), 1000 - 2 * theme::documentPaddingInline());
+    QCOMPARE(view->readingAnchor().value("source").toString(), reading);
+    prefs.readingWidth = ReadingWidth::Narrow;
+    w.setPreferences(prefs);
+    QCOMPARE(qRound(view->document()->textWidth()), 680 - 2 * theme::documentPaddingInline());
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("appearance/readingWidth")).toString(), QStringLiteral("narrow"));
+    }
+    // A window narrower than the column still fits the window.
+    w.resize(600, 700);
+    QTRY_VERIFY(view->document()->textWidth() < 600);
+    w.setPreferences(Preferences());
+    QSettings settings;
+    QVERIFY(!settings.contains(QStringLiteral("appearance/readingWidth")));
+  }
+
+  void restoreLastFileReopensItOnlyWhileOn() {
+    const QString path = files_.filePath(QStringLiteral("last.md"));
+    write(path, "# Last\n\nReopened.\n");
+    {
+      // Off (the default): nothing about the open file is stored.
+      MainWindow w;
+      w.restoreWorkspace();
+      w.show();
+      w.openPath(path);
+      waitIdle(w);
+      w.close();
+      QSettings settings;
+      QVERIFY(!settings.contains(QStringLiteral("session/lastFile")));
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      QVERIFY(!w.openLastFile());
+      Preferences prefs;
+      prefs.restoreLastFile = true;
+      w.setPreferences(prefs);
+      w.show();
+      w.openPath(path);
+      waitIdle(w);
+      QSettings settings;
+      QCOMPARE(QFileInfo(app_settings::loadLastFile(settings)).canonicalFilePath(),
+               QFileInfo(path).canonicalFilePath());
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.show();
+      QVERIFY(w.openLastFile());
+      waitIdle(w);
+      QCOMPARE(QFileInfo(w.documentPath()).canonicalFilePath(), QFileInfo(path).canonicalFilePath());
+      // Turning it off forgets the file.
+      w.setPreferences(Preferences());
+      QSettings settings;
+      QVERIFY(!settings.contains(QStringLiteral("session/lastFile")));
+      QVERIFY(!settings.contains(QStringLiteral("session/restoreLastFile")));
+    }
+    {
+      // A file that is gone is skipped quietly.
+      Preferences prefs;
+      prefs.restoreLastFile = true;
+      QSettings settings;
+      app_settings::savePreferences(settings, prefs);
+      app_settings::saveLastFile(settings, files_.filePath(QStringLiteral("gone.md")));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    QVERIFY(!w.openLastFile());
+    QVERIFY(w.documentPath().isEmpty());
+  }
+
   // -------------------------------------------------------------- screenshots
 
   // Every category of `page` fits: no clipped text, nothing overflowing.
@@ -1113,6 +1306,8 @@ class SettingsRegressions : public QObject {
         QVERIFY(page->isWide());
         QStringList problems = pageProblems(page);
         QVERIFY2(problems.isEmpty(), qPrintable(name + QStringLiteral(" wide: ") + problems.join(QStringLiteral("; "))));
+        page->setCurrentCategory(SettingsPage::Appearance);
+        shot(&w, name + QStringLiteral("-wide-appearance"));
         page->setCurrentCategory(SettingsPage::Interface);
         page->categoryList()->setFocus();
         shot(&w, name + QStringLiteral("-wide"));
@@ -1134,6 +1329,9 @@ class SettingsRegressions : public QObject {
                                                   problems.join(QStringLiteral("; "))));
           const QString suffix = QStringLiteral("-narrow%1").arg(width == 480 ? QStringLiteral("480") : QString());
           shot(&w, name + suffix + QStringLiteral("-list"));
+          page->setCurrentCategory(SettingsPage::Appearance);
+          QCoreApplication::processEvents();
+          shot(&w, name + suffix + QStringLiteral("-appearance"));
           page->setCurrentCategory(SettingsPage::Interface);
           QCoreApplication::processEvents();
           shot(&w, name + suffix + QStringLiteral("-interface"));

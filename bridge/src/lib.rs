@@ -24,11 +24,27 @@ fn into_c_string(value: Value) -> *mut c_char {
   CString::new(value.to_string()).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
 }
 
-unsafe fn from_c(value: *const c_char) -> String {
+/// Reads a NUL-terminated argument as strict UTF-8. Null reads as empty. Text
+/// that is not valid UTF-8 is refused with `INVALID_ARGUMENT` rather than
+/// replaced with U+FFFD, which would silently change a path or the content.
+unsafe fn from_c(value: *const c_char) -> Result<String, Value> {
   if value.is_null() {
-    return String::new();
+    return Ok(String::new());
   }
-  CStr::from_ptr(value).to_string_lossy().into_owned()
+  CStr::from_ptr(value)
+    .to_str()
+    .map(str::to_owned)
+    .map_err(|_| error_json("INVALID_ARGUMENT", "argument is not valid UTF-8"))
+}
+
+/// `from_c` inside a bridge closure: returns its error response on failure.
+macro_rules! c_arg {
+  ($value:expr) => {
+    match unsafe { from_c($value) } {
+      Ok(text) => text,
+      Err(error) => return error,
+    }
+  };
 }
 
 /// Reads `len` bytes of strict UTF-8 document text. Unlike [`from_c`], an
@@ -265,7 +281,7 @@ pub extern "C" fn vellora_version() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn vellora_set_language(tag: *const c_char) -> *mut c_char {
   guarded(|| {
-    let tag = unsafe { from_c(tag) };
+    let tag = c_arg!(tag);
     match i18n::Language::from_tag(&tag) {
       Some(language) => {
         i18n::set_language(language);
@@ -298,7 +314,7 @@ pub unsafe extern "C" fn vellora_free(pointer: *mut c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn vellora_open(path: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
+    let path = c_arg!(path);
     match file_access::read_markdown_file(&path) {
       CommandResult::Ok { data, .. } => {
         session::remember_opened(state(), &CommandResult::success(data.clone()));
@@ -337,7 +353,7 @@ fn plan_response(content: &str) -> Value {
 /// `content` must either be null or point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_plan(content: *const c_char) -> *mut c_char {
-  guarded(|| plan_response(&unsafe { from_c(content) }))
+  guarded(|| plan_response(&c_arg!(content)))
 }
 
 /// Length-delimited [`vellora_plan`]: every byte of `content` is document text.
@@ -384,9 +400,9 @@ pub unsafe extern "C" fn vellora_save(
   token: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
-    let content = unsafe { from_c(content) };
-    let token = unsafe { from_c(token) };
+    let path = c_arg!(path);
+    let content = c_arg!(content);
+    let token = c_arg!(token);
     save_response(&path, &content, token)
   })
 }
@@ -411,8 +427,8 @@ pub unsafe extern "C" fn vellora_save_n(
       Ok(content) => content,
       Err(error) => return error,
     };
-    let path = unsafe { from_c(path) };
-    let token = unsafe { from_c(token) };
+    let path = c_arg!(path);
+    let token = c_arg!(token);
     save_response(&path, &content, token)
   })
 }
@@ -426,8 +442,8 @@ pub unsafe extern "C" fn vellora_save_n(
 #[no_mangle]
 pub unsafe extern "C" fn vellora_splice(content: *const c_char, edits: *const c_char) -> *mut c_char {
   guarded(|| {
-    let content = unsafe { from_c(content) };
-    let raw = unsafe { from_c(edits) };
+    let content = c_arg!(content);
+    let raw = c_arg!(edits);
     splice_json(&content, &raw)
   })
 }
@@ -441,8 +457,8 @@ pub unsafe extern "C" fn vellora_splice(content: *const c_char, edits: *const c_
 #[no_mangle]
 pub unsafe extern "C" fn vellora_splice_text(content: *const c_char, edits: *const c_char) -> *mut c_char {
   guarded(|| {
-    let content = unsafe { from_c(content) };
-    let raw = unsafe { from_c(edits) };
+    let content = c_arg!(content);
+    let raw = c_arg!(edits);
     splice_json_impl(&content, &raw, false)
   })
 }
@@ -465,7 +481,7 @@ pub unsafe extern "C" fn vellora_splice_text_n(
       Ok(content) => content,
       Err(error) => return error,
     };
-    let raw = unsafe { from_c(edits) };
+    let raw = c_arg!(edits);
     splice_json_impl(&content, &raw, false)
   })
 }
@@ -514,8 +530,8 @@ fn splice_json_impl(content: &str, raw: &str, include_plan: bool) -> Value {
 #[no_mangle]
 pub unsafe extern "C" fn vellora_image(document_path: *const c_char, src: *const c_char) -> *mut c_char {
   guarded(|| {
-    let document_path = unsafe { from_c(document_path) };
-    let src = unsafe { from_c(src) };
+    let document_path = c_arg!(document_path);
+    let src = c_arg!(src);
     match image_access::authorize_local_image(&document_path, &src, None) {
       CommandResult::Ok { data, .. } => json!({
         "ok": true,
@@ -538,8 +554,8 @@ pub unsafe extern "C" fn vellora_image(document_path: *const c_char, src: *const
 #[no_mangle]
 pub unsafe extern "C" fn vellora_image_stat(document_path: *const c_char, src: *const c_char) -> *mut c_char {
   guarded(|| {
-    let document_path = unsafe { from_c(document_path) };
-    let src = unsafe { from_c(src) };
+    let document_path = c_arg!(document_path);
+    let src = c_arg!(src);
     match image_access::authorize_local_image(&document_path, &src, None) {
       CommandResult::Ok { data, .. } => json!({
         "ok": true,
@@ -578,8 +594,8 @@ pub unsafe extern "C" fn vellora_image_read(
     if data.is_null() || len.is_null() {
       return error_json("INVALID_ARGUMENT", "output buffer pointers must not be null");
     }
-    let document_path = unsafe { from_c(document_path) };
-    let src = unsafe { from_c(src) };
+    let document_path = c_arg!(document_path);
+    let src = c_arg!(src);
     match image_access::read_local_image(&document_path, &src, None) {
       CommandResult::Ok { data: resolved, .. } => {
         let boxed = resolved.bytes.into_boxed_slice();
@@ -629,8 +645,8 @@ pub unsafe extern "C" fn vellora_inspect_link(
   href: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let document_path = unsafe { from_c(document_path) };
-    let href = unsafe { from_c(href) };
+    let document_path = c_arg!(document_path);
+    let href = c_arg!(href);
     match session::inspect_link_session(state(), &document_path, &href) {
       CommandResult::Ok { data, .. } => match data {
         LinkInspectData::Markdown { document, .. } => json!({
@@ -657,8 +673,8 @@ pub unsafe extern "C" fn vellora_inspect_link(
 #[no_mangle]
 pub unsafe extern "C" fn vellora_open_link(document_path: *const c_char, href: *const c_char) -> *mut c_char {
   guarded(|| {
-    let document_path = unsafe { from_c(document_path) };
-    let href = unsafe { from_c(href) };
+    let document_path = c_arg!(document_path);
+    let href = c_arg!(href);
     match session::open_link_session(state(), &document_path, &href) {
       CommandResult::Ok { data, .. } => {
         let preserved = PreservedMarkdown::new(&data.document.content);
@@ -679,7 +695,7 @@ pub unsafe extern "C" fn vellora_open_link(document_path: *const c_char, href: *
 #[no_mangle]
 pub unsafe extern "C" fn vellora_open_external(url: *const c_char) -> *mut c_char {
   guarded(|| {
-    let url = unsafe { from_c(url) };
+    let url = c_arg!(url);
     let result = link_access::open_external_url(&url, |target| {
       std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn().map(|_| ())
     });
@@ -700,8 +716,8 @@ pub unsafe extern "C" fn vellora_open_external(url: *const c_char) -> *mut c_cha
 #[no_mangle]
 pub unsafe extern "C" fn vellora_rename(path: *const c_char, new_name: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
-    let new_name = unsafe { from_c(new_name) };
+    let path = c_arg!(path);
+    let new_name = c_arg!(new_name);
     match session::rename_entry_session(state(), &path, &new_name) {
       CommandResult::Ok { data, .. } => json!({
         "ok": true,
@@ -730,8 +746,8 @@ pub unsafe extern "C" fn vellora_create_markdown(
   name: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let directory = unsafe { from_c(directory) };
-    let name = unsafe { from_c(name) };
+    let directory = c_arg!(directory);
+    let name = c_arg!(name);
     match rename::create_markdown_entry(&directory, &name) {
       CommandResult::Ok { data, .. } => {
         json!({ "ok": true, "path": data.path, "name": data.name, "realPath": data.real_path })
@@ -750,7 +766,7 @@ pub unsafe extern "C" fn vellora_create_markdown(
 #[no_mangle]
 pub unsafe extern "C" fn vellora_remove_empty_markdown(path: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
+    let path = c_arg!(path);
     match rename::remove_empty_markdown(&path) {
       CommandResult::Ok { .. } => json!({ "ok": true }),
       CommandResult::Err { code, message, .. } => error_json(&code, &message),
@@ -860,8 +876,8 @@ pub unsafe extern "C" fn vellora_inspect_move(
   has_draft: i32,
 ) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
-    let directory = unsafe { from_c(directory) };
+    let path = c_arg!(path);
+    let directory = c_arg!(directory);
     let draft = if has_draft == 0 {
       None
     } else {
@@ -910,8 +926,8 @@ pub unsafe extern "C" fn vellora_inspect_move(
 #[no_mangle]
 pub unsafe extern "C" fn vellora_move_entry(path: *const c_char, directory: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
-    let directory = unsafe { from_c(directory) };
+    let path = c_arg!(path);
+    let directory = c_arg!(directory);
     match session::move_entry_session(state(), &path, &directory) {
       CommandResult::Ok { data, .. } => json!({
         "ok": true,
@@ -951,7 +967,7 @@ fn shell_path(path: &std::path::Path) -> String {
 #[no_mangle]
 pub unsafe extern "C" fn vellora_inspect_delete(path: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
+    let path = c_arg!(path);
     match session::inspect_delete_session(state(), &path) {
       CommandResult::Ok { data, .. } => json!({
         "ok": true,
@@ -980,7 +996,7 @@ pub unsafe extern "C" fn vellora_delete_entry(
   delete: Option<DeleteEntryFn>,
 ) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
+    let path = c_arg!(path);
     let delete = match delete {
       Some(delete) => delete,
       None => return error_json("INVALID_ARGUMENT", "missing delete callback"),
@@ -1017,7 +1033,7 @@ pub unsafe extern "C" fn vellora_delete_entry(
 #[no_mangle]
 pub unsafe extern "C" fn vellora_session_matches(path: *const c_char) -> *mut c_char {
   guarded(|| {
-    let path = unsafe { from_c(path) };
+    let path = c_arg!(path);
     let matches = session::require_session_document(state(), &path).is_ok();
     json!({ "ok": true, "matches": matches })
   })
@@ -1537,6 +1553,22 @@ mod length_delimited_tests {
     let invalid = [b'a', 0xff];
     let error = unsafe { from_c_len(invalid.as_ptr(), invalid.len()) }.unwrap_err();
     assert_eq!(error["code"], "INVALID_ARGUMENT");
+  }
+
+  #[test]
+  fn nul_terminated_arguments_refuse_invalid_utf8_instead_of_replacing_it() {
+    let text = CString::new("caf\u{e9}").unwrap();
+    assert_eq!(unsafe { from_c(text.as_ptr()) }.unwrap(), "caf\u{e9}");
+    assert_eq!(unsafe { from_c(std::ptr::null()) }.unwrap(), "");
+    // Latin-1 "café": lossy conversion used to turn it into "caf\u{fffd}".
+    let invalid = CString::new(vec![b'c', b'a', b'f', 0xe9]).unwrap();
+    assert_eq!(unsafe { from_c(invalid.as_ptr()) }.unwrap_err()["code"], "INVALID_ARGUMENT");
+    // Every bridge call answers with that error and does nothing.
+    let plan = read_result(unsafe { vellora_plan(invalid.as_ptr()) });
+    assert_eq!(plan["ok"], false, "{plan}");
+    assert_eq!(plan["code"], "INVALID_ARGUMENT");
+    let opened = read_result(unsafe { vellora_open(invalid.as_ptr()) });
+    assert_eq!(opened["code"], "INVALID_ARGUMENT", "{opened}");
   }
 
   #[test]

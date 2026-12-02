@@ -21,6 +21,7 @@ class SourceView : public QPlainTextEdit {
   void scrollSearchMatchDown(int pixels);
   bool isComposing() const { return composing_; }
   void applyTheme();
+  void applyTextSize();
 
  signals:
   void compositionStateChanged(bool composing);
