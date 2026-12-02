@@ -379,7 +379,7 @@ QTextBlockFormat bodyBlock() {
   // CSS line-height: 1.75 is a multiple of the *font size* (28px at 16px).
   // Qt's proportional height is a percentage of the font metrics instead, which
   // would give ~37px, so the line box is pinned in device pixels.
-  format.setLineHeight(28, QTextBlockFormat::FixedHeight);
+  format.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
   format.setTopMargin(16);
   // CSS margins collapse: a 16px top margin already supplies the gap, so the
   // bottom margin is dropped instead of adding 32px between every paragraph.
@@ -439,7 +439,7 @@ void normalizeBlockImage(QTextCursor& cursor, bool forceInline = false) {
   auto format=previous;
   format.setProperty(RoleProperty,RoleBody);
   format.clearProperty(ImagePathProperty);format.clearProperty(ImageWidthProperty);format.clearProperty(ImageHeightProperty);
-  format.setLineHeight(28,hasImage ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
+  format.setLineHeight(theme::scaled(28),hasImage ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
   QTextCursor change(block);change.setBlockFormat(format);
 }
 
@@ -610,6 +610,20 @@ void DocumentView::applyTheme() {
   viewport()->update();
 }
 
+void DocumentView::applyReadingWidth() {
+  if (empty_ || document_ == nullptr || qFuzzyCompare(document_->textWidth(), qreal(contentWidth()))) {
+    viewport()->update();
+    return;
+  }
+  // At the very top the anchor would land below the top padding: stay at 0.
+  const bool atTop = scrollValue() <= 0;
+  const QJsonObject anchor = readingAnchor();
+  relayout();
+  if (atTop) setScrollValue(0);
+  else if (!anchor.isEmpty()) restoreReadingAnchor(anchor);
+  viewport()->update();
+}
+
 int DocumentView::contentWidth() const {
   if (previewMode_) return qMax(160, viewport()->width());
   const int available = qMin(theme::documentMaxWidth(), viewport()->width());
@@ -673,6 +687,8 @@ void DocumentView::setPlan(const QJsonObject& plan, const QString& documentPath)
   stopHeadingScroll();
   resetCodeCopyFeedback();
   errorMessage_.clear();
+  // Follows Settings > Text size; blocks set their own fonts from the same scale.
+  document_->setDefaultFont(theme::bodyFont(kBody));
   setAccessibleName(ui::tr("文档编辑器"));setAccessibleDescription(QString());
   authorizedImages_.clear(); imageSources_.clear(); imageSizes_.clear(); imageStats_.clear(); paintedImages_.clear(); imageCache_.clear(); animationCache_.clear();
   if(normalizedImagePath(documentPath_)!=normalizedImagePath(documentPath)) {
@@ -1119,7 +1135,7 @@ struct DocumentView::BuildContext {
         level == 1 ? 30 : level == 2 ? 24 : level == 3 ? 20 : level == 4 ? 18 : 16;
     QTextBlockFormat format = bodyBlock();
     format.setTopMargin(firstContent ? 0 : 32);
-    format.setLineHeight(size * 1.3, QTextBlockFormat::FixedHeight);
+    format.setLineHeight(theme::scaled(size * 1.3), QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleHeading);
     format.setProperty(HeadingLevelProperty, level);
     openBlock(format, segment);
@@ -1138,7 +1154,7 @@ struct DocumentView::BuildContext {
     format.setRightMargin(16);
     // CSS pre inherits 16px and line-height:1.6; its 14px code child does
     // not reduce that 25.6px line box. Raw source is a separate surface.
-    format.setLineHeight(raw ? 22.4 : 25.6,
+    format.setLineHeight(theme::scaled(raw ? 22.4 : 25.6),
                          raw ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleCode);
     format.setNonBreakableLines(true);
@@ -1284,7 +1300,7 @@ struct DocumentView::BuildContext {
     // Presentation preference only: the retained plan keeps the authored
     // Markdown alignment markers for serialization and saving.
     cellBlock.setAlignment(Qt::AlignLeft);
-    cellBlock.setLineHeight(28, QTextBlockFormat::FixedHeight);
+    cellBlock.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
     cellBlock.setTopMargin(0);
     cellBlock.setBottomMargin(0);
     cellCursor.insertBlock(cellBlock);
@@ -1332,13 +1348,10 @@ struct DocumentView::BuildContext {
       for (int column = 0; column < cells.size() && column < columns; ++column) {
         const QString text = runText(cells.at(column).toArray());
         qreal advance = (column < header.size() ? boldMetrics : bodyMetrics).horizontalAdvance(text);
-#ifndef Q_OS_WIN
         // Qt lays text out in 26.6 fixed point; a column exactly as wide as the
         // fractional advance can wrap its last word (seen with Noto Sans bold
-        // headers). Round up and keep one pixel of slack. Windows keeps the
-        // measured width so its layout stays identical to the reference.
+        // headers, possible with any font). Round up and keep one pixel of slack.
         advance = std::ceil(advance) + 1;
-#endif
         const qreal width = advance + 20;  // 10px padding each side
         natural[column] = qMax(natural[column], width);
       }
@@ -1631,7 +1644,7 @@ QRectF DocumentView::codeTextBounds(const QTextBlock& block, const QRectF& block
       bottom = qMax(bottom, blockRect.top() + line.y() + line.height());
     }
     if (!block.blockFormat().boolProperty(RawProperty))
-      bottom = qMax(bottom, blockRect.top() + layout->lineCount() * 25.6);
+      bottom = qMax(bottom, blockRect.top() + layout->lineCount() * theme::scaled(25.6));
   }
   return QRectF(blockRect.left(), top, blockRect.width(), bottom - top);
 }
@@ -1684,7 +1697,7 @@ void DocumentView::rebuildDecorations() {
     } else if (role == RoleQuote || format.intProperty(QuoteDepthProperty) > 0) {
       // Each nesting level owns its border. Outer borders continue through
       // deeper children instead of collapsing all quote depths onto x=0.
-      const qreal height = qMax(blockRect.height(), block.layout()->lineCount() * 28.0) + 6.4;
+      const qreal height = qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
       const QVariantList insets = format.property(QuoteListInsetsProperty).toList();
       for (int level = 1; level <= quoteLevels; ++level) {
         const qreal listInset = level <= insets.size() ? insets.at(level - 1).toReal() : 0;
@@ -2720,7 +2733,7 @@ bool DocumentView::handleBlockStructureShortcut(QKeyEvent* event, bool editable)
       }
       format.setProperty(RoleProperty, RoleBody);
       format.setTextIndent(0);
-      format.setLineHeight(28, QTextBlockFormat::FixedHeight);
+      format.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
       format.setTopMargin(16);
       format.setBottomMargin(0);
     } else {
@@ -2736,7 +2749,7 @@ bool DocumentView::handleBlockStructureShortcut(QKeyEvent* event, bool editable)
     if (codeKey && !lift) {
       format.setProperty(RoleProperty, RoleCode);
       format.setProperty(CodeLanguageProperty, QString());
-      format.setLineHeight(25.6, QTextBlockFormat::FixedHeight);
+      format.setLineHeight(theme::scaled(25.6), QTextBlockFormat::FixedHeight);
       format.setTopMargin(32);
       format.setBottomMargin(16);
       format.setNonBreakableLines(true);
@@ -2747,7 +2760,7 @@ bool DocumentView::handleBlockStructureShortcut(QKeyEvent* event, bool editable)
     if (headingKey && level && !lift) {
       format.setProperty(RoleProperty, RoleHeading);
       format.setProperty(HeadingLevelProperty, level);
-      format.setLineHeight(headingFontSize(level) * 1.3, QTextBlockFormat::FixedHeight);
+      format.setLineHeight(theme::scaled(headingFontSize(level) * 1.3), QTextBlockFormat::FixedHeight);
       format.setTopMargin(block.previous().previous().isValid() ? 32 : 0);
     }
     if (listKey && !lift) {

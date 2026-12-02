@@ -10,8 +10,9 @@ A Markdown reader and editor for Windows and Linux.
 - Sidebar: file tree and outline share one panel (`Ctrl+\` to switch). Open a folder, create files, press `F2` to rename, press `Delete` to send to the Recycle Bin, and drag files or folders onto another folder to move them. Renaming or moving the document you are editing does not interrupt editing.
 - Find and replace, undo and redo, and saving; when switching files you can choose "Save and Switch".
 - Headings, block quotes, ordered and unordered lists, task lists, tables, images, and code blocks.
-- Chinese input methods and first-line indent for Chinese paragraphs; light and dark themes follow the system setting.
-- The interface language follows the system: Simplified Chinese when the Windows display language is Chinese (Simplified or Traditional), English otherwise. The installer picks Chinese or English the same way.
+- Chinese input methods and first-line indent for Chinese paragraphs.
+- Settings (gear in the top bar, or `Ctrl+,`): theme (system, light, dark), text size, reading width, auto-hiding the top bar while reading, interface language, reopening the last file at startup, and checking for updates. The defaults follow the system and never go online.
+- By default the interface language follows the system: Simplified Chinese when the display language is Chinese (Simplified or Traditional), English otherwise; you can change it in Settings. The installer picks Chinese or English from the Windows display language.
 - A portable version: unzip and run, with settings kept in the program folder.
 
 ## Download and install
@@ -85,6 +86,8 @@ chmod +x Vellora-*-x86_64.AppImage
 ```
 
 To verify, run `sha256sum Vellora-*.AppImage` and compare the output with the release page's checksum section.
+
+Updating: from 0.2.1 on, the AppImage carries update information and each release includes `.zsync` files, so [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) and similar tools can update it to the latest release, downloading only what changed.
 
 ## Building
 

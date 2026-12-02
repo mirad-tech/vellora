@@ -91,6 +91,9 @@ class DocumentView : public QAbstractScrollArea {
   void restoreSelectionState(const QPair<int,int>& state);
   void setScrollValue(int value);
   void applyTheme();
+  // Settings > Reading width changed: reflow to the new column, keeping the
+  // text being read at the top of the view.
+  void applyReadingWidth();
 
   /// Document mode is editable: paragraphs and headings accept inline text
   /// edits that are spliced back per segment on save, so blocks the user did not

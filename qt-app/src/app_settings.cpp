@@ -115,8 +115,31 @@ const QString kThemeKey = QStringLiteral("appearance/theme");
 const QString kAutoHideKey = QStringLiteral("toolbar/autoHide");
 const QString kLanguageKey = QStringLiteral("ui/language");
 const QString kUpdateKey = QStringLiteral("updates/checkAtStartup");
+const QString kTextSizeKey = QStringLiteral("appearance/textSize");
+const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
+const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
+const QString kLastFileKey = QStringLiteral("session/lastFile");
 
 }  // namespace
+
+qreal textScale(TextSize size) {
+  switch (size) {
+    case TextSize::Small: return 0.875;   // 14 px body
+    case TextSize::Large: return 1.125;   // 18 px
+    case TextSize::Larger: return 1.25;   // 20 px
+    case TextSize::Standard: break;
+  }
+  return 1.0;
+}
+
+int readingWidthPixels(ReadingWidth width) {
+  switch (width) {
+    case ReadingWidth::Narrow: return 680;
+    case ReadingWidth::Wide: return 1000;
+    case ReadingWidth::Standard: break;
+  }
+  return 800;
+}
 
 Preferences loadPreferences(const QSettings& settings) {
   Preferences preferences;
@@ -128,6 +151,14 @@ Preferences loadPreferences(const QSettings& settings) {
   else if (language == QStringLiteral("en")) preferences.language = LanguageChoice::English;
   preferences.autoHideToolbar = settings.value(kAutoHideKey, false).toBool();
   preferences.checkUpdatesAtStartup = settings.value(kUpdateKey, false).toBool();
+  const QString size = settings.value(kTextSizeKey).toString();
+  if (size == QStringLiteral("small")) preferences.textSize = TextSize::Small;
+  else if (size == QStringLiteral("large")) preferences.textSize = TextSize::Large;
+  else if (size == QStringLiteral("larger")) preferences.textSize = TextSize::Larger;
+  const QString width = settings.value(kReadingWidthKey).toString();
+  if (width == QStringLiteral("narrow")) preferences.readingWidth = ReadingWidth::Narrow;
+  else if (width == QStringLiteral("wide")) preferences.readingWidth = ReadingWidth::Wide;
+  preferences.restoreLastFile = settings.value(kRestoreLastFileKey, false).toBool();
   return preferences;
 }
 
@@ -143,6 +174,38 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kLanguageKey, preferences.language == defaults.language,
         preferences.language == LanguageChoice::Chinese ? QStringLiteral("zh") : QStringLiteral("en"));
   store(kUpdateKey, preferences.checkUpdatesAtStartup == defaults.checkUpdatesAtStartup, true);
+  store(kTextSizeKey, preferences.textSize == defaults.textSize,
+        preferences.textSize == TextSize::Small   ? QStringLiteral("small")
+        : preferences.textSize == TextSize::Large ? QStringLiteral("large")
+                                                  : QStringLiteral("larger"));
+  store(kReadingWidthKey, preferences.readingWidth == defaults.readingWidth,
+        preferences.readingWidth == ReadingWidth::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
+  store(kRestoreLastFileKey, preferences.restoreLastFile == defaults.restoreLastFile, true);
+  // Nothing about the open file is kept once the choice is off.
+  if (!preferences.restoreLastFile) {
+    settings.remove(kLastFileKey);
+    settings.remove(kLastFileKey + QStringLiteral("Relative"));
+  }
+  settings.sync();
+}
+
+QString loadLastFile(const QSettings& settings) {
+  // Like loadFolder(): the relative spelling while it still names the file.
+  const QString relative = settings.value(kLastFileKey + QStringLiteral("Relative")).toString();
+  if (!relative.isEmpty()) {
+    const QString resolved = resolvePath(relative);
+    if (QFileInfo(resolved).isFile()) return resolved;
+  }
+  return settings.value(kLastFileKey).toString();
+}
+
+void saveLastFile(QSettings& settings, const QString& path) {
+  if (path.isEmpty()) {
+    settings.remove(kLastFileKey);
+    settings.remove(kLastFileKey + QStringLiteral("Relative"));
+  } else {
+    saveFolder(settings, kLastFileKey, path);
+  }
   settings.sync();
 }
 

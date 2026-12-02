@@ -52,6 +52,10 @@ class MainWindow : public QMainWindow {
   // the application's main() calls it; a test that does isolates QSettings
   // first, so test windows never read or write user settings.
   void restoreWorkspace();
+  // Settings > Restore last file: opens the document open at the last close,
+  // when the choice is on and the file still exists. main() calls it when no
+  // file was named on the command line.
+  bool openLastFile();
   void showSourceMode();
   bool splicePendingEdits(QString* content);
   void openSearchPanel(bool replaceMode);
@@ -99,6 +103,10 @@ class MainWindow : public QMainWindow {
   void syncWindowFrameTheme();
   void buildUi();
   void applyPreferences(const app_settings::Preferences& preferences);
+  // Re-lays the document at the current text size, unless unsaved edits in
+  // the reading view would be lost; then it waits for the next save or open.
+  void applyTextSize();
+  void rememberLastFile();
   bool toolbarMayHide() const;
   bool toolbarAutoHideAllowed() const;
   void setToolbarFloating(bool floating);
@@ -218,7 +226,8 @@ class MainWindow : public QMainWindow {
   int lastDocumentScroll_ = 0;
   QPointer<QGraphicsOpacityEffect> toolbarOpacity_;
   QPointer<QPropertyAnimation> toolbarFade_;
-  QTimer toolbarIdleTimer_;
+  bool textSizeStale_ = false;
+  QString lastFile_;
 
   QString documentPath_;
   QString documentName_;

@@ -122,10 +122,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   });
   treeWorkTimer_.setInterval(40);
   connect(&treeWorkTimer_, &QTimer::timeout, this, [this] { runTreeWork(true); });
-  // Auto-hide: the top bar fades after this long without mouse or key input.
-  toolbarIdleTimer_.setSingleShot(true);
-  toolbarIdleTimer_.setInterval(2500);
-  connect(&toolbarIdleTimer_, &QTimer::timeout, this, &MainWindow::autoHideToolbarNow);
   qApp->installEventFilter(this);
 }
 
@@ -252,10 +248,22 @@ void MainWindow::buildUi() {
   });
   connect(documentView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
     updateActiveHeading();
-    // Auto-hide: scrolling either way while reading hides the top bar.
+    // Auto-hide, as in browsers and readers: scrolling down hides the top
+    // bar, scrolling back up shows it again.
     const int previous = std::exchange(lastDocumentScroll_, value);
     if (!preferences_.autoHideToolbar || applying_ || keepingDocumentStill_) return;
-    if (value != previous) autoHideToolbarNow();
+    if (value > previous) {
+      autoHideToolbarNow();
+    } else if (value < previous) {
+      // Back near the top the bar returns to its own place above the text,
+      // which stays still, so it never covers the first lines.
+      if (toolbarFloating_ && value < toolbar_->height()) {
+        setToolbarHidden(false);
+        setToolbarFloating(false);
+      } else if (toolbarHidden_) {
+        revealToolbar();
+      }
+    }
   });
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
   refreshIdentity();
@@ -396,6 +404,7 @@ QJsonObject MainWindow::renameEntry(const QString& path, const QString& newName)
   if (!result.value("isDir").toBool()) documentName_ = result.value("name").toString();
   documentView_->setDocumentPath(sessionPath);
   refreshIdentity();
+  rememberLastFile();
   fileTree_->revealFile(sessionPath);
   return result;
 }
@@ -445,6 +454,7 @@ void MainWindow::applyDocument(const QJsonObject& payload) {
   lineEnding_ = payload.value("lineEnding").toString(QStringLiteral("\n"));
   const QJsonObject plan = payload.value("plan").toObject();
   documentView_->setPlan(plan, documentPath_);
+  textSizeStale_ = false;
   documentView_->setPreviewContext(draftMarkdown_);
   sourceView_->setMarkdown(savedMarkdown_);
   dirty_ = false;
@@ -470,6 +480,7 @@ void MainWindow::applyDocument(const QJsonObject& payload) {
   fileTree_->revealFile(documentPath_);
   // The panel followed the document to another folder: remember it.
   if (fileTree_->rootPath() != folderBefore) saveWorkspace();
+  rememberLastFile();
   // Switching away leaves a new file abandoned: remove it while still empty.
   discardFreshFiles(true);
   if (!pendingTreeRename_.isEmpty()) {
@@ -654,6 +665,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
                 documentBaselineMarkdown_ = markdown;
                 documentViewMarkdown_ = markdown;
                 documentView_->setPlan(plan, documentPath_);
+                textSizeStale_ = false;
                 documentView_->setPreviewContext(markdown);
                 documentView_->restoreSelectionState(documentSelection);
                 applyDocumentSwitch();
@@ -718,6 +730,8 @@ bool MainWindow::save(QString conflictToken) {
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
         failure_.clear();
+        // A text size chosen while there were unsaved edits applies now.
+        if (textSizeStale_) QTimer::singleShot(0, this, [this] { if (!dirty_) applyTextSize(); });
       }
     } else if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
       failure_.clear();
@@ -1182,6 +1196,7 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   documentPath_ = sessionPath;
   documentView_->setDocumentPath(sessionPath);
   refreshIdentity();
+  rememberLastFile();
   fileTree_->revealFile(sessionPath);
 }
 
@@ -1279,6 +1294,7 @@ void MainWindow::closeDeletedDocument() {
   sourceSearchIndex_ = -1;
   refreshOutline(QJsonObject());
   refreshIdentity();
+  rememberLastFile();
 }
 
 void MainWindow::createFileIn(const QString& directory) {
@@ -1316,6 +1332,7 @@ void MainWindow::restoreWorkspace() {
                            ? SidePanel::Outline
                            : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
+  lastFile_ = app_settings::loadLastFile(*settings);
   applyPreferences(app_settings::loadPreferences(*settings));
   // Off by default: no network access at startup unless the user turned it on.
   if (preferences_.checkUpdatesAtStartup) {
@@ -1325,6 +1342,51 @@ void MainWindow::restoreWorkspace() {
   // Decided in showEvent(), once a maximised window has its real width. A
   // remembered sidebar opens only where it docks, never over the document.
   restoreSidebarPending_ = sidePreferred_;
+}
+
+bool MainWindow::openLastFile() {
+  if (!preferences_.restoreLastFile || lastFile_.isEmpty() || !documentPath_.isEmpty()) return false;
+  const QFileInfo info(lastFile_);
+  const QString suffix = info.suffix().toLower();
+  if (!info.isFile() || (suffix != QStringLiteral("md") && suffix != QStringLiteral("markdown"))) return false;
+  openPath(info.absoluteFilePath());
+  return true;
+}
+
+void MainWindow::rememberLastFile() {
+  // Kept only while the choice is on; turning it off removes it (app_settings).
+  if (!settingsEnabled_ || !preferences_.restoreLastFile) return;
+  lastFile_ = documentPath_;
+  const auto settings = app_settings::open();
+  app_settings::saveLastFile(*settings, documentPath_);
+}
+
+void MainWindow::applyTextSize() {
+  if (!textSizeStale_) return;
+  // Nothing open: the next document is laid out at the new size anyway.
+  if (documentPath_.isEmpty()) { textSizeStale_ = false; return; }
+  // Unsaved edits in the reading view live in its blocks; laying it out again
+  // would drop them, so wait for the next save or open.
+  if (compositionActive() || busy_ || planning_ || (documentMode_ && dirty_)) return;
+  const QString markdown = documentViewMarkdown_;
+  const QJsonObject result = bridge::planFor(markdown);
+  if (!result.value("ok").toBool()) return;
+  textSizeStale_ = false;
+  const bool atTop = documentView_->scrollValue() <= 0;
+  const QJsonObject anchor = documentView_->readingAnchor();
+  const auto selection = documentView_->selectionState();
+  {
+    QScopedValueRollback<bool> applying(applying_, true);
+    documentBaselineMarkdown_ = markdown;
+    documentView_->setPlan(result.value("plan").toObject(), documentPath_);
+    documentView_->setPreviewContext(markdown);
+    documentView_->restoreSelectionState(selection);
+    if (atTop) documentView_->setScrollValue(0);
+    else if (!anchor.isEmpty()) documentView_->restoreReadingAnchor(anchor);
+  }
+  lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
+  if (!documentMode_) documentScroll_ = documentView_->scrollValue();
+  if (search_->isVisible()) refreshSearch(true);
 }
 
 void MainWindow::saveWorkspace() {
@@ -1386,20 +1448,12 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
       case QEvent::Leave:
         // Leaving through the top edge (into the title bar) also counts.
         if (toolbarHidden_ && pointerAtTop()) revealToolbar();
-        else if (widget == toolbar_ && !toolbarHidden_) toolbarIdleTimer_.start();
         break;
       case QEvent::KeyPress:
         if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Alt) revealToolbar();
-        [[fallthrough]];
+        break;
       case QEvent::MouseMove:
-        if (event->type() == QEvent::MouseMove && toolbarHidden_ && pointerAtTop()) {
-          revealToolbar();
-          break;
-        }
-        [[fallthrough]];
-      case QEvent::MouseButtonPress:
-      case QEvent::Wheel:
-        if (toolbarIdleTimer_.isActive() || !toolbarHidden_) toolbarIdleTimer_.start();
+        if (toolbarHidden_ && pointerAtTop()) revealToolbar();
         break;
       default:
         break;
@@ -1610,13 +1664,27 @@ void MainWindow::setPreferences(const app_settings::Preferences& preferences) {
 }
 
 void MainWindow::applyPreferences(const app_settings::Preferences& preferences) {
-  preferences_ = preferences;
+  const app_settings::Preferences previous = std::exchange(preferences_, preferences);
   theme::setMode(preferences.theme == app_settings::ThemeChoice::Light  ? theme::Mode::Light
                  : preferences.theme == app_settings::ThemeChoice::Dark ? theme::Mode::Dark
                                                                         : theme::Mode::System);
+  const int width = app_settings::readingWidthPixels(preferences.readingWidth);
+  if (width != theme::documentMaxWidth()) {
+    theme::setDocumentMaxWidth(width);
+    documentView_->applyReadingWidth();
+  }
+  const qreal scale = app_settings::textScale(preferences.textSize);
+  if (!qFuzzyCompare(scale, theme::textScale())) {
+    theme::setTextScale(scale);
+    sourceView_->applyTextSize();
+    textSizeStale_ = true;
+    applyTextSize();
+  }
+  // Turned on with a document open: that is the one to reopen. (At startup
+  // nothing is open yet and the stored file stays.)
+  if (preferences.restoreLastFile && !previous.restoreLastFile && !documentPath_.isEmpty()) rememberLastFile();
   // The language is read once at startup (main.cpp); the settings page says so.
   if (!preferences.autoHideToolbar) {
-    toolbarIdleTimer_.stop();
     setToolbarHidden(false, false);
     setToolbarFloating(false);
   } else {
@@ -1690,8 +1758,9 @@ bool MainWindow::toolbarMayHide() const {
   // The first hide gives the bar's space to the document and scrolls it by the
   // bar's height to keep the text still. Near the top, or in a document too
   // short to scroll that far, the scroll would be cut short and the text would
-  // jump, so the bar stays until the reader is further down.
-  if (!toolbarFloating_ && documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
+  // jump, so the bar stays until the reader is further down. (Scrolling back
+  // up near the top puts it back in its place; see the scroll handler.)
+  if (documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
   // Ask where the pointer really is: underMouse() can stay set after the
   // pointer has left (seen on X11 when the bar reappears under it).
   if (toolbar_->isVisible() && toolbar_->rect().contains(toolbar_->mapFromGlobal(QCursor::pos()))) return false;
@@ -1713,7 +1782,6 @@ void MainWindow::autoHideToolbarNow() {
 void MainWindow::revealToolbar() {
   setToolbarHidden(false);
   if (!toolbarAutoHideAllowed()) setToolbarFloating(false);
-  if (preferences_.autoHideToolbar) toolbarIdleTimer_.start();
 }
 
 void MainWindow::updateToolbarAutoHide() {
@@ -1726,7 +1794,6 @@ void MainWindow::updateToolbarAutoHide() {
   } else if (toolbarHidden_ && !toolbarMayHide()) {
     setToolbarHidden(false);
   }
-  toolbarIdleTimer_.start();
 }
 
 void MainWindow::keepDocumentStill(int documentTopShift) {

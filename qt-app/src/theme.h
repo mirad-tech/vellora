@@ -153,7 +153,26 @@ inline int toolbarHeight() { return 52; }
 inline int controlHeight() { return 32; }
 inline int controlHeightCompact() { return 28; }
 inline int searchWidth() { return 360; }
-inline int documentMaxWidth() { return 800; }
+// Settings > Reading width and Text size, kept on the application like the
+// theme mode. Without a choice: the designed 800 px column and 16 px body.
+inline int documentMaxWidth() {
+  if (QGuiApplication::instance() == nullptr) return 800;
+  const int width = QGuiApplication::instance()->property("velloraReadingWidth").toInt();
+  return width > 0 ? width : 800;
+}
+inline void setDocumentMaxWidth(int width) {
+  if (QGuiApplication::instance()) QGuiApplication::instance()->setProperty("velloraReadingWidth", width);
+}
+inline qreal textScale() {
+  if (QGuiApplication::instance() == nullptr) return 1.0;
+  const qreal scale = QGuiApplication::instance()->property("velloraTextScale").toReal();
+  return scale > 0 ? scale : 1.0;
+}
+inline void setTextScale(qreal scale) {
+  if (QGuiApplication::instance()) QGuiApplication::instance()->setProperty("velloraTextScale", scale);
+}
+// A document line box or text size at the chosen text size.
+inline qreal scaled(qreal designed) { return designed * textScale(); }
 inline int documentPaddingInline() { return 32; }
 
 // Font families per platform. Windows keeps the designed Segoe UI / Cascadia
@@ -269,15 +288,19 @@ inline QFont uiFont(int pixelSize = 14, int weight = QFont::Normal) {
   return proportionalFont(pixelSize, weight, false);
 }
 
-// Document text in the reading view, including painted table cells.
+// Document text in the reading view, including painted table cells. Sizes are
+// the designed ones; the Text size setting scales them.
 inline QFont bodyFont(int pixelSize = 16, int weight = QFont::Normal) {
-  return proportionalFont(pixelSize, weight, true);
+  QFont font = proportionalFont(pixelSize, weight, true);
+  if (textScale() != 1.0) font.setPixelSize(qMax(1, qRound(pixelSize * textScale())));
+  return font;
 }
 
+// Code in the document and the source view, scaled like bodyFont().
 inline QFont monoFont(int pixelSize = 14) {
   QFont font;
   font.setFamilies(withoutEmpty(monoFamilies()));
-  font.setPixelSize(pixelSize);
+  font.setPixelSize(qMax(1, qRound(pixelSize * textScale())));
   // Code is read like the document: same rules as bodyFont().
   font.setHintingPreference(textHinting(true, pixelSize));
   return font;

@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.2.0"));
+  app.setApplicationVersion(QStringLiteral("0.2.1"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
@@ -230,6 +230,8 @@ int main(int argc, char** argv) {
     });
   }
 #endif
+  // Settings > Restore last file, when no file was named.
+  if (initialPath.isEmpty()) window.openLastFile();
   if (!initialPath.isEmpty()) {
     window.openPath(initialPath, initialSource);
 #ifdef VELLORA_ENABLE_TEST_HOOKS
