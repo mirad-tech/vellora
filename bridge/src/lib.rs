@@ -73,6 +73,28 @@ fn guarded(f: impl FnOnce() -> Value) -> *mut c_char {
   into_c_string(result)
 }
 
+/// [`guarded`] for replies that carry a plan: `f` returns the reply without it
+/// and the parsed document, and the plan is written straight into the reply
+/// text as `"plan"` (see [`write_plan`]), never held as a `Value` tree.
+fn guarded_with_plan(f: impl FnOnce() -> (Value, Option<PreservedMarkdown>)) -> *mut c_char {
+  let text = catch_unwind(AssertUnwindSafe(|| {
+    let (reply, preserved) = f();
+    let mut text = reply.to_string();
+    if let (Some(preserved), Some(b'}')) = (preserved, text.as_bytes().last()) {
+      text.pop();
+      if !text.ends_with('{') {
+        text.push(',');
+      }
+      text.push_str("\"plan\":");
+      write_plan(preserved.document(), &mut text);
+      text.push('}');
+    }
+    text
+  }))
+  .unwrap_or_else(|_| error_json("PANIC", "native bridge failed").to_string());
+  CString::new(text).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+
 // Inline marks are written only when set: `bold`, `italic` and `strike` are
 // omitted when false and `link` when absent. Plain runs dominate a large
 // document and every key is stored again in each run object on the Qt side
@@ -256,7 +278,36 @@ fn table_json(table: &Table) -> Value {
   })
 }
 
+/// The plan as a `Value`, for tests and the small replies that embed one.
 fn plan_json(document: &Document) -> Value {
+  let mut blocks = Vec::new();
+  let outline = plan_blocks(document, |block| blocks.push(block));
+  json!({ "blocks": blocks, "outline": outline })
+}
+
+/// Appends the same JSON as `plan_json(document).to_string()` to `out`, one
+/// block at a time. A `Value` object costs a whole B-tree node (~600 bytes)
+/// however few keys it has, so building the full tree first took ~100 MB for a
+/// 1.2 MB document, on top of the text; now only one block's tree exists at a
+/// time.
+fn write_plan(document: &Document, out: &mut String) {
+  out.push_str("{\"blocks\":[");
+  let mut first = true;
+  let outline = plan_blocks(document, |block| {
+    if !first {
+      out.push(',');
+    }
+    first = false;
+    out.push_str(&block.to_string());
+  });
+  out.push_str("],\"outline\":");
+  out.push_str(&Value::Array(outline).to_string());
+  out.push('}');
+}
+
+/// Hands each top-level block of the plan to `emit`, in order, and returns the
+/// outline.
+fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
   let source: String = document.segments.iter().map(|s| s.source.as_str()).collect();
   let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
   let previews = document
@@ -271,71 +322,66 @@ fn plan_json(document: &Document) -> Value {
   // A flat block list keeps the Qt renderer simple, but every block carries the
   // segment it came from and that segment's retained source: the editor splices
   // edits back by segment so untouched bytes never go through a serializer.
-  let blocks: Vec<Value> = document
-    .segments
-    .iter()
-    .enumerate()
-    .map(|(index, segment)| {
-      let segment_source = segment.source.replace("\r\n", "\n").replace('\r', "\n");
-      let mut headings = Vec::new();
-      let mut value = block_json(&segment.block);
-      if let Value::Object(map) = &mut value {
-        map.insert("segment".to_string(), json!(index));
-        map.insert("source".to_string(), json!(segment.source));
-        let wrapper = match &segment.block {
-          Block::RawSource(_) => vellora_md::parse::wrapper_tags(&segment_source),
-          _ => None,
-        };
-        if let Some(align) = wrapper_alignment(&wrappers) {
-          // Paragraphs, headings and HTML blocks only: a table's "align" is
-          // its column alignment, kept for serialization.
-          if wrapper.is_none() && aligns_as_block(map) {
-            map.insert("align".to_string(), json!(align));
-          }
+  for (index, segment) in document.segments.iter().enumerate() {
+    let segment_source = segment.source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut headings = Vec::new();
+    let mut value = block_json(&segment.block);
+    if let Value::Object(map) = &mut value {
+      map.insert("segment".to_string(), json!(index));
+      map.insert("source".to_string(), json!(segment.source));
+      let wrapper = match &segment.block {
+        Block::RawSource(_) => vellora_md::parse::wrapper_tags(&segment_source),
+        _ => None,
+      };
+      if let Some(align) = wrapper_alignment(&wrappers) {
+        // Paragraphs, headings and HTML blocks only: a table's "align" is
+        // its column alignment, kept for serialization.
+        if wrapper.is_none() && aligns_as_block(map) {
+          map.insert("align".to_string(), json!(align));
         }
-        if let Some(tags) = &wrapper {
-          for tag in tags {
-            if tag.closing {
-              if let Some(open) = wrappers.iter().rposition(|(name, _)| *name == tag.name) {
-                wrappers.truncate(open);
-              }
-            } else if wrappers.len() < 64 {
-              wrappers.push((tag.name.clone(), tag.align.clone()));
+      }
+      if let Some(tags) = &wrapper {
+        for tag in tags {
+          if tag.closing {
+            if let Some(open) = wrappers.iter().rposition(|(name, _)| *name == tag.name) {
+              wrappers.truncate(open);
             }
+          } else if wrappers.len() < 64 {
+            wrappers.push((tag.name.clone(), tag.align.clone()));
           }
         }
-        if let Block::RawSource(_) = &segment.block {
-          if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
-            map.insert("hidden".to_string(), json!(true));
-          }
-          let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
-          for block in &preview.blocks {
-            collect_outline_headings(block, &mut headings);
-          }
-          map.insert(
-            "preview".to_string(),
-            json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
-          );
+      }
+      if let Block::RawSource(_) = &segment.block {
+        if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
+          map.insert("hidden".to_string(), json!(true));
         }
-      }
-      if !matches!(segment.block, Block::RawSource(_)) {
-        collect_outline_headings(&segment.block, &mut headings);
-      }
-      let offsets =
-        if headings.is_empty() { Vec::new() } else { vellora_md::outline::heading_offsets(&segment_source) };
-      let mut offsets = offsets.into_iter();
-      for (level, text) in headings {
-        if let Some((_, offset)) = offsets.find(|(candidate, _)| *candidate == level) {
-          outline_items.push((level, text, source_base + offset));
+        let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
+        for block in &preview.blocks {
+          collect_outline_headings(block, &mut headings);
         }
+        map.insert(
+          "preview".to_string(),
+          json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
+        );
       }
-      source_base += segment_source.len();
-      value
-    })
-    .collect();
+    }
+    if !matches!(segment.block, Block::RawSource(_)) {
+      collect_outline_headings(&segment.block, &mut headings);
+    }
+    let offsets =
+      if headings.is_empty() { Vec::new() } else { vellora_md::outline::heading_offsets(&segment_source) };
+    let mut offsets = offsets.into_iter();
+    for (level, text) in headings {
+      if let Some((_, offset)) = offsets.find(|(candidate, _)| *candidate == level) {
+        outline_items.push((level, text, source_base + offset));
+      }
+    }
+    source_base += segment_source.len();
+    emit(value);
+  }
   let mut previous = 0usize;
   let mut utf16 = 0usize;
-  let outline: Vec<_> = outline_items
+  outline_items
     .into_iter()
     .map(|(level, text, offset)| {
       if offset >= previous {
@@ -346,8 +392,7 @@ fn plan_json(document: &Document) -> Value {
       previous = offset;
       json!({ "level": level, "text": text, "sourceOffset": utf16 })
     })
-    .collect();
-  json!({ "blocks": blocks, "outline": outline })
+    .collect()
 }
 
 fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>) {
@@ -418,21 +463,23 @@ pub unsafe extern "C" fn vellora_free(pointer: *mut c_char) {
 /// `path` must either be null or point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_open(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
+  guarded_with_plan(|| {
+    let path = match unsafe { from_c(path) } {
+      Ok(path) => path,
+      Err(error) => return (error, None),
+    };
     match file_access::read_markdown_file(&path) {
       CommandResult::Ok { data, .. } => {
         session::remember_opened(state(), &CommandResult::success(data.clone()));
         let preserved = PreservedMarkdown::new(&data.document.content);
-        let plan = plan_json(preserved.document());
-        json!({
+        let reply = json!({
           "ok": true,
           "document": data.document,
-          "plan": plan,
           "lineEnding": document_line_ending(&data.document.content),
-        })
+        });
+        (reply, Some(preserved))
       }
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
+      CommandResult::Err { code, message, .. } => (error_json(&code, &message), None),
     }
   })
 }
@@ -444,9 +491,8 @@ fn document_line_ending(source: &str) -> &'static str {
   }
 }
 
-fn plan_response(content: &str) -> Value {
-  let preserved = PreservedMarkdown::new(content);
-  json!({ "ok": true, "plan": plan_json(preserved.document()) })
+fn plan_response(content: &str) -> (Value, Option<PreservedMarkdown>) {
+  (json!({ "ok": true }), Some(PreservedMarkdown::new(content)))
 }
 
 /// Renders Markdown bytes into the neutral plan without touching the session.
@@ -458,7 +504,10 @@ fn plan_response(content: &str) -> Value {
 /// `content` must either be null or point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_plan(content: *const c_char) -> *mut c_char {
-  guarded(|| plan_response(&c_arg!(content)))
+  guarded_with_plan(|| match unsafe { from_c(content) } {
+    Ok(content) => plan_response(&content),
+    Err(error) => (error, None),
+  })
 }
 
 /// Length-delimited [`vellora_plan`]: every byte of `content` is document text.
@@ -468,9 +517,9 @@ pub unsafe extern "C" fn vellora_plan(content: *const c_char) -> *mut c_char {
 /// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_plan_n(content: *const u8, content_len: usize) -> *mut c_char {
-  guarded(|| match unsafe { from_c_len(content, content_len) } {
+  guarded_with_plan(|| match unsafe { from_c_len(content, content_len) } {
     Ok(content) => plan_response(&content),
-    Err(error) => error,
+    Err(error) => (error, None),
   })
 }
 
@@ -777,17 +826,19 @@ pub unsafe extern "C" fn vellora_inspect_link(
 /// `document_path` and `href` must each either be null or point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_open_link(document_path: *const c_char, href: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let document_path = c_arg!(document_path);
-    let href = c_arg!(href);
+  guarded_with_plan(|| {
+    let (document_path, href) = match unsafe { (from_c(document_path), from_c(href)) } {
+      (Ok(document_path), Ok(href)) => (document_path, href),
+      (Err(error), _) | (_, Err(error)) => return (error, None),
+    };
     match session::open_link_session(state(), &document_path, &href) {
       CommandResult::Ok { data, .. } => {
         let preserved = PreservedMarkdown::new(&data.document.content);
-        let plan = plan_json(preserved.document());
-        json!({ "ok": true, "document": data.document, "plan": plan,
-          "lineEnding": document_line_ending(&data.document.content) })
+        let reply = json!({ "ok": true, "document": data.document,
+          "lineEnding": document_line_ending(&data.document.content) });
+        (reply, Some(preserved))
       }
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
+      CommandResult::Err { code, message, .. } => (error_json(&code, &message), None),
     }
   })
 }
@@ -1344,6 +1395,37 @@ mod tests {
     assert_eq!(payload["ok"], true, "{payload}");
     assert_eq!(payload["content"].as_str(), Some(original));
     assert_eq!(payload["plan"]["blocks"][0]["source"].as_str(), Some(original));
+  }
+
+  #[test]
+  fn streamed_plan_matches_plan_json() {
+    let sources = [
+      "",
+      "# Title\n\nplain **bold** *it* ~~del~~ `code` [link](./a.md)  \nnext\n",
+      "- [x] done\n- [ ] todo\n  - nested\n\n> quote\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n",
+      "<div align=\"center\">\n\n## Centered\n\n</div>\n\n<p>raw <b>html</b></p>\n\n```rust\nfn main() {}\n```\n",
+      "before\0middle\0after\n",
+    ];
+    for source in sources {
+      let preserved = PreservedMarkdown::new(source);
+      let mut text = String::new();
+      write_plan(preserved.document(), &mut text);
+      let streamed: Value = serde_json::from_str(&text).unwrap();
+      assert_eq!(streamed, plan_json(preserved.document()), "{source:?}");
+    }
+    let raw = unsafe { vellora_plan_n(sources[1].as_ptr(), sources[1].len()) };
+    let reply: Value = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
+    unsafe { vellora_free(raw) };
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["plan"], plan_json(PreservedMarkdown::new(sources[1]).document()));
+  }
+
+  #[test]
+  fn plain_runs_omit_default_marks() {
+    let plan = plan_json(&vellora_md::parse("plain **bold**\n"));
+    let runs = plan["blocks"][0]["runs"].as_array().unwrap();
+    assert_eq!(runs[0], json!({ "kind": "text", "text": "plain " }));
+    assert_eq!(runs[1], json!({ "kind": "text", "text": "bold", "bold": true }));
   }
 
   #[test]
