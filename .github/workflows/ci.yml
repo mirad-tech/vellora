@@ -158,6 +158,53 @@ jobs:
             dist/Vellora-*-portable-x64.zip
           if-no-files-found: error
 
+      # The in-app update path: Vellora starts "Setup /S /UPDATE" and then
+      # exits. Install the last release, keep it running, start the new Setup
+      # the same way, close the old copy a few seconds later, and check that
+      # Setup waited, upgraded in place, and opened Vellora again.
+      - name: Silent in-app update smoke test (previous release -> this build)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Run-Setup([string]$exe, [string]$arguments) {
+            $p = [System.Diagnostics.Process]::Start($exe, $arguments)
+            if (!$p.WaitForExit(180000)) { throw "$exe did not finish in 3 minutes" }
+            return $p.ExitCode
+          }
+          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          $old = Join-Path $env:RUNNER_TEMP 'previous'
+          gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern 'Vellora-Setup-*.exe' --dir $old
+          $oldSetup = (Get-ChildItem $old -Filter 'Vellora-Setup-*.exe' | Select-Object -First 1).FullName
+          $newSetup = (Get-ChildItem dist -Filter 'Vellora-Setup-*.exe' | Select-Object -First 1).FullName
+          $code = Run-Setup $oldSetup '/S'
+          if ($code -ne 0) { throw "Installing $previous failed with exit code $code" }
+          $dir = (Get-ItemProperty 'HKCU:\Software\VelloraInstaller').InstallDir
+          $ini = Join-Path $dir 'vellora-install.ini'
+          Write-Host "Installed $previous to $dir"
+          $running = Start-Process -FilePath (Join-Path $dir 'vellora.exe') -PassThru
+          Start-Sleep -Seconds 5
+          if ($running.HasExited) { throw "Installed $previous exited on its own" }
+          $setup = [System.Diagnostics.Process]::Start($newSetup, '/S /UPDATE')
+          Start-Sleep -Seconds 4
+          if ($setup.HasExited) { throw "Setup /S /UPDATE did not wait for the running copy (exit $($setup.ExitCode))" }
+          Stop-Process -Id $running.Id
+          if (!$setup.WaitForExit(180000)) { throw 'Setup /S /UPDATE did not finish in 3 minutes' }
+          if ($setup.ExitCode -ne 0) { throw "Setup /S /UPDATE failed with exit code $($setup.ExitCode)" }
+          $version = (Select-String -Path $ini -Pattern '^Version=(.+)$').Matches[0].Groups[1].Value
+          $expected = ($newSetup -replace '.*Vellora-Setup-(.+)\.exe$', '$1')
+          if ($version -ne $expected) { throw "Installed version is $version, expected $expected" }
+          $reopened = $null
+          for ($i = 0; $i -lt 30 -and !$reopened; $i++) {
+            Start-Sleep -Seconds 1
+            $reopened = Get-Process vellora -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -and $_.Path -ieq (Join-Path $dir 'vellora.exe') }
+          }
+          if (!$reopened) { throw 'Vellora was not opened again after the update' }
+          Write-Host "Updated $previous -> $version in place and Vellora reopened."
+          $reopened | Stop-Process -Force
+
   linux:
     name: Linux ${{ matrix.arch }} (Qt 6.8.3 + Rust, AppImage)
     # The oldest supported Ubuntu runner sets the AppImage's minimum glibc.
