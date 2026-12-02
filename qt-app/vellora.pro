@@ -31,7 +31,7 @@ HEADERS += \
 include($$PWD/bridge.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
-VERSION = 0.2.2
+VERSION = 0.2.3
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"
