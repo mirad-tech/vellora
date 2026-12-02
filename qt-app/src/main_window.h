@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "app_settings.h"
+#include "update_check.h"
 
 class DocumentView;
 class FileTreePanel;
@@ -21,6 +22,9 @@ class QGraphicsOpacityEffect;
 class QPropertyAnimation;
 class SettingsPage;
 class UpdateNotice;
+namespace app_update {
+class Downloader;
+}
 namespace update_check {
 class Checker;
 struct Result;
@@ -217,6 +221,18 @@ class MainWindow : public QMainWindow {
   update_check::Checker* updateChecker_ = nullptr;
   bool updateCheckSilent_ = false;
   QPointer<UpdateNotice> updateNotice_;
+  // In-app update: the newest release found, its download and, once
+  // verified, the file installed when Vellora closes.
+  update_check::Result latestRelease_;
+  app_update::Downloader* updateDownloader_ = nullptr;
+  int updateProgress_ = 0;
+  QString downloadedUpdate_;
+  QString updateFailure_;
+  bool installOnClose_ = false;
+  bool updateInstallable() const;
+  void startUpdateDownload();
+  void restartToUpdate();
+  void syncUpdateState();
   bool toolbarHidden_ = false;
   // Out of the layout, over the document (auto-hide only).
   bool toolbarFloating_ = false;

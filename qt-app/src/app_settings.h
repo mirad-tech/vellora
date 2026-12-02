@@ -64,11 +64,14 @@ struct Preferences {
   LanguageChoice language = LanguageChoice::System;
   bool restoreLastFile = false;
   bool checkUpdatesAtStartup = false;
+  // Download http(s) images a document names. Off: nothing is requested.
+  bool showNetworkImages = false;
 
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
            autoHideToolbar == other.autoHideToolbar && language == other.language &&
-           restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup;
+           restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
+           showNetworkImages == other.showNetworkImages;
   }
   bool operator!=(const Preferences& other) const { return !(*this == other); }
 };

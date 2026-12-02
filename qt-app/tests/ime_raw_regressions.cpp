@@ -4,6 +4,7 @@
 #include <QInputMethodEvent>
 #include "bridge.h"
 #include "document_view.h"
+#include "remote_images.h"
 #include "theme.h"
 #include "source_view.h"
 
@@ -530,6 +531,65 @@ class ImeRawRegressions : public QObject {
     const auto plan=bridge::planFor(expected).value("plan").toObject().value("blocks").toArray().first().toObject();
     QCOMPARE(plan.value("type").toString(),QString("raw"));
     QVERIFY(!plan.value("preview").toObject().value("blocks").toArray().isEmpty());
+  }
+  void rawSourceReturnsToPreviewWhenCaretLeaves() {
+    const QString source="<div><p>raw words here</p></div>\n\nafter paragraph\n";DocumentView view;load(view,source);
+    const int node=view.rawSurfaces_.begin().value().node;auto* child=view.rawSurfaces_[node].preview.data();
+    QTest::mouseClick(child->viewport(),Qt::LeftButton,Qt::NoModifier,textPoint(*child,"raw words"));
+    QVERIFY(view.rawSurfaces_[node].source);
+    QVERIFY(view.revealText("words"));QTest::keyClicks(&view,"edited");
+    QString expected=source;expected.replace("raw words","raw edited");
+    QCOMPARE(draft(view,source),expected);
+    // Clicking another block shows the preview again, rebuilt from the edit.
+    QTest::mouseClick(view.viewport(),Qt::LeftButton,Qt::NoModifier,textPoint(view,"after paragraph"));
+    QVERIFY(!view.rawSurfaces_[node].source);
+    QVERIFY(view.rawSurfaces_[node].preview->document()->toPlainText().contains("raw edited"));
+    QCOMPARE(draft(view,source),expected);
+    // The keyboard does the same: into the block shows source, out shows preview.
+    QTest::keyClick(&view,Qt::Key_Up);QVERIFY(view.rawSurfaces_[node].source);
+    QTest::keyClick(&view,Qt::Key_Down);QTest::keyClick(&view,Qt::Key_Down);
+    QVERIFY(!view.rawSurfaces_[node].source);QCOMPARE(draft(view,source),expected);
+  }
+  void wrapperTagsHideAndCenterWhatTheyWrap() {
+    const QString source="<div align=\"center\">\n\n# Title\n\nCentered words\n\n<p><a href=\"https://example.com\">badge link</a></p>\n\n</div>\n\nLeft words\n";
+    DocumentView view;load(view,source);
+    // The lone <div> and </div> are hidden; only the HTML paragraph is a raw preview.
+    QCOMPARE(view.rawSurfaces_.size(),1);
+    QVERIFY(!view.document()->toPlainText().contains("<div"));
+    const auto centered=view.document()->find("Centered words").block();
+    QVERIFY(centered.blockFormat().alignment()&Qt::AlignHCenter);QCOMPARE(centered.blockFormat().textIndent(),0.0);
+    QVERIFY(view.document()->find("Title").block().blockFormat().alignment()&Qt::AlignHCenter);
+    QVERIFY(!(view.document()->find("Left words").block().blockFormat().alignment()&Qt::AlignHCenter));
+    auto* child=view.rawSurfaces_.begin().value().preview.data();
+    QVERIFY(child->document()->find("badge link").block().blockFormat().alignment()&Qt::AlignHCenter);
+    QVERIFY(view.revealText("Centered"));QTest::keyClicks(&view,"Middle");
+    QString expected=source;expected.replace("Centered words","Middle words");
+    QCOMPARE(draft(view,source),expected);
+  }
+  void networkImagesShowAltTextUntilAllowedAndLoaded() {
+    const QString badge="https://example.invalid/badge.png";
+    const QString source="<p><img src=\""+badge+"\" alt=\"Badge alt\"></p>\n\n![remote](https://example.invalid/pic.png)\n";
+    remote_images::setEnabled(false);
+    {
+      DocumentView view;load(view,source);
+      QCOMPARE(view.rawSurfaces_.size(),1);
+      auto* child=view.rawSurfaces_.begin().value().preview.data();
+      QVERIFY(child->document()->toPlainText().contains("Badge alt"));
+      QVERIFY(child->imageSizes_.isEmpty());QVERIFY(view.imageSizes_.isEmpty());
+      QCOMPARE(draft(view,source),source);
+    }
+    QImage image(4,3,QImage::Format_ARGB32);image.fill(Qt::red);QByteArray png;QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG");
+    remote_images::setEnabled(true);
+    {
+      DocumentView view;load(view,source);
+      auto* child=view.rawSurfaces_.begin().value().preview.data();
+      QVERIFY(!child->document()->toPlainText().contains("Badge alt"));
+      remote_images::Store::instance().setBytesForTest(badge,png);
+      bool sized=false;for(const QSize& size:child->imageSizes_)sized=sized||size==QSize(4,3);
+      QVERIFY(sized);QCOMPARE(draft(view,source),source);
+    }
+    remote_images::setEnabled(false);
   }
   void draggingAndControlLinkDoNotActivateSource() {
     const QString source="<div><p>select words <a href=\"https://example.com\">link</a></p></div>\n";DocumentView view;load(view,source);

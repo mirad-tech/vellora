@@ -28,6 +28,19 @@ QVector<int> parseVersion(const QString& text);
 // older than the release. Unparseable versions compare equal.
 int compareVersions(const QString& a, const QString& b);
 
+// A file attached to a release, as GitHub lists it.
+struct Asset {
+  QString name;
+  // Only an address under the project's release downloads.
+  QUrl url;
+  qint64 size = 0;
+  // GitHub's SHA-256 of the file ("sha256:..." in the API), lower-case hex.
+  QByteArray sha256;
+};
+
+// True for https://github.com/mirad-tech/vellora/releases/download/...
+bool isProjectDownload(const QUrl& url);
+
 struct Result {
   enum class Status { UpToDate, NewVersion, Error };
   Status status = Status::Error;
@@ -37,6 +50,9 @@ struct Result {
   QUrl page;
   // Why the check failed, already in the UI language.
   QString error;
+  // The release's files that carry a SHA-256 and live under the project's
+  // release downloads; others are left out.
+  QVector<Asset> assets;
 };
 
 // Interprets a releases/latest response for the running `currentVersion`.

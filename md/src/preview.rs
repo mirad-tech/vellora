@@ -9,7 +9,26 @@ use std::cell::RefCell;
 
 pub struct Preview {
   pub blocks: Vec<Block>,
+  /// Preview-only horizontal alignment of each top-level block, from an
+  /// authored `align` attribute or `<center>`. Same length as `blocks`.
+  pub aligns: Vec<Alignment>,
+  /// `<picture>` choices: the `<img>` source and the sources its
+  /// `prefers-color-scheme` `<source>` elements name for dark and light.
+  pub pictures: Vec<Picture>,
   pub limited: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picture {
+  pub src: String,
+  pub dark: Option<String>,
+  pub light: Option<String>,
+}
+
+impl Preview {
+  fn limited() -> Self {
+    Preview { blocks: Vec::new(), aligns: Vec::new(), pictures: Vec::new(), limited: true }
+  }
 }
 pub struct PreviewContext {
   references: std::collections::HashMap<unicase::UniCase<String>, (String, String)>,
@@ -42,7 +61,7 @@ impl PreviewContext {
 
   pub fn render(&self, source: &str) -> Preview {
     if self.limited || source.len() > 1024 * 1024 {
-      return Preview { blocks: Vec::new(), limited: true };
+      return Preview::limited();
     }
     let callback = |link: pulldown_cmark::BrokenLink<'_>| {
       let label = unicase::UniCase::new(link.reference.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -60,7 +79,7 @@ impl PreviewContext {
     )
     .is_err()
     {
-      return Preview { blocks: Vec::new(), limited: true };
+      return Preview::limited();
     }
     let sink = Sink(RefCell::new(Tree::default()));
     let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
@@ -70,15 +89,18 @@ impl PreviewContext {
     tokenizer.end();
     let mut tree = tokenizer.sink.0.into_inner();
     if tree.limited {
-      return Preview { blocks: Vec::new(), limited: true };
+      return Preview::limited();
     }
     while !tree.stack.is_empty() {
       tree.close();
     }
     if !bounded_layout(&tree.root) || native_cost(&tree.root, 0) > 8 * 1024 * 1024 {
-      return Preview { blocks: Vec::new(), limited: true };
+      return Preview::limited();
     }
-    Preview { blocks: blocks(&tree.root), limited: false }
+    let (blocks, aligns) = aligned_blocks(&tree.root, Alignment::None).into_iter().unzip();
+    let mut pictures = Vec::new();
+    collect_pictures(&tree.root, &mut pictures);
+    Preview { blocks, aligns, pictures, limited: false }
   }
 }
 
@@ -258,6 +280,8 @@ impl TokenSink for Sink {
                     | "rowspan"
                     | "scope"
                     | "class"
+                    | "srcset"
+                    | "media"
                 )
               })
               .map(|a| (a.name.local.to_string(), a.value.to_string()))
@@ -265,7 +289,7 @@ impl TokenSink for Sink {
             ..Node::default()
           };
           if tag.self_closing
-            || matches!(name.as_str(), "br" | "hr" | "img" | "input" | "meta" | "link" | "wbr")
+            || matches!(name.as_str(), "br" | "hr" | "img" | "input" | "meta" | "link" | "wbr" | "source")
           {
             tree.push(node);
           } else {
@@ -282,8 +306,10 @@ impl TokenSink for Sink {
   }
 }
 
-// Keep resource resolution behind the existing core APIs. Even preview metadata
-// must not contain active non-HTTP protocols or remote/protocol-relative images.
+// Keep resource resolution behind the existing core APIs. Preview metadata
+// must not contain active non-HTTP protocols or protocol-relative targets.
+// Remote http(s) images are kept as image runs: the app shows their alt text
+// and fetches nothing unless the user turned on network images.
 fn safe_target(value: &str, image: bool) -> bool {
   let value = value.trim();
   if value.is_empty()
@@ -294,7 +320,8 @@ fn safe_target(value: &str, image: bool) -> bool {
     return false;
   }
   if let Some((scheme, _)) = value.split_once(':') {
-    return !image && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"));
+    let _ = image;
+    return scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
   }
   !value.starts_with('/')
 }
@@ -375,11 +402,37 @@ fn flush(nodes: &mut Vec<&Node>, out: &mut Vec<Block>) {
   if runs.iter().any(|run| {
     !run.plain().trim().is_empty() || matches!(run, Inline::Image { .. } | Inline::HardBreak { .. })
   }) {
-    out.push(Block::Paragraph(runs));
+    out.push(Block::Paragraph(trim_runs(runs)));
   }
 }
+// HTML source indentation around a paragraph's content is not content: a
+// paragraph holding one image must stay a single image run.
+fn trim_runs(mut runs: Vec<Inline>) -> Vec<Inline> {
+  let blank = |run: &Inline| matches!(run, Inline::Text { text, .. } if text.trim().is_empty());
+  while runs.first().is_some_and(blank) {
+    runs.remove(0);
+  }
+  while runs.last().is_some_and(blank) {
+    runs.pop();
+  }
+  runs
+}
 fn blocks(nodes: &[Node]) -> Vec<Block> {
-  let mut out = Vec::new();
+  aligned_blocks(nodes, Alignment::None).into_iter().map(|(block, _)| block).collect()
+}
+fn alignment_of(node: &Node, inherited: Alignment) -> Alignment {
+  if node.tag == "center" {
+    return Alignment::Center;
+  }
+  match node.attr("align").trim().to_ascii_lowercase().as_str() {
+    "left" => Alignment::Left,
+    "center" | "middle" => Alignment::Center,
+    "right" => Alignment::Right,
+    _ => inherited,
+  }
+}
+fn aligned_blocks(nodes: &[Node], inherited: Alignment) -> Vec<(Block, Alignment)> {
+  let mut out: Vec<(Block, Alignment)> = Vec::new();
   let mut pending = Vec::new();
   for node in nodes {
     let tag = node.tag.as_str();
@@ -388,6 +441,7 @@ fn blocks(nodes: &[Node]) -> Vec<Block> {
       "p"
         | "div"
         | "section"
+        | "center"
         | "h1"
         | "h2"
         | "h3"
@@ -404,16 +458,21 @@ fn blocks(nodes: &[Node]) -> Vec<Block> {
       pending.push(node);
       continue;
     }
-    flush(&mut pending, &mut out);
+    flush_aligned(&mut pending, &mut out, inherited);
+    let align = alignment_of(node, inherited);
+    if matches!(tag, "div" | "section" | "center") {
+      out.extend(aligned_blocks(&node.children, align));
+      continue;
+    }
+    let mut push = |block: Block| out.push((block, align));
     match tag {
-      "p" => out.push(Block::Paragraph(inlines(&node.children, &Marks::default()))),
-      "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => out.push(Block::Heading {
+      "p" => push(Block::Paragraph(trim_runs(inlines(&node.children, &Marks::default())))),
+      "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => push(Block::Heading {
         level: tag.as_bytes()[1] - b'0',
         content: inlines(&node.children, &Marks::default()),
       }),
-      "div" | "section" => out.extend(blocks(&node.children)),
-      "blockquote" => out.push(Block::BlockQuote(blocks(&node.children))),
-      "ul" | "ol" => out.push(Block::List(List {
+      "blockquote" => push(Block::BlockQuote(blocks(&node.children))),
+      "ul" | "ol" => push(Block::List(List {
         ordered: tag == "ol",
         start: node.attr("start").parse().unwrap_or(1),
         delimiter: '.',
@@ -427,15 +486,69 @@ fn blocks(nodes: &[Node]) -> Vec<Block> {
           n.attr("class").split_whitespace().find_map(|c| c.strip_prefix("language-").map(str::to_string))
         });
         let text = node.text().strip_suffix('\n').unwrap_or(&node.text()).to_string();
-        out.push(Block::CodeBlock { language, text });
+        push(Block::CodeBlock { language, text });
       }
-      "hr" => out.push(Block::HorizontalRule),
-      "table" => out.push(table(node)),
+      "hr" => push(Block::HorizontalRule),
+      "table" => push(table(node)),
       _ => {}
     }
   }
-  flush(&mut pending, &mut out);
+  flush_aligned(&mut pending, &mut out, inherited);
   out
+}
+fn flush_aligned(nodes: &mut Vec<&Node>, out: &mut Vec<(Block, Alignment)>, align: Alignment) {
+  let mut blocks = Vec::new();
+  flush(nodes, &mut blocks);
+  out.extend(blocks.into_iter().map(|block| (block, align)));
+}
+fn first_image(nodes: &[Node]) -> Option<&Node> {
+  for node in nodes {
+    if node.tag == "img" {
+      return Some(node);
+    }
+    if let Some(found) = first_image(&node.children) {
+      return Some(found);
+    }
+  }
+  None
+}
+fn picture_sources<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
+  for node in nodes {
+    if node.tag == "source" {
+      out.push(node);
+    }
+    if node.tag != "picture" {
+      picture_sources(&node.children, out);
+    }
+  }
+}
+fn first_candidate(srcset: &str) -> Option<String> {
+  let candidate = srcset.split(',').next()?.split_whitespace().next()?.trim();
+  (!candidate.is_empty() && safe_target(candidate, true)).then(|| candidate.to_string())
+}
+fn collect_pictures(nodes: &[Node], out: &mut Vec<Picture>) {
+  for node in nodes {
+    if node.tag == "picture" {
+      if let Some(image) = first_image(&node.children).filter(|image| safe_target(image.attr("src"), true)) {
+        let mut sources = Vec::new();
+        picture_sources(&node.children, &mut sources);
+        let mut picture = Picture { src: image.attr("src").to_string(), dark: None, light: None };
+        for source in sources {
+          let media = source.attr("media").to_ascii_lowercase().replace(' ', "");
+          let Some(candidate) = first_candidate(source.attr("srcset")) else { continue };
+          if media.contains("prefers-color-scheme:dark") && picture.dark.is_none() {
+            picture.dark = Some(candidate);
+          } else if media.contains("prefers-color-scheme:light") && picture.light.is_none() {
+            picture.light = Some(candidate);
+          }
+        }
+        if (picture.dark.is_some() || picture.light.is_some()) && out.len() < 1000 {
+          out.push(picture);
+        }
+      }
+    }
+    collect_pictures(&node.children, out);
+  }
 }
 fn table(node: &Node) -> Block {
   fn rows<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
@@ -618,15 +731,25 @@ mod tests {
   }
 
   #[test]
+  fn details_summary_keeps_strong_text_bold() {
+    let blocks = render("<details>\n<summary><strong>Technical details</strong></summary>\n");
+    let Block::Paragraph(runs) = &blocks[0] else { panic!("paragraph: {blocks:?}") };
+    assert!(runs.iter().any(|run| run.plain().contains("Technical") && run.marks().bold), "{runs:?}");
+  }
+
+  #[test]
   fn script_style_embeds_and_unsafe_urls_cannot_enter_native_preview() {
-    let blocks = render("<div><script>alert(1)</script><style>evil</style><svg><text>hidden</text></svg><p><a href='jav&#x61;script:alert(1)'>visible</a><img src='https://remote/x' alt='remote'><img src='image.png' onerror='bad()' alt='local'></p></div>");
+    let blocks = render("<div><script>alert(1)</script><style>evil</style><svg><text>hidden</text></svg><p><a href='jav&#x61;script:alert(1)'>visible</a><img src='https://remote/x' alt='remote'><img src='//remote/y' alt='relative'><img src='file:///etc/x' alt='file'><img src='image.png' onerror='bad()' alt='local'></p></div>");
     let text = blocks.iter().map(Block::plain_text).collect::<String>();
     assert!(!text.contains("alert") && !text.contains("evil") && !text.contains("hidden"));
     let Block::Paragraph(runs) = &blocks[0] else {
       panic!("paragraph");
     };
     assert!(runs.iter().all(|run| run.marks().link.is_none()));
-    assert_eq!(runs.iter().filter(|run| matches!(run, Inline::Image { .. })).count(), 1);
+    // Remote http(s) images stay image runs (the app fetches nothing unless the
+    // user allows network images); protocol-relative and file URLs never do.
+    assert_eq!(runs.iter().filter(|run| matches!(run, Inline::Image { .. })).count(), 2);
+    assert!(runs.iter().any(|run| matches!(run, Inline::Image { src, .. } if src == "https://remote/x")));
     assert!(runs.iter().any(|run| matches!(run, Inline::Image { src, .. } if src == "image.png")));
   }
 

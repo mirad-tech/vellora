@@ -2,7 +2,7 @@
 Unicode true
 ManifestDPIAware true
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.1"
+  !define APP_VERSION "0.2.2"
 !endif
 !ifndef SOURCE_DIR
   !error "SOURCE_DIR is required"
@@ -40,6 +40,8 @@ Var AssociationDialog
 Var AssociationCheckbox
 Var AssociationSelected
 Var AssociationRegistered
+; 1 when Vellora started this setup to update itself (/S /UPDATE).
+Var UpdateMode
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "assets\LICENSE.txt"
@@ -124,6 +126,20 @@ Function .onInit
   !insertmacro VELLORA_PICK_LANGUAGE ""
   StrCpy $AssociationSelected ${BST_UNCHECKED}
   StrCpy $AssociationRegistered 0
+  StrCpy $UpdateMode 0
+  ; Vellora's in-app update runs "Setup /S /UPDATE": install over the
+  ; registered copy, wherever it is, and open Vellora again afterwards.
+  ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/UPDATE" $2
+  ${IfNot} ${Errors}
+  ${AndIf} ${Silent}
+    StrCpy $UpdateMode 1
+    ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallDir"
+    ${If} $0 != ""
+      StrCpy $INSTDIR $0
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function AssociationPageCreate
@@ -226,6 +242,10 @@ Function RegisterMarkdownAssociations
 FunctionEnd
 
 Function .onInstSuccess
+  ${If} $UpdateMode == 1
+    ; Only for the in-app update the user started: reopen the updated Vellora.
+    Exec '"$INSTDIR\vellora.exe"'
+  ${EndIf}
   ${If} $AssociationSelected == ${BST_CHECKED}
   ${AndIf} $AssociationRegistered == 1
     ClearErrors
@@ -262,7 +282,7 @@ Function un.RemoveOwnedMarkdownAssociations
 FunctionEnd
 
 ; Never replace a foreign installation or downgrade; only the tested upgrade is allowed.
-; Same-version repair and 0.1.0/0.1.1/0.1.2/0.1.3/0.1.4/0.1.5/0.1.6/0.1.7/0.1.8/0.2.0 -> 0.2.1 require this installer marker; upgrade also requires the registered directory.
+; Same-version repair and 0.1.0/0.1.1/0.1.2/0.1.3/0.1.4/0.1.5/0.1.6/0.1.7/0.1.8/0.2.0/0.2.1 -> 0.2.2 require this installer marker; upgrade also requires the registered directory.
 Function VerifyDestination
   SetShellVarContext current
   ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallDir"
@@ -295,7 +315,7 @@ Function VerifyDestination
     ${If} $0 == "${APP_VERSION}"
       StrCpy $3 1
     ${EndIf}
-!if "${APP_VERSION}" == "0.2.1"
+!if "${APP_VERSION}" == "0.2.2"
     ; Only known older versions with matching ownership may upgrade in place.
     ${If} $0 == "0.1.0"
     ${OrIf} $0 == "0.1.1"
@@ -307,6 +327,7 @@ Function VerifyDestination
     ${OrIf} $0 == "0.1.7"
     ${OrIf} $0 == "0.1.8"
     ${OrIf} $0 == "0.2.0"
+    ${OrIf} $0 == "0.2.1"
       ReadRegStr $2 HKCU "${INSTALL_KEY}" "InstallDir"
       ${If} $2 == $INSTDIR
         StrCpy $3 1
@@ -335,8 +356,18 @@ Function VerifyDestination
       FindClose $0
   ${EndIf}
   IfFileExists "$INSTDIR\vellora.exe" 0 unlocked
+  ; An in-app update starts while Vellora is still closing: wait up to 15 s.
+  StrCpy $4 0
+  retry:
   ; Exclusive write-open checks sharing/image locks without changing file bytes.
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\vellora.exe", i 0x40000000, i 0, p 0, i 3, i 0x80, p 0) p.r0'
+  ${If} $0 == -1
+  ${AndIf} $UpdateMode == 1
+  ${AndIf} $4 < 60
+    IntOp $4 $4 + 1
+    Sleep 250
+    Goto retry
+  ${EndIf}
   ${If} $0 == -1
     MessageBox MB_ICONSTOP|MB_OK "$(CloseToInstall)" /SD IDOK
     SetErrorLevel 2
@@ -379,7 +410,8 @@ Section "Vellora"
   ${If} $AssociationSelected == ${BST_CHECKED}
     Call RegisterMarkdownAssociations
   ${EndIf}
-  ; No forced defaults, autostart, application launch, or machine-wide changes.
+  ; No forced defaults, autostart or machine-wide changes; Vellora reopens only
+  ; after an in-app update the user started (/UPDATE).
 SectionEnd
 
 Function un.onInit

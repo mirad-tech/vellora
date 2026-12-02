@@ -43,6 +43,10 @@
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
+#include <QDesktopServices>
+
+#include "app_update.h"
+#include "remote_images.h"
 #include "update_check.h"
 
 namespace {
@@ -1527,6 +1531,15 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if(answer==2){if(!save()){event->ignore();return;}}
     else if(answer!=3){event->ignore();return;}
   }
+  if(installOnClose_) {
+    installOnClose_=false;
+    const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_);
+    if(!error.isEmpty()) {
+      downloadedUpdate_.clear(); updateFailure_=error;
+      ask(ui::tr("无法完成更新"),error,ui::tr("知道了"),QString());
+      event->ignore(); return;
+    }
+  }
   saveWorkspace();
   discardFreshFiles(false);
   event->accept();
@@ -1624,9 +1637,14 @@ void MainWindow::openSettings() {
   settingsPage_ = page;
   connect(page, &SettingsPage::preferencesChanged, this, &MainWindow::setPreferences);
   connect(page, &SettingsPage::checkForUpdatesRequested, this, [this] { checkForUpdates(false); });
+  connect(page, &SettingsPage::updateActionRequested, this, [this] {
+    if (!downloadedUpdate_.isEmpty()) restartToUpdate();
+    else startUpdateDownload();
+  });
   connect(page, &SettingsPage::closeRequested, this, &MainWindow::closeSettings, Qt::QueuedConnection);
   if (updateChecker_ && updateChecker_->isRunning() && !updateCheckSilent_)
     page->setUpdateState(SettingsPage::UpdateState::Checking);
+  else syncUpdateState();
   page->resize(body_->size());
   page->setCurrentCategory(static_cast<SettingsPage::Category>(settingsCategory_), false);
   static_cast<QBoxLayout*>(centralWidget()->layout())->addWidget(page, 1);
@@ -1680,6 +1698,13 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
     textSizeStale_ = true;
     applyTextSize();
   }
+  // Network images change how image runs are built: lay the document out
+  // again (after a save when the reading view holds unsaved edits).
+  if (preferences.showNetworkImages != remote_images::enabled()) {
+    remote_images::setEnabled(preferences.showNetworkImages);
+    textSizeStale_ = true;
+    applyTextSize();
+  }
   // Turned on with a document open: that is the one to reopen. (At startup
   // nothing is open yet and the stored file stays.)
   if (preferences.restoreLastFile && !previous.restoreLastFile && !documentPath_.isEmpty()) rememberLastFile();
@@ -1713,10 +1738,24 @@ void MainWindow::checkForUpdates(bool silent) {
 
 void MainWindow::showUpdateResult(const update_check::Result& result, bool silent) {
   using Status = update_check::Result::Status;
+  if (result.status == Status::NewVersion &&
+      (latestRelease_.status != Status::NewVersion || latestRelease_.version != result.version)) {
+    // A different release than the one downloaded: start over.
+    if (updateDownloader_) updateDownloader_->cancel();
+    downloadedUpdate_.clear();
+    updateFailure_.clear();
+  }
+  if (result.status != Status::Error) latestRelease_ = result;
   if (silent) {
     // The startup check stays quiet unless there is something new.
     if (result.status != Status::NewVersion || updateNotice_) return;
-    updateNotice_ = new UpdateNotice(content_, result.version, result.page);
+    updateNotice_ = new UpdateNotice(content_, result.version, result.page, updateInstallable());
+    connect(updateNotice_, &UpdateNotice::updateRequested, this, [this] {
+      settingsCategory_ = SettingsPage::Updates;
+      openSettings();
+      if (settingsPage_) settingsPage_->setCurrentCategory(SettingsPage::Updates);
+      startUpdateDownload();
+    });
     connect(updateNotice_, &UpdateNotice::dismissed, this, [this] {
       if (updateNotice_) updateNotice_->deleteLater();
       updateNotice_.clear();
@@ -1728,11 +1767,76 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
     return;
   }
   if (!settingsPage_) return;
+  if (result.status == Status::NewVersion) { syncUpdateState(); return; }
   settingsPage_->setUpdateState(
-      result.status == Status::NewVersion ? SettingsPage::UpdateState::NewVersion
-      : result.status == Status::UpToDate ? SettingsPage::UpdateState::UpToDate
-                                          : SettingsPage::UpdateState::Failed,
+      result.status == Status::UpToDate ? SettingsPage::UpdateState::UpToDate
+                                        : SettingsPage::UpdateState::Failed,
       result.status == Status::Error ? result.error : result.version, result.page);
+}
+
+// ---------------------------------------------------------------- In-app update
+
+bool MainWindow::updateInstallable() const {
+  if (latestRelease_.status != update_check::Result::Status::NewVersion) return false;
+  const app_update::Kind kind = app_update::currentKind();
+  return app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
+                               app_update::appImageArch())
+      .has_value();
+}
+
+void MainWindow::syncUpdateState() {
+  if (!settingsPage_ || latestRelease_.status != update_check::Result::Status::NewVersion) return;
+  settingsPage_->setUpdateInstallable(updateInstallable());
+  using State = SettingsPage::UpdateState;
+  if (updateDownloader_ && updateDownloader_->isRunning())
+    settingsPage_->setUpdateState(State::Downloading, QString::number(updateProgress_), latestRelease_.page);
+  else if (!downloadedUpdate_.isEmpty())
+    settingsPage_->setUpdateState(State::ReadyToInstall, QString(), latestRelease_.page);
+  else if (!updateFailure_.isEmpty())
+    settingsPage_->setUpdateState(State::DownloadFailed, updateFailure_, latestRelease_.page);
+  else
+    settingsPage_->setUpdateState(State::NewVersion, latestRelease_.version, latestRelease_.page);
+}
+
+void MainWindow::startUpdateDownload() {
+  const app_update::Kind kind = app_update::currentKind();
+  const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
+                                           app_update::appImageArch());
+  if (!asset) {
+    // Portable copy or no file for this build: the release page instead.
+    if (latestRelease_.page.isValid()) QDesktopServices::openUrl(latestRelease_.page);
+    return;
+  }
+  if (!downloadedUpdate_.isEmpty() || (updateDownloader_ && updateDownloader_->isRunning())) {
+    syncUpdateState();
+    return;
+  }
+  if (!updateDownloader_) {
+    updateDownloader_ = new app_update::Downloader(this);
+    connect(updateDownloader_, &app_update::Downloader::progress, this, [this](int percent) {
+      if (percent == updateProgress_) return;
+      updateProgress_ = percent;
+      syncUpdateState();
+    });
+    connect(updateDownloader_, &app_update::Downloader::finished, this,
+            [this](bool ok, const QString& pathOrError) {
+              if (ok) downloadedUpdate_ = pathOrError;
+              else updateFailure_ = pathOrError;
+              syncUpdateState();
+            });
+  }
+  updateFailure_.clear();
+  updateProgress_ = 0;
+  updateDownloader_->start(*asset, app_update::downloadPath(kind, *asset));
+  syncUpdateState();
+}
+
+void MainWindow::restartToUpdate() {
+  if (downloadedUpdate_.isEmpty()) return;
+  // closeEvent asks about unsaved changes first, then installs.
+  installOnClose_ = true;
+  close();
+  if (isVisible()) installOnClose_ = false;
 }
 
 void MainWindow::positionUpdateNotice() {

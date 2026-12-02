@@ -31,7 +31,7 @@ HEADERS += \
 include($$PWD/bridge.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
-VERSION = 0.2.1
+VERSION = 0.2.2
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"
@@ -83,3 +83,11 @@ unix:!macx {
     }
     INSTALLS += target desktop mime
 }
+
+# Network images (off unless the user turns them on).
+SOURCES += $$PWD/src/remote_images.cpp
+HEADERS += $$PWD/src/remote_images.h
+
+# In-app update (download, verify, install on restart).
+SOURCES += $$PWD/src/app_update.cpp
+HEADERS += $$PWD/src/app_update.h

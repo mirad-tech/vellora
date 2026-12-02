@@ -122,6 +122,66 @@ fn link_json(link: &vellora_md::Link) -> Value {
   json!({ "href": link.href, "title": link.title, "reference": link.reference.as_ref().map(reference_json) })
 }
 
+fn wrapper_alignment(wrappers: &[(String, Option<String>)]) -> Option<&'static str> {
+  wrappers.iter().rev().find_map(|(_, align)| match align.as_deref() {
+    Some("center") | Some("middle") => Some("center"),
+    Some("right") => Some("right"),
+    Some("left") => Some("left"),
+    _ => None,
+  })
+}
+
+// Raw-HTML previews: each top-level block carries its authored alignment, and
+// `<picture>` images carry the sources chosen for a dark or light theme.
+fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
+  let mut blocks: Vec<Value> = preview.blocks.iter().map(block_json).collect();
+  for (block, align) in blocks.iter_mut().zip(&preview.aligns) {
+    let align = match align {
+      Alignment::Center => "center",
+      Alignment::Right => "right",
+      Alignment::Left => "left",
+      Alignment::None => continue,
+    };
+    if let Value::Object(map) = block {
+      map.insert("align".to_string(), json!(align));
+    }
+  }
+  if !preview.pictures.is_empty() {
+    for block in &mut blocks {
+      annotate_pictures(block, &preview.pictures);
+    }
+  }
+  Value::Array(blocks)
+}
+
+fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture]) {
+  match value {
+    Value::Object(map) => {
+      if map.get("kind").and_then(Value::as_str) == Some("image") {
+        let src = map.get("src").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(picture) = pictures.iter().find(|p| p.src == src) {
+          if let Some(dark) = &picture.dark {
+            map.insert("srcDark".to_string(), json!(dark));
+          }
+          if let Some(light) = &picture.light {
+            map.insert("srcLight".to_string(), json!(light));
+          }
+        }
+        return;
+      }
+      for child in map.values_mut() {
+        annotate_pictures(child, pictures);
+      }
+    }
+    Value::Array(items) => {
+      for item in items {
+        annotate_pictures(item, pictures);
+      }
+    }
+    _ => {}
+  }
+}
+
 fn blocks_json(blocks: &[Block]) -> Value {
   Value::Array(blocks.iter().map(block_json).collect())
 }
@@ -185,6 +245,8 @@ fn plan_json(document: &Document) -> Value {
     .then(|| vellora_md::preview::PreviewContext::new(&source));
   let mut outline_items = Vec::new();
   let mut source_base = 0usize;
+  // Open wrapper tags (`<div align="center">` on its own) and their alignment.
+  let mut wrappers: Vec<(String, Option<String>)> = Vec::new();
   // A flat block list keeps the Qt renderer simple, but every block carries the
   // segment it came from and that segment's retained source: the editor splices
   // edits back by segment so untouched bytes never go through a serializer.
@@ -199,8 +261,28 @@ fn plan_json(document: &Document) -> Value {
       if let Value::Object(map) = &mut value {
         map.insert("segment".to_string(), json!(index));
         map.insert("source".to_string(), json!(segment.source));
+        let wrapper = match &segment.block {
+          Block::RawSource(_) => vellora_md::parse::wrapper_tags(&segment_source),
+          _ => None,
+        };
+        if let Some(align) = wrapper_alignment(&wrappers) {
+          if wrapper.is_none() {
+            map.insert("align".to_string(), json!(align));
+          }
+        }
+        if let Some(tags) = &wrapper {
+          for tag in tags {
+            if tag.closing {
+              if let Some(open) = wrappers.iter().rposition(|(name, _)| *name == tag.name) {
+                wrappers.truncate(open);
+              }
+            } else if wrappers.len() < 64 {
+              wrappers.push((tag.name.clone(), tag.align.clone()));
+            }
+          }
+        }
         if let Block::RawSource(_) = &segment.block {
-          if vellora_md::parse::is_nonvisual_source(&segment_source) {
+          if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
             map.insert("hidden".to_string(), json!(true));
           }
           let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
@@ -209,7 +291,7 @@ fn plan_json(document: &Document) -> Value {
           }
           map.insert(
             "preview".to_string(),
-            json!({ "blocks": blocks_json(&preview.blocks), "limited": preview.limited }),
+            json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
           );
         }
       }
@@ -1075,6 +1157,39 @@ mod tests {
   }
 
   use super::*;
+
+  #[test]
+  fn wrapper_only_html_is_hidden_and_aligns_the_blocks_it_wraps() {
+    let source =
+      "<div align=\"center\">\n\n# Title\n\ntext\n\n<p>\n  <img src=\"a.png\" />\n</p>\n\n</div>\n\nafter\n";
+    let plan = plan_json(&vellora_md::parse(source));
+    let blocks = plan["blocks"].as_array().unwrap();
+    assert_eq!(blocks[0]["hidden"], true, "{plan}");
+    assert_eq!(blocks[1]["align"], "center");
+    assert_eq!(blocks[2]["align"], "center");
+    assert_eq!(blocks[3]["type"], "raw");
+    assert!(blocks[3]["hidden"] != true);
+    assert_eq!(blocks[3]["align"], "center");
+    assert_eq!(blocks[4]["hidden"], true);
+    assert!(blocks[5].get("align").is_none(), "{plan}");
+    for text in ["<div>text</div>\n", "<div><img src=a.png></div>\n", "<br>\n"] {
+      let plan = plan_json(&vellora_md::parse(text));
+      assert!(plan["blocks"].as_array().unwrap().iter().all(|b| b["hidden"] != true), "{text}: {plan}");
+    }
+  }
+
+  #[test]
+  fn raw_previews_carry_alignment_and_picture_theme_sources() {
+    let source = "<p align=\"center\">\n<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"d.webp\" />\n<source media=\"(prefers-color-scheme: light)\" srcset=\"l.webp 1x, l2.webp 2x\" />\n<img src=\"d.webp\" alt=\"hero\" />\n</picture>\n</p>\n";
+    let plan = plan_json(&vellora_md::parse(source));
+    let preview = &plan["blocks"][0]["preview"]["blocks"][0];
+    assert_eq!(preview["align"], "center", "{plan}");
+    assert_eq!(preview["runs"].as_array().unwrap().len(), 1, "{plan}");
+    let run = &preview["runs"][0];
+    assert_eq!(run["kind"], "image", "{plan}");
+    assert_eq!(run["srcDark"], "d.webp");
+    assert_eq!(run["srcLight"], "l.webp");
+  }
 
   #[test]
   fn nonvisual_definitions_and_comments_are_explicit_but_unknown_raw_is_not_hidden() {

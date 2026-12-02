@@ -76,6 +76,26 @@ Move anyway?</translation>
         <translation>Next Match</translation>
     </message>
     <message>
+        <source>下载失败，请检查网络后重试。</source>
+        <translation>Download failed. Check your connection and try again.</translation>
+    </message>
+    <message>
+        <source>下载失败，请稍后重试。</source>
+        <translation>Download failed. Try again later.</translation>
+    </message>
+    <message>
+        <source>下载并安装</source>
+        <translation>Download and Install</translation>
+    </message>
+    <message>
+        <source>下载的文件大小不对，已停止。</source>
+        <translation>The download is not the expected size, so it was stopped.</translation>
+    </message>
+    <message>
+        <source>下载的文件校验不一致，已删除。</source>
+        <translation>The download failed its checksum and was deleted.</translation>
+    </message>
+    <message>
         <source>不保存并退出</source>
         <translation>Don&apos;t Save</translation>
     </message>
@@ -100,6 +120,10 @@ Move anyway?</translation>
     <message>
         <source>仍然移动</source>
         <translation>Move Anyway</translation>
+    </message>
+    <message>
+        <source>从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。</source>
+        <translation>Downloads online images in documents, such as badges. When off, nothing is requested.</translation>
     </message>
     <message>
         <source>侧边栏</source>
@@ -268,6 +292,10 @@ Move anyway?</translation>
         <source>已是最新版本。</source>
         <translation>You&apos;re up to date.</translation>
     </message>
+    <message>
+        <source>已更新，但无法重新打开 Vellora。</source>
+        <translation>Updated, but Vellora could not be reopened.</translation>
+    </message>
     <message numerus="yes">
         <source>已替换 %n 处</source>
         <translation>
@@ -332,6 +360,14 @@ Move anyway?</translation>
         <translation>Open Link</translation>
     </message>
     <message>
+        <source>找不到已下载的更新文件。</source>
+        <translation>The downloaded update could not be found.</translation>
+    </message>
+    <message>
+        <source>找不到正在运行的 AppImage。</source>
+        <translation>The running AppImage could not be found.</translation>
+    </message>
+    <message>
         <source>搜索当前文档</source>
         <translation>Search Document</translation>
     </message>
@@ -388,8 +424,32 @@ Move anyway?</translation>
         <translation>New Markdown File</translation>
     </message>
     <message>
+        <source>新版本已下载并通过校验，重新启动 Vellora 即可完成更新。</source>
+        <translation>The new version is downloaded and verified. Restart Vellora to finish updating.</translation>
+    </message>
+    <message>
         <source>无序列表</source>
         <translation>Bulleted list</translation>
+    </message>
+    <message>
+        <source>无法保存下载文件。</source>
+        <translation>Couldn&apos;t save the download.</translation>
+    </message>
+    <message>
+        <source>无法写入下载文件：%1</source>
+        <translation>Couldn&apos;t write the download: %1</translation>
+    </message>
+    <message>
+        <source>无法启动安装程序。</source>
+        <translation>Couldn&apos;t start the installer.</translation>
+    </message>
+    <message>
+        <source>无法完成更新</source>
+        <translation>Couldn&apos;t Update</translation>
+    </message>
+    <message>
+        <source>无法替换 AppImage：%1</source>
+        <translation>Couldn&apos;t replace the AppImage: %1</translation>
     </message>
     <message>
         <source>无法移到回收站</source>
@@ -402,12 +462,20 @@ Move anyway?</translation>
         <translation>Can&apos;t Move to Trash</translation>
     </message>
     <message>
+        <source>无法设置 AppImage 的执行权限。</source>
+        <translation>Couldn&apos;t make the AppImage executable.</translation>
+    </message>
+    <message>
         <source>无法识别最新版本信息。</source>
         <translation>Couldn&apos;t read the latest release information.</translation>
     </message>
     <message>
         <source>无法连接到 GitHub，请检查网络后重试。</source>
         <translation>Couldn&apos;t reach GitHub. Check your connection and try again.</translation>
+    </message>
+    <message>
+        <source>显示网络图片</source>
+        <translation>Show network images</translation>
     </message>
     <message>
         <source>更新</source>
@@ -482,6 +550,14 @@ Move anyway?</translation>
         <translation>Couldn&apos;t check for updates.</translation>
     </message>
     <message>
+        <source>正在下载…</source>
+        <translation>Downloading…</translation>
+    </message>
+    <message>
+        <source>正在下载新版本… %1%</source>
+        <translation>Downloading the new version… %1%</translation>
+    </message>
+    <message>
         <source>正在保存</source>
         <translation>Saving…</translation>
     </message>
@@ -550,12 +626,20 @@ Move anyway?</translation>
         <translation>Confirm Overwrite</translation>
     </message>
     <message>
+        <source>磁盘空间不足或无法写入。</source>
+        <translation>Not enough disk space, or the file can&apos;t be written.</translation>
+    </message>
+    <message>
         <source>移动文件</source>
         <translation>Move File</translation>
     </message>
     <message>
         <source>窄</source>
         <translation>Narrow</translation>
+    </message>
+    <message>
+        <source>立即更新</source>
+        <translation>Update</translation>
     </message>
     <message>
         <source>粘贴</source>
@@ -642,6 +726,14 @@ Move anyway?</translation>
         <translation>No published release found yet.</translation>
     </message>
     <message>
+        <source>这个版本无法在应用内更新。</source>
+        <translation>This copy can&apos;t update itself.</translation>
+    </message>
+    <message>
+        <source>这个版本没有可校验的安装文件。</source>
+        <translation>This release has no file that can be verified.</translation>
+    </message>
+    <message>
         <source>重做</source>
         <translation>Redo</translation>
     </message>
@@ -660,6 +752,10 @@ Move anyway?</translation>
     <message>
         <source>重新启动 Vellora 后生效。</source>
         <translation>Takes effect after restarting Vellora.</translation>
+    </message>
+    <message>
+        <source>重新启动并更新</source>
+        <translation>Restart and Update</translation>
     </message>
     <message>
         <source>重新选择</source>

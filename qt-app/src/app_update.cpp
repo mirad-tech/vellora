@@ -1,0 +1,216 @@
+#include "app_update.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QSysInfo>
+
+#include <cstdio>
+
+#include "app_settings.h"
+#include "ui_language.h"
+#include "ui_text.h"
+
+namespace app_update {
+
+Kind currentKind() {
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+  const QString forced = qEnvironmentVariable("VELLORA_UPDATE_KIND");
+  if (forced == QStringLiteral("installer")) return Kind::WindowsInstaller;
+  if (forced == QStringLiteral("appimage")) return Kind::AppImage;
+  if (forced == QStringLiteral("none")) return Kind::None;
+#endif
+#ifdef Q_OS_WIN
+  // The installer leaves vellora-install.ini beside the program; the portable
+  // zip has portable.txt and no marker.
+  if (app_settings::isPortable()) return Kind::None;
+  const QString marker = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("vellora-install.ini"));
+  return QFileInfo::exists(marker) ? Kind::WindowsInstaller : Kind::None;
+#else
+  const QString image = qEnvironmentVariable("APPIMAGE");
+  return !image.isEmpty() && QFileInfo(image).isFile() ? Kind::AppImage : Kind::None;
+#endif
+}
+
+QString appImageArch() {
+  const QString arch = QSysInfo::currentCpuArchitecture();
+  if (arch == QStringLiteral("x86_64")) return arch;
+  if (arch == QStringLiteral("arm64") || arch == QStringLiteral("aarch64")) return QStringLiteral("aarch64");
+  return {};
+}
+
+std::optional<update_check::Asset> pickAsset(const QVector<update_check::Asset>& assets,
+                                             const QString& version, Kind kind, const QString& arch) {
+  QString wanted;
+  if (kind == Kind::WindowsInstaller) wanted = QStringLiteral("Vellora-Setup-%1.exe").arg(version);
+  else if (kind == Kind::AppImage && !arch.isEmpty())
+    wanted = QStringLiteral("Vellora-%1-%2.AppImage").arg(version, arch);
+  if (wanted.isEmpty()) return std::nullopt;
+  for (const auto& asset : assets)
+    if (asset.name == wanted) return asset;
+  return std::nullopt;
+}
+
+QString downloadPath(Kind kind, const update_check::Asset& asset) {
+  if (kind == Kind::AppImage) {
+    const QFileInfo image(qEnvironmentVariable("APPIMAGE"));
+    return image.absoluteDir().filePath(QStringLiteral(".") + asset.name + QStringLiteral(".download"));
+  }
+  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(asset.name);
+}
+
+Downloader::Downloader(QObject* parent) : QObject(parent) {}
+
+Downloader::~Downloader() { cancel(); }
+
+void Downloader::cancel() {
+  if (reply_) {
+    reply_->disconnect(this);
+    reply_->abort();
+    reply_->deleteLater();
+    reply_.clear();
+  }
+  if (file_) {
+    file_->close();
+    file_->remove();
+    delete file_;
+    file_ = nullptr;
+  }
+  delete hash_;
+  hash_ = nullptr;
+}
+
+void Downloader::fail(const QString& reason) {
+  cancel();
+  emit finished(false, reason);
+}
+
+void Downloader::start(const update_check::Asset& asset, const QString& target) {
+  cancel();
+  if (!update_check::isProjectDownload(asset.url) || asset.sha256.size() != 64) {
+    emit finished(false, ui::tr("这个版本没有可校验的安装文件。"));
+    return;
+  }
+  asset_ = asset;
+  target_ = target;
+  written_ = 0;
+  file_ = new QFile(target + QStringLiteral(".part"));
+  if (!file_->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    delete file_;
+    file_ = nullptr;
+    emit finished(false, ui::tr("无法写入下载文件：%1").arg(QDir::toNativeSeparators(target)));
+    return;
+  }
+  hash_ = new QCryptographicHash(QCryptographicHash::Sha256);
+  if (!network_) network_ = new QNetworkAccessManager(this);
+  QNetworkRequest request(asset.url);
+  // GitHub redirects release downloads to its file host; never to http.
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setMaximumRedirectsAllowed(5);
+  request.setTransferTimeout(30000);
+  request.setHeader(QNetworkRequest::UserAgentHeader,
+                    QStringLiteral("Vellora/%1").arg(QCoreApplication::applicationVersion()));
+  QNetworkReply* reply = network_->get(request);
+  reply_ = reply;
+  connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+    const QByteArray chunk = reply->readAll();
+    written_ += chunk.size();
+    if (written_ > asset_.size) { fail(ui::tr("下载的文件大小不对，已停止。")); return; }
+    if (file_->write(chunk) != chunk.size()) { fail(ui::tr("磁盘空间不足或无法写入。")); return; }
+    hash_->addData(chunk);
+  });
+  connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64) {
+    emit progress(asset_.size > 0 ? int(qBound<qint64>(qint64(0), received * 100 / asset_.size, qint64(100))) : 0);
+  });
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    if (reply_ != reply) return;
+    const QByteArray rest = reply->readAll();
+    if (!rest.isEmpty()) {
+      written_ += rest.size();
+      if (written_ > asset_.size || file_->write(rest) != rest.size()) {
+        fail(ui::tr("下载失败，请稍后重试。"));
+        return;
+      }
+      hash_->addData(rest);
+    }
+    const bool networkOk = reply->error() == QNetworkReply::NoError;
+    reply->deleteLater();
+    reply_.clear();
+    if (!networkOk) { fail(ui::tr("下载失败，请检查网络后重试。")); return; }
+    if (written_ != asset_.size || hash_->result().toHex() != asset_.sha256) {
+      fail(ui::tr("下载的文件校验不一致，已删除。"));
+      return;
+    }
+    file_->close();
+    QFile::remove(target_);
+    if (!file_->rename(target_)) { fail(ui::tr("无法保存下载文件。")); return; }
+    delete file_;
+    file_ = nullptr;
+    delete hash_;
+    hash_ = nullptr;
+    emit finished(true, target_);
+  });
+}
+
+QString install(Kind kind, const QString& downloaded) {
+  if (!QFileInfo(downloaded).isFile()) return ui::tr("找不到已下载的更新文件。");
+  if (kind == Kind::WindowsInstaller) {
+    const QString lang = ui_language::tag(ui_language::applied());
+    if (!QProcess::startDetached(downloaded, {QStringLiteral("/S"), QStringLiteral("/UPDATE"),
+                                              QStringLiteral("/LANG=") + lang}))
+      return ui::tr("无法启动安装程序。");
+    return {};
+  }
+  if (kind == Kind::AppImage) {
+    const QString image = qEnvironmentVariable("APPIMAGE");
+    if (image.isEmpty()) return ui::tr("找不到正在运行的 AppImage。");
+    QFile file(downloaded);
+    if (!file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                             QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                             QFileDevice::ExeOther))
+      return ui::tr("无法设置 AppImage 的执行权限。");
+    // One rename on the same file system: the running copy keeps its open
+    // file, and the path never holds a half-written AppImage.
+    if (std::rename(QFile::encodeName(downloaded).constData(), QFile::encodeName(image).constData()) != 0)
+      return ui::tr("无法替换 AppImage：%1").arg(QDir::toNativeSeparators(image));
+    // Start it clean: the old copy's mount point (APPDIR) goes away with it.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    const QString appDir = environment.value(QStringLiteral("APPDIR"));
+    for (const QString& name : {QStringLiteral("APPDIR"), QStringLiteral("APPIMAGE"), QStringLiteral("ARGV0"),
+                                QStringLiteral("OWD")})
+      environment.remove(name);
+    if (!appDir.isEmpty()) {
+      for (const QString& name : environment.keys()) {
+        if (!environment.value(name).contains(appDir)) continue;
+        QStringList kept;
+        for (const QString& part : environment.value(name).split(QLatin1Char(':')))
+          if (!part.contains(appDir)) kept.append(part);
+        if (kept.isEmpty()) environment.remove(name);
+        else environment.insert(name, kept.join(QLatin1Char(':')));
+      }
+    }
+    // Start it once this copy has exited, or the new one would hand its
+    // window over to this closing one (single instance).
+    QProcess process;
+    process.setProgram(QStringLiteral("/bin/sh"));
+    process.setArguments({QStringLiteral("-c"),
+                          QStringLiteral("i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do "
+                                         "sleep 0.1; i=$((i+1)); done; exec \"$2\""),
+                          QStringLiteral("vellora-update"), QString::number(QCoreApplication::applicationPid()),
+                          image});
+    process.setProcessEnvironment(environment);
+    if (!process.startDetached()) return ui::tr("已更新，但无法重新打开 Vellora。");
+    return {};
+  }
+  return ui::tr("这个版本无法在应用内更新。");
+}
+
+}  // namespace app_update

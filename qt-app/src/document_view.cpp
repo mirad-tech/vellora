@@ -1,5 +1,6 @@
 #include "document_view.h"
 #include "image_decode.h"
+#include "remote_images.h"
 #include "document_accessibility.h"
 
 #include <cmath>
@@ -90,6 +91,32 @@ QString normalizedImagePath(QString path) {
   return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
 }
 
+// A raw HTML block inside `<div align="center">` centers the blocks its
+// preview shows, unless one names its own alignment.
+QJsonObject withDefaultAlignment(QJsonObject preview, const QString& align) {
+  if (align.isEmpty()) return preview;
+  QJsonArray blocks = preview.value(QStringLiteral("blocks")).toArray();
+  for (int index = 0; index < blocks.size(); ++index) {
+    QJsonObject block = blocks.at(index).toObject();
+    if (block.contains(QStringLiteral("align"))) continue;
+    block.insert(QStringLiteral("align"), align);
+    blocks.replace(index, block);
+  }
+  preview.insert(QStringLiteral("blocks"), blocks);
+  return preview;
+}
+
+bool hasThemedPicture(const QJsonValue& value) {
+  if (value.isObject()) {
+    const QJsonObject object = value.toObject();
+    if (object.contains(QStringLiteral("srcDark")) || object.contains(QStringLiteral("srcLight"))) return true;
+    for (auto it = object.begin(); it != object.end(); ++it) if (hasThemedPicture(it.value())) return true;
+  } else if (value.isArray()) {
+    for (const QJsonValue& item : value.toArray()) if (hasThemedPicture(item)) return true;
+  }
+  return false;
+}
+
 QJsonObject withTaskListSpacing(QJsonObject preview, const QString& source) {
   // The legacy raw Markdown preview retains HTML's inter-item newlines under
   // white-space:pre-wrap. Scope this to its task-list fallback, not ordinary
@@ -161,6 +188,8 @@ constexpr int ImageAltOriginalProperty = QTextFormat::UserProperty + 42;
 constexpr int DisplayMutedProperty = QTextFormat::UserProperty + 43;
 constexpr int ListDelimiterProperty = QTextFormat::UserProperty + 31;
 constexpr int MissingImageProperty = QTextFormat::UserProperty + 32;
+// A network image: shown as its alt text until it is downloaded.
+constexpr int RemoteImageProperty = QTextFormat::UserProperty + 44;
 constexpr int RawPreviewObjectType = QTextFormat::UserObject + 1;
 constexpr int SafeInlineImageObjectType = QTextFormat::UserObject + 2;
 constexpr int BlockImageObjectType = QTextFormat::UserObject + 3;
@@ -443,6 +472,15 @@ void normalizeBlockImage(QTextCursor& cursor, bool forceInline = false) {
   QTextCursor change(block);change.setBlockFormat(format);
 }
 
+QString missingImageLabel(const QTextFormat& format) {
+  const QString src = format.stringProperty(ImageSourceProperty);
+  if (format.boolProperty(RemoteImageProperty)) {
+    const QString alt = format.stringProperty(ImageAltProperty);
+    return alt.isEmpty() ? src : alt;
+  }
+  return ui::tr("图片缺失：%1").arg(src);
+}
+
 QString runText(const QJsonArray& runs) {
   QString text;
   for (const QJsonValue& value : runs) {
@@ -495,7 +533,7 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
     const QSize size=imageSizes_.value(normalizedImagePath(format.stringProperty(ImagePathProperty)));
     if (format.boolProperty(MissingImageProperty) && !size.isValid()) {
       const QFontMetricsF metrics(theme::bodyFont(13));
-      const QString label = ui::tr("图片缺失：%1").arg(format.stringProperty(ImageSourceProperty));
+      const QString label = missingImageLabel(format);
       return QSizeF(qMin<qreal>(contentWidth(), metrics.horizontalAdvance(label) + 16), metrics.height() + 8);
     }
     if(size.isValid()) { const qreal w=qMin<qreal>(contentWidth(),size.width()); return QSizeF(w,size.height()*w/size.width()); }
@@ -504,13 +542,15 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   inlineImage->paint = [this](QPainter* painter, const QRectF& rect, const QTextFormat& format) {
     const QImage image = decodedImage(format.stringProperty(ImagePathProperty));
     if (format.boolProperty(MissingImageProperty) && image.isNull()) {
+      // A network image is not missing: it shows its alt text in a quiet chip.
+      const bool remote = format.boolProperty(RemoteImageProperty);
       painter->save(); painter->setClipRect(rect, Qt::IntersectClip);
       painter->setRenderHint(QPainter::Antialiasing, true);
-      painter->setPen(Qt::NoPen); painter->setBrush(theme::dangerBg());
+      painter->setPen(Qt::NoPen); painter->setBrush(remote ? theme::codeBg() : theme::dangerBg());
       painter->drawRoundedRect(rect, kRadiusContent, kRadiusContent);
-      painter->setFont(theme::bodyFont(13)); painter->setPen(theme::danger());
+      painter->setFont(theme::bodyFont(13)); painter->setPen(remote ? theme::muted() : theme::danger());
       painter->drawText(rect.adjusted(8, 4, -8, -4), Qt::AlignVCenter | Qt::TextSingleLine,
-                        ui::tr("图片缺失：%1").arg(format.stringProperty(ImageSourceProperty)));
+                        missingImageLabel(format));
       painter->restore(); return;
     }
     if (image.isNull()) return;
@@ -580,6 +620,14 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   if (auto* hints = QGuiApplication::styleHints()) {
     connect(hints, &QStyleHints::colorSchemeChanged, this, &DocumentView::applyTheme);
   }
+  connect(&remote_images::Store::instance(), &remote_images::Store::loaded, this, [this](const QString& url) {
+    // HTML previews are refreshed by the document that owns them.
+    if (!previewMode_ && applyRemoteImage(url)) {
+      document_->markContentsDirty(0, document_->characterCount());
+      relayout();
+      viewport()->update();
+    }
+  });
 
   connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
     viewport()->update(); layoutRawSurfaces(); emit viewportChanged();
@@ -607,6 +655,14 @@ void DocumentView::applyTheme() {
   setPalette(pal);
 
   if (!empty_ && highlighter_) highlighter_->rehighlight();
+  // A `<picture>` shows the source named for the new color scheme.
+  bool rebuilt = false;
+  for (auto& surface : rawSurfaces_) {
+    if (surface.preview.isNull() || surface.source || !hasThemedPicture(surface.plan)) continue;
+    surface.preview->setPlan(surface.plan, documentPath_);
+    rebuilt = true;
+  }
+  if (rebuilt) { document_->markContentsDirty(0, document_->characterCount()); relayout(); }
   viewport()->update();
 }
 
@@ -893,6 +949,25 @@ struct DocumentView::BuildContext {
     insertInvisibleAnchorText(cursor);
   }
 
+  Qt::Alignment currentAlignment;
+
+  static QSize remoteImageSize(const QByteArray& bytes) {
+    if (bytes.isEmpty()) return {};
+    QBuffer buffer;
+    buffer.setData(imageDecode::inputBytes(bytes));
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    const QSize size = reader.size();
+    return size.isValid() && qint64(size.width()) * size.height() <= 100000000 ? size : QSize();
+  }
+
+  // A `<picture>` in an HTML preview names a source per color scheme.
+  static QString imageSource(const QJsonObject& run) {
+    const QString themed =
+        run.value(theme::isDark() ? QStringLiteral("srcDark") : QStringLiteral("srcLight")).toString();
+    return themed.isEmpty() ? run.value(QStringLiteral("src")).toString() : themed;
+  }
+
   void openBlock(QTextBlockFormat format, int segment) {
     // Inner padding must not collapse with the next sibling's outer margin.
     // QTextBlock margins alone cannot represent both sides of that boundary.
@@ -931,8 +1006,18 @@ struct DocumentView::BuildContext {
       imageBlock.setLineHeight(imageBlock.lineHeight(), QTextBlockFormat::MinimumHeight);
       into.setBlockFormat(imageBlock);
     }
-    const QString src = run.value(QStringLiteral("src")).toString();
-    const QJsonObject resolved = bridge::resolveImage(view.documentPath_, src);
+    const QString src = imageSource(run);
+    const bool remote = remote_images::isRemote(src);
+    if (remote && view.previewMode_ && !remote_images::enabled()) {
+      // An HTML preview shows a network image's alt text, as before network
+      // images existed, unless the user turned them on.
+      QJsonObject text = run;
+      text.insert(QStringLiteral("kind"), QStringLiteral("text"));
+      text.insert(QStringLiteral("text"), run.value(QStringLiteral("alt")).toString());
+      if (!text.value(QStringLiteral("text")).toString().isEmpty()) insertInlineTextRun(into, text, base);
+      return;
+    }
+    const QJsonObject resolved = remote ? QJsonObject() : bridge::resolveImage(view.documentPath_, src);
     if (resolved.value(QStringLiteral("ok")).toBool()) {
       const QString path = resolved.value(QStringLiteral("path")).toString();
       const auto data = bridge::readImage(view.documentPath_, src);
@@ -983,6 +1068,11 @@ struct DocumentView::BuildContext {
     view.authorizedImages_.insert(key);
     view.imageSources_.insert(key, src);
     view.imageStats_.insert(key, ImageStat{false, -1, QString()});
+    if (remote) {
+      alt.setProperty(RemoteImageProperty, true);
+      const QSize size = remoteImageSize(remote_images::Store::instance().bytes(src));
+      if (size.isValid()) view.imageSizes_.insert(key, size);
+    }
     // The UI label is painted only: one image occupies one cursor position,
     // exactly like a successfully decoded image, including IME and search.
     into.insertText(QString(QChar::ObjectReplacementCharacter), alt);
@@ -1059,7 +1149,7 @@ struct DocumentView::BuildContext {
   }
 
   bool tryInsertSingleImageParagraph(const QJsonObject& run, int segment) {
-    const QString src = run.value(QStringLiteral("src")).toString();
+    const QString src = imageSource(run);
     const QJsonObject resolved = bridge::resolveImage(view.documentPath_, src);
     const QString path = resolved.value(QStringLiteral("ok")).toBool()
                              ? resolved.value(QStringLiteral("path")).toString()
@@ -1088,6 +1178,7 @@ struct DocumentView::BuildContext {
     view.imageStats_.insert(key, loadedStat);
     QTextBlockFormat format = bodyBlock();
     format.setTopMargin(firstContent ? 0 : 16);
+    if (currentAlignment) format.setAlignment(currentAlignment);
     format.setProperty(RoleProperty, RoleImage);
     format.setProperty(ImagePathProperty, path);
     format.setProperty(ImageWidthProperty, imageSize.width());
@@ -1109,8 +1200,17 @@ struct DocumentView::BuildContext {
     return true;
   }
 
+  // Authored HTML alignment (`align="center"`, `<center>`), preview-only.
+  static Qt::Alignment authoredAlignment(const QJsonObject& block) {
+    const QString align = block.value(QStringLiteral("align")).toString();
+    if (align == QStringLiteral("center")) return Qt::AlignHCenter;
+    if (align == QStringLiteral("right")) return Qt::AlignRight;
+    return Qt::Alignment();
+  }
+
   void insertParagraphBlock(const QJsonObject& block, int depth, int segment) {
     const QJsonArray runs = block.value(QStringLiteral("runs")).toArray();
+    currentAlignment = authoredAlignment(block);
     // A paragraph holding a single image becomes a block image so it can be
     // painted with the stylesheet's 6px rounding and full content width.
     if (runs.size() == 1 &&
@@ -1122,7 +1222,9 @@ struct DocumentView::BuildContext {
 
     QTextBlockFormat format = bodyBlock();
     format.setTopMargin(firstContent ? 0 : 16);
-    if (!view.previewMode_ && depth == 0 && quoteDepth == 0) {
+    if (currentAlignment) {
+      format.setAlignment(currentAlignment);
+    } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0) {
       format.setTextIndent(chineseFirstLineIndent(runText(runs)));
     }
     openBlock(format, segment);
@@ -1138,6 +1240,7 @@ struct DocumentView::BuildContext {
     format.setLineHeight(theme::scaled(size * 1.3), QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleHeading);
     format.setProperty(HeadingLevelProperty, level);
+    if (const auto alignment = authoredAlignment(block)) format.setAlignment(alignment);
     openBlock(format, segment);
     QTextCharFormat heading;
     heading.setFont(theme::bodyFont(size, QFont::DemiBold));
@@ -1173,8 +1276,11 @@ struct DocumentView::BuildContext {
       surface.preview->previewMode_ = true;
       surface.preview->readOnly_ = true;
       surface.preview->resize(view.contentWidth(), 400);
-      surface.plan = withTaskListSpacing(block.value(QStringLiteral("preview")).toObject(),
-                                         block.value(QStringLiteral("text")).toString());
+      surface.align = block.value(QStringLiteral("align")).toString();
+      surface.plan = withDefaultAlignment(
+          withTaskListSpacing(block.value(QStringLiteral("preview")).toObject(),
+                              block.value(QStringLiteral("text")).toString()),
+          surface.align);
       surface.preview->setPlan(surface.plan, view.documentPath_);
       QObject::connect(surface.preview, &DocumentView::linkActivated, &view,
                        &DocumentView::linkActivated);
@@ -1343,11 +1449,25 @@ struct DocumentView::BuildContext {
 
     QFontMetricsF bodyMetrics(theme::bodyFont(kBody));
     QFontMetricsF boldMetrics(theme::bodyFont(kBody, QFont::Bold));
+    QFontMetricsF codeMetrics(theme::monoFont(kCode));
     QVector<qreal> natural(columns, 96.0);  // stylesheet min-width: 96px
+    // Inline code is set in the monospace font: measure it in that font, or a
+    // column sized for body text breaks `lightPreset: "alabaster"` apart.
+    auto runsAdvance = [&](const QJsonArray& runs, const QFontMetricsF& text) {
+      qreal advance = 0;
+      for (const QJsonValue& value : runs) {
+        const QJsonObject run = value.toObject();
+        const QString runString = run.value(QStringLiteral("text")).toString();
+        advance += run.value(QStringLiteral("kind")).toString() == QStringLiteral("code")
+                       ? codeMetrics.horizontalAdvance(runString) + kInlineCodePadX * 2
+                       : text.horizontalAdvance(runString);
+      }
+      return advance;
+    };
     auto measure = [&](const QJsonArray& cells) {
       for (int column = 0; column < cells.size() && column < columns; ++column) {
-        const QString text = runText(cells.at(column).toArray());
-        qreal advance = (column < header.size() ? boldMetrics : bodyMetrics).horizontalAdvance(text);
+        qreal advance = runsAdvance(cells.at(column).toArray(),
+                                    column < header.size() ? boldMetrics : bodyMetrics);
         // Qt lays text out in 26.6 fixed point; a column exactly as wide as the
         // fractional advance can wrap its last word (seen with Noto Sans bold
         // headers, possible with any font). Round up and keep one pixel of slack.
@@ -1519,7 +1639,8 @@ bool DocumentView::refreshParagraphIndents(const QTextBlock& only) {
   for (QTextBlock block = only.isValid() ? only : document_->begin(); block.isValid(); block = block.next()) {
     const auto format = block.blockFormat();
     if (format.intProperty(RoleProperty) == RoleBody && !format.hasProperty(ListDepthProperty) &&
-        format.intProperty(QuoteDepthProperty) == 0 && !QTextCursor(block).currentTable()) {
+        format.intProperty(QuoteDepthProperty) == 0 && !QTextCursor(block).currentTable() &&
+        !(format.alignment() & (Qt::AlignHCenter | Qt::AlignRight))) {
       const qreal desired = chineseFirstLineIndent(block.text());
       if (qAbs(format.textIndent() - desired) > 0.01) changes.append({block, desired});
     }
@@ -1723,7 +1844,10 @@ void DocumentView::rebuildDecorations() {
       if (naturalWidth > 0 && naturalHeight > 0) {
         const qreal displayWidth = qMin<qreal>(naturalWidth, width);
         const qreal displayHeight = naturalHeight * displayWidth / naturalWidth;
-        imageBoxes_.append({QRectF(blockRect.left(), blockRect.top(), displayWidth, displayHeight),
+        qreal left = blockRect.left();
+        if (format.alignment() & Qt::AlignHCenter) left += (width - displayWidth) / 2;
+        else if (format.alignment() & Qt::AlignRight) left += width - displayWidth;
+        imageBoxes_.append({QRectF(left, blockRect.top(), displayWidth, displayHeight),
                             format.property(ImagePathProperty).toString(), true});
       }
     }
@@ -2554,6 +2678,7 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
   dragging_ = false;
   if (!wasDragging || event->button() != Qt::LeftButton) return;
   if (cursor_.hasSelection()) return;
+  if (showPreviewsAwayFromCaret()) viewport()->update();
   const int position = cursor_.position();
   QTextCursor probe(document_);
   probe.setPosition(position);
@@ -3630,6 +3755,7 @@ void DocumentView::resetCaretBlink() {
 void DocumentView::ensureCaretVisible() {
   if (empty_) return;
   const int node = cursor_.blockFormat().intProperty(NodeProperty);
+  showPreviewsAwayFromCaret();
   if (hasFocus() && rawSurfaces_.contains(node) && !rawSurfaces_[node].source) {
     const QTextCursor saved = cursor_;
     setRawSourceVisible(node, true); cursor_ = saved;
@@ -4030,6 +4156,34 @@ void DocumentView::hideEvent(QHideEvent* event) {
   for(auto& surface:rawSurfaces_) {surface.preview->imageCache_.clear();surface.preview->animationCache_.clear();}
 }
 
+bool DocumentView::applyRemoteImage(const QString& url) {
+  bool changed = false;
+  if (document_ == nullptr || empty_) return false;
+  for (auto it = imageSources_.cbegin(); it != imageSources_.cend(); ++it) {
+    if (it.value().trimmed() != url) continue;
+    const QByteArray bytes = remote_images::Store::instance().bytes(url);
+    QBuffer buffer;
+    buffer.setData(imageDecode::inputBytes(bytes));
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    const QSize size = reader.size();
+    if (!size.isValid() || qint64(size.width()) * size.height() > 100000000) continue;
+    imageSizes_.insert(it.key(), size);
+    imageCache_.remove(it.key());
+    animationCache_.remove(it.key());
+    changed = true;
+  }
+  for (auto& surface : rawSurfaces_) {
+    if (!surface.preview.isNull() && surface.preview->applyRemoteImage(url)) {
+      surface.preview->document_->markContentsDirty(0, surface.preview->document_->characterCount());
+      surface.preview->relayout();
+      surface.preview->viewport()->update();
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 bool DocumentView::refreshImagesOnFocus() {
   bool resized = false;
   bool changed = false;
@@ -4358,6 +4512,21 @@ void DocumentView::layoutRawSurfaces() {
   }
 }
 
+// An HTML block shows its source only while the caret is inside it: leaving
+// it shows the preview again, rebuilt from the edited source.
+bool DocumentView::showPreviewsAwayFromCaret() {
+  if (cursor_.hasSelection() || isComposing()) return false;
+  const int node = cursor_.blockFormat().intProperty(NodeProperty);
+  QList<int> leaving;
+  for (auto it = rawSurfaces_.cbegin(); it != rawSurfaces_.cend(); ++it)
+    if (it.value().source && it.key() != node) leaving.append(it.key());
+  if (leaving.isEmpty()) return false;
+  const QTextCursor saved = cursor_;
+  for (int other : leaving) setRawSourceVisible(other, false);
+  cursor_ = saved;
+  return true;
+}
+
 void DocumentView::setRawSourceVisible(int node, bool source, bool focusEditor) {
   if (!rawSurfaces_.contains(node)) return;
   auto& surface = rawSurfaces_[node];
@@ -4380,7 +4549,7 @@ void DocumentView::setRawSourceVisible(int node, bool source, bool focusEditor) 
       const QJsonArray blocks = plan.value("blocks").toArray();
       if (blocks.size() == 1 && blocks.first().toObject().value("type").toString() == "raw")
         plan = blocks.first().toObject().value("preview").toObject();
-        surface.plan = withTaskListSpacing(plan, markdown);
+        surface.plan = withDefaultAlignment(withTaskListSpacing(plan, markdown), surface.align);
         surface.preview->setPlan(surface.plan, documentPath_); break;
     }
   } else {
@@ -4413,15 +4582,26 @@ QImage DocumentView::decodedImage(const QString& path) {
   paintedImages_.insert(key);
   if (const auto* animation = animationCache_.object(key)) return animation->movie.currentImage();
   if (const auto* cached = imageCache_.object(key)) return *cached;
-  const auto result = bridge::readImage(documentPath_,imageSources_.value(key));
-  if (!result.ok()) {
-    imageStats_.insert(key, ImageStat{false, -1, QString()});
-    imageCache_.insert(key,new QImage,1);
-    return {};
+  const QString source = imageSources_.value(key);
+  // Network images come only from the in-memory download store, never from
+  // the file-based reader, and only while the user allows them.
+  const bool remote = remote_images::isRemote(source);
+  QByteArray remoteBytes;
+  bridge::ImageReadResult result;
+  if (remote) {
+    if (remote_images::enabled()) remoteBytes = remote_images::Store::instance().bytes(source);
+    if (remoteBytes.isEmpty()) return {};
+  } else {
+    result = bridge::readImage(documentPath_, source);
+    if (!result.ok()) {
+      imageStats_.insert(key, ImageStat{false, -1, QString()});
+      imageCache_.insert(key,new QImage,1);
+      return {};
+    }
+    imageStats_.insert(key, ImageStat{true, result.status.value("size").toInteger(result.size),
+                                      result.status.value("modifiedAt").toString()});
   }
-  imageStats_.insert(key, ImageStat{true, result.status.value("size").toInteger(result.size),
-                                    result.status.value("modifiedAt").toString()});
-  const QByteArray view = imageDecode::inputBytes(result.rawView());
+  const QByteArray view = imageDecode::inputBytes(remote ? remoteBytes : result.rawView());
   QBuffer buffer; buffer.setData(view); buffer.open(QIODevice::ReadOnly);
   QImageReader reader(&buffer);
   const QSize natural = reader.size();
@@ -4430,7 +4610,7 @@ QImage DocumentView::decodedImage(const QString& path) {
                                      8192, Qt::KeepAspectRatio);
   if (scaled.width() < natural.width() || scaled.height() < natural.height()) reader.setScaledSize(scaled);
   if (reader.supportsAnimation()) {
-    const QByteArray owned = imageDecode::inputBytes(result.ownedBytes());
+    const QByteArray owned = imageDecode::inputBytes(remote ? remoteBytes : result.ownedBytes());
     auto* animation = new AnimatedImage(owned);
     animation->movie.setCacheMode(QMovie::CacheNone);
     animation->movie.setScaledSize(scaled);

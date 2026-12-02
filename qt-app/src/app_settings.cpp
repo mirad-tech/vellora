@@ -119,6 +119,7 @@ const QString kTextSizeKey = QStringLiteral("appearance/textSize");
 const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
 const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
 const QString kLastFileKey = QStringLiteral("session/lastFile");
+const QString kNetworkImagesKey = QStringLiteral("appearance/networkImages");
 
 }  // namespace
 
@@ -159,6 +160,7 @@ Preferences loadPreferences(const QSettings& settings) {
   if (width == QStringLiteral("narrow")) preferences.readingWidth = ReadingWidth::Narrow;
   else if (width == QStringLiteral("wide")) preferences.readingWidth = ReadingWidth::Wide;
   preferences.restoreLastFile = settings.value(kRestoreLastFileKey, false).toBool();
+  preferences.showNetworkImages = settings.value(kNetworkImagesKey, false).toBool();
   return preferences;
 }
 
@@ -181,6 +183,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kReadingWidthKey, preferences.readingWidth == defaults.readingWidth,
         preferences.readingWidth == ReadingWidth::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
   store(kRestoreLastFileKey, preferences.restoreLastFile == defaults.restoreLastFile, true);
+  store(kNetworkImagesKey, preferences.showNetworkImages == defaults.showNetworkImages, true);
   // Nothing about the open file is kept once the choice is off.
   if (!preferences.restoreLastFile) {
     settings.remove(kLastFileKey);

@@ -32,3 +32,11 @@ SOURCES += $$PWD/../src/settings_page.cpp $$PWD/../src/update_check.cpp
 HEADERS += $$PWD/../src/settings_page.h $$PWD/../src/update_check.h
 SOURCES += $$PWD/../src/ui_language.cpp
 HEADERS += $$PWD/../src/ui_language.h $$PWD/../src/ui_text.h
+
+# Network images (off unless the user turns them on).
+SOURCES += $$PWD/../src/remote_images.cpp
+HEADERS += $$PWD/../src/remote_images.h
+
+# In-app update (download, verify, install on restart).
+SOURCES += $$PWD/../src/app_update.cpp
+HEADERS += $$PWD/../src/app_update.h
