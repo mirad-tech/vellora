@@ -1,16 +1,16 @@
-Qt 6.8.3 dynamic-library licensing and source information
+Qt 6.12.1 dynamic-library licensing and source information
 
 Qt is a third-party project, not covered by Vellora's MIT license. This directory
-includes upstream LGPL/GPL texts fetched verbatim from the Qt v6.8.3 source tag.
+includes upstream LGPL/GPL texts fetched verbatim from the Qt v6.12.1 source tag.
 Applicable module and bundled third-party license/notice requirements must be
 reviewed before redistribution.
 
 Official source archives (including third-party notices in their source trees):
-https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
-https://code.qt.io/cgit/qt/qtbase.git/tree/LICENSES?h=v6.8.3
-https://code.qt.io/cgit/qt/qtsvg.git/tree/LICENSES?h=v6.8.3
-https://code.qt.io/cgit/qt/qtimageformats.git/tree/LICENSES?h=v6.8.3
-https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
+https://download.qt.io/archive/qt/6.12/6.12.1/submodules/
+https://code.qt.io/cgit/qt/qtbase.git/tree/LICENSES?h=v6.12.1
+https://code.qt.io/cgit/qt/qtsvg.git/tree/LICENSES?h=v6.12.1
+https://code.qt.io/cgit/qt/qtimageformats.git/tree/LICENSES?h=v6.12.1
+https://doc.qt.io/qt-6.12/licenses-used-in-qt.html
 https://www.qt.io/licensing/open-source-lgpl-obligations
 
 The Qt libraries are dynamically linked and replaceable. Do not impose terms

@@ -1,10 +1,10 @@
 # Native Qt regressions
 
-From the repository root in PowerShell, with Rust MSVC, Qt 6.8.3 MSVC2022 x64
+From the repository root in PowerShell, with Rust MSVC, Qt 6.12.1 MSVC2022 x64
 (including Qt Image Formats), VS C++ tools and Windows SDK installed:
 
     ./qt-app/build.ps1 -Test -EmitLegacyOutput:$false
-    ./qt-app/build.ps1 -Test -Clean -QtRoot C:/Qt/6.8.3/msvc2022_64 -BuildRoot C:/temp/vellora-build -CargoTargetDir C:/temp/vellora-rust -EmitLegacyOutput:$false
+    ./qt-app/build.ps1 -Test -Clean -QtRoot C:/Qt/6.12.1/msvc2022_64 -BuildRoot C:/temp/vellora-build -CargoTargetDir C:/temp/vellora-rust -EmitLegacyOutput:$false
 
 The script builds the Rust bridge before qmake. It never depends on an existing
 bridge library or app executable. `-Test` also runs the Rust core/md/bridge test suites,
@@ -47,7 +47,7 @@ The first checks Rust formatting, Clippy with warnings denied, the release panic
 unwind policy, and workspace tests. `-Full` keeps those static checks and runs
 `build.ps1 -Test -EmitLegacyOutput $false` for Rust and Qt regressions. This is a
 mixed build/regression command, not a unit-test-only command. The Qt job installs
-Qt 6.8.3 MSVC2022 x64 plus Qt Image Formats using `jurplel/install-qt-action@v4`
+Qt 6.12.1 MSVC2022 x64 plus Qt Image Formats using `jurplel/install-qt-action@v4`
 and the runner's VS/SDK. The workflow does not package or publish artifacts.
 The open-source Qt kit remains subject to its applicable license obligations.
 

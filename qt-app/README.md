@@ -4,13 +4,13 @@
 
 ## 构建与回归
 
-从项目根目录运行，需已有官方 Qt 6.8.3 MSVC2022 x64 kit（含 Qt Image Formats）、Rust MSVC、VS C++ Build Tools、Windows SDK：
+从项目根目录运行，需已有官方 Qt 6.12.1 MSVC2022 x64 kit（含 Qt Image Formats）、Rust MSVC、VS C++ Build Tools、Windows SDK：
 
 ```powershell
 ./qt-app/build.ps1 -Test -EmitLegacyOutput:$false -CargoTargetDir ./target/cargo-current
 ```
 
-Qt kit 优先使用 `-QtRoot` 或 `QT_ROOT`；未指定时使用 `qt/6.8.3/msvc2022_64`。可指定 `-QtRoot`、`-MsvcRoot`、`-WindowsSdkRoot`、`-BuildRoot` 和 `-CargoTargetDir`。脚本先用 Cargo 构建 Rust 桥接库，再用 qmake/nmake 构建 Qt；不安装本机工具。默认输出 `target/qt-release/app/vellora.exe`。
+Qt kit 优先使用 `-QtRoot` 或 `QT_ROOT`；未指定时使用 `qt/6.12.1/msvc2022_64`。可指定 `-QtRoot`、`-MsvcRoot`、`-WindowsSdkRoot`、`-BuildRoot` 和 `-CargoTargetDir`。脚本先用 Cargo 构建 Rust 桥接库，再用 qmake/nmake 构建 Qt；不安装本机工具。默认输出 `target/qt-release/app/vellora.exe`。
 
 `-Test` 运行 Rust core/md/bridge 与多组 Qt 离屏回归，并构建独立 `test-app`。生产 `app` 不启用 `VELLORA_ENABLE_TEST_HOOKS`；不要分发诊断程序或用它的哈希代表用户运行版。`-EmitLegacyOutput:$false` 避免额外复制到源码目录。
 

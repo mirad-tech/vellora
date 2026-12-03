@@ -12,7 +12,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $Executable=(Resolve-Path -LiteralPath $Executable).Path
-if (!$QtRoot) { $QtRoot=Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'qt\6.8.3\msvc2022_64' }
+if (!$QtRoot) { $QtRoot=Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'qt\6.12.1\msvc2022_64' }
 if (!$OutputDir) { $OutputDir=Join-Path $env:TEMP ('vellora-qt-perf-'+[guid]::NewGuid()) }
 $OutputDir=[IO.Path]::GetFullPath($OutputDir)
 if(Test-Path -LiteralPath $OutputDir){throw 'Use a fresh OutputDir; this script never deletes existing output.'}

@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be major.minor.patch.' }
 $native = Split-Path -Parent $PSScriptRoot
-if (!$QtRoot) { $QtRoot = Join-Path $native 'qt\6.8.3\msvc2022_64' }
+if (!$QtRoot) { $QtRoot = Join-Path $native 'qt\6.12.1\msvc2022_64' }
 $qtVersion = & (Join-Path $QtRoot 'bin\qmake.exe') -query QT_VERSION
 if ($LASTEXITCODE -ne 0) { throw 'Could not query Qt version.' }
 if (!$BuildRoot) { $BuildRoot = Join-Path $native 'target\qt-release' }
@@ -63,7 +63,7 @@ $sbomDir = Join-Path $licenses 'qt-sbom'
 New-Item -ItemType Directory -Path $sbomDir | Out-Null
 $notices = [Text.StringBuilder]::new()
 foreach ($module in @('qtbase','qtsvg','qtimageformats')) {
-  $file = Join-Path $QtRoot "sbom\$module-6.8.3.spdx.json"
+  $file = Join-Path $QtRoot "sbom\$module-6.12.1.spdx.json"
   if (!(Test-Path -LiteralPath $file)) { throw "Required Qt module SBOM missing: $file" }
   Copy-Item -LiteralPath $file -Destination $sbomDir
   $sbom = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json

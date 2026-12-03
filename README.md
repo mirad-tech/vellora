@@ -94,10 +94,10 @@ chmod +x Vellora-*-x86_64.AppImage
 
 界面使用 Qt Widgets，Markdown 与文件处理使用 Rust，通过静态桥接连接。
 
-需要 Rust MSVC 工具链、Visual Studio C++ x64 Build Tools、Windows SDK，以及 Qt 6.8.3 MSVC2022 x64（qtbase、qtsvg、qtimageformats）。在仓库根目录的 PowerShell 中运行：
+需要 Rust MSVC 工具链、Visual Studio C++ x64 Build Tools、Windows SDK，以及 Qt 6.12.1 MSVC2022 x64（qtbase、qtsvg、qtimageformats）。在仓库根目录的 PowerShell 中运行：
 
 ```powershell
-.\qt-app\build.ps1 -QtRoot 'C:\Qt\6.8.3\msvc2022_64' -Test -EmitLegacyOutput $false
+.\qt-app\build.ps1 -QtRoot 'C:\Qt\6.12.1\msvc2022_64' -Test -EmitLegacyOutput $false
 ```
 
 请将 Qt 路径替换为自己的安装位置。产物位于 `target\qt-release\app\vellora.exe`，运行需要对应 Qt 动态库。`-Test` 会运行 Rust 与 Qt 自动化测试。
@@ -106,7 +106,7 @@ chmod +x Vellora-*-x86_64.AppImage
 
 ### Linux
 
-需要 Rust（stable，`rustup` 或发行版自带 cargo 均可）、C++17 编译器、`make`，以及 Qt 6（qtbase、qtsvg；建议 6.8 LTS，发行版自带的 Qt 6.8 也可）。以 Debian / Ubuntu 为例：
+需要 Rust（stable，`rustup` 或发行版自带 cargo 均可）、C++17 编译器、`make`，以及 Qt 6（qtbase、qtsvg；建议 6.12 LTS，发行版自带的 Qt 6.8 及以上也可）。以 Debian / Ubuntu 为例：
 
 ```sh
 sudo apt install build-essential qt6-base-dev qt6-base-dev-tools qt6-svg-dev qmake6
@@ -129,7 +129,7 @@ sudo update-desktop-database; sudo update-mime-database /usr/local/share/mime
 ./installer/linux/package-appimage.sh            # 产物在 target/appimage/
 ```
 
-AppImage 只能在 glibc 不低于构建机的发行版上运行；CI 用 Qt 6.8.3 构建，x86_64 在 Ubuntu 22.04 上、aarch64 在 Ubuntu 24.04 上，并上传两个 AppImage 作为构建产物。
+AppImage 只能在 glibc 不低于构建机的发行版上运行；CI 用 Qt 6.12.1 构建，x86_64 在 Ubuntu 22.04 上、aarch64 在 Ubuntu 24.04 上，并上传两个 AppImage 作为构建产物。
 
 ## 许可证
 
