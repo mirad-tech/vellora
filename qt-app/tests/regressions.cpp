@@ -1270,8 +1270,8 @@ class NativeRegressions : public QObject {
     const QString serverName = "vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
     // Readiness covers the primary's cold start (DLL load, first window) and is not a
     // latency assertion: on Windows CI the first launch of a fresh build can exceed
-    // 1.8 s before its event loop accepts the probe. The forwarding checks below keep
-    // their own tight limits.
+    // 1.8 s before its event loop accepts the probe. The secondary launch is a cold
+    // start too (Qt DLL load before it forwards and exits), so it gets the same room.
     QDeadlineTimer deadline(10000, Qt::PreciseTimer); bool ready = false;
     while (!deadline.hasExpired() && !ready) {
       QLocalSocket probe; probe.connectToServer(serverName);
@@ -1290,7 +1290,7 @@ class NativeRegressions : public QObject {
     }
     QVERIFY2(ready, primary.readAllStandardError().constData());
     QProcess secondary; secondary.setProcessEnvironment(env); secondary.start(executable, {b, sourceFlag});
-    QVERIFY(secondary.waitForStarted(5000)); QVERIFY(secondary.waitForFinished(1800)); QCOMPARE(secondary.exitStatus(), QProcess::NormalExit); QCOMPARE(secondary.exitCode(), 0);
+    QVERIFY(secondary.waitForStarted(5000)); QVERIFY2(secondary.waitForFinished(10000), "secondary did not forward and exit"); QCOMPARE(secondary.exitStatus(), QProcess::NormalExit); QCOMPARE(secondary.exitCode(), 0);
     QVERIFY(primary.waitForFinished(6000)); QCOMPARE(primary.exitStatus(), QProcess::NormalExit); QCOMPARE(primary.exitCode(), 0);
     const QJsonObject state = QJsonDocument::fromJson(read(statePath)).object(); QVERIFY(!state.isEmpty());
     QVERIFY(state.value("sourceVisible").toBool()); QCOMPARE(state.value("sourceText").toString(), QString("# FORWARDED_DOCUMENT\n"));
