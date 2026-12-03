@@ -706,7 +706,8 @@ class ThemeTile final : public QAbstractButton {
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF thumb(1, 1, width() - 2, 76);
+    // 3 px all round for the focus outline drawn outside the thumbnail.
+    const QRectF thumb(3, 3, width() - 6, 74);
     const QColor lightBg("#fcfcfb"), lightLine("#d9d9d5"), lightStrong("#52514e");
     const QColor darkBg("#1e1e1c"), darkLine("#3a3a37"), darkStrong("#a3a29e");
     QPainterPath clip;
@@ -733,14 +734,18 @@ class ThemeTile final : public QAbstractButton {
       drawMini(thumb, kind_ == 2);
     }
     painter.restore();
-    const bool focusVisible = hasFocus() && focusPolicy() != Qt::NoFocus;
+    const bool focusVisible = hasFocus() && keyboardFocus_;
     QPen pen = isChecked() ? QPen(theme::text(), 2) : QPen(underMouse() ? theme::borderStrong() : theme::border(), 1);
-    // Keyboard focus looks like hover: a stronger line, never a coloured ring.
-    if (focusVisible && !isChecked()) pen = QPen(theme::borderStrong(), 1);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
     const qreal inset = pen.widthF() / 2;
     painter.drawRoundedRect(thumb.adjusted(inset - 0.5, inset - 0.5, 0.5 - inset, 0.5 - inset), 8, 8);
+    // Keyboard focus, checked or not: a neutral outline 2 px outside the
+    // thumbnail, never a coloured ring.
+    if (focusVisible) {
+      painter.setPen(QPen(theme::faint(), 1.5));
+      painter.drawRoundedRect(thumb.adjusted(-2.25, -2.25, 2.25, 2.25), 10, 10);
+    }
     painter.setPen(isChecked() ? theme::text() : theme::muted());
     painter.setFont(theme::uiFont(13, isChecked() ? QFont::Medium : QFont::Normal));
     painter.drawText(QRect(0, 82, width(), 20), Qt::AlignCenter, text());
@@ -765,8 +770,20 @@ class ThemeTile final : public QAbstractButton {
     QAbstractButton::keyPressEvent(event);
   }
 
+  void focusInEvent(QFocusEvent* event) override {
+    // Only keyboard focus is outlined; a click already shows the choice.
+    keyboardFocus_ = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason ||
+                     event->reason() == Qt::ShortcutFocusReason;
+    QAbstractButton::focusInEvent(event);
+  }
+  void mousePressEvent(QMouseEvent* event) override {
+    keyboardFocus_ = false;
+    QAbstractButton::mousePressEvent(event);
+  }
+
  private:
   int kind_;
+  bool keyboardFocus_ = false;
 };
 
 // ---------------------------------------------------------------- ShortcutRow
