@@ -1268,7 +1268,11 @@ class NativeRegressions : public QObject {
     QProcess primary; primary.setProcessEnvironment(env); primary.start(executable, {a}); QVERIFY(primary.waitForStarted(5000));
     // Probe only this test's random endpoint. Never contact the user's instance.
     const QString serverName = "vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
-    QDeadlineTimer deadline(1800, Qt::PreciseTimer); bool ready = false;
+    // Readiness covers the primary's cold start (DLL load, first window) and is not a
+    // latency assertion: on Windows CI the first launch of a fresh build can exceed
+    // 1.8 s before its event loop accepts the probe. The forwarding checks below keep
+    // their own tight limits.
+    QDeadlineTimer deadline(10000, Qt::PreciseTimer); bool ready = false;
     while (!deadline.hasExpired() && !ready) {
       QLocalSocket probe; probe.connectToServer(serverName);
       if (!probe.waitForConnected(qMin(100, int(deadline.remainingTime())))) {
