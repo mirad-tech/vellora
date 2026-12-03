@@ -52,6 +52,7 @@ class SelectBox : public QAbstractButton {
   Q_OBJECT
  public:
   explicit SelectBox(const QStringList& labels, QWidget* parent = nullptr);
+  ~SelectBox() override;
   int count() const { return labels_.size(); }
   QString label(int index) const { return labels_.value(index); }
   int current() const { return current_; }
@@ -74,6 +75,7 @@ class SelectBox : public QAbstractButton {
   void leaveEvent(QEvent* event) override;
   void focusInEvent(QFocusEvent* event) override;
   void focusOutEvent(QFocusEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
 
  private:
   friend class SelectPopup;

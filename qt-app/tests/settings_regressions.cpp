@@ -1386,7 +1386,17 @@ class SettingsRegressions : public QObject {
                    qAbs(c.blue() - ring.blue()) < 24 && c.alpha() > 128),
                  "focus ring colour drawn");
       }
+
+    // Closing settings with the menu open (a shortcut, the top bar) takes the
+    // menu with it rather than leaving it over the document.
+    autoSave->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(autoSave, Qt::Key_Down);
+    QTRY_VERIFY(autoSave->isOpen());
+    QPointer<QWidget> open = autoSave->popup();
     w.closeSettings();
+    QTRY_VERIFY(!open);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTest::qWait(20);
   }
 
   void pageTextFitsInBothLanguagesThemesAndWidths() {

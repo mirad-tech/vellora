@@ -25,7 +25,6 @@
 #include <QCloseEvent>
 #include <QMouseEvent>
 #include <QPointer>
-#include <QScreen>
 #include <QTime>
 #include <QTimer>
 
@@ -109,8 +108,8 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
 
 // ---------------------------------------------------------------- SelectBox
 
-// The open menu: a frameless popup with a soft shadow in its transparent
-// margin, one 32 px row per option, the current one checked.
+// The open menu: a layer over the window with a soft shadow in its
+// transparent margin, one 32 px row per option, the current one checked.
 class SelectPopup final : public QWidget {
  public:
   static constexpr int kShadow = 12;  // transparent margin for the shadow
@@ -128,8 +127,10 @@ class SelectPopup final : public QWidget {
     qApp->installEventFilter(this);
     setAccessibleName(owner->accessibleName());
     hovered_ = owner->current();
+    // At least as wide as the button; wider only for an option in medium
+    // weight (the checked one) that would not fit.
     const QFontMetrics metrics(theme::uiFont(13, QFont::Medium));
-    int width = SelectBox::kWidth;
+    int width = owner->width();
     for (const QString& label : owner->labels_) width = qMax(width, metrics.horizontalAdvance(label) + 10 + 32 + 2 * kPad);
     menuSize_ = QSize(width, 2 * kPad + kRow * owner->count() + (owner->count() - 1));
     resize(menuSize_ + QSize(2 * kShadow, 2 * kShadow));
@@ -142,36 +143,33 @@ class SelectPopup final : public QWidget {
     const QPoint topRight = owner_->mapTo(host, QPoint(owner_->width(), 0));
     int x = topRight.x() - menuSize_.width();
     int y = topRight.y() + owner_->height() + 4;
-    up_ = false;
-    if (y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8) {
+    if (y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8)
       y = topRight.y() - 4 - menuSize_.height();
-      up_ = true;
-    }
     x = qBound(8, x, qMax(8, host->width() - menuSize_.width() - 8));
     move(x - kShadow, y - kShadow);
     raise();
   }
-
-  bool opensUp() const { return up_; }
 
  protected:
   QRect rowRect(int index) const {
     return QRect(kShadow + kPad, kShadow + kPad + index * (kRow + 1), menuSize_.width() - 2 * kPad, kRow);
   }
   int rowAt(const QPoint& pos) const {
+    if (!owner_) return -1;
     for (int i = 0; i < owner_->count(); ++i)
       if (rowRect(i).contains(pos)) return i;
     return -1;
   }
   void paintEvent(QPaintEvent*) override {
+    if (!owner_) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const QRectF menu(kShadow, kShadow, menuSize_.width(), menuSize_.height());
-    // Two soft layers under the menu, then the 1 px line around it.
-    const bool dark = theme::isDark();
+    // A soft shadow from stacked faint layers, offset downwards, then the
+    // menu with its 1 px line.
     painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, theme::isDark() ? 16 : 6));
     for (int i = 1; i <= 8; ++i) {
-      painter.setBrush(QColor(0, 0, 0, (dark ? 18 : 6) - (dark ? 2 : 0) * (i > 6)));
       const qreal spread = i * 1.25;
       painter.drawRoundedRect(menu.adjusted(-spread * 0.6, -spread * 0.2, spread * 0.6, spread), 10 + spread, 10 + spread);
     }
@@ -211,6 +209,7 @@ class SelectPopup final : public QWidget {
     if (row >= 0) choose(row);
   }
   void keyPressEvent(QKeyEvent* event) override {
+    if (!owner_) { close(); return; }
     const int last = owner_->count() - 1;
     switch (event->key()) {
       case Qt::Key_Down: hovered_ = hovered_ >= last ? 0 : hovered_ + 1; update(); break;
@@ -260,6 +259,13 @@ class SelectPopup final : public QWidget {
     return QWidget::eventFilter(watched, event);
   }
 
+ public:
+  // The button is going away: close without calling back into it.
+  void detach() {
+    owner_ = nullptr;
+    close();
+  }
+
  private:
   void choose(int index) {
     QPointer<SelectBox> owner = owner_;
@@ -269,7 +275,6 @@ class SelectPopup final : public QWidget {
   QPointer<SelectBox> owner_;
   QSize menuSize_;
   int hovered_ = -1;
-  bool up_ = false;
 };
 
 SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
@@ -304,7 +309,20 @@ void SelectBox::setCurrent(int index, bool) {
   setText(labels_.value(index));
   setAccessibleDescription(text());
   update();
+  if (popup_) popup_->update();
   emit currentChanged(index);
+}
+
+SelectBox::~SelectBox() {
+  // The menu lives on the window, not on this button: take it down with it.
+  if (popup_) popup_->detach();
+}
+
+void SelectBox::hideEvent(QHideEvent* event) {
+  // Hidden with the page (closing settings, switching category): no menu
+  // left floating over the document.
+  if (popup_) popup_->close();
+  QAbstractButton::hideEvent(event);
 }
 
 bool SelectBox::isOpen() const { return popup_ && popup_->isVisible(); }
