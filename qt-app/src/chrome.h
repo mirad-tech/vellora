@@ -172,6 +172,8 @@ class Toolbar : public QWidget {
   // The gear shows as pressed (property "active") while the settings page is open.
   void setSettingsChecked(bool checked);
   void applyTheme();
+  // Tooltips name the current shortcuts (Settings > Shortcuts).
+  void refreshShortcutHints();
   SegmentedControl* modeSwitch() const { return mode_; }
   QToolButton* settingsButton() const { return settingsButton_; }
 

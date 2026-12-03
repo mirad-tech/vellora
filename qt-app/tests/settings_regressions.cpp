@@ -482,7 +482,7 @@ class SettingsRegressions : public QObject {
     named(toolbar, ui::tr("设置"))->click();
     QVERIFY(w.settingsPage());
     // A change made on the page applies without touching the draft.
-    w.settingsPage()->findChild<SegmentedControl*>(QStringLiteral("themeChoice"))->setCurrent(2);
+    w.settingsPage()->findChild<QAbstractButton*>(QStringLiteral("themeTile2"))->click();
     QCOMPARE(w.preferences().theme, ThemeChoice::Dark);
     QTest::qWait(50);
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
@@ -536,12 +536,14 @@ class SettingsRegressions : public QObject {
     QListWidget* list = page->categoryList();
     QVERIFY(list->isVisible());
     QCOMPARE(list->accessibleName(), ui::tr("设置分类"));
-    QCOMPARE(list->count(), 4);
+    QCOMPARE(list->count(), 6);
     QCOMPARE(list->item(0)->text(), ui::tr("外观"));
-    QCOMPARE(list->item(1)->text(), ui::tr("界面"));
-    QCOMPARE(list->item(2)->text(), ui::tr("更新"));
-    QCOMPARE(list->item(3)->text(), ui::tr("关于"));
-    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    QCOMPARE(list->item(1)->text(), ui::tr("编辑"));
+    QCOMPARE(list->item(2)->text(), ui::tr("界面"));
+    QCOMPARE(list->item(3)->text(), ui::tr("快捷键"));
+    QCOMPARE(list->item(4)->text(), ui::tr("更新"));
+    QCOMPARE(list->item(5)->text(), ui::tr("关于"));
+    auto* themeChoice = page->findChild<QWidget*>(QStringLiteral("themeChoice"));
     auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
     auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
     auto* version = page->findChild<QLabel*>(QStringLiteral("versionLabel"));
@@ -553,10 +555,16 @@ class SettingsRegressions : public QObject {
 
     // Up/Down move through the categories and show each at once.
     QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Editing);
+    QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("autoSaveChoice"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Interface);
     QVERIFY(autoHide->isVisible());
     QVERIFY(!themeChoice->isVisible());
     QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"))->isVisible());
+    QTest::keyClick(list, Qt::Key_Down);
+    QCOMPARE(page->currentCategory(), SettingsPage::Shortcuts);
+    QVERIFY(page->findChild<QLineEdit*>(QStringLiteral("shortcutFilter"))->isVisible());
     QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Updates);
     QVERIFY(check->isVisible());
@@ -592,8 +600,8 @@ class SettingsRegressions : public QObject {
     QVERIFY(!page->isWide());
     QVERIFY(page->showingCategoryList());
     QListWidget* list = page->categoryList();
-    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
-    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
+    auto* themeChoice = page->findChild<QWidget*>(QStringLiteral("themeChoice"));
+    auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("networkImagesToggle"));
     auto* check = page->findChild<QPushButton*>(QStringLiteral("checkUpdatesButton"));
     auto* listBack = page->findChild<QToolButton*>(QStringLiteral("settingsListBackButton"));
     auto* title = page->findChild<QLabel*>(QStringLiteral("categoryTitle"));
@@ -606,11 +614,12 @@ class SettingsRegressions : public QObject {
     auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
     QTRY_VERIFY(reset->isVisible());
     QTRY_VERIFY(reset->mapTo(page, QPoint()).y() < list->mapTo(page, QPoint()).y() + list->height() + 40);
-    QVERIFY(list->height() < 4 * 48 + 16);
+    QVERIFY(list->height() < 6 * 48 + 16);
     QVERIFY(!themeChoice->isVisible());
     QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(list));
 
     // Down only selects; Enter opens the category with its back arrow.
+    QTest::keyClick(list, Qt::Key_Down);
     QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Interface);
     QVERIFY(page->showingCategoryList());
@@ -632,7 +641,7 @@ class SettingsRegressions : public QObject {
     QCOMPARE(page->currentCategory(), SettingsPage::Interface);
 
     // A click opens a category; the back arrow returns to the list.
-    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(3)).center());
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(5)).center());
     QVERIFY(!page->showingCategoryList());
     QCOMPARE(page->currentCategory(), SettingsPage::About);
     QVERIFY(page->findChild<QLabel*>(QStringLiteral("versionLabel"))->isVisible());
@@ -640,7 +649,7 @@ class SettingsRegressions : public QObject {
     QVERIFY(page->showingCategoryList());
 
     // Resizing between the layouts keeps the category.
-    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(4)).center());
     QCOMPARE(page->currentCategory(), SettingsPage::Updates);
     QVERIFY(check->isVisible());
     w.resize(1000, 700);
@@ -712,7 +721,7 @@ class SettingsRegressions : public QObject {
     w.openSettings();
     SettingsPage* page = w.settingsPage();
     QVERIFY(page);
-    auto* themeChoice = page->findChild<SegmentedControl*>(QStringLiteral("themeChoice"));
+    auto* themeChoice = page->findChild<QWidget*>(QStringLiteral("themeChoice"));
     auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
     auto* startup = page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"));
     auto* language = page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"));
@@ -721,14 +730,15 @@ class SettingsRegressions : public QObject {
     QCOMPARE(language->accessibleName(), ui::tr("界面语言"));
     QVERIFY(!autoHide->accessibleName().isEmpty());
     QVERIFY(!startup->accessibleName().isEmpty());
-    QCOMPARE(themeChoice->current(), 0);
+    auto* systemTile = page->findChild<QAbstractButton*>(QStringLiteral("themeTile0"));
+    QVERIFY(systemTile->isChecked());
     QVERIFY(!autoHide->isChecked());
     QVERIFY(!startup->isChecked());
 
     // Keyboard: Right picks the next theme, applied at once.
-    themeChoice->setFocus();
+    systemTile->setFocus();
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
-    QCOMPARE(themeChoice->current(), 1);
+    QVERIFY(page->findChild<QAbstractButton*>(QStringLiteral("themeTile1"))->isChecked());
     QCOMPARE(w.preferences().theme, ThemeChoice::Light);
     QCOMPARE(theme::mode(), theme::Mode::Light);
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
@@ -762,7 +772,7 @@ class SettingsRegressions : public QObject {
     QVERIFY(reset->isVisible());
     reset->click();
     QCOMPARE(w.preferences(), Preferences());
-    QCOMPARE(themeChoice->current(), 0);
+    QVERIFY(systemTile->isChecked());
     QVERIFY(!autoHide->isChecked());
     QVERIFY(!startup->isChecked());
     QCOMPARE(language->current(), 0);

@@ -37,6 +37,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -208,6 +209,13 @@ class StrokeIconEngine final : public QIconEngine {
   QByteArray svg_;
   QHash<QString, QPixmap> cache_;
 };
+
+// "查找 (Ctrl+F)": a tooltip with the action's current shortcut, if any.
+QString withShortcut(const QString& text, shortcuts::Action action) {
+  const QKeySequence sequence = shortcuts::sequence(action);
+  if (sequence.isEmpty()) return text;
+  return QStringLiteral("%1 (%2)").arg(text, sequence.toString(QKeySequence::NativeText));
+}
 
 QIcon strokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20) {
   const QString svg = QStringLiteral(
@@ -524,7 +532,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceToggle_ = smallButton(prefix);
   replaceToggle_->setIconSize(QSize(16, 16));
   replaceToggle_->setAccessibleName(ui::tr("展开替换"));
-  replaceToggle_->setToolTip(ui::tr("替换 (Ctrl+H)"));
+  replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
   prefixLayout->addWidget(replaceToggle_);
 
   searchIcon_ = new QLabel(prefix);
@@ -1070,7 +1078,6 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
 
   searchButton_ = new QToolButton(this);
   searchButton_->setAccessibleName(ui::tr("查找"));
-  searchButton_->setToolTip(ui::tr("查找 (Ctrl+F)"));
   searchButton_->setCheckable(true);
   searchButton_->setIconSize(QSize(16, 16));
   searchButton_->setFixedSize(32, 32);
@@ -1079,7 +1086,6 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
 
   outlineButton_ = new QToolButton(this);
   outlineButton_->setAccessibleName(ui::tr("侧边栏"));
-  outlineButton_->setToolTip(ui::tr("侧边栏 (Ctrl+\\)"));
   outlineButton_->setCheckable(true);
   outlineButton_->setIconSize(QSize(16, 16));
   outlineButton_->setFixedSize(32, 32);
@@ -1088,7 +1094,6 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
 
   settingsButton_ = new QToolButton(this);
   settingsButton_->setAccessibleName(ui::tr("设置"));
-  settingsButton_->setToolTip(ui::tr("设置 (Ctrl+,)"));
   settingsButton_->setIconSize(QSize(16, 16));
   settingsButton_->setFixedSize(32, 32);
   settingsButton_->setCursor(Qt::PointingHandCursor);
@@ -1646,4 +1651,12 @@ QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss) {
   if (host != nullptr) scrim->setGeometry(host->rect());
   scrim->onDismiss = std::move(onDismiss);
   return scrim;
+}
+
+void Toolbar::refreshShortcutHints() {
+  searchButton_->setToolTip(withShortcut(ui::tr("查找"), shortcuts::Action::Find));
+  outlineButton_->setToolTip(withShortcut(ui::tr("侧边栏"), shortcuts::Action::ToggleSidebar));
+  settingsButton_->setToolTip(withShortcut(ui::tr("设置"), shortcuts::Action::Settings));
+  openButton_->setToolTip(withShortcut(openButton_->accessibleName(), shortcuts::Action::Open));
+  saveButton_->setToolTip(withShortcut(saveButton_->accessibleName(), shortcuts::Action::Save));
 }

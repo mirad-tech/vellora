@@ -1,5 +1,7 @@
-// Settings: theme, text size, reading width, top bar auto-hide, UI language,
-// reopening the last file, update check and About.
+// Settings: appearance (theme, text size, reading width), editing (auto-save,
+// files changed elsewhere, default view, deleting to the recycle bin),
+// interface (network images, top bar auto-hide, last file, UI language),
+// customisable shortcuts, the update check and About.
 // An in-window page that takes the place of the document area below the top
 // bar. Every change is reported at once (preferencesChanged); MainWindow
 // applies and stores it, so there is no OK/Cancel step.
@@ -15,7 +17,9 @@
 
 #include "app_settings.h"
 
+class QAction;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QScrollArea;
@@ -23,6 +27,8 @@ class QStackedWidget;
 class QToolButton;
 class QVBoxLayout;
 class SegmentedControl;
+class ShortcutRow;
+class ThemeTile;
 
 // An on/off switch drawn with the design tokens. Space or Enter toggles it.
 class ToggleSwitch : public QAbstractButton {
@@ -46,9 +52,11 @@ class SettingsPage : public QWidget {
   // the download button stays so it can be tried again.
   enum class UpdateState { Idle, Checking, UpToDate, NewVersion, Failed, Downloading, ReadyToInstall,
                            DownloadFailed };
-  enum Category { Appearance = 0, Interface, Updates, About, CategoryCount };
+  enum Category { Appearance = 0, Editing, Interface, Shortcuts, Updates, About, CategoryCount };
   // Page width from which the list and the category sit side by side.
   static constexpr int kWideWidth = 720;
+  // Widest the settings column grows.
+  static constexpr int kColumnWidth = 584;
 
   explicit SettingsPage(const app_settings::Preferences& preferences, QWidget* parent = nullptr);
 
@@ -98,9 +106,25 @@ class SettingsPage : public QWidget {
   void showCategory(Category category);
   void openCategory(Category category, bool focusContent);
   void focusContent();
-  QWidget* buildPage(Category category, QVBoxLayout** layoutOut);
-  QWidget* row(QWidget* parent, const QString& label, QWidget* control);
+  QWidget* buildPage(Category category, QVBoxLayout** layoutOut, QWidget* headerAction = nullptr);
+  // A titled group of rows on one card; rows are added with addRow().
+  QWidget* section(QWidget* parent, QVBoxLayout* layout, const QString& title);
   QLabel* hint(QWidget* parent, const QString& text);
+  QWidget* addRow(QWidget* card, const QString& label, const QString& description, QWidget* control,
+                  QLabel** descriptionOut = nullptr, bool indented = false);
+  void buildAppearance();
+  void buildEditing();
+  void buildInterface();
+  void buildShortcuts();
+  void buildUpdates();
+  void buildAbout();
+  void refreshEditingDescriptions();
+  void refreshShortcuts();
+  void filterShortcuts();
+  // A new combination for `row`'s action, after the conflict checks.
+  void assignShortcut(ShortcutRow* row, const QString& combination);
+  void setShortcut(const QString& id, const QString& combination);
+  void refreshPreview();
   QList<QWidget*> focusChain() const;
   static QString categoryName(Category category);
 
@@ -124,7 +148,6 @@ class SettingsPage : public QWidget {
   QList<QScrollArea*> scrolls_;
   QList<QWidget*> bodies_;
 
-  SegmentedControl* theme_ = nullptr;
   SegmentedControl* textSize_ = nullptr;
   SegmentedControl* readingWidth_ = nullptr;
   ToggleSwitch* restoreLastFile_ = nullptr;
@@ -132,6 +155,27 @@ class SettingsPage : public QWidget {
   ToggleSwitch* autoHide_ = nullptr;
   SegmentedControl* language_ = nullptr;
   QLabel* languageHint_ = nullptr;
+  SegmentedControl* autoSave_ = nullptr;
+  QLabel* autoSaveHint_ = nullptr;
+  QWidget* delayRow_ = nullptr;
+  SegmentedControl* autoSaveDelay_ = nullptr;
+  SegmentedControl* externalChange_ = nullptr;
+  SegmentedControl* defaultView_ = nullptr;
+  ToggleSwitch* moveToTrash_ = nullptr;
+  QLabel* trashHint_ = nullptr;
+  QLabel* defaultViewHint_ = nullptr;
+  QAction* searchAction_ = nullptr;
+  QWidget* fixedSection_ = nullptr;
+  QWidget* navSpacer_ = nullptr;
+  QList<ThemeTile*> themeTiles_;
+  QLabel* preview_ = nullptr;
+  QLineEdit* shortcutFilter_ = nullptr;
+  QPushButton* resetShortcuts_ = nullptr;
+  QList<ShortcutRow*> shortcutRows_;
+  QList<QPair<QWidget*, QList<ShortcutRow*>>> shortcutSections_;
+  QLabel* shortcutsEmpty_ = nullptr;
+  QLabel* versionFooter_ = nullptr;
+  QWidget* updateDot_ = nullptr;
   ToggleSwitch* startupCheck_ = nullptr;
   QPushButton* checkButton_ = nullptr;
   QLabel* updateStatus_ = nullptr;

@@ -120,6 +120,13 @@ const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
 const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
 const QString kLastFileKey = QStringLiteral("session/lastFile");
 const QString kNetworkImagesKey = QStringLiteral("appearance/networkImages");
+const QString kAutoSaveKey = QStringLiteral("editing/autoSave");
+const QString kAutoSaveDelayKey = QStringLiteral("editing/autoSaveDelay");
+const QString kExternalChangeKey = QStringLiteral("editing/externalChange");
+const QString kDefaultViewKey = QStringLiteral("editing/defaultView");
+const QString kMoveToTrashKey = QStringLiteral("editing/moveToTrash");
+const QString kLastViewKey = QStringLiteral("session/lastView");
+const QString kShortcutsGroup = QStringLiteral("shortcuts");
 
 }  // namespace
 
@@ -161,6 +168,22 @@ Preferences loadPreferences(const QSettings& settings) {
   else if (width == QStringLiteral("wide")) preferences.readingWidth = ReadingWidth::Wide;
   preferences.restoreLastFile = settings.value(kRestoreLastFileKey, false).toBool();
   preferences.showNetworkImages = settings.value(kNetworkImagesKey, false).toBool();
+  const QString autoSave = settings.value(kAutoSaveKey).toString();
+  if (autoSave == QStringLiteral("off")) preferences.autoSave = AutoSave::Off;
+  else if (autoSave == QStringLiteral("leave")) preferences.autoSave = AutoSave::OnLeave;
+  const int delay = settings.value(kAutoSaveDelayKey, 3).toInt();
+  preferences.autoSaveDelaySeconds = (delay == 1 || delay == 10) ? delay : 3;
+  if (settings.value(kExternalChangeKey).toString() == QStringLiteral("reload"))
+    preferences.externalChange = ExternalChange::Reload;
+  const QString view = settings.value(kDefaultViewKey).toString();
+  if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
+  else if (view == QStringLiteral("last")) preferences.defaultView = DefaultView::Remember;
+  preferences.moveToTrash = settings.value(kMoveToTrashKey, true).toBool();
+  // QSettings groups are not const; read the flat keys under "shortcuts/".
+  const QString prefix = kShortcutsGroup + QLatin1Char('/');
+  for (const QString& key : settings.allKeys()) {
+    if (key.startsWith(prefix)) preferences.shortcuts.insert(key.mid(prefix.size()), settings.value(key).toString());
+  }
   return preferences;
 }
 
@@ -184,6 +207,20 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
         preferences.readingWidth == ReadingWidth::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
   store(kRestoreLastFileKey, preferences.restoreLastFile == defaults.restoreLastFile, true);
   store(kNetworkImagesKey, preferences.showNetworkImages == defaults.showNetworkImages, true);
+  store(kAutoSaveKey, preferences.autoSave == defaults.autoSave,
+        preferences.autoSave == AutoSave::Off ? QStringLiteral("off")
+        : preferences.autoSave == AutoSave::OnLeave ? QStringLiteral("leave")
+                                                    : QStringLiteral("pause"));
+  store(kAutoSaveDelayKey, preferences.autoSaveDelaySeconds == defaults.autoSaveDelaySeconds,
+        preferences.autoSaveDelaySeconds);
+  store(kExternalChangeKey, preferences.externalChange == defaults.externalChange, QStringLiteral("reload"));
+  store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
+        preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));
+  store(kMoveToTrashKey, preferences.moveToTrash == defaults.moveToTrash, false);
+  settings.remove(kShortcutsGroup);
+  for (auto it = preferences.shortcuts.constBegin(); it != preferences.shortcuts.constEnd(); ++it)
+    settings.setValue(kShortcutsGroup + QLatin1Char('/') + it.key(), it.value());
+  if (preferences.defaultView != DefaultView::Remember) settings.remove(kLastViewKey);
   // Nothing about the open file is kept once the choice is off.
   if (!preferences.restoreLastFile) {
     settings.remove(kLastFileKey);
@@ -209,6 +246,16 @@ void saveLastFile(QSettings& settings, const QString& path) {
   } else {
     saveFolder(settings, kLastFileKey, path);
   }
+  settings.sync();
+}
+
+bool loadLastViewSource(const QSettings& settings) {
+  return settings.value(kLastViewKey).toString() == QStringLiteral("source");
+}
+
+void saveLastViewSource(QSettings& settings, bool source) {
+  if (source) settings.setValue(kLastViewKey, QStringLiteral("source"));
+  else settings.remove(kLastViewKey);
   settings.sync();
 }
 

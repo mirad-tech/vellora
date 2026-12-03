@@ -130,10 +130,6 @@ Move anyway?</translation>
         <translation>Sidebar</translation>
     </message>
     <message>
-        <source>侧边栏 (Ctrl+\)</source>
-        <translation>Sidebar (Ctrl+\)</translation>
-    </message>
-    <message>
         <source>便携版</source>
         <translation>Portable</translation>
     </message>
@@ -287,10 +283,6 @@ Move anyway?</translation>
     <message>
         <source>已复制</source>
         <translation>Copied</translation>
-    </message>
-    <message>
-        <source>已是最新版本。</source>
-        <translation>You&apos;re up to date.</translation>
     </message>
     <message>
         <source>已更新，但无法重新打开 Vellora。</source>
@@ -486,10 +478,6 @@ Move anyway?</translation>
         <translation>Replace</translation>
     </message>
     <message>
-        <source>替换 (Ctrl+H)</source>
-        <translation>Replace (Ctrl+H)</translation>
-    </message>
-    <message>
         <source>替换为</source>
         <translation>Replace with</translation>
     </message>
@@ -520,10 +508,6 @@ Move anyway?</translation>
     <message>
         <source>查找</source>
         <translation>Find</translation>
-    </message>
-    <message>
-        <source>查找 (Ctrl+F)</source>
-        <translation>Find (Ctrl+F)</translation>
     </message>
     <message>
         <source>查看</source>
@@ -690,10 +674,6 @@ Move anyway?</translation>
         <translation>Settings</translation>
     </message>
     <message>
-        <source>设置 (Ctrl+,)</source>
-        <translation>Settings (Ctrl+,)</translation>
-    </message>
-    <message>
         <source>设置保存位置</source>
         <translation>Settings stored in</translation>
     </message>
@@ -776,6 +756,362 @@ Move anyway?</translation>
     <message>
         <source>项目主页</source>
         <translation>Homepage</translation>
+    </message>
+    <message>
+        <source>%1 不能单独用作快捷键，请加上 Ctrl 或 Alt，或使用功能键。</source>
+        <translation>%1 can’t be a shortcut on its own. Add Ctrl or Alt, or use a function key.</translation>
+    </message>
+    <message>
+        <source>%1 已用于「%2」。</source>
+        <translation>%1 is already used for “%2”.</translation>
+    </message>
+    <message>
+        <source>%1 是系统快捷键「%2」，不能占用。</source>
+        <translation>%1 is the system shortcut for “%2” and can’t be used.</translation>
+    </message>
+    <message>
+        <source>%1 的快捷键</source>
+        <translation>Shortcut for %1</translation>
+    </message>
+    <message>
+        <source>%1 秒</source>
+        <translation>%1 s</translation>
+    </message>
+    <message>
+        <source>Vellora 是一个原生的 Markdown 编辑器。</source>
+        <translation>Vellora is a native Markdown editor.</translation>
+    </message>
+    <message>
+        <source>“%1”已被其他程序修改。
+
+你还有未保存的更改，重新加载会丢失这些更改。</source>
+        <translation>“%1” was changed by another program.
+
+You have unsaved changes. Reloading will discard them.</translation>
+    </message>
+    <message>
+        <source>“%1”已被其他程序修改。要重新加载吗？</source>
+        <translation>“%1” was changed by another program. Reload it?</translation>
+    </message>
+    <message>
+        <source>一级标题</source>
+        <translation>Heading 1</translation>
+    </message>
+    <message>
+        <source>二级标题</source>
+        <translation>Heading 2</translation>
+    </message>
+    <message>
+        <source>三级标题</source>
+        <translation>Heading 3</translation>
+    </message>
+    <message>
+        <source>四级标题</source>
+        <translation>Heading 4</translation>
+    </message>
+    <message>
+        <source>五级标题</source>
+        <translation>Heading 5</translation>
+    </message>
+    <message>
+        <source>六级标题</source>
+        <translation>Heading 6</translation>
+    </message>
+    <message>
+        <source>主题、字号和阅读宽度。改动立即生效。</source>
+        <translation>Theme, text size and reading width. Changes apply right away.</translation>
+    </message>
+    <message>
+        <source>从 GitHub Releases 获取新版本。</source>
+        <translation>Get new versions from GitHub Releases.</translation>
+    </message>
+    <message>
+        <source>代码块</source>
+        <translation>Code block</translation>
+    </message>
+    <message>
+        <source>侧边栏文件</source>
+        <translation>Sidebar files</translation>
+    </message>
+    <message>
+        <source>保存、打开方式和文件操作。</source>
+        <translation>Saving, opening and file operations.</translation>
+    </message>
+    <message>
+        <source>保留当前内容</source>
+        <translation>Keep Current Version</translation>
+    </message>
+    <message>
+        <source>停止输入一段时间后自动保存。</source>
+        <translation>Saves automatically once you stop typing for a moment.</translation>
+    </message>
+    <message>
+        <source>停顿时长</source>
+        <translation>Pause length</translation>
+    </message>
+    <message>
+        <source>全部恢复默认</source>
+        <translation>Reset All</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>关闭面板或取消</source>
+        <translation>Close panel or cancel</translation>
+    </message>
+    <message>
+        <source>切换文件、切到别的窗口或关闭时保存。</source>
+        <translation>Saves when you switch files, switch to another window or close.</translation>
+    </message>
+    <message>
+        <source>切换文档 / 源码</source>
+        <translation>Switch document / source</translation>
+    </message>
+    <message>
+        <source>删除会立即永久生效，删除前会再确认一次。</source>
+        <translation>Deleting is immediate and permanent. You’ll be asked to confirm first.</translation>
+    </message>
+    <message>
+        <source>删除后无法恢复。</source>
+        <translation>This can’t be undone.</translation>
+    </message>
+    <message>
+        <source>删除文件时移到回收站</source>
+        <comment>recycle-bin</comment>
+        <translation>Move deleted files to the Recycle Bin</translation>
+    </message>
+    <message>
+        <source>删除文件时移到回收站</source>
+        <comment>trash</comment>
+        <translation>Move deleted files to the Trash</translation>
+    </message>
+    <message>
+        <source>删除线</source>
+        <translation>Strikethrough</translation>
+    </message>
+    <message>
+        <source>只在手动保存时保存。</source>
+        <translation>Saves only when you save manually.</translation>
+    </message>
+    <message>
+        <source>只能按 %1 手动保存。</source>
+        <translation>Saves only when you press %1.</translation>
+    </message>
+    <message>
+        <source>启动与语言</source>
+        <translation>Startup and language</translation>
+    </message>
+    <message>
+        <source>在侧边栏删除的文件和文件夹可以从回收站找回。</source>
+        <comment>recycle-bin</comment>
+        <translation>Files and folders deleted in the sidebar can be restored from the Recycle Bin.</translation>
+    </message>
+    <message>
+        <source>在侧边栏删除的文件和文件夹可以从回收站找回。</source>
+        <comment>trash</comment>
+        <translation>Files and folders deleted in the sidebar can be restored from the Trash.</translation>
+    </message>
+    <message>
+        <source>在侧边栏显示文件</source>
+        <translation>Show file in sidebar</translation>
+    </message>
+    <message>
+        <source>复制 / 剪切 / 粘贴</source>
+        <translation>Copy / cut / paste</translation>
+    </message>
+    <message>
+        <source>尚未检查</source>
+        <translation>Not checked yet</translation>
+    </message>
+    <message>
+        <source>已是最新版本 · 上次检查 %1</source>
+        <translation>Up to date · Last checked %1</translation>
+    </message>
+    <message>
+        <source>引用</source>
+        <translation>Quote</translation>
+    </message>
+    <message>
+        <source>快捷键</source>
+        <translation>Shortcuts</translation>
+    </message>
+    <message>
+        <source>恢复默认设置</source>
+        <translation>Reset All Settings</translation>
+    </message>
+    <message>
+        <source>打开与删除</source>
+        <translation>Opening and deleting</translation>
+    </message>
+    <message>
+        <source>打开文档时使用的视图。</source>
+        <translation>The view documents open in.</translation>
+    </message>
+    <message>
+        <source>打开文档时使用的视图，可随时按 %1 切换。</source>
+        <translation>The view documents open in. Press %1 to switch at any time.</translation>
+    </message>
+    <message>
+        <source>打开设置</source>
+        <translation>Open settings</translation>
+    </message>
+    <message>
+        <source>按下新快捷键…</source>
+        <translation>Press new shortcut…</translation>
+    </message>
+    <message>
+        <source>搜索快捷键</source>
+        <translation>Search shortcuts</translation>
+    </message>
+    <message>
+        <source>搜索操作或按键</source>
+        <translation>Search actions or keys</translation>
+    </message>
+    <message>
+        <source>改到这里</source>
+        <translation>Move Here</translation>
+    </message>
+    <message>
+        <source>放弃更改并重新加载</source>
+        <translation>Discard Changes and Reload</translation>
+    </message>
+    <message>
+        <source>文件与窗口</source>
+        <translation>Files and window</translation>
+    </message>
+    <message>
+        <source>文件已在别处修改</source>
+        <translation>File Changed Elsewhere</translation>
+    </message>
+    <message>
+        <source>文件被其他程序修改时</source>
+        <translation>When another program changes the file</translation>
+    </message>
+    <message>
+        <source>文本格式</source>
+        <translation>Text formatting</translation>
+    </message>
+    <message>
+        <source>文档正文的文字大小</source>
+        <translation>Size of the document text</translation>
+    </message>
+    <message>
+        <source>斜体</source>
+        <translation>Italic</translation>
+    </message>
+    <message>
+        <source>无</source>
+        <translation>none</translation>
+    </message>
+    <message>
+        <source>显示或隐藏侧边栏</source>
+        <translation>Show or hide sidebar</translation>
+    </message>
+    <message>
+        <source>显示顶部栏</source>
+        <translation>Show top bar</translation>
+    </message>
+    <message>
+        <source>有未保存的更改时总会先询问，不会覆盖你的草稿。</source>
+        <translation>With unsaved changes Vellora always asks first and never overwrites your draft.</translation>
+    </message>
+    <message>
+        <source>未设置</source>
+        <translation>Not set</translation>
+    </message>
+    <message>
+        <source>正文</source>
+        <translation>Body text</translation>
+    </message>
+    <message>
+        <source>正文每行的最大宽度</source>
+        <translation>Widest a line of text gets</translation>
+    </message>
+    <message>
+        <source>没有匹配的快捷键</source>
+        <translation>No matching shortcuts</translation>
+    </message>
+    <message>
+        <source>点击快捷键即可修改。按 Esc 取消，按 Backspace 清除。</source>
+        <translation>Click a shortcut to change it. Esc cancels, Backspace clears.</translation>
+    </message>
+    <message>
+        <source>版本、设置保存位置和项目链接。</source>
+        <translation>Version, where settings are kept, and project links.</translation>
+    </message>
+    <message>
+        <source>离开时</source>
+        <translation>On leave</translation>
+    </message>
+    <message>
+        <source>粗体</source>
+        <translation>Bold</translation>
+    </message>
+    <message>
+        <source>系统快捷键（不可修改）</source>
+        <translation>System shortcuts (fixed)</translation>
+    </message>
+    <message>
+        <source>编辑</source>
+        <translation>Editing</translation>
+    </message>
+    <message>
+        <source>自动保存</source>
+        <translation>Auto-save</translation>
+    </message>
+    <message>
+        <source>自动重新加载</source>
+        <translation>Reload automatically</translation>
+    </message>
+    <message>
+        <source>行内代码</source>
+        <translation>Inline code</translation>
+    </message>
+    <message>
+        <source>要永久删除“%1”吗？</source>
+        <translation>Permanently delete “%1”?</translation>
+    </message>
+    <message>
+        <source>要永久删除文件夹“%1”及其中的全部内容吗？文件列表里不显示的其他文件（例如图片）也会一起删除。</source>
+        <translation>Permanently delete the folder “%1” and everything in it? Files the list doesn’t show (such as images) are deleted too.</translation>
+    </message>
+    <message>
+        <source>记住上次</source>
+        <translation>Remember last</translation>
+    </message>
+    <message>
+        <source>询问</source>
+        <translation>Ask</translation>
+    </message>
+    <message>
+        <source>输入停顿后</source>
+        <translation>After a pause</translation>
+    </message>
+    <message>
+        <source>链接</source>
+        <translation>Links</translation>
+    </message>
+    <message>
+        <source>阅读</source>
+        <translation>Reading</translation>
+    </message>
+    <message>
+        <source>阅读时的行为、启动方式和界面语言。</source>
+        <translation>Reading behaviour, startup and interface language.</translation>
+    </message>
+    <message>
+        <source>预览</source>
+        <translation>Preview</translation>
+    </message>
+    <message>
+        <source>默认 %1</source>
+        <translation>Default %1</translation>
+    </message>
+    <message>
+        <source>默认查看方式</source>
+        <translation>Default view</translation>
     </message>
 </context>
 </TS>

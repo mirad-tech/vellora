@@ -39,6 +39,7 @@
 #include <algorithm>
 
 #include "chrome.h"
+#include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -797,9 +798,9 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   QAction* remove = nullptr;
   if (index.isValid()) {
     rename = menu.addAction(ui::tr("重命名"));
-    rename->setShortcut(QKeySequence(Qt::Key_F2));
+    rename->setShortcut(shortcuts::sequence(shortcuts::Action::Rename));
     remove = menu.addAction(ui::tr("删除"));
-    remove->setShortcut(QKeySequence(Qt::Key_Delete));
+    remove->setShortcut(shortcuts::sequence(shortcuts::Action::Delete));
   }
   menu.addSeparator();
   QAction* copy = menu.addAction(ui::tr("复制路径"));
@@ -840,20 +841,19 @@ bool FileTreePanel::eventFilter(QObject* watched, QEvent* event) {
   }
   if (watched == tree_ && event->type() == QEvent::KeyPress) {
     const auto* key = static_cast<QKeyEvent*>(event);
-    if (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) {
-      if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
-        activate(tree_->currentIndex(), false);
-        return true;
-      }
-      if (key->key() == Qt::Key_F2 && tree_->currentIndex().isValid()) {
-        beginRename(pathForIndex(tree_->currentIndex()));
-        return true;
-      }
-      if (key->key() == Qt::Key_Delete && tree_->currentIndex().isValid()) {
-        cancelRename();
-        emit deleteRequested(pathForIndex(tree_->currentIndex()));
-        return true;
-      }
+    if ((key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
+        (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+      activate(tree_->currentIndex(), false);
+      return true;
+    }
+    if (shortcuts::matches(shortcuts::Action::Rename, key) && tree_->currentIndex().isValid()) {
+      beginRename(pathForIndex(tree_->currentIndex()));
+      return true;
+    }
+    if (shortcuts::matches(shortcuts::Action::Delete, key) && tree_->currentIndex().isValid()) {
+      cancelRename();
+      emit deleteRequested(pathForIndex(tree_->currentIndex()));
+      return true;
     }
   }
   return QFrame::eventFilter(watched, event);

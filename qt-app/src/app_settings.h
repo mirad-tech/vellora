@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMap>
 #include <QSettings>
 #include <QString>
 
@@ -51,6 +52,16 @@ enum class TextSize { Small, Standard, Large, Larger };
 // Widest the reading column grows; Standard is the designed 800 px.
 enum class ReadingWidth { Narrow, Standard, Wide };
 
+// Automatic saving. AfterPause saves once typing has stopped for
+// autoSaveDelaySeconds; OnLeave saves when Vellora loses focus or another
+// document is opened.
+enum class AutoSave { Off, AfterPause, OnLeave };
+// When the open file is changed by another program. With unsaved edits
+// Vellora always asks, whatever the choice.
+enum class ExternalChange { Ask, Reload };
+// The view a document opens in.
+enum class DefaultView { Document, Source, Remember };
+
 // Scale applied to document and source text for `size`.
 qreal textScale(TextSize size);
 // Widest reading column, in pixels, for `width`.
@@ -66,12 +77,24 @@ struct Preferences {
   bool checkUpdatesAtStartup = false;
   // Download http(s) images a document names. Off: nothing is requested.
   bool showNetworkImages = false;
+  AutoSave autoSave = AutoSave::AfterPause;
+  // 1, 3 or 10.
+  int autoSaveDelaySeconds = 3;
+  ExternalChange externalChange = ExternalChange::Ask;
+  DefaultView defaultView = DefaultView::Document;
+  // Off: deleting from the file panel removes permanently (after asking).
+  bool moveToTrash = true;
+  // Shortcut changes only: action id -> combination ("" = none). See shortcuts.h.
+  QMap<QString, QString> shortcuts;
 
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
            autoHideToolbar == other.autoHideToolbar && language == other.language &&
            restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
-           showNetworkImages == other.showNetworkImages;
+           showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
+           autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
+           defaultView == other.defaultView && moveToTrash == other.moveToTrash &&
+           shortcuts == other.shortcuts;
   }
   bool operator!=(const Preferences& other) const { return !(*this == other); }
 };
@@ -86,5 +109,9 @@ void savePreferences(QSettings& settings, const Preferences& preferences);
 // restoreLastFile is on. Empty when none is stored.
 QString loadLastFile(const QSettings& settings);
 void saveLastFile(QSettings& settings, const QString& path);
+
+// The view the last document was in (DefaultView::Remember): true = source.
+bool loadLastViewSource(const QSettings& settings);
+void saveLastViewSource(QSettings& settings, bool source);
 
 }  // namespace app_settings
