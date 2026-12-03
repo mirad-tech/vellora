@@ -44,6 +44,9 @@ jobs:
           host: 'windows'
           target: 'desktop'
           arch: 'win64_msvc2022_64'
+          # aqtinstall 3.3.0 can't read Qt 6.12's per-compiler Windows repository
+          # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
           modules: 'qtimageformats'
           cache: 'true'
 
