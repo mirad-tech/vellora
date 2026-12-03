@@ -19,6 +19,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QJsonObject>
+#include <QHash>
+#include <QIconEngine>
 #include <QSvgRenderer>
 #include <QStyle>
 #include <QStyleHints>
@@ -158,21 +160,62 @@ QString scrollAreaStyle(int minHandleHeight = 32, bool zeroBorder = false) {
       .arg(minHandleHeight);
 }
 
+// Renders the stroke SVG at the exact device size each time Qt asks, so an
+// icon drawn at 16 px on a 125% or 150% display is rasterised once at that
+// size instead of being resampled from a fixed 2x bitmap.
+class StrokeIconEngine final : public QIconEngine {
+ public:
+  explicit StrokeIconEngine(QByteArray svg) : svg_(std::move(svg)) {}
+
+  void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State state) override {
+    const qreal scale = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
+    painter->drawPixmap(rect, scaledPixmap(rect.size(), mode, state, scale));
+  }
+
+  QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override {
+    return scaledPixmap(size, mode, state, 1.0);
+  }
+
+  // File-tree rows repaint often, so each (size, scale, mode) is rendered once.
+  QPixmap scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State, qreal scale) override {
+    const QSize device = (QSizeF(size) * scale).toSize();
+    if (device.isEmpty()) return {};
+    const QString key = QStringLiteral("%1x%2@%3/%4").arg(size.width()).arg(size.height()).arg(scale).arg(int(mode));
+    if (const auto it = cache_.constFind(key); it != cache_.constEnd()) return *it;
+    QPixmap pixmap(device);
+    pixmap.fill(Qt::transparent);
+    {
+      QSvgRenderer renderer(svg_);
+      QPainter painter(&pixmap);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      renderer.render(&painter, QRectF(QPointF(0, 0), QSizeF(device)));
+    }
+    pixmap.setDevicePixelRatio(scale);
+    if (mode == QIcon::Disabled) {
+      QStyleOption option;
+      pixmap = QApplication::style()->generatedIconPixmap(QIcon::Disabled, pixmap, &option);
+    }
+    if (cache_.size() >= 8) cache_.clear();
+    cache_.insert(key, pixmap);
+    return pixmap;
+  }
+
+  QSize actualSize(const QSize& size, QIcon::Mode, QIcon::State) override { return size; }
+  QIconEngine* clone() const override { return new StrokeIconEngine(svg_); }
+  QString key() const override { return QStringLiteral("vellora-stroke"); }
+
+ private:
+  QByteArray svg_;
+  QHash<QString, QPixmap> cache_;
+};
+
 QIcon strokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20) {
   const QString svg = QStringLiteral(
-                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %3 %3' width='20' height='20'"
+                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %3 %3' width='%3' height='%3'"
                           " fill='none' stroke='%1' stroke-width='1.5' stroke-linecap='round'"
                           " stroke-linejoin='round'>%2</svg>")
                           .arg((colour.isValid() ? colour : theme::muted()).name(), body).arg(extent);
-  QSvgRenderer renderer(svg.toUtf8());
-  QPixmap pixmap(40, 40);
-  pixmap.setDevicePixelRatio(2.0);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  renderer.render(&painter, QRectF(0, 0, 20, 20));
-  painter.end();
-  return QIcon(pixmap);
+  return QIcon(new StrokeIconEngine(svg.toUtf8()));
 }
 
 // QPushButton otherwise clips long outline labels without CSS text-overflow.
@@ -1115,8 +1158,10 @@ void Toolbar::applyTheme() {
   // Gear: six teeth around a ring, drawn in the same 1.5 px stroke.
   settingsButton_->setIcon(strokeIcon(
       "<circle cx='10' cy='10' r='2.5'/>"
-      "<path d='M8.6 2.5h2.8l.4 2.1 1.5.9 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.9-.4 2.1H8.6"
-      "l-.4-2.1-1.5-.9-2 .8-1.4-2.4 1.6-1.4V9.1L3.3 7.7l1.4-2.4 2 .8 1.5-.9Z'/>"));
+      // Six teeth with full rotational symmetry around (10, 10).
+      "<path d='M8.31 2.69h3.38l-.05 1.95 2.18 1.26 1.67-1.01 1.68 2.92-1.71.93v2.52l1.71.93-1.68 2.92"
+      "-1.67-1.01-2.18 1.26.05 1.95H8.31l.05-1.95-2.18-1.26-1.67 1.01-1.68-2.92 1.71-.93V8.74l-1.71-.93"
+      " 1.68-2.92 1.67 1.01 2.18-1.26Z'/>"));
   settingsButton_->setStyleSheet(
       buttonCss + QStringLiteral("QToolButton { padding: 0; }"
                                  "QToolButton[active=\"true\"] { background: %1; color: %2; }")

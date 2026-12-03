@@ -33,7 +33,6 @@
 #include <QStackedWidget>
 #include <QStyleHints>
 #include <QStyledItemDelegate>
-#include <QSvgRenderer>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -66,21 +65,8 @@ Qt::CaseSensitivity pathCase() {
 #endif
 }
 
-QPixmap strokePixmap(const QString& body, const QColor& colour, int size = 16) {
-  const QString svg = QStringLiteral(
-                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' width='20' height='20'"
-                          " fill='none' stroke='%1' stroke-width='1.5' stroke-linecap='round'"
-                          " stroke-linejoin='round'>%2</svg>")
-                          .arg(colour.name(), body);
-  QSvgRenderer renderer(svg.toUtf8());
-  QPixmap pixmap(size * 2, size * 2);
-  pixmap.setDevicePixelRatio(2.0);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  renderer.render(&painter, QRectF(0, 0, size, size));
-  painter.end();
-  return pixmap;
+QIcon strokeGlyph(const QString& body, const QColor& colour) {
+  return chromeStrokeIcon(body, colour);
 }
 
 const char* const kFolderSvg = "<path d='M2.5 5.5a1 1 0 0 1 1-1h4l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z'/>";
@@ -130,8 +116,7 @@ class FileTreeDelegate final : public QStyledItemDelegate {
 
     const bool directory = panel_->isDirectory(index);
     const int kind = directory ? (panel_->isExpandedIndex(index) ? kGlyphFolderOpen : kGlyphFolder) : kGlyphFile;
-    painter->drawPixmap(QRect(row.left() + kIconInset, row.top() + (row.height() - 16) / 2, 16, 16),
-                        panel_->glyph(kind));
+    panel_->glyph(kind).paint(painter, QRect(row.left() + kIconInset, row.top() + (row.height() - 16) / 2, 16, 16));
 
     const QFont font = theme::uiFont(13, current ? QFont::Medium : QFont::Normal);
     painter->setFont(font);
@@ -521,17 +506,17 @@ void FileTreePanel::applyTheme() {
       "QPushButton:hover { background: %3; }"
       "QPushButton:focus { outline: 0; }")
       .arg(theme::rgbaCss(theme::borderStrong()), theme::text().name(), hover));
-  newButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted())));
-  folderButton_->setIcon(QIcon(strokePixmap(QString::fromLatin1(kFolderOpenSvg), theme::muted())));
-  collapseButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted())));
-  glyphs_[kGlyphFolder] = strokePixmap(QString::fromLatin1(kFolderSvg), theme::muted());
-  glyphs_[kGlyphFolderOpen] = strokePixmap(QString::fromLatin1(kFolderOpenSvg), theme::muted());
-  glyphs_[kGlyphFile] = strokePixmap(QString::fromLatin1(kFileSvg), theme::faint());
+  newButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
+  folderButton_->setIcon(strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
+  collapseButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted()));
+  glyphs_[kGlyphFolder] = strokeGlyph(QString::fromLatin1(kFolderSvg), theme::muted());
+  glyphs_[kGlyphFolderOpen] = strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted());
+  glyphs_[kGlyphFile] = strokeGlyph(QString::fromLatin1(kFileSvg), theme::faint());
   tree_->viewport()->update();
   update();
 }
 
-const QPixmap& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kind, 2)]; }
+const QIcon& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kind, 2)]; }
 
 void FileTreePanel::focusTree() {
   if (rootPath_.isEmpty()) emptyButton_->setFocus(Qt::OtherFocusReason);
@@ -1094,7 +1079,7 @@ void SidePanel::applyTheme() {
       "QToolButton#sideClose:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
            theme::disabled().name()));
-  closeButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted())));
+  closeButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
   if (auto* effect = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) effect->setColor(theme::shadowColor());
   update();
 }
