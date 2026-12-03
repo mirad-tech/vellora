@@ -1372,7 +1372,8 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(!autoSave->isOpen());
     QCOMPARE(autoSave->current(), 0);
 
-    // Focus is drawn without the blue focus colour.
+    // Focus is drawn without the blue focus colour. Only the edge is checked,
+    // where a ring would be: subpixel-antialiased text can carry blue fringes.
     autoSave->setFocus(Qt::TabFocusReason);
     QImage image(autoSave->size() * 2, QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(2);
@@ -1381,6 +1382,8 @@ class SettingsRegressions : public QObject {
     const QColor ring = theme::focusRing();
     for (int y = 0; y < image.height(); ++y)
       for (int x = 0; x < image.width(); ++x) {
+        const int edge = qMin(qMin(x, image.width() - 1 - x), qMin(y, image.height() - 1 - y));
+        if (edge >= 6) continue;
         const QColor c = image.pixelColor(x, y);
         QVERIFY2(!(qAbs(c.red() - ring.red()) < 24 && qAbs(c.green() - ring.green()) < 24 &&
                    qAbs(c.blue() - ring.blue()) < 24 && c.alpha() > 128),
