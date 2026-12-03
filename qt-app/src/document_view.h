@@ -212,6 +212,8 @@ class DocumentView : public QAbstractScrollArea {
   bool previewMode_ = false;
   bool taskListPreview_ = false;
   bool readOnly_ = false;
+  // A block action applied without its key (see handleCodeBlockKey), or -1.
+  int forcedBlockAction_ = -1;
   void layoutRawSurfaces();
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();

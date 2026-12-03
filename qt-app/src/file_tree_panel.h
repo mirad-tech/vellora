@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QFrame>
 #include <QPersistentModelIndex>
+#include <QIcon>
 #include <QPixmap>
 #include <QSet>
 #include <QTimer>
@@ -69,7 +70,7 @@ class FileTreePanel : public QFrame {
   bool isDirectory(const QModelIndex& index) const;
   bool isExpandedIndex(const QModelIndex& index) const;
   QStringList visibleChildNames(const QString& directory) const;
-  const QPixmap& glyph(int kind) const;
+  const QIcon& glyph(int kind) const;
 
   // Data type of an entry dragged inside the panel. Only this is offered, never
   // file URLs, so a drag cannot let another program move or copy the entry.
@@ -148,7 +149,7 @@ class FileTreePanel : public QFrame {
   bool pressOnBranch_ = false;
   QPersistentModelIndex lastToggle_;
   QElapsedTimer lastToggleClock_;
-  QPixmap glyphs_[3];
+  QIcon glyphs_[3];
 };
 
 // The sidebar column: the file panel and the outline behind two tabs, opened by

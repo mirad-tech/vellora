@@ -15,6 +15,7 @@
 #include "update_check.h"
 
 class DocumentView;
+class QFileSystemWatcher;
 class FileTreePanel;
 class SidePanel;
 class OutlinePanel;
@@ -161,6 +162,17 @@ class MainWindow : public QMainWindow {
   QJsonObject removeEntry(const QString& path, bool permanent);
   // The core closed the session because the open document was deleted.
   void closeDeletedDocument();
+  // Settings > Editing. All of them act only once restoreWorkspace() enabled
+  // the store (the real application), never in an isolated test window.
+  void scheduleAutoSave();
+  void autoSaveNow();
+  // Auto-save is on and the edits were saved: the caller need not ask.
+  bool autoSaveBeforeLeaving();
+  bool openSourceByDefault() const;
+  void rememberLastView(bool source);
+  void watchDocument();
+  void checkExternalChange();
+  void reloadFromDisk();
   void saveWorkspace();
   bool confirmSwitch();
   void runTreeWork(bool showErrors);
@@ -214,6 +226,13 @@ class MainWindow : public QMainWindow {
   QString pendingMovePath_;
   QString pendingMoveDirectory_;
   QTimer treeWorkTimer_;
+  QTimer autoSaveTimer_;
+  QFileSystemWatcher* documentWatcher_ = nullptr;
+  QTimer externalChangeTimer_;
+  // Disk content the user chose to keep their version over; not asked again.
+  QString declinedDiskContent_;
+  bool externalPromptOpen_ = false;
+  bool lastViewSource_ = false;
 
   app_settings::Preferences preferences_;
   QPointer<SettingsPage> settingsPage_;

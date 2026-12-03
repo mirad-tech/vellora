@@ -61,6 +61,7 @@
 #include <limits>
 
 #include "bridge.h"
+#include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -2834,13 +2835,22 @@ bool DocumentView::handleBlockStructureShortcut(QKeyEvent* event, bool editable)
   const bool control = (event->modifiers() & Qt::ControlModifier) != 0;
   const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
   const bool alt = (event->modifiers() & Qt::AltModifier) != 0;
-  const bool codeKey = control && alt && event->key() == Qt::Key_C;
-  const bool headingKey =
-      control && alt && event->key() >= Qt::Key_0 && event->key() <= Qt::Key_6;
-  const bool listKey = control && shift && !alt &&
-                       (event->key() == Qt::Key_7 || event->key() == Qt::Key_8 ||
-                        event->key() == Qt::Key_Ampersand || event->key() == Qt::Key_Asterisk);
-  const bool quoteKey = control && shift && !alt && event->key() == Qt::Key_B;
+  using shortcuts::Action;
+  // Settings > Shortcuts decides the keys; a forced action (Backspace at the
+  // start of a code block) needs none.
+  const Action action = forcedBlockAction_ >= 0
+      ? static_cast<Action>(forcedBlockAction_)
+      : shortcuts::matchAny(event, {Action::CodeBlock, Action::Paragraph, Action::Heading1, Action::Heading2,
+                                    Action::Heading3, Action::Heading4, Action::Heading5, Action::Heading6,
+                                    Action::OrderedList, Action::BulletList, Action::Quote});
+  Q_UNUSED(control);
+  Q_UNUSED(shift);
+  Q_UNUSED(alt);
+  const bool codeKey = action == Action::CodeBlock;
+  const bool headingKey = action == Action::Paragraph ||
+                          (action >= Action::Heading1 && action <= Action::Heading6);
+  const bool listKey = action == Action::OrderedList || action == Action::BulletList;
+  const bool quoteKey = action == Action::Quote;
   if (!(headingKey || listKey || quoteKey || codeKey)) return false;
   if (protectNestedStructure(cursor_)) return true;
 
@@ -2857,8 +2867,10 @@ bool DocumentView::handleBlockStructureShortcut(QKeyEvent* event, bool editable)
     if (!cursor_.hasSelection()) break;
   }
 
-  const int level = headingKey ? event->key() - Qt::Key_0 : 0;
-  const bool ordered = event->key() == Qt::Key_7 || event->key() == Qt::Key_Ampersand;
+  const int level = action == Action::Paragraph ? 0
+                    : headingKey ? static_cast<int>(action) - static_cast<int>(Action::Heading1) + 1
+                                 : 0;
+  const bool ordered = action == Action::OrderedList;
   const auto initial = cursor_.blockFormat();
   const bool lift =
       codeKey ? initial.intProperty(RoleProperty) == RoleCode
@@ -2973,17 +2985,19 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   const bool control = (event->modifiers() & Qt::ControlModifier) != 0;
   const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
   const bool alt = (event->modifiers() & Qt::AltModifier) != 0;
-  if (readOnly_ || !control || alt || !editable) return false;
-  const bool basicMark = !shift && (event->key() == Qt::Key_B || event->key() == Qt::Key_I ||
-                                    event->key() == Qt::Key_E);
-  const bool strikeMark = shift && (event->key() == Qt::Key_X || event->key() == Qt::Key_S);
-  if (!basicMark && !strikeMark) return false;
+  if (readOnly_ || !editable) return false;
+  Q_UNUSED(control);
+  Q_UNUSED(alt);
+  using shortcuts::Action;
+  const Action mark = shortcuts::matchAny(event, {Action::Bold, Action::Italic, Action::InlineCode, Action::Strike});
+  if (mark == Action::Count) return false;
+  Q_UNUSED(shift);
 
   QTextCharFormat format;
-  const int property = event->key() == Qt::Key_E   ? InlineCodeProperty
-                       : event->key() == Qt::Key_B ? MarkBoldProperty
-                       : event->key() == Qt::Key_I ? MarkItalicProperty
-                                                   : MarkStrikeProperty;
+  const int property = mark == Action::InlineCode ? InlineCodeProperty
+                       : mark == Action::Bold     ? MarkBoldProperty
+                       : mark == Action::Italic   ? MarkItalicProperty
+                                                  : MarkStrikeProperty;
   const bool enabled = !cursor_.charFormat().boolProperty(property);
   format.setProperty(property, enabled);
   if (property == InlineCodeProperty) {
@@ -3027,7 +3041,9 @@ bool DocumentView::handleCodeBlockKey(QKeyEvent* event, bool editable) {
   if (event->key() == Qt::Key_Backspace && !cursor_.hasSelection() && atStart &&
       (cursor_.block().text().isEmpty() || !cursor_.block().previous().previous().isValid())) {
     QKeyEvent toggle(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::AltModifier);
+    forcedBlockAction_ = static_cast<int>(shortcuts::Action::CodeBlock);
     keyPressEvent(&toggle);
+    forcedBlockAction_ = -1;
     return true;
   }
 

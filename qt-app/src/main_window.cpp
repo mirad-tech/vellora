@@ -26,6 +26,8 @@
 #include <QScrollBar>
 #include <QShowEvent>
 #include <QStackedLayout>
+#include <QFileSystemWatcher>
+#include <QFile>
 #include <QStyleHints>
 #include <QTextBlock>
 #include <QVBoxLayout>
@@ -35,6 +37,7 @@
 #endif
 
 #include "app_settings.h"
+#include "shortcuts.h"
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
@@ -118,6 +121,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setMinimumSize(640, 400);
   setAcceptDrops(true);
   buildUi();
+  toolbar_->refreshShortcutHints();
   applyTheme();
   if (auto* hints = QGuiApplication::styleHints()) {
     connect(hints, &QStyleHints::colorSchemeChanged, this, &MainWindow::applyTheme);
@@ -155,6 +159,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   });
   treeWorkTimer_.setInterval(40);
   connect(&treeWorkTimer_, &QTimer::timeout, this, [this] { runTreeWork(true); });
+  autoSaveTimer_.setSingleShot(true);
+  connect(&autoSaveTimer_, &QTimer::timeout, this, &MainWindow::autoSaveNow);
+  externalChangeTimer_.setSingleShot(true);
+  externalChangeTimer_.setInterval(300);
+  connect(&externalChangeTimer_, &QTimer::timeout, this, &MainWindow::checkExternalChange);
+  documentWatcher_ = new QFileSystemWatcher(this);
+  connect(documentWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { externalChangeTimer_.start(); });
+  // Leaving Vellora for another window saves, when auto-save says so.
+  connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+    if (state != Qt::ApplicationActive && preferences_.autoSave != app_settings::AutoSave::Off) {
+      QTimer::singleShot(0, this, &MainWindow::autoSaveNow);
+    }
+    if (state == Qt::ApplicationActive) externalChangeTimer_.start();
+  });
   qApp->installEventFilter(this);
 }
 
@@ -232,6 +250,7 @@ void MainWindow::buildUi() {
     refreshIdentity();
     dirtyTimer_.start();
     if (!maximumDirtyTimer_.isActive()) maximumDirtyTimer_.start();
+    scheduleAutoSave();
   });
   connect(documentView_, &DocumentView::contentEdited, this, [this] {
     if (applying_ || !documentMode_) return;
@@ -244,6 +263,7 @@ void MainWindow::buildUi() {
     refreshIdentity();
     dirtyTimer_.start();
     if (!maximumDirtyTimer_.isActive()) maximumDirtyTimer_.start();
+    scheduleAutoSave();
   });
   connect(sourceView_, &SourceView::compositionStateChanged, this, [this](bool composing) {
     if (composing) { dirty_ = true; savedFeedback_ = false; refreshIdentity(); }
@@ -327,6 +347,7 @@ int MainWindow::ask(const QString& title, const QString& message, const QString&
 bool MainWindow::confirmDiscard() {
   if (!collectDraft()) return false;
   if (!dirty_) return true;
+  if (autoSaveBeforeLeaving()) return true;
   return ask(ui::tr("未保存更改"), ui::tr("当前文档有未保存更改。"),
              ui::tr("放弃更改"), ui::tr("继续编辑"), true) == 2;
 }
@@ -334,6 +355,7 @@ bool MainWindow::confirmDiscard() {
 bool MainWindow::confirmSwitch() {
   if (!collectDraft()) return false;
   if (!dirty_) return true;
+  if (autoSaveBeforeLeaving()) return true;
   const int answer = ask(ui::tr("未保存更改"), ui::tr("当前文档有未保存更改。切换前要保存吗？"),
                          ui::tr("保存并切换"), ui::tr("继续编辑"), false,
                          ui::tr("放弃更改"));
@@ -366,7 +388,7 @@ void MainWindow::chooseFile() {
           QString(), ui::tr("Markdown 文件 (*.md *.markdown)"));
     }
     if (path.isEmpty() || request != openRequestId_) return;
-    startOpen([path] { return bridge::openDocument(path); }, false);
+    startOpen([path] { return bridge::openDocument(path); }, openSourceByDefault());
   });
 }
 
@@ -404,7 +426,7 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
     notifyIfAsyncIdle();
     return;
   }
-  startOpen([path] { return bridge::openDocument(path); }, sourceMode);
+  startOpen([path] { return bridge::openDocument(path); }, sourceMode || openSourceByDefault());
 }
 
 QJsonObject MainWindow::renameEntry(const QString& path, const QString& newName) {
@@ -607,6 +629,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
     if (toSource == !documentMode_ || !collectDraft()) return;
     auto finishSwitch = [this](bool nowSource) {
       toolbar_->setMode(nowSource ? kModeSource : kModeDocument);
+      rememberLastView(nowSource);
       refreshOutlineForDraft();
       if (search_->isVisible()) refreshSearch(true);
       finishAsync();
@@ -740,6 +763,7 @@ void MainWindow::refreshIdentity() {
   if (fileTree_) fileTree_->setCurrentFile(documentPath_, dirty_);
   if (side_) side_->setOutlineAvailable(!documentPath_.isEmpty());
   updateToolbarAutoHide();
+  watchDocument();
 }
 
 void MainWindow::markDirtyIfNeeded() { collectDraft(false); }
@@ -863,7 +887,7 @@ void MainWindow::openLink(const QString& href) {
         notifyIfAsyncIdle();
         return;
       }
-      startOpen([originDocument, href] { return bridge::openLink(originDocument, href); }, false);
+      startOpen([originDocument, href] { return bridge::openLink(originDocument, href); }, openSourceByDefault());
     }
   });
 }
@@ -1273,16 +1297,25 @@ void MainWindow::deleteEntry(const QString& path) {
   const bool folder = target.value("isDir").toBool();
   const bool closes = target.value("containsSession").toBool() && !documentPath_.isEmpty();
   const bool unsaved = closes && dirty_;
-  QString message = folder
-      ? ui::trTrash("要把文件夹“%1”及其中的全部内容移到回收站吗？文件列表里不显示的其他文件（例如图片）也会一起删除。").arg(name)
-      : ui::trTrash("要把“%1”移到回收站吗？").arg(name);
-  message += ui::trTrash("之后可以从回收站还原。");
+  // Settings > Editing: deleting may skip the recycle bin, after this one prompt.
+  const bool permanent = !preferences_.moveToTrash;
+  QString message;
+  if (permanent) {
+    message = folder ? ui::tr("要永久删除文件夹“%1”及其中的全部内容吗？文件列表里不显示的其他文件（例如图片）也会一起删除。").arg(name)
+                     : ui::tr("要永久删除“%1”吗？").arg(name);
+    message += ui::tr("删除后无法恢复。");
+  } else {
+    message = folder
+        ? ui::trTrash("要把文件夹“%1”及其中的全部内容移到回收站吗？文件列表里不显示的其他文件（例如图片）也会一起删除。").arg(name)
+        : ui::trTrash("要把“%1”移到回收站吗？").arg(name);
+    message += ui::trTrash("之后可以从回收站还原。");
+  }
   if (unsaved) message += ui::tr("\n\n当前文档有未保存的更改，删除后这些更改会丢失。");
   else if (closes) message += ui::tr("\n\n当前打开的文档会被关闭。");
   const QString title = folder ? ui::tr("删除文件夹") : ui::tr("删除文件");
-  const QString primary = unsaved ? ui::tr("放弃更改并删除") : ui::tr("删除");
+  const QString primary = unsaved ? ui::tr("放弃更改并删除") : permanent ? ui::tr("永久删除") : ui::tr("删除");
   if (ask(title, message, primary, ui::tr("取消"), true) != 2) return;
-  QJsonObject result = removeEntry(path, false);
+  QJsonObject result = removeEntry(path, permanent);
   if (!result.value("ok").toBool() && result.value("code").toString() == QStringLiteral("RECYCLE_UNAVAILABLE")) {
     const QString again = ui::trTrash("“%1”所在的位置不支持回收站，或者内容太大，回收站放不下。\n\n"
                                       "要永久删除吗？永久删除后无法恢复。").arg(name);
@@ -1387,6 +1420,7 @@ void MainWindow::restoreWorkspace() {
                            : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
   lastFile_ = app_settings::loadLastFile(*settings);
+  lastViewSource_ = app_settings::loadLastViewSource(*settings);
   applyPreferences(app_settings::loadPreferences(*settings));
   // Off by default: no network access at startup unless the user turned it on.
   if (preferences_.checkUpdatesAtStartup) {
@@ -1519,6 +1553,8 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
   if(widget && widget->window()==this && event->type()==QEvent::KeyPress) {
     auto* key=static_cast<QKeyEvent*>(event);
     if(modalOpen_)return false;
+    // The settings page is recording a new shortcut: every key is for it.
+    if(shortcuts::recording())return false;
     // Esc on the settings page: back to its list (narrow), else to the document.
     if(key->key()==Qt::Key_Escape&&key->modifiers()==Qt::NoModifier&&settingsPage_&&
        (widget==settingsPage_||settingsPage_->isAncestorOf(widget))) {
@@ -1526,11 +1562,10 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
       return true;
     }
     if(compositionActive()&&(key->key()==Qt::Key_Escape||key->key()==Qt::Key_Return))return false;
-    if(key->matches(QKeySequence::Open)||key->matches(QKeySequence::Save)||key->matches(QKeySequence::Find)||
-       (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_Comma)||
-       (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_H)||key->key()==Qt::Key_F6||
-       (key->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&key->key()==Qt::Key_E)||
-       (key->modifiers()==Qt::ControlModifier&&key->key()==Qt::Key_Backslash)) {
+    // Window shortcuts (Settings > Shortcuts) win over the focused widget.
+    using shortcuts::Action;
+    if(shortcuts::matchAny(key,{Action::Open,Action::Save,Action::Find,Action::Settings,Action::Replace,
+                                Action::ToggleMode,Action::RevealFile,Action::ToggleSidebar})!=Action::Count) {
       keyPressEvent(key);return true;
     }
     // Esc in the rename field only cancels the rename. A docked sidebar stays.
@@ -1548,25 +1583,136 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
   if(modalOpen_){event->ignore();return;}
+  using shortcuts::Action;
+  const Action action=shortcuts::matchAny(event,{Action::Settings,Action::Save,Action::Open,Action::Find,Action::Replace,
+                                                 Action::RevealFile,Action::ToggleSidebar,Action::ToggleMode});
   // Document shortcuts (open, find, mode, sidebar) leave the settings page first;
   // saving works from either.
-  if(settingsPage_&&!(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Comma)&&
-     !event->matches(QKeySequence::Save)&&
-     (event->matches(QKeySequence::Open)||event->matches(QKeySequence::Find)||
-      (event->modifiers()==Qt::ControlModifier&&(event->key()==Qt::Key_H||event->key()==Qt::Key_Backslash))||
-      event->key()==Qt::Key_F6||
-      (event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_E)))
-    closeSettings();
-  if(event->key()==Qt::Key_Escape){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
-  if(event->matches(QKeySequence::Open)){chooseFile();return;}
-  if(event->matches(QKeySequence::Save)){afterComposition([this]{save();});return;}
-  if(event->matches(QKeySequence::Find)){openSearchPanel(false);return;}
-  if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Comma){openSettings();return;}
-  if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_H){openSearchPanel(true);return;}
-  if(event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_E){showFiles(true);return;}
-  if(event->modifiers()==Qt::ControlModifier&&event->key()==Qt::Key_Backslash){toggleSidebar();return;}
-  if(event->key()==Qt::Key_F6){setMode(documentMode_?kModeSource:kModeDocument);return;}
+  if(settingsPage_&&action!=Action::Count&&action!=Action::Settings&&action!=Action::Save)closeSettings();
+  if(event->key()==Qt::Key_Escape&&event->modifiers()==Qt::NoModifier){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
+  switch(action) {
+    case Action::Open: chooseFile(); return;
+    case Action::Save: afterComposition([this]{save();}); return;
+    case Action::Find: openSearchPanel(false); return;
+    case Action::Settings: openSettings(); return;
+    case Action::Replace: openSearchPanel(true); return;
+    case Action::RevealFile: showFiles(true); return;
+    case Action::ToggleSidebar: toggleSidebar(); return;
+    case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
+    default: break;
+  }
   QMainWindow::keyPressEvent(event);
+}
+
+// ---------------------------------------------------------------- Settings > Editing
+
+void MainWindow::scheduleAutoSave() {
+  if (!settingsEnabled_ || preferences_.autoSave != app_settings::AutoSave::AfterPause) return;
+  autoSaveTimer_.start(preferences_.autoSaveDelaySeconds * 1000);
+}
+
+void MainWindow::autoSaveNow() {
+  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return;
+  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_) return;
+  // Busy, a prompt or an IME composition: try again once it is over.
+  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) {
+    if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
+    return;
+  }
+  save();
+}
+
+bool MainWindow::autoSaveBeforeLeaving() {
+  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return false;
+  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty()) return false;
+  autoSaveTimer_.stop();
+  return save();
+}
+
+bool MainWindow::openSourceByDefault() const {
+  if (!settingsEnabled_) return false;
+  switch (preferences_.defaultView) {
+    case app_settings::DefaultView::Source: return true;
+    case app_settings::DefaultView::Remember: return lastViewSource_;
+    case app_settings::DefaultView::Document: break;
+  }
+  return false;
+}
+
+void MainWindow::rememberLastView(bool source) {
+  if (lastViewSource_ == source) return;
+  lastViewSource_ = source;
+  if (!settingsEnabled_ || preferences_.defaultView != app_settings::DefaultView::Remember) return;
+  const auto settings = app_settings::open();
+  app_settings::saveLastViewSource(*settings, source);
+}
+
+void MainWindow::watchDocument() {
+  if (!documentWatcher_) return;
+  const QStringList watched = documentWatcher_->files();
+  if (!settingsEnabled_ || documentPath_.isEmpty()) {
+    if (!watched.isEmpty()) documentWatcher_->removePaths(watched);
+    return;
+  }
+  if (watched.size() == 1 && watched.first() == documentPath_) return;
+  if (!watched.isEmpty()) documentWatcher_->removePaths(watched);
+  if (QFileInfo::exists(documentPath_)) documentWatcher_->addPath(documentPath_);
+}
+
+namespace {
+// The file's text as the editor holds it: UTF-8 without a BOM, \n line ends.
+QString diskText(const QString& path, bool* ok) {
+  QFile file(path);
+  *ok = file.open(QIODevice::ReadOnly);
+  if (!*ok) return QString();
+  QByteArray bytes = file.readAll();
+  if (bytes.startsWith("\xEF\xBB\xBF")) bytes.remove(0, 3);
+  QString text = QString::fromUtf8(bytes);
+  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  return text;
+}
+}  // namespace
+
+void MainWindow::checkExternalChange() {
+  // Saving replaces the file, which can drop it from the watcher: watch again.
+  watchDocument();
+  if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return;
+  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) {
+    externalChangeTimer_.start(500);
+    return;
+  }
+  bool ok = false;
+  const QString disk = diskText(documentPath_, &ok);
+  // Gone or unreadable: the file panel and the next save deal with that.
+  if (!ok) return;
+  QString saved = savedMarkdown_;
+  saved.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  if (disk == saved || disk == declinedDiskContent_) return;
+  collectDraft(false);
+  if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
+    reloadFromDisk();
+    return;
+  }
+  const QString message = dirty_
+      ? ui::tr("“%1”已被其他程序修改。\n\n你还有未保存的更改，重新加载会丢失这些更改。").arg(documentName_)
+      : ui::tr("“%1”已被其他程序修改。要重新加载吗？").arg(documentName_);
+  int answer = 0;
+  {
+    QScopedValueRollback<bool> prompt(externalPromptOpen_, true);
+    answer = ask(ui::tr("文件已在别处修改"), message,
+                 dirty_ ? ui::tr("放弃更改并重新加载") : ui::tr("重新加载"), ui::tr("保留当前内容"), dirty_);
+  }
+  if (answer == 2) reloadFromDisk();
+  else declinedDiskContent_ = disk;
+}
+
+void MainWindow::reloadFromDisk() {
+  if (documentPath_.isEmpty() || isAsyncBusy()) return;
+  declinedDiskContent_.clear();
+  autoSaveTimer_.stop();
+  const QString path = documentPath_;
+  startOpen([path] { return bridge::openDocument(path); }, !documentMode_);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -1578,7 +1724,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     return;
   }
   if(!collectDraft()){event->ignore();return;}
-  if(dirty_) {
+  if(dirty_&&autoSaveBeforeLeaving()) {}
+  else if(dirty_) {
     const int answer=ask(ui::tr("未保存更改"),ui::tr("当前文档有未保存更改。"),
         ui::tr("保存并退出"),ui::tr("继续编辑"),false,ui::tr("不保存并退出"));
     if(answer==2){if(!save()){event->ignore();return;}}
@@ -1736,6 +1883,9 @@ void MainWindow::setPreferences(const app_settings::Preferences& preferences) {
 
 void MainWindow::applyPreferences(const app_settings::Preferences& preferences) {
   const app_settings::Preferences previous = std::exchange(preferences_, preferences);
+  shortcuts::setOverrides(preferences.shortcuts);
+  toolbar_->refreshShortcutHints();
+  if (preferences.autoSave != app_settings::AutoSave::AfterPause) autoSaveTimer_.stop();
   theme::setMode(preferences.theme == app_settings::ThemeChoice::Light  ? theme::Mode::Light
                  : preferences.theme == app_settings::ThemeChoice::Dark ? theme::Mode::Dark
                                                                         : theme::Mode::System);

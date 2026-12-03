@@ -33,13 +33,13 @@
 #include <QStackedWidget>
 #include <QStyleHints>
 #include <QStyledItemDelegate>
-#include <QSvgRenderer>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <algorithm>
 
 #include "chrome.h"
+#include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -66,21 +66,8 @@ Qt::CaseSensitivity pathCase() {
 #endif
 }
 
-QPixmap strokePixmap(const QString& body, const QColor& colour, int size = 16) {
-  const QString svg = QStringLiteral(
-                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' width='20' height='20'"
-                          " fill='none' stroke='%1' stroke-width='1.5' stroke-linecap='round'"
-                          " stroke-linejoin='round'>%2</svg>")
-                          .arg(colour.name(), body);
-  QSvgRenderer renderer(svg.toUtf8());
-  QPixmap pixmap(size * 2, size * 2);
-  pixmap.setDevicePixelRatio(2.0);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  renderer.render(&painter, QRectF(0, 0, size, size));
-  painter.end();
-  return pixmap;
+QIcon strokeGlyph(const QString& body, const QColor& colour) {
+  return chromeStrokeIcon(body, colour);
 }
 
 const char* const kFolderSvg = "<path d='M2.5 5.5a1 1 0 0 1 1-1h4l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z'/>";
@@ -130,8 +117,7 @@ class FileTreeDelegate final : public QStyledItemDelegate {
 
     const bool directory = panel_->isDirectory(index);
     const int kind = directory ? (panel_->isExpandedIndex(index) ? kGlyphFolderOpen : kGlyphFolder) : kGlyphFile;
-    painter->drawPixmap(QRect(row.left() + kIconInset, row.top() + (row.height() - 16) / 2, 16, 16),
-                        panel_->glyph(kind));
+    panel_->glyph(kind).paint(painter, QRect(row.left() + kIconInset, row.top() + (row.height() - 16) / 2, 16, 16));
 
     const QFont font = theme::uiFont(13, current ? QFont::Medium : QFont::Normal);
     painter->setFont(font);
@@ -521,17 +507,17 @@ void FileTreePanel::applyTheme() {
       "QPushButton:hover { background: %3; }"
       "QPushButton:focus { outline: 0; }")
       .arg(theme::rgbaCss(theme::borderStrong()), theme::text().name(), hover));
-  newButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted())));
-  folderButton_->setIcon(QIcon(strokePixmap(QString::fromLatin1(kFolderOpenSvg), theme::muted())));
-  collapseButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted())));
-  glyphs_[kGlyphFolder] = strokePixmap(QString::fromLatin1(kFolderSvg), theme::muted());
-  glyphs_[kGlyphFolderOpen] = strokePixmap(QString::fromLatin1(kFolderOpenSvg), theme::muted());
-  glyphs_[kGlyphFile] = strokePixmap(QString::fromLatin1(kFileSvg), theme::faint());
+  newButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
+  folderButton_->setIcon(strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
+  collapseButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted()));
+  glyphs_[kGlyphFolder] = strokeGlyph(QString::fromLatin1(kFolderSvg), theme::muted());
+  glyphs_[kGlyphFolderOpen] = strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted());
+  glyphs_[kGlyphFile] = strokeGlyph(QString::fromLatin1(kFileSvg), theme::faint());
   tree_->viewport()->update();
   update();
 }
 
-const QPixmap& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kind, 2)]; }
+const QIcon& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kind, 2)]; }
 
 void FileTreePanel::focusTree() {
   if (rootPath_.isEmpty()) emptyButton_->setFocus(Qt::OtherFocusReason);
@@ -812,9 +798,9 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   QAction* remove = nullptr;
   if (index.isValid()) {
     rename = menu.addAction(ui::tr("重命名"));
-    rename->setShortcut(QKeySequence(Qt::Key_F2));
+    rename->setShortcut(shortcuts::sequence(shortcuts::Action::Rename));
     remove = menu.addAction(ui::tr("删除"));
-    remove->setShortcut(QKeySequence(Qt::Key_Delete));
+    remove->setShortcut(shortcuts::sequence(shortcuts::Action::Delete));
   }
   menu.addSeparator();
   QAction* copy = menu.addAction(ui::tr("复制路径"));
@@ -855,20 +841,19 @@ bool FileTreePanel::eventFilter(QObject* watched, QEvent* event) {
   }
   if (watched == tree_ && event->type() == QEvent::KeyPress) {
     const auto* key = static_cast<QKeyEvent*>(event);
-    if (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) {
-      if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
-        activate(tree_->currentIndex(), false);
-        return true;
-      }
-      if (key->key() == Qt::Key_F2 && tree_->currentIndex().isValid()) {
-        beginRename(pathForIndex(tree_->currentIndex()));
-        return true;
-      }
-      if (key->key() == Qt::Key_Delete && tree_->currentIndex().isValid()) {
-        cancelRename();
-        emit deleteRequested(pathForIndex(tree_->currentIndex()));
-        return true;
-      }
+    if ((key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
+        (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+      activate(tree_->currentIndex(), false);
+      return true;
+    }
+    if (shortcuts::matches(shortcuts::Action::Rename, key) && tree_->currentIndex().isValid()) {
+      beginRename(pathForIndex(tree_->currentIndex()));
+      return true;
+    }
+    if (shortcuts::matches(shortcuts::Action::Delete, key) && tree_->currentIndex().isValid()) {
+      cancelRename();
+      emit deleteRequested(pathForIndex(tree_->currentIndex()));
+      return true;
     }
   }
   return QFrame::eventFilter(watched, event);
@@ -1094,7 +1079,7 @@ void SidePanel::applyTheme() {
       "QToolButton#sideClose:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
            theme::disabled().name()));
-  closeButton_->setIcon(QIcon(strokePixmap(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted())));
+  closeButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
   if (auto* effect = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) effect->setColor(theme::shadowColor());
   update();
 }
