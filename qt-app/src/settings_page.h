@@ -26,7 +26,7 @@ class QScrollArea;
 class QStackedWidget;
 class QToolButton;
 class QVBoxLayout;
-class SegmentedControl;
+class SelectPopup;
 class ShortcutRow;
 class ThemeTile;
 
@@ -42,6 +42,45 @@ class ToggleSwitch : public QAbstractButton {
   void keyPressEvent(QKeyEvent* event) override;
   void enterEvent(QEnterEvent* event) override;
   void leaveEvent(QEvent* event) override;
+};
+
+// A choice shown as a fixed-width button with the current option and a
+// chevron; clicking (or Space, Enter, Up, Down) opens a menu of the options
+// with a check on the current one. Every select is the same width, so the
+// controls line up down a card whatever the number of options.
+class SelectBox : public QAbstractButton {
+  Q_OBJECT
+ public:
+  explicit SelectBox(const QStringList& labels, QWidget* parent = nullptr);
+  int count() const { return labels_.size(); }
+  QString label(int index) const { return labels_.value(index); }
+  int current() const { return current_; }
+  // `animate` is accepted for parity with SegmentedControl; nothing animates.
+  void setCurrent(int index, bool animate = true);
+  bool isOpen() const;
+  void openPopup();
+  // The open menu, for tests; null while closed.
+  QWidget* popup() const;
+  QSize sizeHint() const override;
+  static constexpr int kWidth = 168;
+
+ signals:
+  void currentChanged(int index);
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
+  void enterEvent(QEnterEvent* event) override;
+  void leaveEvent(QEvent* event) override;
+  void focusInEvent(QFocusEvent* event) override;
+  void focusOutEvent(QFocusEvent* event) override;
+
+ private:
+  friend class SelectPopup;
+  void popupClosed();
+  QStringList labels_;
+  int current_ = 0;
+  SelectPopup* popup_ = nullptr;
 };
 
 class SettingsPage : public QWidget {
@@ -148,19 +187,19 @@ class SettingsPage : public QWidget {
   QList<QScrollArea*> scrolls_;
   QList<QWidget*> bodies_;
 
-  SegmentedControl* textSize_ = nullptr;
-  SegmentedControl* readingWidth_ = nullptr;
+  SelectBox* textSize_ = nullptr;
+  SelectBox* readingWidth_ = nullptr;
   ToggleSwitch* restoreLastFile_ = nullptr;
   ToggleSwitch* networkImages_ = nullptr;
   ToggleSwitch* autoHide_ = nullptr;
-  SegmentedControl* language_ = nullptr;
+  SelectBox* language_ = nullptr;
   QLabel* languageHint_ = nullptr;
-  SegmentedControl* autoSave_ = nullptr;
+  SelectBox* autoSave_ = nullptr;
   QLabel* autoSaveHint_ = nullptr;
   QWidget* delayRow_ = nullptr;
-  SegmentedControl* autoSaveDelay_ = nullptr;
-  SegmentedControl* externalChange_ = nullptr;
-  SegmentedControl* defaultView_ = nullptr;
+  SelectBox* autoSaveDelay_ = nullptr;
+  SelectBox* externalChange_ = nullptr;
+  SelectBox* defaultView_ = nullptr;
   ToggleSwitch* moveToTrash_ = nullptr;
   QLabel* trashHint_ = nullptr;
   QLabel* defaultViewHint_ = nullptr;

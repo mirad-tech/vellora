@@ -22,6 +22,10 @@
 #include <QIcon>
 #include <QLineEdit>
 #include <QPainterPath>
+#include <QCloseEvent>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QScreen>
 #include <QTime>
 #include <QTimer>
 
@@ -101,6 +105,288 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   painter.setPen(on ? Qt::NoPen : QPen(theme::border(), 0.5));
   painter.setBrush(on ? theme::surface() : theme::raised());
   painter.drawEllipse(knob);
+}
+
+// ---------------------------------------------------------------- SelectBox
+
+// The open menu: a frameless popup with a soft shadow in its transparent
+// margin, one 32 px row per option, the current one checked.
+class SelectPopup final : public QWidget {
+ public:
+  static constexpr int kShadow = 12;  // transparent margin for the shadow
+  static constexpr int kPad = 4;
+  static constexpr int kRow = 32;
+
+  // A child of the window rather than a top-level popup, so the rounded
+  // corners and shadow need no window compositor (plain X11 draws a
+  // translucent popup's margin black).
+  explicit SelectPopup(SelectBox* owner) : QWidget(owner->window()), owner_(owner) {
+    setAttribute(Qt::WA_DeleteOnClose, true);
+    setAttribute(Qt::WA_Hover, true);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    qApp->installEventFilter(this);
+    setAccessibleName(owner->accessibleName());
+    hovered_ = owner->current();
+    const QFontMetrics metrics(theme::uiFont(13, QFont::Medium));
+    int width = SelectBox::kWidth;
+    for (const QString& label : owner->labels_) width = qMax(width, metrics.horizontalAdvance(label) + 10 + 32 + 2 * kPad);
+    menuSize_ = QSize(width, 2 * kPad + kRow * owner->count() + (owner->count() - 1));
+    resize(menuSize_ + QSize(2 * kShadow, 2 * kShadow));
+  }
+
+  void place() {
+    // Right-aligned under the button, 4 px apart; above it when the window
+    // has no room below.
+    QWidget* host = parentWidget();
+    const QPoint topRight = owner_->mapTo(host, QPoint(owner_->width(), 0));
+    int x = topRight.x() - menuSize_.width();
+    int y = topRight.y() + owner_->height() + 4;
+    up_ = false;
+    if (y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8) {
+      y = topRight.y() - 4 - menuSize_.height();
+      up_ = true;
+    }
+    x = qBound(8, x, qMax(8, host->width() - menuSize_.width() - 8));
+    move(x - kShadow, y - kShadow);
+    raise();
+  }
+
+  bool opensUp() const { return up_; }
+
+ protected:
+  QRect rowRect(int index) const {
+    return QRect(kShadow + kPad, kShadow + kPad + index * (kRow + 1), menuSize_.width() - 2 * kPad, kRow);
+  }
+  int rowAt(const QPoint& pos) const {
+    for (int i = 0; i < owner_->count(); ++i)
+      if (rowRect(i).contains(pos)) return i;
+    return -1;
+  }
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF menu(kShadow, kShadow, menuSize_.width(), menuSize_.height());
+    // Two soft layers under the menu, then the 1 px line around it.
+    const bool dark = theme::isDark();
+    painter.setPen(Qt::NoPen);
+    for (int i = 1; i <= 8; ++i) {
+      painter.setBrush(QColor(0, 0, 0, (dark ? 18 : 6) - (dark ? 2 : 0) * (i > 6)));
+      const qreal spread = i * 1.25;
+      painter.drawRoundedRect(menu.adjusted(-spread * 0.6, -spread * 0.2, spread * 0.6, spread), 10 + spread, 10 + spread);
+    }
+    painter.setBrush(theme::raised());
+    painter.setPen(QPen(theme::borderStrong(), 1));
+    painter.drawRoundedRect(menu.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    for (int i = 0; i < owner_->count(); ++i) {
+      const QRect row = rowRect(i);
+      if (i == hovered_) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(theme::hover());
+        painter.drawRoundedRect(row, 6, 6);
+      }
+      const bool current = i == owner_->current();
+      painter.setPen(theme::text());
+      painter.setFont(theme::uiFont(13, current ? QFont::Medium : QFont::Normal));
+      painter.drawText(row.adjusted(10, 0, -32, 0), Qt::AlignVCenter | Qt::AlignLeft, owner_->label(i));
+      if (current) {
+        QPainterPath check;
+        const QPointF c(row.right() - 15.5, row.center().y() + 0.5);
+        check.moveTo(c + QPointF(-4.5, 0));
+        check.lineTo(c + QPointF(-1.5, 3));
+        check.lineTo(c + QPointF(4.5, -3.5));
+        painter.setPen(QPen(theme::text(), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(check);
+      }
+    }
+  }
+  void mouseMoveEvent(QMouseEvent* event) override {
+    const int row = rowAt(event->position().toPoint());
+    if (row >= 0 && row != hovered_) { hovered_ = row; update(); }
+  }
+  void mouseReleaseEvent(QMouseEvent* event) override {
+    if (event->button() != Qt::LeftButton) return;
+    const int row = rowAt(event->position().toPoint());
+    if (row >= 0) choose(row);
+  }
+  void keyPressEvent(QKeyEvent* event) override {
+    const int last = owner_->count() - 1;
+    switch (event->key()) {
+      case Qt::Key_Down: hovered_ = hovered_ >= last ? 0 : hovered_ + 1; update(); break;
+      case Qt::Key_Up: hovered_ = hovered_ <= 0 ? last : hovered_ - 1; update(); break;
+      case Qt::Key_Home: hovered_ = 0; update(); break;
+      case Qt::Key_End: hovered_ = last; update(); break;
+      case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space:
+        if (hovered_ >= 0) choose(hovered_);
+        break;
+      case Qt::Key_Escape: case Qt::Key_Tab: case Qt::Key_Backtab: close(); break;
+      default: QWidget::keyPressEvent(event); return;
+    }
+    event->accept();
+  }
+  void closeEvent(QCloseEvent* event) override {
+    qApp->removeEventFilter(this);
+    if (owner_) {
+      owner_->popupClosed();
+      if (hasFocus() || !QApplication::focusWidget()) owner_->setFocus(Qt::PopupFocusReason);
+    }
+    QWidget::closeEvent(event);
+  }
+  void focusOutEvent(QFocusEvent* event) override {
+    QWidget::focusOutEvent(event);
+    if (event->reason() != Qt::PopupFocusReason && isVisible()) close();
+  }
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    // A press or wheel anywhere outside closes the menu, like a popup; a
+    // press on the button itself only closes it (no reopen).
+    switch (event->type()) {
+      case QEvent::MouseButtonPress:
+      case QEvent::MouseButtonDblClick:
+      case QEvent::Wheel: {
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget || widget == this || isAncestorOf(widget)) break;
+        const bool onOwner = owner_ && (widget == owner_ || owner_->isAncestorOf(widget));
+        close();
+        if (onOwner && event->type() != QEvent::Wheel) return true;
+        break;
+      }
+      case QEvent::Resize:
+      case QEvent::WindowDeactivate:
+        if (watched == parentWidget()) close();
+        break;
+      default: break;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+ private:
+  void choose(int index) {
+    QPointer<SelectBox> owner = owner_;
+    close();
+    if (owner) owner->setCurrent(index);
+  }
+  QPointer<SelectBox> owner_;
+  QSize menuSize_;
+  int hovered_ = -1;
+  bool up_ = false;
+};
+
+SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
+    : QAbstractButton(parent), labels_(labels.isEmpty() ? QStringList{QString()} : labels) {
+  setCursor(Qt::PointingHandCursor);
+  setFocusPolicy(Qt::StrongFocus);
+  setAttribute(Qt::WA_Hover, true);
+  setFixedSize(sizeHint());
+  setText(labels_.value(current_));
+  setAccessibleDescription(text());
+  connect(this, &QAbstractButton::clicked, this, [this] {
+    if (isOpen()) popup_->close();
+    else openPopup();
+  });
+  if (auto* hints = QGuiApplication::styleHints()) {
+    connect(hints, &QStyleHints::colorSchemeChanged, this, [this] { update(); });
+  }
+}
+
+QSize SelectBox::sizeHint() const {
+  // Wide enough for the longest option, but every select at least kWidth.
+  const QFontMetrics metrics(theme::uiFont(13));
+  int width = kWidth;
+  for (const QString& label : labels_) width = qMax(width, metrics.horizontalAdvance(label) + 12 + 32);
+  return QSize(width, 32);
+}
+
+void SelectBox::setCurrent(int index, bool) {
+  index = qBound(0, index, int(labels_.size()) - 1);
+  if (index == current_) return;
+  current_ = index;
+  setText(labels_.value(index));
+  setAccessibleDescription(text());
+  update();
+  emit currentChanged(index);
+}
+
+bool SelectBox::isOpen() const { return popup_ && popup_->isVisible(); }
+
+QWidget* SelectBox::popup() const { return isOpen() ? popup_ : nullptr; }
+
+void SelectBox::openPopup() {
+  if (isOpen() || !isEnabled()) return;
+  popup_ = new SelectPopup(this);
+  popup_->place();
+  popup_->show();
+  popup_->setFocus(Qt::PopupFocusReason);
+  update();
+}
+
+void SelectBox::popupClosed() {
+  popup_ = nullptr;
+  update();
+}
+
+void SelectBox::paintEvent(QPaintEvent*) {
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  if (!isEnabled()) painter.setOpacity(0.4);
+  // Same surface as the page's secondary buttons. Keyboard focus shows as the
+  // hover fill, never as a coloured ring.
+  const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  painter.setPen(QPen(theme::borderStrong(), 1));
+  painter.setBrush(theme::raised());
+  painter.drawRoundedRect(box, theme::radiusControl(), theme::radiusControl());
+  if (underMouse() || hasFocus() || isOpen() || isDown()) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(isDown() ? theme::pressed() : theme::hover());
+    painter.drawRoundedRect(box, theme::radiusControl(), theme::radiusControl());
+  }
+  painter.setPen(theme::text());
+  painter.setFont(theme::uiFont(13));
+  const QRect textRect = rect().adjusted(12, 0, -32, 0);
+  painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                   painter.fontMetrics().elidedText(text(), Qt::ElideRight, textRect.width()));
+  // Chevron, 1.5 px stroke, pointing up while the menu is open.
+  const QPointF c(width() - 16, height() / 2.0);
+  const qreal dy = isOpen() ? -1.5 : 1.5;
+  QPainterPath chevron;
+  chevron.moveTo(c + QPointF(-4, -dy));
+  chevron.lineTo(c + QPointF(0, dy));
+  chevron.lineTo(c + QPointF(4, -dy));
+  painter.setPen(QPen(theme::faint(), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.setBrush(Qt::NoBrush);
+  painter.drawPath(chevron);
+}
+
+void SelectBox::keyPressEvent(QKeyEvent* event) {
+  switch (event->key()) {
+    case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space:
+    case Qt::Key_Down: case Qt::Key_Up:
+      openPopup();
+      event->accept();
+      return;
+    default: break;
+  }
+  QAbstractButton::keyPressEvent(event);
+}
+
+void SelectBox::enterEvent(QEnterEvent* event) {
+  QAbstractButton::enterEvent(event);
+  update();
+}
+
+void SelectBox::leaveEvent(QEvent* event) {
+  QAbstractButton::leaveEvent(event);
+  update();
+}
+
+void SelectBox::focusInEvent(QFocusEvent* event) {
+  QAbstractButton::focusInEvent(event);
+  update();
+}
+
+void SelectBox::focusOutEvent(QFocusEvent* event) {
+  QAbstractButton::focusOutEvent(event);
+  update();
 }
 
 // ---------------------------------------------------------------- page parts
@@ -431,7 +717,8 @@ class ThemeTile final : public QAbstractButton {
     painter.restore();
     const bool focusVisible = hasFocus() && focusPolicy() != Qt::NoFocus;
     QPen pen = isChecked() ? QPen(theme::text(), 2) : QPen(underMouse() ? theme::borderStrong() : theme::border(), 1);
-    if (focusVisible && !isChecked()) pen = QPen(theme::focusRing(), 2);
+    // Keyboard focus looks like hover: a stronger line, never a coloured ring.
+    if (focusVisible && !isChecked()) pen = QPen(theme::borderStrong(), 1);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
     const qreal inset = pen.widthF() / 2;
@@ -515,7 +802,7 @@ class KeyCapsButton final : public QAbstractButton {
     painter.setRenderHint(QPainter::Antialiasing, true);
     const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (recording_) {
-      painter.setPen(QPen(theme::focusRing(), 1.5));
+      painter.setPen(QPen(theme::text(), 1));
       painter.setBrush(theme::raised());
       painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
       painter.setPen(theme::muted());
@@ -524,7 +811,7 @@ class KeyCapsButton final : public QAbstractButton {
       return;
     }
     if (underMouse() || hasFocus()) {
-      painter.setPen(hasFocus() ? QPen(theme::focusRing(), 1.5) : Qt::NoPen);
+      painter.setPen(Qt::NoPen);
       painter.setBrush(theme::hover());
       painter.drawRoundedRect(box, 8, 8);
     }
@@ -810,6 +1097,14 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   buildShortcuts();
   buildUpdates();
   buildAbout();
+  // Every select on the page as wide as the widest one needs, so they line
+  // up down the cards in either language.
+  {
+    const QList<SelectBox*> selects = findChildren<SelectBox*>();
+    int width = SelectBox::kWidth;
+    for (SelectBox* select : selects) width = qMax(width, select->sizeHint().width());
+    for (SelectBox* select : selects) select->setFixedWidth(width);
+  }
 
   setPreferences(preferences_);
   applyTheme();
@@ -959,20 +1254,20 @@ void SettingsPage::buildAppearance() {
   card->layout()->addWidget(tiles);
 
   card = section(body, layout, ui::tr("阅读"));
-  textSize_ = new SegmentedControl({ui::tr("小"), ui::tr("标准"), ui::tr("大"), ui::tr("特大")}, card);
+  textSize_ = new SelectBox({ui::tr("小"), ui::tr("标准"), ui::tr("大"), ui::tr("特大")}, card);
   textSize_->setObjectName(QStringLiteral("textSizeChoice"));
   textSize_->setAccessibleName(ui::tr("字号"));
-  connect(textSize_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(textSize_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.textSize = static_cast<app_settings::TextSize>(index);
     refreshPreview();
     publish();
   });
   addRow(card, ui::tr("字号"), ui::tr("文档正文的文字大小"), textSize_);
-  readingWidth_ = new SegmentedControl({ui::tr("窄"), ui::tr("标准"), ui::tr("宽")}, card);
+  readingWidth_ = new SelectBox({ui::tr("窄"), ui::tr("标准"), ui::tr("宽")}, card);
   readingWidth_->setObjectName(QStringLiteral("readingWidthChoice"));
   readingWidth_->setAccessibleName(ui::tr("阅读宽度"));
-  connect(readingWidth_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(readingWidth_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.readingWidth = static_cast<app_settings::ReadingWidth>(index);
     publish();
@@ -1005,29 +1300,29 @@ void SettingsPage::buildEditing() {
   QVBoxLayout* layout = nullptr;
   QWidget* body = buildPage(Editing, &layout);
   QWidget* card = section(body, layout, ui::tr("保存"));
-  autoSave_ = new SegmentedControl({ui::tr("关闭"), ui::tr("输入停顿后"), ui::tr("离开时")}, card);
+  autoSave_ = new SelectBox({ui::tr("关闭"), ui::tr("输入停顿后"), ui::tr("离开时")}, card);
   autoSave_->setObjectName(QStringLiteral("autoSaveChoice"));
   autoSave_->setAccessibleName(ui::tr("自动保存"));
-  connect(autoSave_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(autoSave_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.autoSave = static_cast<app_settings::AutoSave>(index);
     refreshEditingDescriptions();
     publish();
   });
   addRow(card, ui::tr("自动保存"), QStringLiteral(" "), autoSave_, &autoSaveHint_);
-  autoSaveDelay_ = new SegmentedControl({ui::tr("%1 秒").arg(1), ui::tr("%1 秒").arg(3), ui::tr("%1 秒").arg(10)}, card);
+  autoSaveDelay_ = new SelectBox({ui::tr("%1 秒").arg(1), ui::tr("%1 秒").arg(3), ui::tr("%1 秒").arg(10)}, card);
   autoSaveDelay_->setObjectName(QStringLiteral("autoSaveDelayChoice"));
   autoSaveDelay_->setAccessibleName(ui::tr("停顿时长"));
-  connect(autoSaveDelay_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(autoSaveDelay_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.autoSaveDelaySeconds = index == 0 ? 1 : index == 2 ? 10 : 3;
     publish();
   });
   delayRow_ = addRow(card, ui::tr("停顿时长"), QString(), autoSaveDelay_, nullptr, true);
-  externalChange_ = new SegmentedControl({ui::tr("询问"), ui::tr("自动重新加载")}, card);
+  externalChange_ = new SelectBox({ui::tr("询问"), ui::tr("自动重新加载")}, card);
   externalChange_->setObjectName(QStringLiteral("externalChangeChoice"));
   externalChange_->setAccessibleName(ui::tr("文件被其他程序修改时"));
-  connect(externalChange_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(externalChange_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.externalChange = static_cast<app_settings::ExternalChange>(index);
     publish();
@@ -1036,10 +1331,10 @@ void SettingsPage::buildEditing() {
          externalChange_);
 
   card = section(body, layout, ui::tr("打开与删除"));
-  defaultView_ = new SegmentedControl({ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")}, card);
+  defaultView_ = new SelectBox({ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")}, card);
   defaultView_->setObjectName(QStringLiteral("defaultViewChoice"));
   defaultView_->setAccessibleName(ui::tr("默认查看方式"));
-  connect(defaultView_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(defaultView_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.defaultView = static_cast<app_settings::DefaultView>(index);
     publish();
@@ -1118,10 +1413,10 @@ void SettingsPage::buildInterface() {
     publish();
   });
   addRow(card, ui::tr("启动时打开上次的文件"), QString(), restoreLastFile_);
-  language_ = new SegmentedControl({ui::tr("跟随系统"), kChineseName, kEnglishName}, card);
+  language_ = new SelectBox({ui::tr("跟随系统"), kChineseName, kEnglishName}, card);
   language_->setObjectName(QStringLiteral("languageChoice"));
   language_->setAccessibleName(ui::tr("界面语言"));
-  connect(language_, &SegmentedControl::currentChanged, this, [this](int index) {
+  connect(language_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.language = static_cast<app_settings::LanguageChoice>(index);
     refreshLanguageHint();
@@ -1598,7 +1893,7 @@ void SettingsPage::applyTheme() {
                theme::rgbaCss(theme::hover()), theme::primaryHover().name(),
                theme::dangerText().name())
           .arg(theme::rgbaCss(theme::pressed()), theme::faint().name(), theme::disabled().name(),
-               theme::bg().name(), theme::raised().name(), theme::focusRing().name());
+               theme::bg().name(), theme::raised().name(), theme::rgbaCss(theme::borderStrong()));
   css += QStringLiteral(
              "#updateDot { border-radius: 3px; background: %1; }"
              "#updateDot[state=\"ok\"] { background: %2; }"

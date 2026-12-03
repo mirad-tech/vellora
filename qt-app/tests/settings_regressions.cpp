@@ -121,14 +121,14 @@ class SettingsRegressions : public QObject {
           problems << QStringLiteral("category %1 is cut off").arg(list->item(i)->text());
       }
     }
-    for (auto* control : root->findChildren<SegmentedControl*>()) {
-      if (!control->isVisibleTo(root)) continue;
-      const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
-      const int segment = (control->width() - 2) / control->count();
-      for (int i = 0; i < control->count(); ++i) {
-        if (metrics.horizontalAdvance(control->label(i)) + 8 > segment)
-          problems << QStringLiteral("segment %1 needs %2px, has %3px")
-                          .arg(control->label(i)).arg(metrics.horizontalAdvance(control->label(i)) + 8).arg(segment);
+    for (auto* select : root->findChildren<SelectBox*>()) {
+      if (!select->isVisibleTo(root)) continue;
+      const QFontMetrics metrics(theme::uiFont(13));
+      // 12 px before the text, 32 px for the chevron.
+      for (int i = 0; i < select->count(); ++i) {
+        if (metrics.horizontalAdvance(select->label(i)) + 44 > select->width())
+          problems << QStringLiteral("option %1 needs %2px, has %3px")
+                          .arg(select->label(i)).arg(metrics.horizontalAdvance(select->label(i)) + 44).arg(select->width());
       }
     }
     // Nothing sticks out past the right edge of the box it sits in.
@@ -556,12 +556,12 @@ class SettingsRegressions : public QObject {
     // Up/Down move through the categories and show each at once.
     QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Editing);
-    QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("autoSaveChoice"))->isVisible());
+    QVERIFY(page->findChild<SelectBox*>(QStringLiteral("autoSaveChoice"))->isVisible());
     QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Interface);
     QVERIFY(autoHide->isVisible());
     QVERIFY(!themeChoice->isVisible());
-    QVERIFY(page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"))->isVisible());
+    QVERIFY(page->findChild<SelectBox*>(QStringLiteral("languageChoice"))->isVisible());
     QTest::keyClick(list, Qt::Key_Down);
     QCOMPARE(page->currentCategory(), SettingsPage::Shortcuts);
     QVERIFY(page->findChild<QLineEdit*>(QStringLiteral("shortcutFilter"))->isVisible());
@@ -724,7 +724,7 @@ class SettingsRegressions : public QObject {
     auto* themeChoice = page->findChild<QWidget*>(QStringLiteral("themeChoice"));
     auto* autoHide = page->findChild<ToggleSwitch*>(QStringLiteral("autoHideToggle"));
     auto* startup = page->findChild<ToggleSwitch*>(QStringLiteral("startupCheckToggle"));
-    auto* language = page->findChild<SegmentedControl*>(QStringLiteral("languageChoice"));
+    auto* language = page->findChild<SelectBox*>(QStringLiteral("languageChoice"));
     QVERIFY(themeChoice && autoHide && startup && language);
     QCOMPARE(themeChoice->accessibleName(), ui::tr("主题"));
     QCOMPARE(language->accessibleName(), ui::tr("界面语言"));
@@ -1315,6 +1315,78 @@ class SettingsRegressions : public QObject {
     QCoreApplication::processEvents();
     if (list) problems << clipped(page);
     return problems;
+  }
+
+  // Multi-option settings are same-width dropdowns that line up down the
+  // card; they open from the mouse or the keyboard, check the current option
+  // and never draw a coloured focus ring.
+  void choicesAreAlignedDropdowns() {
+    MainWindow w;
+    w.resize(1100, 760);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    page->setCurrentCategory(SettingsPage::Editing);
+    QTest::qWait(50);
+    QList<SelectBox*> selects;
+    for (const char* name : {"autoSaveChoice", "autoSaveDelayChoice", "externalChangeChoice", "defaultViewChoice"}) {
+      auto* select = page->findChild<SelectBox*>(QLatin1String(name));
+      QVERIFY2(select, name);
+      selects << select;
+    }
+    const int right = selects[0]->mapTo(page, QPoint(selects[0]->width(), 0)).x();
+    for (SelectBox* select : selects) {
+      QCOMPARE(select->width(), selects[0]->width());
+      QCOMPARE(select->mapTo(page, QPoint(select->width(), 0)).x(), right);
+    }
+
+    SelectBox* autoSave = selects[0];
+    const int before = autoSave->current();
+    QSignalSpy changed(autoSave, &SelectBox::currentChanged);
+    autoSave->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(autoSave, Qt::Key_Space);
+    QTRY_VERIFY(autoSave->isOpen());
+    QWidget* menu = autoSave->popup();
+    QVERIFY(menu && !menu->isWindow() && menu->hasFocus());
+    QTest::keyClick(menu, Qt::Key_Down);
+    QTest::keyClick(menu, Qt::Key_Return);
+    QTRY_VERIFY(!autoSave->isOpen());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(autoSave->current(), (before + 1) % autoSave->count());
+    QCOMPARE(static_cast<int>(w.preferences().autoSave), autoSave->current());
+    QCOMPARE(autoSave->text(), autoSave->label(autoSave->current()));
+
+    // Esc closes without changing anything; a click picks an option.
+    QTest::mouseClick(autoSave, Qt::LeftButton);
+    QTRY_VERIFY(autoSave->isOpen());
+    QTest::keyClick(autoSave->popup(), Qt::Key_Escape);
+    QTRY_VERIFY(!autoSave->isOpen());
+    QCOMPARE(changed.count(), 1);
+    QTest::mouseClick(autoSave, Qt::LeftButton);
+    QTRY_VERIFY(autoSave->isOpen());
+    menu = autoSave->popup();
+    // Rows start 12 + 4 px in and are 33 px apart.
+    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(40, 16 + 16));
+    QTRY_VERIFY(!autoSave->isOpen());
+    QCOMPARE(autoSave->current(), 0);
+
+    // Focus is drawn without the blue focus colour.
+    autoSave->setFocus(Qt::TabFocusReason);
+    QImage image(autoSave->size() * 2, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(2);
+    image.fill(Qt::transparent);
+    autoSave->render(&image);
+    const QColor ring = theme::focusRing();
+    for (int y = 0; y < image.height(); ++y)
+      for (int x = 0; x < image.width(); ++x) {
+        const QColor c = image.pixelColor(x, y);
+        QVERIFY2(!(qAbs(c.red() - ring.red()) < 24 && qAbs(c.green() - ring.green()) < 24 &&
+                   qAbs(c.blue() - ring.blue()) < 24 && c.alpha() > 128),
+                 "focus ring colour drawn");
+      }
+    w.closeSettings();
   }
 
   void pageTextFitsInBothLanguagesThemesAndWidths() {
