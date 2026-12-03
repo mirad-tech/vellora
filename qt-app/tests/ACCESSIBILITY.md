@@ -22,7 +22,7 @@
 ## 自动测试
 
 独立项目：`accessibility_regressions.pro`，目标名
-`vellora-accessibility-regressions.exe`。使用与主项目相同的 Qt 6.8 MSVC kit 和
+`vellora-accessibility-regressions.exe`。使用与主项目相同的 Qt 6.12 MSVC kit 和
 新构建的 `vellora_bridge.lib`。`BRIDGE_DIR` 可覆盖桥接库位置。
 
 在配置好 MSVC/Windows SDK 环境后，在独立输出目录执行：

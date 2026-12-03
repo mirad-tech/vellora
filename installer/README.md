@@ -4,17 +4,17 @@
 
 ## 构建与产物
 
-需要已有 Rust MSVC 工具链、Visual Studio C++ x64 Build Tools、Windows SDK、Qt 6.8.3 MSVC2022 x64（qtbase、qtsvg、qtimageformats）和官方 NSIS。Qt 安装须保留这三个模块的 `sbom/*.spdx.json`。
+需要已有 Rust MSVC 工具链、Visual Studio C++ x64 Build Tools、Windows SDK、Qt 6.12.1 MSVC2022 x64（qtbase、qtsvg、qtimageformats）和官方 NSIS。Qt 安装须保留这三个模块的 `sbom/*.spdx.json`。
 
 在仓库根目录的 PowerShell 中运行，按实际安装位置调整路径：
 
 ```powershell
-./installer/package-qt.ps1 -QtRoot 'C:\Qt\6.8.3\msvc2022_64' -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
+./installer/package-qt.ps1 -QtRoot 'C:\Qt\6.12.1\msvc2022_64' -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 脚本先调用 `qt-app/build.ps1` 构建 Rust 桥接库和 Qt 应用，默认运行 Rust 与 Qt 离屏回归。`-RunTests $false` 可跳过回归测试。构建和回归入口详见 [Qt 开发说明](../qt-app/README.md) 与 [测试说明](../qt-app/tests/README.md)。
 
-- `-QtRoot` 默认读取 `QT_ROOT`，未设置时使用仓库内的 `qt/6.8.3/msvc2022_64`。
+- `-QtRoot` 默认读取 `QT_ROOT`，未设置时使用仓库内的 `qt/6.12.1/msvc2022_64`。
 - `-BuildRoot` 默认是 `target/qt-release`；可通过 `-CargoTargetDir`、`-MsvcRoot`、`-WindowsSdkRoot` 指定工具链和构建路径。
 - `-OutputDir` 默认是新建的 `target/qt-package-yyyyMMdd-HHmmss`。指定的输出目录必须不存在，脚本拒绝覆盖已有目录。
 - `-MakeNsis` 未指定时查找 `%LOCALAPPDATA%\tauri\NSIS\makensis.exe`；脚本不会下载或安装工具。

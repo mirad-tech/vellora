@@ -94,10 +94,10 @@ Updating: from 0.2.1 on, the AppImage carries update information and each releas
 
 The interface uses Qt Widgets; Markdown and file handling are in Rust, linked through a static bridge.
 
-You need the Rust MSVC toolchain, Visual Studio C++ x64 Build Tools, the Windows SDK, and Qt 6.8.3 MSVC2022 x64 (qtbase, qtsvg, qtimageformats). From PowerShell in the repository root, run:
+You need the Rust MSVC toolchain, Visual Studio C++ x64 Build Tools, the Windows SDK, and Qt 6.12.1 MSVC2022 x64 (qtbase, qtsvg, qtimageformats). From PowerShell in the repository root, run:
 
 ```powershell
-.\qt-app\build.ps1 -QtRoot 'C:\Qt\6.8.3\msvc2022_64' -Test -EmitLegacyOutput $false
+.\qt-app\build.ps1 -QtRoot 'C:\Qt\6.12.1\msvc2022_64' -Test -EmitLegacyOutput $false
 ```
 
 Replace the Qt path with your own install location. The output is `target\qt-release\app\vellora.exe`, which needs the matching Qt DLLs to run. `-Test` runs the Rust and Qt automated tests.
@@ -106,7 +106,7 @@ The packaging script is `installer\package-qt.ps1`. It also needs the official N
 
 ### Linux
 
-You need Rust (stable, from `rustup` or your distribution's cargo), a C++17 compiler, `make`, and Qt 6 (qtbase, qtsvg; 6.8 LTS recommended, a distribution's Qt 6.8 works too). On Debian / Ubuntu:
+You need Rust (stable, from `rustup` or your distribution's cargo), a C++17 compiler, `make`, and Qt 6 (qtbase, qtsvg; 6.12 LTS recommended; a distribution's Qt 6.8 or newer works too). On Debian / Ubuntu:
 
 ```sh
 sudo apt install build-essential qt6-base-dev qt6-base-dev-tools qt6-svg-dev qmake6
@@ -129,7 +129,7 @@ Build an AppImage (downloads linuxdeploy and its Qt plugin automatically; no FUS
 ./installer/linux/package-appimage.sh            # output in target/appimage/
 ```
 
-An AppImage only runs on distributions whose glibc is at least as new as the build machine's. CI builds with Qt 6.8.3, x86_64 on Ubuntu 22.04 and aarch64 on Ubuntu 24.04, and uploads both AppImages as build artifacts.
+An AppImage only runs on distributions whose glibc is at least as new as the build machine's. CI builds with Qt 6.12.1, x86_64 on Ubuntu 22.04 and aarch64 on Ubuntu 24.04, and uploads both AppImages as build artifacts.
 
 ## License
 

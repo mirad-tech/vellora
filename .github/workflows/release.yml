@@ -37,13 +37,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Qt 6.8.3 MSVC 2022 x64
+      - name: Install Qt 6.12.1 MSVC 2022 x64
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.12.1'
           host: 'windows'
           target: 'desktop'
           arch: 'win64_msvc2022_64'
+          # aqtinstall 3.3.0 can't read Qt 6.12's per-compiler Windows repository
+          # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
           modules: 'qtimageformats'
           cache: 'true'
 
@@ -96,10 +99,10 @@ jobs:
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core file
 
-      - name: Install Qt 6.8.3 (${{ matrix.qt_arch }})
+      - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.12.1'
           host: ${{ matrix.qt_host }}
           target: 'desktop'
           arch: ${{ matrix.qt_arch }}
