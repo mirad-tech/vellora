@@ -274,6 +274,14 @@ class DocumentView : public QAbstractScrollArea {
   void deleteBackward();
   void deleteForward();
   void splitBlockAtCursor();
+  // Cross-block selection edits (delete, type, paste, IME, line breaks) go
+  // through these so a merge never leaves text in a rule, code, raw or
+  // placeholder block whose serialization would drop or rewrite it.
+  enum class SelectionEdit { Refused, Collapsed, Ready };
+  SelectionEdit prepareSelectionEdit(QTextCursor& range) const;
+  bool removeSelectionForEdit(QTextCursor& range);
+  bool holdsEditableText(const QTextBlock& block) const;
+  bool mergesSafely(const QTextBlock& block) const;
   bool protectNestedStructure(const QTextCursor& range);
   void resetCaretBlink();
   void clearPreeditLayout();
