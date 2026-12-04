@@ -682,7 +682,9 @@ void DocumentView::applyReadingWidth() {
 }
 
 int DocumentView::contentWidth() const {
-  if (previewMode_) return qMax(160, viewport()->width());
+  // A hidden preview's viewport keeps its old (often 160 px) width until it is
+  // shown; images measured against it leave the preview too short.
+  if (previewMode_) return qMax(160, isVisible() ? viewport()->width() : width() - 2 * frameWidth());
   const int available = qMin(theme::documentMaxWidth(), viewport()->width());
   const int padding = width() < 760 ? 20 : theme::documentPaddingInline();
   return qMax(160, available - padding * 2);
@@ -1707,6 +1709,8 @@ void DocumentView::relayout() {
     // object height in the parent, even after the child paints at full width.
     // Raw previews occupy the entire reading column, with no inner gutter.
     surface.preview->document()->setTextWidth(width);
+    // Its image and code boxes are painted from rects cached at the old width.
+    surface.preview->rebuildDecorations();
   }
 
   // Frames can be destroyed/recreated by delete and undo. Never retain a stale

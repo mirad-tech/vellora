@@ -1893,6 +1893,7 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   if (width != theme::documentMaxWidth()) {
     theme::setDocumentMaxWidth(width);
     documentView_->applyReadingWidth();
+    sourceView_->applyReadingWidth();
   }
   const qreal scale = app_settings::textScale(preferences.textSize);
   if (!qFuzzyCompare(scale, theme::textScale())) {

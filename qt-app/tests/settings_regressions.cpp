@@ -1230,6 +1230,20 @@ class SettingsRegressions : public QObject {
     prefs.readingWidth = ReadingWidth::Narrow;
     w.setPreferences(prefs);
     QCOMPARE(qRound(view->document()->textWidth()), 680 - 2 * theme::documentPaddingInline());
+    // The source view follows at once too, without a window resize.
+    w.findChild<Toolbar*>()->modeSwitch()->setCurrent(1, false);
+    waitIdle(w);
+    auto* source = w.findChild<SourceView*>();
+    QTRY_VERIFY(source->isVisible());
+    const int narrowColumn = source->viewport()->width();
+    prefs.readingWidth = ReadingWidth::Wide;
+    w.setPreferences(prefs);
+    QCOMPARE(source->viewport()->width() - narrowColumn, 1000 - 680);
+    prefs.readingWidth = ReadingWidth::Narrow;
+    w.setPreferences(prefs);
+    QCOMPARE(source->viewport()->width(), narrowColumn);
+    w.findChild<Toolbar*>()->modeSwitch()->setCurrent(0, false);
+    waitIdle(w);
     {
       QSettings settings;
       QCOMPARE(settings.value(QStringLiteral("appearance/readingWidth")).toString(), QStringLiteral("narrow"));

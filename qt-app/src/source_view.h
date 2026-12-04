@@ -22,6 +22,8 @@ class SourceView : public QPlainTextEdit {
   bool isComposing() const { return composing_; }
   void applyTheme();
   void applyTextSize();
+  // Settings > Reading width: centre the column at the new maximum width.
+  void applyReadingWidth() { rebuildMargins(); }
 
  signals:
   void compositionStateChanged(bool composing);
