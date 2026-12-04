@@ -270,33 +270,100 @@ pub fn splice_markdown(source: &str, edits: &[(usize, String)]) -> Result<String
   let replacements: std::collections::HashMap<_, _> =
     edits.iter().map(|(index, text)| (*index, text)).collect();
   let ending = crate::document_line_ending(source);
-  let mut output = String::with_capacity(source.len());
+  // One piece per original segment; `changed` marks a piece whose bytes differ
+  // from the original (a replacement or a removal).
+  let mut pieces: Vec<(String, bool)> = Vec::with_capacity(snapshot.ranges.len());
   for (index, range) in snapshot.ranges.iter().enumerate() {
     let original = &snapshot.source[range.clone()];
-    if let Some(text) = replacements.get(&index) {
-      if text.is_empty() {
-        continue;
-      }
-      if text.as_str() == original {
-        output.push_str(text);
-        continue;
-      }
-      let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-      let body = normalized.trim_end_matches('\n');
-      output.push_str(&body.replace('\n', ending));
-      let suffix_start = original.trim_end_matches([' ', '\t', '\r', '\n']).len();
-      let suffix = &original[suffix_start..];
-      if let Some(newline) = suffix.find(['\r', '\n']) {
-        output.push_str(&suffix[newline..]);
-      } else if index + 1 < snapshot.ranges.len() {
-        output.push_str(ending);
-        output.push_str(ending);
-      }
-    } else {
-      output.push_str(original);
+    let Some(text) = replacements.get(&index) else {
+      pieces.push((original.to_string(), false));
+      continue;
+    };
+    if text.is_empty() {
+      pieces.push((String::new(), true));
+      continue;
     }
+    if text.as_str() == original {
+      pieces.push((original.to_string(), false));
+      continue;
+    }
+    let mut piece = String::new();
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let body = normalized.trim_end_matches('\n');
+    piece.push_str(&body.replace('\n', ending));
+    let suffix_start = original.trim_end_matches([' ', '\t', '\r', '\n']).len();
+    let suffix = &original[suffix_start..];
+    if let Some(newline) = suffix.find(['\r', '\n']) {
+      piece.push_str(&suffix[newline..]);
+    } else if index + 1 < snapshot.ranges.len() {
+      piece.push_str(ending);
+      piece.push_str(ending);
+    }
+    pieces.push((piece, true));
+  }
+  keep_block_boundaries(&mut pieces, ending);
+  let mut output = String::with_capacity(source.len());
+  for (piece, _) in &pieces {
+    output.push_str(piece);
+  }
+  // The byte order mark belongs to the file, not to the first block: replacing
+  // or removing that block keeps it.
+  if source.starts_with(BOM) && !output.is_empty() && !output.starts_with(BOM) {
+    output.insert(0, BOM);
   }
   Ok(output)
+}
+
+const BOM: char = '\u{feff}';
+
+/// A replacement reuses the old segment's trailing line break, which is only
+/// one `\n` after a heading or a code fence. Markdown text there would make the
+/// next block a lazy continuation (or a setext underline) of the new one, and
+/// a removed segment can leave two blocks touching the same way. Every boundary
+/// next to a changed piece is checked by parsing just the two neighbours; a
+/// blank line is added only where the boundary would otherwise disappear, so
+/// untouched boundaries keep their bytes.
+fn keep_block_boundaries(pieces: &mut [(String, bool)], ending: &str) {
+  let mut previous: Option<usize> = None;
+  let mut changed_between = false;
+  for index in 0..pieces.len() {
+    if pieces[index].0.is_empty() {
+      changed_between |= pieces[index].1;
+      continue;
+    }
+    if let Some(before) = previous {
+      let touched = changed_between || pieces[before].1 || pieces[index].1;
+      if touched && !boundary_survives(&pieces[before].0, &pieces[index].0) {
+        let piece = &mut pieces[before].0;
+        if !piece.ends_with(['\r', '\n']) {
+          piece.push_str(ending);
+        }
+        piece.push_str(ending);
+      }
+    }
+    previous = Some(index);
+    changed_between = false;
+  }
+}
+
+/// True when `first` followed by `second` still starts a segment where
+/// `second` begins.
+fn boundary_survives(first: &str, second: &str) -> bool {
+  if !first.ends_with(['\r', '\n']) {
+    return false;
+  }
+  let joined = format!("{first}{second}");
+  let mut offset = 0usize;
+  for segment in crate::parse(&joined).segments {
+    if offset == first.len() {
+      return true;
+    }
+    if offset > first.len() {
+      return false;
+    }
+    offset += segment.source.len();
+  }
+  false
 }
 
 #[cfg(test)]

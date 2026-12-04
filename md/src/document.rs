@@ -75,7 +75,13 @@ impl PreservedMarkdown {
     if self.document.content_eq(&self.saved_document) {
       return self.saved.clone();
     }
-    to_markdown(&self.document, self.line_ending())
+    let exported = to_markdown(&self.document, self.line_ending());
+    // The byte order mark is the file's encoding signature, not part of any
+    // block: an edited first block must not drop it.
+    if self.original.starts_with('\u{feff}') && !exported.is_empty() && !exported.starts_with('\u{feff}') {
+      return format!("\u{feff}{exported}");
+    }
+    exported
   }
 
   /// Records the bytes that were just written as the new saved baseline.

@@ -36,6 +36,7 @@ pub struct PreviewContext {
 }
 impl PreviewContext {
   pub fn new(document: &str) -> Self {
+    let document = document.strip_prefix('\u{feff}').unwrap_or(document);
     let parser = Parser::new(document);
     let mut references = std::collections::HashMap::new();
     let mut bytes = 0usize;
@@ -60,6 +61,7 @@ impl PreviewContext {
   }
 
   pub fn render(&self, source: &str) -> Preview {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     if self.limited || source.len() > 1024 * 1024 {
       return Preview::limited();
     }
