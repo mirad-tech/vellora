@@ -228,6 +228,19 @@ class ImeRawRegressions : public QObject {
     QVERIFY(draft(v,source).contains("![image](sample.png \"title\")"));
     QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(draft(v,source),source);
   }
+  void htmlImagePreviewShowsTheWholeImage() {
+    // A large image in an HTML block is measured at the column width, so the
+    // preview grows to the whole picture instead of a small scrolling box.
+    QTemporaryDir dir;QImage png(2400,3200,QImage::Format_RGB32);png.fill(Qt::red);QVERIFY(png.save(dir.filePath("big.png")));
+    const QString source="<p align=\"center\">\n  <img src=\"big.png\">\n</p>\n\nTail\n";
+    DocumentView v;v.resize(820,800);v.show();v.setPlan(bridge::planFor(source).value("plan").toObject(),dir.filePath("sample.md"));
+    v.setPreviewContext(source);QApplication::processEvents();
+    QCOMPARE(v.rawSurfaces_.size(),1);auto* child=v.rawSurfaces_.begin().value().preview.data();QVERIFY(child);
+    const qreal expected=v.contentWidth()*3200.0/2400.0;
+    QVERIFY2(child->document()->size().height()>=expected,qPrintable(QString::number(child->document()->size().height())));
+    QTRY_VERIFY(child->height()>=qFloor(child->document()->size().height()));
+    v.relayout();QTRY_VERIFY(child->isVisible());QTRY_COMPARE(child->verticalScrollBar()->maximum(),0);
+  }
   void imageParagraphToCodeKeepsMarkdownLiteral_data() {
     QTest::addColumn<QString>("source");
     QTest::newRow("single") << QString("prefix ![image](sample.png \"title\") suffix\n");

@@ -682,7 +682,9 @@ void DocumentView::applyReadingWidth() {
 }
 
 int DocumentView::contentWidth() const {
-  if (previewMode_) return qMax(160, viewport()->width());
+  // A hidden preview's viewport keeps its old (often 160 px) width until it is
+  // shown; images measured against it leave the preview too short.
+  if (previewMode_) return qMax(160, isVisible() ? viewport()->width() : width() - 2 * frameWidth());
   const int available = qMin(theme::documentMaxWidth(), viewport()->width());
   const int padding = width() < 760 ? 20 : theme::documentPaddingInline();
   return qMax(160, available - padding * 2);
