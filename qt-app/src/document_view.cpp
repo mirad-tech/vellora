@@ -1709,6 +1709,8 @@ void DocumentView::relayout() {
     // object height in the parent, even after the child paints at full width.
     // Raw previews occupy the entire reading column, with no inner gutter.
     surface.preview->document()->setTextWidth(width);
+    // Its image and code boxes are painted from rects cached at the old width.
+    surface.preview->rebuildDecorations();
   }
 
   // Frames can be destroyed/recreated by delete and undo. Never retain a stale

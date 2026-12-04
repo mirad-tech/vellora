@@ -233,13 +233,19 @@ class ImeRawRegressions : public QObject {
     // preview grows to the whole picture instead of a small scrolling box.
     QTemporaryDir dir;QImage png(2400,3200,QImage::Format_RGB32);png.fill(Qt::red);QVERIFY(png.save(dir.filePath("big.png")));
     const QString source="<p align=\"center\">\n  <img src=\"big.png\">\n</p>\n\nTail\n";
-    DocumentView v;v.resize(820,800);v.show();v.setPlan(bridge::planFor(source).value("plan").toObject(),dir.filePath("sample.md"));
+    DocumentView v;v.resize(1300,800);v.show();v.setPlan(bridge::planFor(source).value("plan").toObject(),dir.filePath("sample.md"));
     v.setPreviewContext(source);QApplication::processEvents();
     QCOMPARE(v.rawSurfaces_.size(),1);auto* child=v.rawSurfaces_.begin().value().preview.data();QVERIFY(child);
     const qreal expected=v.contentWidth()*3200.0/2400.0;
     QVERIFY2(child->document()->size().height()>=expected,qPrintable(QString::number(child->document()->size().height())));
     QTRY_VERIFY(child->height()>=qFloor(child->document()->size().height()));
     v.relayout();QTRY_VERIFY(child->isVisible());QTRY_COMPARE(child->verticalScrollBar()->maximum(),0);
+    // A new reading width, set while the settings page hides the document,
+    // repaints the picture at the new column width.
+    const int before=theme::documentMaxWidth();v.hide();theme::setDocumentMaxWidth(before+200);v.applyReadingWidth();
+    v.show();QVERIFY(QTest::qWaitForWindowExposed(&v));QApplication::processEvents();
+    QCOMPARE(child->imageBoxes_.size(),1);QCOMPARE(qRound(child->imageBoxes_.first().rect.width()),v.contentWidth());
+    theme::setDocumentMaxWidth(before);
   }
   void imageParagraphToCodeKeepsMarkdownLiteral_data() {
     QTest::addColumn<QString>("source");
