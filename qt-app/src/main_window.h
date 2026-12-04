@@ -90,6 +90,8 @@ class MainWindow : public QMainWindow {
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::function<QJsonObject(const QString&, const QString&, const QString&)> conflictSaveHook;
   std::function<QJsonObject(const QString&)> conflictReloadHook;
+  // Stands in for the Save As file dialog: the chosen path, or empty to cancel.
+  std::function<QString()> saveAsPathHook;
 #endif
 
  signals:
@@ -127,6 +129,15 @@ class MainWindow : public QMainWindow {
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void finishAsync();
   bool save(QString conflictToken = QString());
+  // The open file was deleted or moved elsewhere: asks to recreate it where it
+  // was or to save the draft as another file. True once the draft is saved.
+  bool recoverMissingDocument();
+  bool documentMissing() const;
+  QString missingDocumentMessage() const;
+  bool saveAs();
+  // Writes the draft to `path`, created when absent, and makes it the open
+  // document; the draft, undo history and scroll are kept.
+  bool saveTo(const QString& path);
   // Takes the payload by value so its plan can be handed to the view as the
   // only reference and freed as soon as the view is built (see setPlan).
   void applyDocument(QJsonObject payload);

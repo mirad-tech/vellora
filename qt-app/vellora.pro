@@ -24,6 +24,7 @@ HEADERS += \
     src/chrome.h \
     src/document_view.h \
     src/main_window.h \
+    src/single_instance.h \
     src/source_view.h \
     src/theme.h
 
