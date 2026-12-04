@@ -345,6 +345,22 @@ mod tests {
   }
 
   #[test]
+  fn image_sources_keep_plus_signs_and_decode_escapes_once() {
+    let dir = tempdir().unwrap();
+    let doc = dir.path().join("doc.md");
+    fs::write(&doc, "# d").unwrap();
+    for (src, file) in
+      [("c++.png", "c++.png"), ("a+b.png", "a+b.png"), ("c%2B%2B.png", "c++.png"), ("C%23.png", "C#.png")]
+    {
+      fs::write(dir.path().join(file), b"\x89PNG\r\n\x1a\nfake").unwrap();
+      match resolve_local_image(doc.to_str().unwrap(), src, None) {
+        CommandResult::Ok { data, .. } => assert_eq!(data.mime, "image/png", "{src}"),
+        CommandResult::Err { code, message, .. } => panic!("{src}: {code}: {message}"),
+      }
+    }
+  }
+
+  #[test]
   fn rejects_parent_traversal_image() {
     let dir = tempdir().unwrap();
     let nested = dir.path().join("notes");
