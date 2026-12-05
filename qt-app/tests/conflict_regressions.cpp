@@ -538,6 +538,10 @@ class ConflictRegressions : public QObject {
                              .arg(QRandomGenerator::global()->generate());
     int forwards = 0;
     const std::function<bool()> refuse = [&] { ++forwards; return false; };
+#ifdef Q_OS_UNIX
+    // Windows named pipes accept several listeners on one name, so a second
+    // listen() succeeds there; main() forwards to a live instance before it
+    // ever claims the endpoint.
     {
       QLocalServer live; QVERIFY(live.listen(name));
       QLocalServer second;
@@ -548,7 +552,6 @@ class ConflictRegressions : public QObject {
       QVERIFY(single_instance::endpointAlive(name));
     }
     QVERIFY(!single_instance::endpointAlive(name));
-#ifdef Q_OS_UNIX
     // What SIGKILL leaves: a bound socket file nobody listens on.
     const QByteArray file = QFile::encodeName(QDir(QDir::tempPath()).filePath(name));
     sockaddr_un address{}; address.sun_family = AF_UNIX;
