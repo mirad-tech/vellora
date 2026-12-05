@@ -1386,6 +1386,17 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(!autoSave->isOpen());
     QCOMPARE(autoSave->current(), 0);
 
+    // The same through the window, the way a real click arrives: the press
+    // must stay with the menu rather than reach the window and close it.
+    QTest::mouseClick(autoSave, Qt::LeftButton);
+    QTRY_VERIFY(autoSave->isOpen());
+    menu = autoSave->popup();
+    const QPoint second = menu->mapTo(&w, QPoint(40, 16 + 33 + 16));
+    QTest::mouseClick(w.windowHandle(), Qt::LeftButton, Qt::NoModifier, second);
+    QTRY_VERIFY(!autoSave->isOpen());
+    QCOMPARE(autoSave->current(), 1);
+    QCOMPARE(static_cast<int>(w.preferences().autoSave), 1);
+
     // Focus is drawn without the blue focus colour. Only the edge is checked,
     // where a ring would be: subpixel-antialiased text can carry blue fringes.
     autoSave->setFocus(Qt::TabFocusReason);
