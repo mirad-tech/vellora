@@ -47,7 +47,107 @@ class ImeRawRegressions : public QObject {
     QString result;for(int i=0;i<9;++i)result+=QString("- [ ] task %1\n").arg(i);
     return result+"\nFollowing paragraph\n";
   }
+  // Cross-block selections must not join text into a rule, code block, table
+  // spacer or HTML preview placeholder (Qt keeps the first block's format).
+  // Shift+Left at the start of the following paragraph selects only that
+  // boundary; every edit path must keep the paragraph in the saved Markdown.
+  static bool outsideFence(const QString& markdown,const QString& needle) {
+    const int at=markdown.indexOf(needle);if(at<0)return false;
+    return markdown.left(at).count(QStringLiteral("```"))%2==0;
+  }
+  static void selectRange(DocumentView& view,int anchor,int position) {
+    view.cursor_.setPosition(anchor);view.cursor_.setPosition(position,QTextCursor::KeepAnchor);
+  }
+  static int positionOf(DocumentView& view,const QString& text,int offset=0) {
+    const auto found=view.document()->find(text);return found.isNull()?-1:found.selectionStart()+offset;
+  }
+  static QTextBlock blockWith(DocumentView& view,const QString& text) {
+    const auto found=view.document()->find(text);return found.isNull()?QTextBlock():found.block();
+  }
  private slots:
+  void boundarySelectionKeepsFollowingParagraph_data() {
+    QTest::addColumn<QString>("source");QTest::addColumn<QString>("kept");QTest::addColumn<QString>("action");
+    const QList<QPair<QString,QPair<QString,QString>>> fixtures{
+      {"rule",{"Intro\n\n---\n\nTail paragraph here.\n","---"}},
+      {"code",{"```text\ncode line\n```\n\nTail paragraph here.\n","code line"}},
+      {"table",{"| a | b |\n| --- | --- |\n| c | d |\n\nTail paragraph here.\n","| c | d |"}},
+      {"html",{"<p align=\"center\">Banner text</p>\n\nTail paragraph here.\n","Banner text"}}};
+    for(const auto& fixture:fixtures)
+      for(const QString action:{"backspace","delete","type","paste","ime","enter","shift-enter"})
+        QTest::newRow(qPrintable(fixture.first+"-"+action))<<fixture.second.first<<fixture.second.second<<action;
+  }
+  void boundarySelectionKeepsFollowingParagraph() {
+    QFETCH(QString,source);QFETCH(QString,kept);QFETCH(QString,action);
+    DocumentView view;load(view,source);
+    const int start=positionOf(view,"Tail paragraph");QVERIFY(start>0);
+    view.cursor_.setPosition(start);
+    QTest::keyClick(&view,Qt::Key_Left,Qt::ShiftModifier);
+    QVERIFY(view.cursor_.hasSelection());
+    QVERIFY(view.document()->findBlock(view.cursor_.selectionStart())!=view.document()->findBlock(view.cursor_.selectionEnd()));
+    QString inserted;
+    if(action=="backspace")QTest::keyClick(&view,Qt::Key_Backspace);
+    else if(action=="delete")QTest::keyClick(&view,Qt::Key_Delete);
+    else if(action=="type"){QTest::keyClicks(&view,"X");inserted="X";}
+    else if(action=="paste"){
+      auto* clipboard=QApplication::clipboard();const QString saved=clipboard->text();
+      clipboard->setText("PASTED ");QTest::keyClick(&view,Qt::Key_V,Qt::ControlModifier);clipboard->setText(saved);inserted="PASTED ";
+    } else if(action=="ime"){
+      QInputMethodEvent commit;commit.setCommitString(QStringLiteral("中"));QApplication::sendEvent(&view,&commit);inserted=QStringLiteral("中");
+    } else if(action=="enter")QTest::keyClick(&view,Qt::Key_Return);
+    else if(action=="shift-enter")QTest::keyClick(&view,Qt::Key_Return,Qt::ShiftModifier);
+    QApplication::processEvents();
+    const QString saved=draft(view,source);
+    QVERIFY2(outsideFence(saved,inserted+"Tail paragraph here."),qPrintable(saved));
+    if(action!="backspace"&&action!="delete")QVERIFY2(saved.contains(kept),qPrintable(saved));
+    if(action=="backspace"&&kept!="---")QVERIFY2(saved.contains(kept),qPrintable(saved));
+    // What the screen shows is what is saved: the paragraph sits in a block
+    // that serializes its own text, not in a rule, code or placeholder block.
+    const QTextBlock shown=blockWith(view,"Tail paragraph here.");
+    QVERIFY(shown.isValid());QVERIFY(view.mergesSafely(shown));
+    QVERIFY(view.document()->toPlainText().contains(inserted+"Tail paragraph here."));
+  }
+  void crossBlockSelectionKeepsBothSides_data() {
+    QTest::addColumn<QString>("from");QTest::addColumn<int>("fromOffset");
+    QTest::addColumn<QString>("to");QTest::addColumn<int>("toOffset");
+    QTest::addColumn<QStringList>("outside");QTest::addColumn<QStringList>("inside");QTest::addColumn<QStringList>("gone");
+    QTest::newRow("code-into-paragraph")<<"code line"<<5<<"Tail paragraph"<<5
+      <<QStringList{"paragraph here.","Intro text"}<<QStringList{"code X"}<<QStringList{"line","Tail","---"};
+    QTest::newRow("paragraph-into-code")<<"Intro text"<<6<<"code line"<<5
+      <<QStringList{"Intro X","Tail paragraph here."}<<QStringList{"line"}<<QStringList{"Intro text","code line"};
+    QTest::newRow("whole-code-into-paragraph")<<"code line"<<0<<"Tail paragraph"<<5
+      <<QStringList{"Xparagraph here.","Intro text"}<<QStringList{}<<QStringList{"code line","Tail","```"};
+    QTest::newRow("rule-into-paragraph")<<"Rule"<<-1<<"Tail paragraph"<<5
+      <<QStringList{"Xparagraph here.","Intro text"}<<QStringList{"code line"}<<QStringList{"Tail","---"};
+  }
+  void crossBlockSelectionKeepsBothSides() {
+    QFETCH(QString,from);QFETCH(int,fromOffset);QFETCH(QString,to);QFETCH(int,toOffset);
+    QFETCH(QStringList,outside);QFETCH(QStringList,inside);QFETCH(QStringList,gone);
+    const QString source="Intro text\n\n```text\ncode line\n```\n\n---\n\nTail paragraph here.\n";
+    DocumentView view;load(view,source);
+    int anchor=-1;
+    if(from=="Rule"){ // start of the rule block, right after the code block
+      const QTextBlock code=blockWith(view,"code line");QVERIFY(code.isValid());anchor=code.next().position();
+    } else anchor=positionOf(view,from,fromOffset);
+    const int position=positionOf(view,to,toOffset);QVERIFY(anchor>=0);QVERIFY(position>anchor);
+    selectRange(view,anchor,position);QTest::keyClicks(&view,"X");QApplication::processEvents();
+    const QString saved=draft(view,source);
+    for(const auto& text:outside)QVERIFY2(outsideFence(saved,text),qPrintable(saved));
+    for(const auto& text:inside)QVERIFY2(saved.contains(text)&&!outsideFence(saved,text),qPrintable(saved));
+    for(const auto& text:gone)QVERIFY2(!saved.contains(text),qPrintable(saved));
+    // Undo restores the original Markdown in one step.
+    QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QApplication::processEvents();
+    QCOMPARE(draft(view,source),source);
+  }
+  void codeTabAcrossBlocksIsRefused() {
+    const QString source="Intro text\n\n```text\ncode line\n```\n\nTail paragraph here.\n";
+    DocumentView view;load(view,source);
+    selectRange(view,positionOf(view,"Intro text",2),positionOf(view,"code line",4));
+    QTest::keyClick(&view,Qt::Key_Tab);QApplication::processEvents();
+    QCOMPARE(draft(view,source),source);
+    selectRange(view,positionOf(view,"Tail paragraph",3),positionOf(view,"code line",4));
+    QTest::keyClick(&view,Qt::Key_Backtab,Qt::ShiftModifier);QApplication::processEvents();
+    QCOMPARE(draft(view,source),source);
+  }
   void temporaryReadOnlyBlocksWritesAndPreservesReading() {
     const QString source = "Body text\n\n- [ ] task\n\n" + QString("Long paragraph.\n\n").repeated(35);
     DocumentView view; load(view, source);

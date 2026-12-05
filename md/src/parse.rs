@@ -12,9 +12,23 @@ use crate::model::{
   Segment, Table,
 };
 
+/// Deepest container nesting (block quotes and lists) a structured block may
+/// have. Every consumer of `Block` (clone, drop, hashing, export, the bridge's
+/// JSON) recurses once per level, so an unbounded tree overflows small worker
+/// thread stacks and aborts the process. A top-level block nested deeper than
+/// this is retained as `RawSource`: its bytes stay exactly as authored.
+pub const MAX_NESTING_DEPTH: usize = 64;
+
+const BOM: char = '\u{feff}';
+
 pub fn parse(source: &str) -> Document {
   let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
-  let lines: Vec<&str> = normalized.split('\n').collect();
+  // A UTF-8 byte order mark is an encoding signature, not content. It stays in
+  // the first segment's source (so the file round-trips byte for byte) but must
+  // not reach pulldown-cmark, where it would hide a leading heading, list,
+  // table or code fence. Dropping it keeps every line index unchanged.
+  let content = normalized.strip_prefix(BOM).unwrap_or(&normalized);
+  let lines: Vec<&str> = content.split('\n').collect();
 
   let frontmatter_end = frontmatter_end_line(&lines);
   let body = if frontmatter_end > 0 {
@@ -33,7 +47,7 @@ pub fn parse(source: &str) -> Document {
     }
     masked
   } else {
-    normalized.clone()
+    content.to_string()
   };
 
   let mut options = Options::empty();
@@ -75,23 +89,21 @@ pub fn parse(source: &str) -> Document {
   // Source lines that produced no node (reference definitions, trailing text)
   // and any leading blank lines stay addressable as verbatim segments.
   if entries.is_empty() {
-    let whole = normalized.clone();
-    entries.push((0, Block::RawSource(whole)));
+    entries.push((0, Block::RawSource(content.to_string())));
   }
 
   let mut segments = Vec::with_capacity(entries.len());
   let offsets = line_offsets(source);
-  for index in 0..entries.len() {
-    let (start_line, ref block) = entries[index];
-    let end_line = entries.get(index + 1).map(|(next, _)| *next).unwrap_or(lines.len());
+  let ends: Vec<usize> = entries.iter().skip(1).map(|(next, _)| *next).chain([lines.len()]).collect();
+  for (index, ((start_line, block), end_line)) in entries.into_iter().zip(ends).enumerate() {
     let from = if index == 0 { 0 } else { offsets[start_line.min(lines.len())] };
     let to = offsets[end_line.min(lines.len())];
     let source = source[from..to].to_string();
-    let block = if matches!(block, Block::RawSource(_)) && source.trim().is_empty() {
+    let block = if matches!(block, Block::RawSource(_)) && source.trim_start_matches(BOM).trim().is_empty() {
       // Whitespace-only gaps are not content; keep them in source only.
       Block::Paragraph(Vec::new())
     } else {
-      block.clone()
+      block
     };
     segments.push(Segment::new(block, source));
   }
@@ -111,7 +123,7 @@ pub fn frontmatter_end_line(lines: &[&str]) -> usize {
   let Some(first) = lines.first() else {
     return 0;
   };
-  let trimmed = first.trim_start_matches('\u{feff}');
+  let trimmed = first.trim_start_matches(BOM);
   if trimmed.trim_end() != "---" {
     return 0;
   }
@@ -208,13 +220,15 @@ enum Frame {
 
 struct Builder {
   stack: Vec<Frame>,
+  /// Open block quotes and lists; bounded by `MAX_NESTING_DEPTH`.
+  depth: usize,
   /// Set when an event had no place in the model. The block then falls back to
   /// `RawSource` instead of silently dropping the content (see `convert_block`).
   lost: bool,
 }
 
 fn convert_block(events: &[(Event, std::ops::Range<usize>)], source: &str) -> Option<Block> {
-  let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], lost: false };
+  let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], depth: 0, lost: false };
   for (event, range) in events {
     builder.handle(event)?;
     let authored = &source[range.clone()];
@@ -349,6 +363,7 @@ impl Builder {
         self.stack.push(Frame::Heading { level: heading_level(*level), content: Vec::new() })
       }
       Tag::BlockQuote(_) => {
+        self.enter_container()?;
         self.close_implicit_paragraph();
         self.stack.push(Frame::BlockQuote(Vec::new()))
       }
@@ -368,6 +383,7 @@ impl Builder {
         self.stack.push(Frame::CodeBlock { language, text: String::new() });
       }
       Tag::List(start) => {
+        self.enter_container()?;
         self.close_implicit_paragraph();
         self.stack.push(Frame::List(List {
           ordered: start.is_some(),
@@ -451,6 +467,7 @@ impl Builder {
         }
       }
       TagEnd::BlockQuote(_) => {
+        self.depth = self.depth.saturating_sub(1);
         self.close_implicit_paragraph();
         if let Some(Frame::BlockQuote(blocks)) = self.stack.pop() {
           self.push_block(Block::BlockQuote(blocks));
@@ -462,6 +479,7 @@ impl Builder {
         }
       }
       TagEnd::List(_) => {
+        self.depth = self.depth.saturating_sub(1);
         self.close_implicit_paragraph();
         if let Some(Frame::List(list)) = self.stack.pop() {
           self.push_block(Block::List(list));
@@ -524,6 +542,16 @@ impl Builder {
       }
       _ => return None,
     }
+    Some(())
+  }
+
+  /// Refuses a container beyond `MAX_NESTING_DEPTH`; the whole top-level
+  /// block then falls back to `RawSource` (see `convert_block`).
+  fn enter_container(&mut self) -> Option<()> {
+    if self.depth >= MAX_NESTING_DEPTH {
+      return None;
+    }
+    self.depth += 1;
     Some(())
   }
 
@@ -700,6 +728,7 @@ fn bracket_text(source: &str) -> Option<(&str, usize)> {
 /// Only confirmed reference definitions and closed HTML comments are invisible.
 /// Unsupported HTML/unknown syntax must retain its accessible raw fallback.
 pub fn is_nonvisual_source(source: &str) -> bool {
+  let source = source.strip_prefix(BOM).unwrap_or(source);
   // Valid definitions (including duplicate labels) emit no events. Everything
   // else must be a comment-only HTML block, not merely an empty sanitized view.
   let mut html = String::new();
@@ -738,6 +767,7 @@ const WRAPPER_TAGS: &[&str] = &[
 /// shows nothing by itself; the reader hides it and applies its alignment to
 /// the blocks it wraps. `None` for anything with text, images or other tags.
 pub fn wrapper_tags(source: &str) -> Option<Vec<WrapperTag>> {
+  let source = source.strip_prefix(BOM).unwrap_or(source);
   let mut html = String::new();
   for event in Parser::new(source) {
     match event {

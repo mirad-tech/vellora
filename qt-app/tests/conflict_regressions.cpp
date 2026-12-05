@@ -4,11 +4,19 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
+#include "app_settings.h"
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "single_instance.h"
 #include "source_view.h"
+#ifdef Q_OS_UNIX
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 namespace {
 // A directory link the document session must not follow: an NTFS junction on
@@ -94,6 +102,41 @@ class ConflictRegressions : public QObject {
     QString text; w.splicePendingEdits(&text); return text;
   }
   static void save(MainWindow& w) { emit w.findChild<Toolbar*>()->saveRequested(); }
+  static QByteArray readBytes(const QString& path) {
+    QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+  }
+  static void writeBytes(const QString& path, const QByteArray& bytes) {
+    QFile f(path); if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) qFatal("fixture write");
+  }
+  // Plain prompts (ModalDialog::ask), not the conflict modal: each is recorded
+  // as "text [buttons]" and answered with the next label in prompts_, or Esc.
+  QTimer promptTimer_;
+  QStringList prompts_;
+  QStringList promptsSeen_;
+  void answerPrompts(const QStringList& answers) {
+    prompts_ = answers; promptsSeen_.clear();
+    promptTimer_.disconnect();
+    connect(&promptTimer_, &QTimer::timeout, this, [this] {
+      for (QWidget* widget : QApplication::allWidgets()) {
+        auto* dialog = qobject_cast<ModalDialog*>(widget);
+        if (!dialog || !dialog->isVisible() || dialog->objectName() == QStringLiteral("conflictModal") ||
+            dialog->property("answered").toBool()) continue;
+        dialog->setProperty("answered", true);
+        QStringList texts, labels; QPushButton* target = nullptr;
+        for (auto* label : dialog->findChildren<QLabel*>()) if (!label->text().isEmpty()) texts << label->text();
+        for (auto* b : dialog->findChildren<QPushButton*>()) {
+          labels << b->text();
+          if (!target && !prompts_.isEmpty() && b->text() == prompts_.first()) target = b;
+        }
+        promptsSeen_ << texts.join(QLatin1Char('\n')) + QStringLiteral(" [") + labels.join(QLatin1Char('|')) + QLatin1Char(']');
+        if (target) { prompts_.removeFirst(); target->click(); }
+        else QTest::keyClick(dialog, Qt::Key_Escape);
+        return;
+      }
+    });
+    promptTimer_.start(20);
+  }
+  void stopPrompts() { promptTimer_.stop(); promptTimer_.disconnect(); }
  private slots:
   void initTestCase() { QVERIFY(files_.isValid()); QApplication::setQuitOnLastWindowClosed(false); }
   void overwriteRetry_data() { QTest::addColumn<bool>("source"); QTest::newRow("document")<<false; QTest::newRow("source")<<true; }
@@ -349,6 +392,251 @@ class ConflictRegressions : public QObject {
     QCOMPARE(source->toPlainText(),expected);emit search->replaceRequested();QCOMPARE(source->toPlainText(),expected);
     if(replacement=="a")QVERIFY(!source->document()->isUndoAvailable());
     else {QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(source->toPlainText(),QString("aa aa a\n"));}
+  }
+
+  // A file the core keeps a BOM or CR line ends in, saved by Vellora itself,
+  // is never reported as changed elsewhere (0.2.6: a prompt after every save
+  // and on every activation). A real change made elsewhere still is.
+  void ownSavesOfBomAndCrFilesAreNotExternalChanges_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::newRow("bom-lf") << QByteArray("\xEF\xBB\xBF# Title\n\nbody\n");
+    QTest::newRow("bom-crlf") << QByteArray("\xEF\xBB\xBF# Title\r\n\r\nbody\r\n");
+    QTest::newRow("cr") << QByteArray("# Title\r\rbody\r");
+    QTest::newRow("bom-cr") << QByteArray("\xEF\xBB\xBF# Title\r\rbody\r");
+  }
+  void ownSavesOfBomAndCrFilesAreNotExternalChanges() {
+    QFETCH(QByteArray, bytes);
+    QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
+    // Never the user's settings: an INI file private to this test.
+    const QSettings::Format format = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const auto restore = qScopeGuard([this, format] { stopPrompts(); QSettings::setDefaultFormat(format); });
+    { QSettings settings; settings.clear(); }
+    const bool bom = bytes.startsWith("\xEF\xBB\xBF");
+    const QString path = fixture(bytes);
+    answerPrompts({QStringLiteral("保留当前内容")});
+    MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
+    // Auto-save after a one-second pause, external changes asked about.
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1; w.setPreferences(prefs);
+    w.openPath(path, true); waitIdle(w); QTest::qWait(500);
+    // Just opened, then the file touched with the same bytes (what activating
+    // the window checks too): nothing changed.
+    writeBytes(path, bytes); QTest::qWait(1000);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    // Ctrl+S.
+    auto* view = w.findChild<SourceView*>(); view->setFocus(); view->moveCursor(QTextCursor::End);
+    QTest::keyClicks(view, "LOCAL"); save(w);
+    QTRY_VERIFY_WITH_TIMEOUT(readBytes(path).contains("LOCAL"), 5000);
+    QCOMPARE(readBytes(path).startsWith("\xEF\xBB\xBF"), bom);
+    QTest::qWait(1000);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    // Auto-save.
+    QTest::keyClicks(view, "AUTO");
+    QTRY_VERIFY_WITH_TIMEOUT(readBytes(path).contains("AUTO"), 5000);
+    QCOMPARE(readBytes(path).startsWith("\xEF\xBB\xBF"), bom);
+    QTest::qWait(1000);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    // The file written again with the same bytes, as a sync tool does, and the
+    // window activated again: nothing changed.
+    writeBytes(path, readBytes(path));
+    w.activateWindow();
+    QTest::qWait(1000);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    // A real change made elsewhere is still reported, once.
+    writeBytes(path, readBytes(path) + "ELSEWHERE\n");
+    QTRY_COMPARE_WITH_TIMEOUT(promptsSeen_.size(), 1, 5000);
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("已被其他程序修改")), qPrintable(promptsSeen_.first()));
+    QTest::qWait(800);
+    QCOMPARE(promptsSeen_.size(), 1);
+    QVERIFY(view->toPlainText().contains("LOCALAUTO"));
+    QVERIFY(!view->toPlainText().contains("ELSEWHERE"));
+  }
+
+  // The open file deleted by another program: saving offers to recreate it where
+  // it was or to save the draft as another file (0.2.6: only an error).
+  void deletedFileCanBeRecreatedOrSavedAs_data() {
+    QTest::addColumn<QString>("answer");
+    QTest::newRow("recreate") << QStringLiteral("在原位置重新创建");
+    QTest::newRow("save as") << QStringLiteral("另存为…");
+    QTest::newRow("keep editing") << QStringLiteral("继续编辑");
+  }
+  void deletedFileCanBeRecreatedOrSavedAs() {
+    QFETCH(QString, answer);
+    const auto stop = qScopeGuard([this] { stopPrompts(); });
+    MainWindow w; w.show(); w.activateWindow();
+    const QString path = fixture(); w.openPath(path, true); waitIdle(w); edit(w, true);
+    const QString local = draft(w, true);
+    const QString opened = w.documentPath();
+    QVERIFY(QFile::remove(path));
+    const QString target = files_.filePath(QString::number(++sequence_) + "-saved-as.md");
+    int dialogs = 0;
+    w.saveAsPathHook = [&] { ++dialogs; return target; };
+    answerPrompts({answer});
+    save(w);
+    QCOMPARE(promptsSeen_.size(), 1);
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("已被删除或移动")), qPrintable(promptsSeen_.first()));
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("在原位置重新创建")), qPrintable(promptsSeen_.first()));
+    QVERIFY(promptsSeen_.first().contains(QStringLiteral("另存为…")));
+    QCOMPARE(draft(w, true), local);
+    if (answer == QStringLiteral("继续编辑")) {
+      QVERIFY(!QFileInfo::exists(path)); QVERIFY(!QFileInfo::exists(target)); QCOMPARE(dialogs, 0);
+      QCOMPARE(w.documentPath(), opened);
+      return;
+    }
+    const QString written = answer == QStringLiteral("另存为…") ? target : path;
+    QCOMPARE(dialogs, answer == QStringLiteral("另存为…") ? 1 : 0);
+    QCOMPARE(QString::fromUtf8(readBytes(written)), local);
+    QCOMPARE(QFileInfo(w.documentPath()).canonicalFilePath(), QFileInfo(written).canonicalFilePath());
+    if (written == target) QVERIFY(!QFileInfo::exists(path));
+    // The session follows: the next save goes to the same file, with no prompt.
+    auto* view = w.findChild<SourceView*>(); view->moveCursor(QTextCursor::End); QTest::keyClicks(view, "MORE");
+    save(w);
+    QCOMPARE(QString::fromUtf8(readBytes(written)), draft(w, true));
+    QVERIFY(readBytes(written).endsWith("MORE"));
+    QCOMPARE(promptsSeen_.size(), 1);
+  }
+
+  // Auto-save never asks about a deleted file: a prompt on every pause took the
+  // keys meant for the text (0.2.7 draft). Ctrl+S still offers recovery.
+  void autoSaveWaitsWhileTheFileIsMissing() {
+    QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
+    const QSettings::Format format = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const auto restore = qScopeGuard([this, format] { stopPrompts(); QSettings::setDefaultFormat(format); });
+    { QSettings settings; settings.clear(); }
+    const QString path = fixture();
+    answerPrompts({});
+    MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1; w.setPreferences(prefs);
+    w.openPath(path, true); waitIdle(w);
+    auto* view = w.findChild<SourceView*>(); view->setFocus(); view->moveCursor(QTextCursor::End);
+    QVERIFY(QFile::remove(path));
+    QTest::keyClicks(view, "AB"); QTest::qWait(2500);
+    QTest::keyClicks(view, "CD"); QTest::qWait(2500);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(view->toPlainText().endsWith("ABCD"));
+    QVERIFY(!QFileInfo::exists(path));
+    answerPrompts({QStringLiteral("在原位置重新创建")});
+    save(w);
+    QCOMPARE(promptsSeen_.size(), 1);
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("已被删除或移动")), qPrintable(promptsSeen_.first()));
+    QVERIFY(readBytes(path).endsWith("ABCD"));
+  }
+
+  // The file came back while the recovery prompt was open: "recreate" saves
+  // against the original baseline, so the restored file is a conflict and is
+  // never overwritten by the draft.
+  void recreatingAFileThatCameBackIsAConflict() {
+    const auto stop = qScopeGuard([this] { stopPrompts(); });
+    MainWindow w; w.show(); w.activateWindow();
+    const QString path = fixture(); w.openPath(path, true); waitIdle(w); edit(w, true);
+    const QString local = draft(w, true);
+    QVERIFY(QFile::remove(path));
+    const QByteArray restored("# Restored elsewhere\n");
+    bool prompted = false, conflicted = false;
+    QTimer driver;
+    connect(&driver, &QTimer::timeout, this, [&] {
+      for (QWidget* widget : QApplication::allWidgets()) {
+        auto* dialog = qobject_cast<ModalDialog*>(widget);
+        if (!dialog || !dialog->isVisible()) continue;
+        if (dialog->objectName() == QStringLiteral("conflictModal")) {
+          conflicted = true; QTest::keyClick(dialog, Qt::Key_Escape); dialog->close(); return;
+        }
+        if (prompted) continue;
+        for (auto* b : dialog->findChildren<QPushButton*>()) {
+          if (b->text() != QStringLiteral("在原位置重新创建")) continue;
+          prompted = true; writeBytes(path, restored); b->click(); return;
+        }
+      }
+    });
+    driver.start(20);
+    save(w);
+    QTRY_VERIFY_WITH_TIMEOUT(conflicted, 5000);
+    driver.stop();
+    QVERIFY(prompted);
+    QCOMPARE(readBytes(path), restored);
+    QCOMPARE(draft(w, true), local);
+  }
+
+  // Closing, or opening another file, over a deleted document can keep the
+  // edits through Save As instead of only discarding them.
+  void leavingDeletedFileOffersSaveAs() {
+    const auto stop = qScopeGuard([this] { stopPrompts(); });
+    const QString target = files_.filePath(QString::number(++sequence_) + "-closed.md");
+    {
+      MainWindow w; w.show(); w.activateWindow();
+      const QString path = fixture(); w.openPath(path, true); waitIdle(w); edit(w, true);
+      const QString local = draft(w, true);
+      QVERIFY(QFile::remove(path));
+      w.saveAsPathHook = [&] { return target; };
+      answerPrompts({QStringLiteral("保存并退出"), QStringLiteral("另存为…")});
+      QVERIFY(w.close());
+      QCOMPARE(promptsSeen_.size(), 2);
+      QVERIFY2(promptsSeen_.at(0).contains(QStringLiteral("已被删除或移动")), qPrintable(promptsSeen_.at(0)));
+      QCOMPARE(QString::fromUtf8(readBytes(target)), local);
+    }
+    {
+      MainWindow w; w.show(); w.activateWindow();
+      const QString path = fixture(); const QString other = fixture("# Other\n");
+      const QString kept = files_.filePath(QString::number(++sequence_) + "-kept.md");
+      w.openPath(path, true); waitIdle(w); edit(w, true);
+      const QString local = draft(w, true);
+      QVERIFY(QFile::remove(path));
+      w.saveAsPathHook = [&] { return kept; };
+      answerPrompts({QStringLiteral("另存为…")});
+      w.openPath(other); waitIdle(w);
+      QCOMPARE(promptsSeen_.size(), 1);
+      QVERIFY2(promptsSeen_.first().contains(QStringLiteral("放弃更改")), qPrintable(promptsSeen_.first()));
+      QCOMPARE(QString::fromUtf8(readBytes(kept)), local);
+      QCOMPARE(QFileInfo(w.documentPath()).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
+    }
+  }
+
+  // A crashed or killed instance leaves its socket file on Unix. The next launch
+  // must recover the endpoint, and must never remove one that is alive.
+  void singleInstanceRecoversOnlyStaleEndpoints() {
+    const QString name = QStringLiteral("vellora.test.%1.%2").arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate());
+    int forwards = 0;
+    const std::function<bool()> refuse = [&] { ++forwards; return false; };
+#ifdef Q_OS_UNIX
+    // Windows named pipes accept several listeners on one name, so a second
+    // listen() succeeds there; main() forwards to a live instance before it
+    // ever claims the endpoint.
+    {
+      QLocalServer live; QVERIFY(live.listen(name));
+      QLocalServer second;
+      QCOMPARE(single_instance::claim(second, name, refuse), single_instance::Claim::Failed);
+      QVERIFY(forwards > 0); QVERIFY(!second.isListening());
+      QVERIFY(single_instance::endpointAlive(name));
+      QCOMPARE(single_instance::claim(second, name, [] { return true; }), single_instance::Claim::Forwarded);
+      QVERIFY(single_instance::endpointAlive(name));
+    }
+    QVERIFY(!single_instance::endpointAlive(name));
+    // What SIGKILL leaves: a bound socket file nobody listens on.
+    const QByteArray file = QFile::encodeName(QDir(QDir::tempPath()).filePath(name));
+    sockaddr_un address{}; address.sun_family = AF_UNIX;
+    QVERIFY(size_t(file.size()) < sizeof(address.sun_path));
+    memcpy(address.sun_path, file.constData(), file.size());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0); QVERIFY(fd >= 0);
+    QCOMPARE(::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+    ::close(fd);
+    QVERIFY(QFileInfo::exists(QString::fromLocal8Bit(file)));
+    {
+      QLocalServer blocked;
+      QVERIFY(!blocked.listen(name));
+      QCOMPARE(blocked.serverError(), QAbstractSocket::AddressInUseError);
+    }
+    QLocalServer server; forwards = 0;
+    QCOMPARE(single_instance::claim(server, name, refuse), single_instance::Claim::Listening);
+    QVERIFY(server.isListening()); QVERIFY(forwards > 0);
+    QVERIFY(single_instance::endpointAlive(name));
+#else
+    QLocalServer server;
+    QCOMPARE(single_instance::claim(server, name, refuse), single_instance::Claim::Listening);
+#endif
   }
 };
 QTEST_MAIN(ConflictRegressions)

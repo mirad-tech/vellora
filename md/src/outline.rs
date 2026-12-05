@@ -5,12 +5,15 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 pub fn heading_offsets(source: &str) -> Vec<(u8, usize)> {
   let mut result = Vec::new();
   let mut html = HtmlOffsets::default();
+  // A leading byte order mark is not Markdown; offsets still count its bytes.
+  let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+  let base = source.len() - body.len();
   for (event, range) in
-    Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+    Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).into_offset_iter()
   {
     match event {
-      Event::Start(Tag::Heading { level, .. }) => result.push((level as u8, range.start)),
-      Event::Html(text) | Event::InlineHtml(text) => html.feed(&text, range.start, &mut result),
+      Event::Start(Tag::Heading { level, .. }) => result.push((level as u8, base + range.start)),
+      Event::Html(text) | Event::InlineHtml(text) => html.feed(&text, base + range.start, &mut result),
       _ => {}
     }
   }

@@ -29,43 +29,6 @@ fn protocol_of(value: &str) -> Option<String> {
   None
 }
 
-fn decode_path(value: &str) -> String {
-  let cleaned = value.split(['?', '#']).next().unwrap_or(value);
-  match percent_decode(cleaned) {
-    Ok(s) => s,
-    Err(_) => cleaned.to_string(),
-  }
-}
-
-fn percent_decode(input: &str) -> Result<String, ()> {
-  let bytes = input.as_bytes();
-  let mut out = Vec::with_capacity(bytes.len());
-  let mut i = 0;
-  while i < bytes.len() {
-    if bytes[i] == b'%' && i + 2 < bytes.len() {
-      let h = from_hex(bytes[i + 1]);
-      let l = from_hex(bytes[i + 2]);
-      if let (Some(h), Some(l)) = (h, l) {
-        out.push((h << 4) | l);
-        i += 3;
-        continue;
-      }
-    }
-    out.push(bytes[i]);
-    i += 1;
-  }
-  String::from_utf8(out).map_err(|_| ())
-}
-
-fn from_hex(byte: u8) -> Option<u8> {
-  match byte {
-    b'0'..=b'9' => Some(byte - b'0'),
-    b'a'..=b'f' => Some(byte - b'a' + 10),
-    b'A'..=b'F' => Some(byte - b'A' + 10),
-    _ => None,
-  }
-}
-
 pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResult<LinkInspectData> {
   if document_path.trim().is_empty() {
     return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
@@ -104,8 +67,9 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
     );
   }
 
-  let decoded = decode_path(href);
-  let Some(local_path) = resolve_document_relative_path(Path::new(document_path), &decoded) else {
+  // The href is passed as authored: `resolve_document_relative_path` drops the
+  // query and fragment and percent-decodes it exactly once.
+  let Some(local_path) = resolve_document_relative_path(Path::new(document_path), href) else {
     return CommandResult::failure(
       "UNSUPPORTED_LINK",
       text(
@@ -209,6 +173,31 @@ mod tests {
         assert_eq!(document.content, "# b");
       }
       other => panic!("unexpected: {other:?}"),
+    }
+  }
+
+  #[test]
+  fn opens_links_with_plus_and_escaped_characters_as_written() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("a.md");
+    fs::write(&a, "# a").unwrap();
+    // `a b.md` exists too: `+` must never be read as a space.
+    fs::write(dir.path().join("a b.md"), "space").unwrap();
+    for (href, file) in [
+      ("a+b.md", "a+b.md"),
+      ("C++%20notes.md", "C++ notes.md"),
+      ("C%2B%2B%20notes.md", "C++ notes.md"),
+      ("C%23.md", "C#.md"),
+      ("a%2541.md", "a%41.md"),
+      ("C%23.md#top", "C#.md"),
+    ] {
+      fs::write(dir.path().join(file), file).unwrap();
+      match inspect_markdown_link(a.to_str().unwrap(), href) {
+        CommandResult::Ok { data: LinkInspectData::Markdown { document, .. }, .. } => {
+          assert_eq!(document.content, file, "{href}");
+        }
+        other => panic!("{href}: {other:?}"),
+      }
     }
   }
 

@@ -95,13 +95,21 @@ fn is_unsafe_relative_candidate(decoded: &str, candidate: &Path) -> bool {
 
 /// Resolve a document-relative path. Only paths inside the document directory are allowed.
 /// Existing targets are canonicalized so directory symlinks cannot escape.
+///
+/// `relative_path` is the reference as authored (a Markdown link or image
+/// destination): the query and fragment are dropped first, then `%XX` escapes
+/// are decoded exactly once. `+` is a literal character in a path, and an
+/// escape that does not decode to UTF-8 rejects the reference.
 pub fn resolve_document_relative_path(document_path: &Path, relative_path: &str) -> Option<PathBuf> {
   if relative_path.trim().is_empty() {
     return None;
   }
 
   let cleaned = relative_path.split(['?', '#']).next().unwrap_or(relative_path);
-  let decoded = urlencoding_decode(cleaned);
+  let decoded = percent_decode(cleaned)?;
+  if decoded.trim().is_empty() {
+    return None;
+  }
   // Treat Windows separators consistently on every host. Without this,
   // backslash traversal is parsed as a literal filename on Unix systems.
   let normalized_reference = decoded.replace('\\', "/");
@@ -134,7 +142,8 @@ pub fn resolve_document_relative_path(document_path: &Path, relative_path: &str)
   Some(lexical_target)
 }
 
-fn urlencoding_decode(value: &str) -> String {
+/// Decodes `%XX` escapes once. Everything else, `+` included, is literal.
+fn percent_decode(value: &str) -> Option<String> {
   let bytes = value.as_bytes();
   let mut out = Vec::with_capacity(bytes.len());
   let mut i = 0;
@@ -146,14 +155,10 @@ fn urlencoding_decode(value: &str) -> String {
         continue;
       }
     }
-    if bytes[i] == b'+' {
-      out.push(b' ');
-    } else {
-      out.push(bytes[i]);
-    }
+    out.push(bytes[i]);
     i += 1;
   }
-  String::from_utf8_lossy(&out).into_owned()
+  String::from_utf8(out).ok()
 }
 
 fn from_hex(byte: u8) -> Option<u8> {
@@ -198,6 +203,36 @@ mod tests {
     assert!(resolve_document_relative_path(&doc, "%2e%2e/secret.png").is_none());
     assert!(resolve_document_relative_path(&doc, "..%2fsecret.png").is_none());
     assert!(resolve_document_relative_path(&doc, "%2e%2e%5csecret.png").is_none());
+  }
+
+  #[test]
+  fn decodes_percent_escapes_once_and_keeps_plus_signs() {
+    let dir = tempdir().unwrap();
+    let doc = dir.path().join("readme.md");
+    fs::write(&doc, "# d").unwrap();
+    for (reference, file) in [
+      ("a+b.md", "a+b.md"),
+      ("C++%20notes.md", "C++ notes.md"),
+      ("C%2B%2B%20notes.md", "C++ notes.md"),
+      ("C%23.md", "C#.md"),
+      ("a%2541.md", "a%41.md"),
+      ("c++.png", "c++.png"),
+      ("C%23.md#section", "C#.md"),
+      ("a+b.md?raw=1", "a+b.md"),
+      ("%E4%B8%AD%E6%96%87.md", "中文.md"),
+    ] {
+      fs::write(dir.path().join(file), "x").unwrap();
+      let resolved = resolve_document_relative_path(&doc, reference).unwrap();
+      assert_eq!(resolved.file_name().unwrap().to_str().unwrap(), file, "{reference}");
+    }
+    // Decoded `#`/`?` are part of the name, not a fragment or a query.
+    let literal = resolve_document_relative_path(&doc, "x%3Fy%23z.md").unwrap();
+    assert_eq!(literal.file_name().unwrap().to_str().unwrap(), "x?y#z.md");
+    // An escape that is not UTF-8 is rejected instead of replaced.
+    assert!(resolve_document_relative_path(&doc, "bad%FF.md").is_none());
+    // Double-encoded traversal stays a literal name inside the directory.
+    let double = resolve_document_relative_path(&doc, "%252e%252e/secret.png").unwrap();
+    assert!(is_path_inside_directory(&double, dir.path()));
   }
 
   #[test]

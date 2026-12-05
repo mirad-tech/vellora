@@ -106,3 +106,66 @@ fn pure_splice_preserves_final_boundary_and_inserts_into_empty_document() {
   assert_eq!(vellora_md::splice_markdown("a\n\nb\n", &[(0, "A\n\n".into())]).unwrap(), "A\n\nb\n");
   assert_eq!(vellora_md::splice_markdown("old\n", &[(0, "9) a\n10) b".into())]).unwrap(), "9) a\n10) b\n");
 }
+
+#[test]
+fn splice_keeps_the_next_block_separate_when_a_tight_block_is_replaced() {
+  for (source, index, markdown, expected) in [
+    // A heading or a fence needs no blank line before the next block; a
+    // paragraph does, or the next line becomes its lazy continuation.
+    ("# H\npara\n", 0, "plain", "plain\n\npara\n"),
+    ("```\ncode\n```\nafter\n", 0, "para", "para\n\nafter\n"),
+    ("# H\r\npara\r\n", 0, "plain", "plain\r\n\r\npara\r\n"),
+    ("# H\n[r]: https://example.com\n", 0, "plain", "plain\n\n[r]: https://example.com\n"),
+    // Removing the block between two others must not join them either.
+    ("para1\n```\ncode\n```\npara2\n", 1, "", "para1\n\npara2\n"),
+    // A replacement that would turn the previous paragraph into a setext heading.
+    ("para\n# H\n", 1, "===", "para\n\n===\n"),
+  ] {
+    let written = vellora_md::splice_markdown(source, &[(index, markdown.into())]).unwrap();
+    assert_eq!(written, expected, "{source:?}");
+    let before = parse(source).segments.len();
+    let after = parse(&written).segments.len();
+    let removed = usize::from(markdown.is_empty());
+    assert_eq!(after, before - removed, "{source:?} -> {written:?}");
+  }
+}
+
+#[test]
+fn splice_adds_no_blank_line_where_the_boundary_already_holds() {
+  for (source, index, markdown, expected) in [
+    ("# H\npara\n", 0, "# Changed", "# Changed\npara\n"),
+    ("# H\npara\n", 1, "other", "# H\nother\n"),
+    ("# H\n```\ncode\n```\n", 0, "## H2", "## H2\n```\ncode\n```\n"),
+    ("a\n\nb\n", 0, "A", "A\n\nb\n"),
+    ("# H\npara\n", 0, "# H", "# H\npara\n"),
+  ] {
+    assert_eq!(
+      vellora_md::splice_markdown(source, &[(index, markdown.into())]).unwrap(),
+      expected,
+      "{source:?}"
+    );
+  }
+  // Unchanged segments are never re-spaced, even next to an edit elsewhere.
+  let source = "# A\npara\n\n# B\nmore\n";
+  assert_eq!(vellora_md::splice_markdown(source, &[(3, "MORE".into())]).unwrap(), "# A\npara\n\n# B\nMORE\n");
+}
+
+#[test]
+fn splice_keeps_a_tight_list_tight_when_no_blank_line_can_separate() {
+  // A blank line does not split two lists of the same kind; it would only make
+  // the untouched list loose, so the pieces are joined as they are.
+  for (source, index, markdown, expected) in
+    [("- a\n- b\n# H\n", 1, "- c", "- a\n- b\n- c\n"), ("1. a\n2. b\n# H\n", 1, "3. c", "1. a\n2. b\n3. c\n")]
+  {
+    let written = vellora_md::splice_markdown(source, &[(index, markdown.into())]).unwrap();
+    assert_eq!(written, expected, "{source:?}");
+    assert!(!written.contains("\n\n"), "{written:?}");
+  }
+  // Removing what stood between two lists keeps the original bytes and adds
+  // no further blank line.
+  assert_eq!(
+    vellora_md::splice_markdown("- a\n- b\n\npara\n\n- c\n", &[(1, String::new())]).unwrap(),
+    "- a\n- b\n\n- c\n"
+  );
+  {}
+}

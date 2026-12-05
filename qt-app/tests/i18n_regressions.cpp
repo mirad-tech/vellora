@@ -186,11 +186,21 @@ class I18nRegressions : public QObject {
     write(folder_ + QStringLiteral("/drafts/idea.md"), "# Idea\n");
     // Checks each modal once, saves it, then presses the answer (or Esc).
     connect(&dialogTimer_, &QTimer::timeout, this, [this] {
+      // One dialog per tick, found before any event runs: the waits and the
+      // click below can delete widgets, so a list from allWidgets() goes stale.
+      QPointer<ModalDialog> found;
       for (auto* widget : QApplication::allWidgets()) {
-        auto* dialog = qobject_cast<ModalDialog*>(widget);
-        if (!dialog || !dialog->isVisible() || dialog->property("checked").toBool()) continue;
+        auto* candidate = qobject_cast<ModalDialog*>(widget);
+        if (candidate && candidate->isVisible() && !candidate->property("checked").toBool()) {
+          found = candidate;
+          break;
+        }
+      }
+      if (found) {
+        ModalDialog* dialog = found;
         dialog->setProperty("checked", true);
         QTest::qWait(250);  // let the enter motion finish before measuring
+        if (!found) return;
         for (auto* layout : dialog->findChildren<QBoxLayout*>()) {
           int buttons = 0;
           for (int i = 0; i < layout->count(); ++i) {
@@ -292,6 +302,13 @@ class I18nRegressions : public QObject {
     QCOMPARE(ui::tr("已替换 %n 处", 1), QStringLiteral("Replaced 1 match"));
     QCOMPARE(ui::tr("已替换 %n 处", 3), QStringLiteral("Replaced 3 matches"));
     QCOMPARE(ui::tr("、"), QStringLiteral(", "));
+    // The open file deleted elsewhere: recreate it or save it as another file.
+    QCOMPARE(ui::tr("文件已不存在"), QStringLiteral("File No Longer Exists"));
+    QCOMPARE(ui::tr("在原位置重新创建"), QStringLiteral("Recreate File"));
+    QCOMPARE(ui::tr("另存为…"), QStringLiteral("Save As…"));
+    QCOMPARE(ui::tr("另存为"), QStringLiteral("Save As"));
+    QCOMPARE(ui::tr("“%1”已被删除或移动，当前更改还没有保存。").arg(QStringLiteral("a.md")),
+             QStringLiteral("“a.md” was deleted or moved, and your changes aren't saved yet."));
 #ifdef Q_OS_WIN
     const QString bin = QStringLiteral("Recycle Bin");
 #else
@@ -462,12 +479,30 @@ class I18nRegressions : public QObject {
     answers_ = QStringList{QStringLiteral("取消"), QStringLiteral("Cancel")};
     emit panel(w)->deleteRequested(guide_);
     QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 4, 5000);
+    // The open document deleted elsewhere: saving offers recreating it or
+    // Save As, and so do quitting and opening another file.
+    QVERIFY(QFile::remove(guide_));
+    const auto restoreGuide = qScopeGuard([this] {
+      write(guide_, "# Vellora Guide\n\nVellora is a Markdown reader and editor.\n\n## Getting Started\n\n"
+                    "- Open a file\n- Edit it directly\n\n## Code\n\n```rust\nfn main() {}\n```\n");
+    });
+    answers_ = QStringList{QStringLiteral("继续编辑"), QStringLiteral("Keep Editing")};
+    emit w.findChild<Toolbar*>()->saveRequested();
+    QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 5, 5000);
+    w.close();
+    QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 6, 5000);
+    w.openPath(other_);
+    QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 7, 5000);
+    QVERIFY(!QFileInfo::exists(guide_));
     QVERIFY2(dialogProblems_.isEmpty(), qPrintable(dialogProblems_.join("; ")));
     if (Language(language) == Language::English) {
       QCOMPARE(dialogButtons_.at(0), QStringLiteral("Cancel|Replace All"));
       QCOMPARE(dialogButtons_.at(1), QStringLiteral("Cancel|Delete"));
       QCOMPARE(dialogButtons_.at(2), QStringLiteral("Keep Editing|Save and Quit|Don't Save"));
       QCOMPARE(dialogButtons_.at(3), QStringLiteral("Cancel|Discard and Delete"));
+      QCOMPARE(dialogButtons_.at(4), QStringLiteral("Keep Editing|Recreate File|Save As…"));
+      QCOMPARE(dialogButtons_.at(5), QStringLiteral("Keep Editing|Save and Quit|Don't Save"));
+      QCOMPARE(dialogButtons_.at(6), QStringLiteral("Keep Editing|Discard Changes|Save As…"));
     }
   }
 

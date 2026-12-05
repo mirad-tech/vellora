@@ -3079,6 +3079,12 @@ bool DocumentView::handleCodeBlockKey(QKeyEvent* event, bool editable) {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return true;
     const bool outdent = shift || event->key() == Qt::Key_Backtab;
     if (cursor_.hasSelection()) {
+      // Indent only inside this one code block. A selection reaching into a
+      // neighbouring block would be re-inserted as plain text and joined.
+      const QTextBlock first = document_->findBlock(cursor_.selectionStart());
+      if (first != document_->findBlock(cursor_.selectionEnd()) || !blockEditable(first) ||
+          first.blockFormat().intProperty(RoleProperty) != RoleCode || first.blockFormat().boolProperty(RawProperty))
+        return true;
       QString selected = cursor_.selectedText();
       selected.replace(QChar::ParagraphSeparator, QChar::LineSeparator);
       auto lines = selected.split(QChar::LineSeparator);
@@ -3138,7 +3144,10 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
   if (isReturn && control && editable) {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return true;
     if (cursor_.blockFormat().intProperty(RoleProperty) != RoleCode) {
-      cursor_.insertText(QString(QChar::LineSeparator));
+      cursor_.beginEditBlock();
+      const bool removed = removeSelectionForEdit(cursor_);
+      if (removed) cursor_.insertText(QString(QChar::LineSeparator));
+      cursor_.endEditBlock();
       resetCaretBlink();
       ensureCaretVisible();
       return true;
@@ -3157,7 +3166,9 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
 
   if (isReturn && shift && editable) {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return true;
-    cursor_.insertText(QString(QChar::LineSeparator));
+    cursor_.beginEditBlock();
+    if (removeSelectionForEdit(cursor_)) cursor_.insertText(QString(QChar::LineSeparator));
+    cursor_.endEditBlock();
     resetCaretBlink();
     ensureCaretVisible();
     return true;
@@ -3874,9 +3885,207 @@ bool DocumentView::protectNestedStructure(const QTextCursor& range) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-block selection edits
+//
+// Single-key Backspace/Delete never merge text into a rule, code/raw-source or
+// placeholder block (removeRuleBlock, keepsVerbatimText, blockEditable). A
+// selection that crosses a block boundary used to skip those checks and call
+// removeSelectedText() directly. Qt keeps the *first* block's format when it
+// joins two blocks, so the surviving text would serialize as "---", be pulled
+// into a code block, or land in a block that owns no segment and vanish on
+// save while the screen still showed it. Every path that replaces or deletes
+// a selection (Backspace, Delete, typing, paste, input-method commit, line
+// breaks, cut, accessibility) first calls prepareSelectionEdit() and then
+// removes the range with removeSelectionForEdit().
+
+static int textEnd(const QTextBlock& block) { return block.position() + block.length() - 1; }
+
+// Blocks in different table cells (or a cell and the surrounding flow) are not
+// joined by Qt; it clears cells or the whole table instead.
+static bool sameCell(const QTextBlock& a, const QTextBlock& b) {
+  if (!a.isValid() || !b.isValid()) return false;
+  const QTextCursor first(a), second(b);
+  if (first.currentFrame() != second.currentFrame()) return false;
+  QTextTable* table = first.currentTable();
+  return !table || table->cellAt(a.position()) == table->cellAt(b.position());
+}
+
+static bool isPlaceholderBlock(const QTextBlock& block) {
+  return !block.blockFormat().hasProperty(SegmentProperty) ||
+         block.blockFormat().hasProperty(RawPreviewOwnerProperty);
+}
+
+static bool selectsWholeDocument(const QTextDocument* document, int start, int end) {
+  const QTextBlock firstContent = document->begin().next();
+  return firstContent.isValid() && start <= firstContent.position() && end >= document->characterCount() - 1;
+}
+
+static void setOrderedSelection(QTextCursor& range, int start, int end, bool backward) {
+  range.setPosition(backward ? end : start);
+  range.setPosition(backward ? start : end, QTextCursor::KeepAnchor);
+}
+
+bool DocumentView::holdsEditableText(const QTextBlock& block) const {
+  return block.isValid() && blockEditable(block) && block.isVisible() &&
+         !block.blockFormat().hasProperty(RawPreviewOwnerProperty);
+}
+
+bool DocumentView::mergesSafely(const QTextBlock& block) const {
+  return holdsEditableText(block) && !isRuleBlock(block) && !keepsVerbatimText(block);
+}
+
+namespace {
+struct SelectionRemovalPlan {
+  QVector<QPair<int, int>> tails;   // in-block ranges, document order
+  int from = 0;                     // final range [from, end)
+  bool adopt = false;               // give the joined block the last block's format
+  QTextBlockFormat adoptFormat;
+  bool clear = false;               // both ends consumed: leave an empty paragraph
+  QTextBlockFormat clearFormat;
+};
+}  // namespace
+
+// Plans the removal of [start, end) so no block whose text must not absorb
+// another block's text keeps its format over joined content. Returns false
+// when the range cannot be removed that way (the caller refuses the edit).
+static bool planSelectionRemoval(const QTextDocument* document, int start, int end,
+                                 const std::function<bool(const QTextBlock&)>& safe,
+                                 SelectionRemovalPlan& plan) {
+  plan = SelectionRemovalPlan();
+  plan.from = start;
+  for (;;) {
+    const QTextBlock first = document->findBlock(plan.from);
+    const QTextBlock last = document->findBlock(end);
+    if (first == last || !sameCell(first, last)) return true;
+    const bool tail = end < textEnd(last);
+    if (safe(first) && (!tail || safe(last))) return true;
+    if (plan.from == first.position()) {
+      if (tail) {
+        plan.adopt = true;
+        plan.adoptFormat = last.blockFormat();
+      } else if (first.blockFormat().hasProperty(SegmentProperty)) {
+        // An empty rule or code block would still serialize as "---" or a
+        // fence; an empty paragraph in the same segment serializes as nothing.
+        plan.clear = true;
+        plan.clearFormat = bodyBlock();
+        plan.clearFormat.setProperty(SegmentProperty, first.blockFormat().intProperty(SegmentProperty));
+        plan.clearFormat.setProperty(NodeProperty, first.blockFormat().intProperty(NodeProperty));
+        plan.clearFormat.setProperty(StructureChangedProperty, true);
+      }
+      return true;
+    }
+    // Keep the boundary after `first`: trim its selected end and continue.
+    const QTextBlock next = first.next();
+    if (!next.isValid() || !sameCell(first, next)) return false;
+    if (plan.from < textEnd(first)) plan.tails.append({plan.from, textEnd(first)});
+    plan.from = next.position();
+  }
+}
+
+DocumentView::SelectionEdit DocumentView::prepareSelectionEdit(QTextCursor& range) const {
+  if (!range.hasSelection()) return SelectionEdit::Ready;
+  if (readOnly_) return SelectionEdit::Refused;
+  const bool backward = range.position() < range.anchor();
+  const int originalStart = range.selectionStart(), originalEnd = range.selectionEnd();
+  if (selectsWholeDocument(document_, originalStart, originalEnd)) return SelectionEdit::Ready;
+  int start = originalStart, end = originalEnd;
+  // Leading edge: never start inside a placeholder, and never take a boundary
+  // whose join would keep a rule/code/raw/placeholder format.
+  for (;;) {
+    const QTextBlock block = document_->findBlock(start);
+    if (!block.isValid() || start >= end || block == document_->findBlock(end)) break;
+    const QTextBlock next = block.next();
+    if (!sameCell(block, next)) break;
+    if (isPlaceholderBlock(block) ||
+        (start == textEnd(block) && (!mergesSafely(block) || !mergesSafely(next)))) {
+      start = next.position();
+      continue;
+    }
+    break;
+  }
+  // Trailing edge: the same rules mirrored.
+  for (;;) {
+    const QTextBlock block = document_->findBlock(end);
+    if (!block.isValid() || start >= end || block == document_->findBlock(start)) break;
+    const QTextBlock previous = block.previous();
+    if (!sameCell(previous, block)) break;
+    if (isPlaceholderBlock(block) ||
+        (end == block.position() && (!mergesSafely(block) || !mergesSafely(previous)))) {
+      end = textEnd(previous);
+      continue;
+    }
+    break;
+  }
+  if (start >= end) {
+    // Only block separators were selected; edit at the boundary instead.
+    range.setPosition(qBound(originalStart, start, originalEnd));
+    return SelectionEdit::Collapsed;
+  }
+  const QTextBlock first = document_->findBlock(start);
+  const QTextBlock last = document_->findBlock(end);
+  if (first == last) {
+    // The same rule as accessibility canEdit(): only real, editable text.
+    if (!holdsEditableText(first) || isRuleBlock(first)) return SelectionEdit::Refused;
+  } else if (sameCell(first, last)) {
+    if (start > first.position() && !holdsEditableText(first)) return SelectionEdit::Refused;
+    if (end < textEnd(last) && !holdsEditableText(last)) return SelectionEdit::Refused;
+    SelectionRemovalPlan plan;
+    if (!planSelectionRemoval(document_, start, end, [this](const QTextBlock& b) { return mergesSafely(b); }, plan))
+      return SelectionEdit::Refused;
+  }
+  setOrderedSelection(range, start, end, backward);
+  return SelectionEdit::Ready;
+}
+
+bool DocumentView::removeSelectionForEdit(QTextCursor& range) {
+  const SelectionEdit state = prepareSelectionEdit(range);
+  if (state == SelectionEdit::Refused) return false;
+  if (state == SelectionEdit::Collapsed || !range.hasSelection()) return true;
+  const int start = range.selectionStart(), end = range.selectionEnd();
+  QTextCursor edit(document_);
+  edit.beginEditBlock();
+  if (selectsWholeDocument(document_, start, end)) {
+    const int firstSegment = segmentOf(document_->begin().next());
+    range.removeSelectedText();
+    if (firstSegment >= 0) {
+      QTextBlockFormat format = bodyBlock();
+      format.setProperty(SegmentProperty, firstSegment);
+      format.setProperty(NodeProperty, -1000);
+      format.setProperty(FlattenProperty, true);
+      range.setBlockFormat(format); range.setCharFormat(bodyFormat());
+    }
+    edit.endEditBlock();
+    return true;
+  }
+  SelectionRemovalPlan plan;
+  if (!planSelectionRemoval(document_, start, end, [this](const QTextBlock& b) { return mergesSafely(b); }, plan)) {
+    edit.endEditBlock();
+    return false;
+  }
+  edit.setPosition(plan.from);
+  edit.setPosition(end, QTextCursor::KeepAnchor);
+  edit.removeSelectedText();
+  if (plan.adopt) {
+    edit.setBlockFormat(plan.adoptFormat);
+  } else if (plan.clear) {
+    edit.setBlockFormat(plan.clearFormat);
+    edit.setBlockCharFormat(bodyFormat());
+  }
+  for (int i = plan.tails.size() - 1; i >= 0; --i) {
+    edit.setPosition(plan.tails.at(i).first);
+    edit.setPosition(plan.tails.at(i).second, QTextCursor::KeepAnchor);
+    edit.removeSelectedText();
+  }
+  edit.endEditBlock();
+  range.setPosition(start);
+  return true;
+}
+
 void DocumentView::insertTyped(const QString& text) {
   if (text.isEmpty()) return;
   clampToContent(cursor_, document_);
+  if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) return;
   const bool inlineNewlines = cursor_.blockFormat().intProperty(RoleProperty) == RoleCode ||
       cursor_.blockFormat().intProperty(RoleProperty) == RoleTable;
   if (replacesBlockStructure(cursor_, inlineNewlines ? QString() : text) && protectNestedStructure(cursor_)) return;
@@ -3913,6 +4122,7 @@ void DocumentView::insertTyped(const QString& text) {
     }
   }
   if (cursor_.hasSelection()) deleteBackward();
+  if (cursor_.hasSelection()) { cursor_.endEditBlock(); return; }  // never insertText over a joined range
   QTextCharFormat format = selectedLink ? selectedFormat : cursor_.charFormat();
   if (replacedSelection && !selectedLink && format.isAnchor()) {
     format.setAnchor(false);
@@ -3938,6 +4148,9 @@ void DocumentView::insertTyped(const QString& text) {
 
 void DocumentView::deleteBackward() {
   clampToContent(cursor_, document_);
+  // A selection of only block separators collapses to the boundary and is
+  // then handled like a single Backspace there (rule removal, step into code).
+  if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) return;
   QTextCursor affected = cursor_;
   if (!affected.hasSelection() && affected.position() == affected.block().position())
     affected.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
@@ -3945,18 +4158,7 @@ void DocumentView::deleteBackward() {
   const QTextBlock block = cursor_.block();
   cursor_.beginEditBlock();
   if (cursor_.hasSelection()) {
-    const QTextBlock firstContent = document_->begin().next();
-    const bool entire = firstContent.isValid() && cursor_.selectionStart() <= firstContent.position() &&
-                        cursor_.selectionEnd() >= document_->characterCount() - 1;
-    const int firstSegment = firstContent.isValid() ? segmentOf(firstContent) : -1;
-    cursor_.removeSelectedText();
-    if (entire && firstSegment >= 0) {
-      QTextBlockFormat format = bodyBlock();
-      format.setProperty(SegmentProperty, firstSegment);
-      format.setProperty(NodeProperty, -1000);
-      format.setProperty(FlattenProperty, true);
-      cursor_.setBlockFormat(format); cursor_.setCharFormat(bodyFormat());
-    }
+    removeSelectionForEdit(cursor_);
   } else if (blockEditable(block) && cursor_.position() > block.position()) {
     QTextCursor previous = cursor_;
     previous.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
@@ -3982,6 +4184,13 @@ void DocumentView::deleteBackward() {
 }
 
 void DocumentView::deleteForward() {
+  if (cursor_.hasSelection()) {
+    const int originalStart = cursor_.selectionStart();
+    const SelectionEdit state = prepareSelectionEdit(cursor_);
+    if (state == SelectionEdit::Refused) return;
+    // Only separators were selected: act like a single Delete at their start.
+    if (state == SelectionEdit::Collapsed) cursor_.setPosition(originalStart);
+  }
   QTextCursor affected = cursor_;
   if (!affected.hasSelection() && affected.position() == affected.block().position() + affected.block().length() - 1)
     affected.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
@@ -4019,12 +4228,14 @@ void DocumentView::deleteForward() {
 }
 
 void DocumentView::splitBlockAtCursor() {
+  if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) return;
   if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return;
   if (cursor_.blockFormat().intProperty(RoleProperty) != RoleCode &&
       cursor_.blockFormat().intProperty(RoleProperty) != RoleTable && protectNestedStructure(cursor_)) return;
   if (!blockEditable(cursor_.block()) && !cursor_.hasSelection()) return;
   cursor_.beginEditBlock();
   if (cursor_.hasSelection()) deleteBackward();
+  if (cursor_.hasSelection()) { cursor_.endEditBlock(); return; }
   normalizeBlockImage(cursor_, true);
   const QTextBlock block = cursor_.block();
   const int segment = segmentOf(block);
@@ -4098,6 +4309,12 @@ void DocumentView::clearPreeditLayout() {
 void DocumentView::inputMethodEvent(QInputMethodEvent* event) {
   if (empty_ || readOnly_ || (!blockEditable(cursor_.block()) && !cursor_.hasSelection())) { event->ignore(); return; }
   if (!event->commitString().isEmpty() || event->replacementLength() > 0) {
+    if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) { event->ignore(); return; }
+    // A boundary selection may have collapsed out of an HTML preview whose
+    // source the caret had opened. Close it before the edit block: toggling it
+    // inside one calls markContentsDirty, which swallows the pending
+    // contentsChange so the commit would never be marked for saving.
+    if (showPreviewsAwayFromCaret()) viewport()->update();
     if (replacesBlockStructure(cursor_, event->commitString()) && protectNestedStructure(cursor_)) { event->ignore(); return; }
     if (event->replacementStart() != 0 || event->replacementLength() != 0) {
       QTextCursor affected = cursor_;
@@ -4121,7 +4338,7 @@ void DocumentView::inputMethodEvent(QInputMethodEvent* event) {
       cursor_.setPosition(qBound(start, start + event->replacementLength(), document_->characterCount() - 1), QTextCursor::KeepAnchor);
     }
     clampToContent(cursor_, document_);
-    if (event->commitString().isEmpty()) cursor_.removeSelectedText(); else insertTyped(event->commitString());
+    if (event->commitString().isEmpty()) removeSelectionForEdit(cursor_); else insertTyped(event->commitString());
     cursor_.endEditBlock();
   }
   for (const auto& attribute : event->attributes()) if (attribute.type == QInputMethodEvent::Selection) {

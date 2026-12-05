@@ -28,6 +28,7 @@
 #include <QStackedLayout>
 #include <QFileSystemWatcher>
 #include <QFile>
+#include <QStringDecoder>
 #include <QStyleHints>
 #include <QTextBlock>
 #include <QVBoxLayout>
@@ -347,6 +348,13 @@ int MainWindow::ask(const QString& title, const QString& message, const QString&
 bool MainWindow::confirmDiscard() {
   if (!collectDraft()) return false;
   if (!dirty_) return true;
+  if (documentMissing()) {
+    // Deleted or moved elsewhere: the edits can still be kept in another file.
+    const int answer = ask(ui::tr("未保存更改"), missingDocumentMessage(),
+        ui::tr("放弃更改"), ui::tr("继续编辑"), true, ui::tr("另存为…"));
+    if (answer == 3) return saveAs() && !dirty_;
+    return answer == 2;
+  }
   if (autoSaveBeforeLeaving()) return true;
   return ask(ui::tr("未保存更改"), ui::tr("当前文档有未保存更改。"),
              ui::tr("放弃更改"), ui::tr("继续编辑"), true) == 2;
@@ -355,8 +363,12 @@ bool MainWindow::confirmDiscard() {
 bool MainWindow::confirmSwitch() {
   if (!collectDraft()) return false;
   if (!dirty_) return true;
-  if (autoSaveBeforeLeaving()) return true;
-  const int answer = ask(ui::tr("未保存更改"), ui::tr("当前文档有未保存更改。切换前要保存吗？"),
+  // A deleted file is not saved silently: "保存并切换" offers recreating it
+  // or Save As (recoverMissingDocument).
+  const bool missing = documentMissing();
+  if (!missing && autoSaveBeforeLeaving()) return true;
+  const int answer = ask(ui::tr("未保存更改"),
+                         missing ? missingDocumentMessage() : ui::tr("当前文档有未保存更改。切换前要保存吗？"),
                          ui::tr("保存并切换"), ui::tr("继续编辑"), false,
                          ui::tr("放弃更改"));
   if (answer == 2) return save();
@@ -750,7 +762,9 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
 void MainWindow::refreshIdentity() {
   const QString status = opening_ ? ui::tr("正在打开文件")
       : busy_ ? ui::tr("正在保存")
-      : !failure_.isEmpty() ? failure_ : savedFeedback_ ? ui::tr("已保存")
+      : !failure_.isEmpty() ? failure_
+      : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
+      : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
   toolbar_->setDocumentName(documentName_, status, dirty_);
@@ -831,8 +845,99 @@ bool MainWindow::save(QString conflictToken) {
     // Reload never authorizes an enclosing save-and-close operation.
     return answer == 2 && current() && !dirty_;
   }
+  // Deleted or moved by another program: recreate it, or save it elsewhere.
+  if (result.value("code").toString() == QStringLiteral("NOT_FOUND")) return recoverMissingDocument();
   showError(failure_);
   return false;
+}
+
+bool MainWindow::documentMissing() const {
+  return !documentPath_.isEmpty() && !QFileInfo::exists(documentPath_);
+}
+
+QString MainWindow::missingDocumentMessage() const {
+  return ui::tr("“%1”已被删除或移动，当前更改还没有保存。").arg(documentName_);
+}
+
+bool MainWindow::recoverMissingDocument() {
+  if (documentPath_.isEmpty()) return false;
+  const QString path = documentPath_;
+  const quint64 expectedSession = session_;
+  const int answer = ask(ui::tr("文件已不存在"),
+      ui::tr("“%1”已被删除或移动，更改还没有保存。\n\n可以在原位置重新创建这个文件，或者另存为其他文件。")
+          .arg(documentName_),
+      ui::tr("在原位置重新创建"), ui::tr("继续编辑"), false, ui::tr("另存为…"));
+  if (session_ != expectedSession || documentPath_ != path) return false;
+  if (answer == 2) {
+    // Back meanwhile (restored, a branch switched back): an ordinary save keeps
+    // the baseline the core holds, so a different file is a conflict rather
+    // than overwritten by the draft.
+    if (QFileInfo::exists(path)) return save();
+    return saveTo(path);
+  }
+  if (answer == 3) return saveAs();
+  return false;
+}
+
+bool MainWindow::saveAs() {
+  if (documentPath_.isEmpty() || modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) return false;
+  const QString path = documentPath_;
+  const quint64 expectedSession = session_;
+  QString target;
+#ifdef VELLORA_CONFLICT_TEST_HOOKS
+  if (saveAsPathHook) target = saveAsPathHook();
+  else
+#endif
+  {
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    QFileDialog dialog(this, ui::tr("另存为"), path, ui::tr("Markdown 文件 (*.md *.markdown)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setFileMode(QFileDialog::AnyFile);
+    // "notes" becomes notes.md, and the overwrite question is about that file.
+    dialog.setDefaultSuffix(QStringLiteral("md"));
+    if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
+  }
+  if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return false;
+  return saveTo(QFileInfo(target).absoluteFilePath());
+}
+
+bool MainWindow::saveTo(const QString& target) {
+  if (documentPath_.isEmpty() || target.isEmpty() || modalOpen_ || busy_ || isAsyncBusy() ||
+      compositionActive() || !collectDraft())
+    return false;
+  const auto fail = [this](const QString& message) {
+    failure_ = message;
+    savedFeedback_ = false;
+    refreshIdentity();
+    showError(message);
+    return false;
+  };
+  QString path = target;
+  if (!QFileInfo::exists(path)) {
+    // Created empty and only if still absent, through the core as the file
+    // panel does; the draft is written by the ordinary save below.
+    const QFileInfo info(path);
+    const QJsonObject created = bridge::createMarkdown(info.absolutePath(), info.fileName());
+    if (!created.value("ok").toBool()) return fail(created.value("message").toString());
+    path = created.value("path").toString();
+  }
+  // Moves the core's session to the target with its current content as the
+  // save baseline, so a change made to it meanwhile is still a conflict.
+  QJsonObject opened = bridge::openDocument(path);
+  opened.remove(QStringLiteral("plan"));
+  if (!opened.value("ok").toBool()) return fail(opened.value("message").toString());
+  const QJsonObject document = opened.value("document").toObject();
+  // Only the identity changes: the draft, undo history and scroll stay.
+  documentPath_ = document.value("path").toString(path);
+  documentName_ = document.value("name").toString(QFileInfo(path).fileName());
+  savedMarkdown_ = document.value("content").toString();
+  declinedDiskContent_.clear();
+  failure_.clear();
+  documentView_->setDocumentPath(documentPath_);
+  collectDraft(false);
+  refreshIdentity();
+  rememberLastFile();
+  return save();
 }
 
 void MainWindow::showOpenError(const QString& message) {
@@ -1619,7 +1724,22 @@ void MainWindow::autoSaveNow() {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
     return;
   }
+  // Deleted or moved elsewhere: asking where to save on every pause would take
+  // the keys meant for the text. Auto-save waits; Ctrl+S, closing or switching
+  // files still offer recreating it or Save As.
+  if (documentMissing()) {
+    autoSavePausedPath_ = documentPath_;
+    autoSavePausedSession_ = session_;
+    refreshIdentity();
+    return;
+  }
+  autoSavePausedPath_.clear();
   save();
+}
+
+bool MainWindow::autoSavePaused() const {
+  return !autoSavePausedPath_.isEmpty() && autoSavePausedPath_ == documentPath_ &&
+         autoSavePausedSession_ == session_;
 }
 
 bool MainWindow::autoSaveBeforeLeaving() {
@@ -1660,17 +1780,24 @@ void MainWindow::watchDocument() {
 }
 
 namespace {
-// The file's text as the editor holds it: UTF-8 without a BOM, \n line ends.
+// One form for comparing what is on disk with what Vellora last read or wrote:
+// no leading BOM, \n line ends. Both sides go through it, so a BOM or CR line
+// ends the core keeps when saving never look like a change made elsewhere.
+QString comparableText(QString text) {
+  if (text.startsWith(QChar(0xFEFF))) text.remove(0, 1);
+  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  return text;
+}
+
 QString diskText(const QString& path, bool* ok) {
   QFile file(path);
   *ok = file.open(QIODevice::ReadOnly);
   if (!*ok) return QString();
-  QByteArray bytes = file.readAll();
-  if (bytes.startsWith("\xEF\xBB\xBF")) bytes.remove(0, 3);
-  QString text = QString::fromUtf8(bytes);
-  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-  return text;
+  // Decoded as the core reads it, a leading BOM kept as U+FEFF, so exactly one
+  // is dropped from each side.
+  QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom);
+  return comparableText(utf8(file.readAll()));
 }
 }  // namespace
 
@@ -1686,9 +1813,7 @@ void MainWindow::checkExternalChange() {
   const QString disk = diskText(documentPath_, &ok);
   // Gone or unreadable: the file panel and the next save deal with that.
   if (!ok) return;
-  QString saved = savedMarkdown_;
-  saved.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  if (disk == saved || disk == declinedDiskContent_) return;
+  if (disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return;
   collectDraft(false);
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
     reloadFromDisk();
@@ -1724,9 +1849,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     return;
   }
   if(!collectDraft()){event->ignore();return;}
-  if(dirty_&&autoSaveBeforeLeaving()) {}
+  const bool missing=dirty_&&documentMissing();
+  if(dirty_&&!missing&&autoSaveBeforeLeaving()) {}
   else if(dirty_) {
-    const int answer=ask(ui::tr("未保存更改"),ui::tr("当前文档有未保存更改。"),
+    // "保存并退出" on a deleted file offers recreating it or Save As.
+    const int answer=ask(ui::tr("未保存更改"),missing?missingDocumentMessage():ui::tr("当前文档有未保存更改。"),
         ui::tr("保存并退出"),ui::tr("继续编辑"),false,ui::tr("不保存并退出"));
     if(answer==2){if(!save()){event->ignore();return;}}
     else if(answer!=3){event->ignore();return;}

@@ -175,7 +175,7 @@ fn wrapper_alignment(wrappers: &[(String, Option<String>)]) -> Option<&'static s
 // Raw-HTML previews: each top-level block carries its authored alignment, and
 // `<picture>` images carry the sources chosen for a dark or light theme.
 fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
-  let mut blocks: Vec<Value> = preview.blocks.iter().map(block_json).collect();
+  let mut blocks: Vec<Value> = preview.blocks.iter().map(|block| block_json(block, 0)).collect();
   for (block, align) in blocks.iter_mut().zip(&preview.aligns) {
     let align = match align {
       Alignment::Center => "center",
@@ -191,13 +191,16 @@ fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
   }
   if !preview.pictures.is_empty() {
     for block in &mut blocks {
-      annotate_pictures(block, &preview.pictures);
+      annotate_pictures(block, &preview.pictures, 0);
     }
   }
   Value::Array(blocks)
 }
 
-fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture]) {
+fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture], depth: usize) {
+  if depth > MAX_JSON_DEPTH {
+    return;
+  }
   match value {
     Value::Object(map) => {
       if map.get("kind").and_then(Value::as_str) == Some("image") {
@@ -213,35 +216,47 @@ fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture
         return;
       }
       for child in map.values_mut() {
-        annotate_pictures(child, pictures);
+        annotate_pictures(child, pictures, depth + 1);
       }
     }
     Value::Array(items) => {
       for item in items {
-        annotate_pictures(item, pictures);
+        annotate_pictures(item, pictures, depth + 1);
       }
     }
     _ => {}
   }
 }
 
-fn blocks_json(blocks: &[Block]) -> Value {
-  Value::Array(blocks.iter().map(block_json).collect())
+// The parser keeps structured blocks within `MAX_NESTING_DEPTH` containers
+// (deeper ones stay `RawSource`), and HTML previews are limited to 64 open
+// elements. Every recursive walk below still stops at a fixed depth, so no
+// `Block` or plan value can grow the stack of the Qt worker thread unbounded.
+const MAX_BLOCK_DEPTH: usize = vellora_md::parse::MAX_NESTING_DEPTH * 2;
+// A block level adds at most three JSON levels (object, items, item).
+const MAX_JSON_DEPTH: usize = MAX_BLOCK_DEPTH * 3 + 8;
+
+fn blocks_json(blocks: &[Block], depth: usize) -> Value {
+  Value::Array(blocks.iter().map(|block| block_json(block, depth)).collect())
 }
 
-fn block_json(block: &Block) -> Value {
+fn block_json(block: &Block, depth: usize) -> Value {
+  if depth > MAX_BLOCK_DEPTH {
+    return json!({ "type": "raw", "text": "" });
+  }
+  let depth = depth + 1;
   match block {
     Block::Paragraph(inlines) => json!({ "type": "paragraph", "runs": runs_json(inlines) }),
     Block::Heading { level, content } => {
       json!({ "type": "heading", "level": level, "runs": runs_json(content) })
     }
-    Block::BlockQuote(blocks) => json!({ "type": "quote", "blocks": blocks_json(blocks) }),
+    Block::BlockQuote(blocks) => json!({ "type": "quote", "blocks": blocks_json(blocks, depth) }),
     Block::List(list) => json!({
       "type": "list",
       "ordered": list.ordered,
       "start": list.start,
       "delimiter": list.delimiter.to_string(),
-      "items": Value::Array(list.items.iter().map(|item| blocks_json(item)).collect()),
+      "items": Value::Array(list.items.iter().map(|item| blocks_json(item, depth)).collect()),
       "tasks": list.tasks,
       "loose": list.loose,
     }),
@@ -325,7 +340,7 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
   for (index, segment) in document.segments.iter().enumerate() {
     let segment_source = segment.source.replace("\r\n", "\n").replace('\r', "\n");
     let mut headings = Vec::new();
-    let mut value = block_json(&segment.block);
+    let mut value = block_json(&segment.block, 0);
     if let Value::Object(map) = &mut value {
       map.insert("segment".to_string(), json!(index));
       map.insert("source".to_string(), json!(segment.source));
@@ -357,7 +372,7 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
         }
         let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
         for block in &preview.blocks {
-          collect_outline_headings(block, &mut headings);
+          collect_outline_headings(block, &mut headings, 0);
         }
         map.insert(
           "preview".to_string(),
@@ -366,7 +381,7 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
       }
     }
     if !matches!(segment.block, Block::RawSource(_)) {
-      collect_outline_headings(&segment.block, &mut headings);
+      collect_outline_headings(&segment.block, &mut headings, 0);
     }
     let offsets =
       if headings.is_empty() { Vec::new() } else { vellora_md::outline::heading_offsets(&segment_source) };
@@ -395,18 +410,21 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
     .collect()
 }
 
-fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>) {
+fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>, depth: usize) {
+  if depth > MAX_BLOCK_DEPTH {
+    return;
+  }
   match block {
     Block::Heading { level, .. } => result.push((*level, block.plain_text().trim().to_string())),
     Block::BlockQuote(children) => {
       for child in children {
-        collect_outline_headings(child, result);
+        collect_outline_headings(child, result, depth + 1);
       }
     }
     Block::List(list) => {
       for item in &list.items {
         for child in item {
-          collect_outline_headings(child, result);
+          collect_outline_headings(child, result, depth + 1);
         }
       }
     }
@@ -990,11 +1008,14 @@ fn note_html(source: &str, found: &mut Vec<String>) {
   }
 }
 
-fn note_block(block: &Block, found: &mut Vec<String>) {
+fn note_block(block: &Block, found: &mut Vec<String>, depth: usize) {
+  if depth > MAX_BLOCK_DEPTH {
+    return;
+  }
   match block {
     Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => note_inlines(inlines, found),
-    Block::BlockQuote(blocks) => blocks.iter().for_each(|block| note_block(block, found)),
-    Block::List(list) => list.items.iter().flatten().for_each(|block| note_block(block, found)),
+    Block::BlockQuote(blocks) => blocks.iter().for_each(|block| note_block(block, found, depth + 1)),
+    Block::List(list) => list.items.iter().flatten().for_each(|block| note_block(block, found, depth + 1)),
     Block::Table(table) => {
       table.header.iter().for_each(|cell| note_inlines(cell, found));
       table.rows.iter().flatten().for_each(|cell| note_inlines(cell, found));
@@ -1008,7 +1029,7 @@ fn note_block(block: &Block, found: &mut Vec<String>) {
 fn relative_targets(markdown: &str) -> Vec<String> {
   let mut found = Vec::new();
   for segment in &vellora_md::parse(markdown).segments {
-    note_block(&segment.block, &mut found);
+    note_block(&segment.block, &mut found, 0);
   }
   found
 }
@@ -1550,6 +1571,10 @@ mod splice_tests {
 mod session_splice_tests {
   use super::*;
 
+  /// Tests in this module open documents, which switches the one global
+  /// session; run them one at a time so a save never sees another's file.
+  static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
   fn read_result(raw: *mut c_char) -> Value {
     let result = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
     unsafe { vellora_free(raw) };
@@ -1558,6 +1583,7 @@ mod session_splice_tests {
 
   #[test]
   fn source_draft_splice_save_reopen_uses_current_bytes() {
+    let _session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let filename = format!(
       "vellora-splice-test-{}-{}.md",
       std::process::id(),
@@ -1596,6 +1622,59 @@ mod session_splice_tests {
     assert_eq!(followed["lineEnding"], "\r\n");
     assert_eq!(followed["document"]["content"], "linked\r\n\r\nbody\r\n");
     std::fs::remove_file(&linked).unwrap();
+    std::fs::remove_file(&path).unwrap();
+  }
+
+  #[test]
+  fn deeply_nested_document_opens_plans_and_saves_on_a_one_megabyte_stack() {
+    let _session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let filename = format!(
+      "vellora-deep-test-{}-{}.md",
+      std::process::id(),
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    );
+    let path = std::env::temp_dir().join(filename);
+    let source = format!("{} x\n\n{}- a\n\ntail\n", ">".repeat(2000), "> - ".repeat(1000));
+    std::fs::write(&path, &source).unwrap();
+    let worker_path = path.clone();
+    let worker_source = source.clone();
+    // The Qt shell opens and plans documents on pool threads whose stack is
+    // 1 MiB on Windows; a stack overflow there aborts the whole application.
+    std::thread::Builder::new()
+      .stack_size(1024 * 1024)
+      .spawn(move || {
+        let path = worker_path;
+        let source = worker_source;
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let opened = read_result(unsafe { vellora_open(cpath.as_ptr()) });
+        assert_eq!(opened["ok"], true, "{opened}");
+        assert_eq!(opened["document"]["content"], source.as_str());
+        let blocks = opened["plan"]["blocks"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "raw");
+        assert_eq!(blocks[1]["type"], "raw");
+        let shown: String = blocks.iter().map(|block| block["source"].as_str().unwrap()).collect();
+        assert_eq!(shown, source);
+
+        let planned = read_result(unsafe { vellora_plan_n(source.as_ptr(), source.len()) });
+        assert_eq!(planned["plan"], opened["plan"]);
+        let edits = CString::new(r#"[{"index":2,"markdown":"TAIL"}]"#).unwrap();
+        let spliced =
+          read_result(unsafe { vellora_splice_text_n(source.as_ptr(), source.len(), edits.as_ptr()) });
+        let edited = spliced["content"].as_str().unwrap();
+        assert_eq!(edited, source.replace("tail", "TAIL"));
+        let _ = relative_targets(&source);
+
+        let cpath = CString::new(opened["document"]["path"].as_str().unwrap()).unwrap();
+        let empty = CString::new("").unwrap();
+        let saved = read_result(unsafe {
+          vellora_save_n(cpath.as_ptr(), source.as_ptr(), source.len(), empty.as_ptr())
+        });
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
+      })
+      .unwrap()
+      .join()
+      .expect("deeply nested document must not overflow a 1 MiB stack");
     std::fs::remove_file(&path).unwrap();
   }
 }

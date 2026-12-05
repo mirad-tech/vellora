@@ -21,6 +21,7 @@
 #include "document_view.h"
 #include "heap_trim.h"
 #include "main_window.h"
+#include "single_instance.h"
 #include "source_view.h"
 #include "theme.h"
 #include "ui_language.h"
@@ -31,7 +32,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.2.6"));
+  app.setApplicationVersion(QStringLiteral("0.2.7"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
@@ -98,11 +99,14 @@ int main(int argc, char** argv) {
   if (forwardToExisting()) return 0;
   QLocalServer server;
   server.setSocketOptions(QLocalServer::UserAccessOption);
-  if (!server.listen(serverName)) {
-    // A concurrent launch may win the race. Never remove a live endpoint.
-    if (forwardToExisting()) return 0;
-    qCritical("Unable to create the Vellora single-instance endpoint.");
-    return 1;
+  // A concurrent launch may win the race, and a crashed instance may leave its
+  // socket behind; single_instance::claim() never removes a live endpoint.
+  switch (single_instance::claim(server, serverName, forwardToExisting)) {
+    case single_instance::Claim::Listening: break;
+    case single_instance::Claim::Forwarded: return 0;
+    case single_instance::Claim::Failed:
+      qCritical("Unable to create the Vellora single-instance endpoint.");
+      return 1;
   }
 
   MainWindow window;

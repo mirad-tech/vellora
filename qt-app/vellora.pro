@@ -24,6 +24,7 @@ HEADERS += \
     src/chrome.h \
     src/document_view.h \
     src/main_window.h \
+    src/single_instance.h \
     src/source_view.h \
     src/theme.h
 
@@ -31,7 +32,7 @@ HEADERS += \
 include($$PWD/bridge.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
-VERSION = 0.2.6
+VERSION = 0.2.7
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"

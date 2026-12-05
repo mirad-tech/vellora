@@ -8,6 +8,7 @@ INCLUDEPATH += $$PWD/../src
 DEFINES += VELLORA_CONFLICT_TEST_HOOKS
 SOURCES += conflict_regressions.cpp ../src/bridge.cpp ../src/code_highlight.cpp ../src/chrome.cpp ../src/document_view.cpp ../src/main_window.cpp ../src/source_view.cpp
 HEADERS += ../src/bridge.h ../src/code_highlight.h ../src/chrome.h ../src/document_view.h ../src/main_window.h ../src/source_view.h ../src/theme.h
+HEADERS += $$PWD/../src/single_instance.h
 include($$PWD/../bridge.pri)
 
 RESOURCES += $$PWD/../resources.qrc

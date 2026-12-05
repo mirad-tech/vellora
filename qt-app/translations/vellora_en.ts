@@ -1113,5 +1113,37 @@ You have unsaved changes. Reloading will discard them.</translation>
         <source>默认查看方式</source>
         <translation>Default view</translation>
     </message>
+    <message>
+        <source>文件已不存在</source>
+        <translation>File No Longer Exists</translation>
+    </message>
+    <message>
+        <source>“%1”已被删除或移动，更改还没有保存。
+
+可以在原位置重新创建这个文件，或者另存为其他文件。</source>
+        <translation>“%1” was deleted or moved, and your changes aren&apos;t saved yet.
+
+You can recreate the file where it was, or save it as another file.</translation>
+    </message>
+    <message>
+        <source>“%1”已被删除或移动，当前更改还没有保存。</source>
+        <translation>“%1” was deleted or moved, and your changes aren&apos;t saved yet.</translation>
+    </message>
+    <message>
+        <source>文件已被删除或移动，自动保存已暂停</source>
+        <translation>File deleted or moved. Auto-save paused</translation>
+    </message>
+    <message>
+        <source>在原位置重新创建</source>
+        <translation>Recreate File</translation>
+    </message>
+    <message>
+        <source>另存为…</source>
+        <translation>Save As…</translation>
+    </message>
+    <message>
+        <source>另存为</source>
+        <translation>Save As</translation>
+    </message>
 </context>
 </TS>
