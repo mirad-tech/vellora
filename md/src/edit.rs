@@ -321,8 +321,8 @@ const BOM: char = '\u{feff}';
 /// next block a lazy continuation (or a setext underline) of the new one, and
 /// a removed segment can leave two blocks touching the same way. Every boundary
 /// next to a changed piece is checked by parsing just the two neighbours; a
-/// blank line is added only where the boundary would otherwise disappear, so
-/// untouched boundaries keep their bytes.
+/// blank line is added only where the boundary would otherwise disappear and
+/// the blank line actually keeps it, so untouched boundaries keep their bytes.
 fn keep_block_boundaries(pieces: &mut [(String, bool)], ending: &str) {
   let mut previous: Option<usize> = None;
   let mut changed_between = false;
@@ -334,16 +334,28 @@ fn keep_block_boundaries(pieces: &mut [(String, bool)], ending: &str) {
     if let Some(before) = previous {
       let touched = changed_between || pieces[before].1 || pieces[index].1;
       if touched && !boundary_survives(&pieces[before].0, &pieces[index].0) {
-        let piece = &mut pieces[before].0;
-        if !piece.ends_with(['\r', '\n']) {
-          piece.push_str(ending);
+        let mut separated = pieces[before].0.clone();
+        if !separated.ends_with(['\r', '\n']) {
+          separated.push_str(ending);
         }
-        piece.push_str(ending);
+        separated.push_str(ending);
+        // A blank line cannot split two lists of the same kind or an indented
+        // continuation; there it would only turn a tight list loose, so the
+        // boundary is left as it was.
+        if boundary_survives(&separated, &pieces[index].0)
+          || segment_count(&separated, &pieces[index].0) > segment_count(&pieces[before].0, &pieces[index].0)
+        {
+          pieces[before].0 = separated;
+        }
       }
     }
     previous = Some(index);
     changed_between = false;
   }
+}
+
+fn segment_count(first: &str, second: &str) -> usize {
+  crate::parse(&format!("{first}{second}")).segments.len()
 }
 
 /// True when `first` followed by `second` still starts a segment where

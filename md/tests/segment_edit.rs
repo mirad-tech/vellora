@@ -149,3 +149,23 @@ fn splice_adds_no_blank_line_where_the_boundary_already_holds() {
   let source = "# A\npara\n\n# B\nmore\n";
   assert_eq!(vellora_md::splice_markdown(source, &[(3, "MORE".into())]).unwrap(), "# A\npara\n\n# B\nMORE\n");
 }
+
+#[test]
+fn splice_keeps_a_tight_list_tight_when_no_blank_line_can_separate() {
+  // A blank line does not split two lists of the same kind; it would only make
+  // the untouched list loose, so the pieces are joined as they are.
+  for (source, index, markdown, expected) in
+    [("- a\n- b\n# H\n", 1, "- c", "- a\n- b\n- c\n"), ("1. a\n2. b\n# H\n", 1, "3. c", "1. a\n2. b\n3. c\n")]
+  {
+    let written = vellora_md::splice_markdown(source, &[(index, markdown.into())]).unwrap();
+    assert_eq!(written, expected, "{source:?}");
+    assert!(!written.contains("\n\n"), "{written:?}");
+  }
+  // Removing what stood between two lists keeps the original bytes and adds
+  // no further blank line.
+  assert_eq!(
+    vellora_md::splice_markdown("- a\n- b\n\npara\n\n- c\n", &[(1, String::new())]).unwrap(),
+    "- a\n- b\n\n- c\n"
+  );
+  {}
+}
