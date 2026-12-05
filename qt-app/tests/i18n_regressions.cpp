@@ -186,11 +186,21 @@ class I18nRegressions : public QObject {
     write(folder_ + QStringLiteral("/drafts/idea.md"), "# Idea\n");
     // Checks each modal once, saves it, then presses the answer (or Esc).
     connect(&dialogTimer_, &QTimer::timeout, this, [this] {
+      // One dialog per tick, found before any event runs: the waits and the
+      // click below can delete widgets, so a list from allWidgets() goes stale.
+      QPointer<ModalDialog> found;
       for (auto* widget : QApplication::allWidgets()) {
-        auto* dialog = qobject_cast<ModalDialog*>(widget);
-        if (!dialog || !dialog->isVisible() || dialog->property("checked").toBool()) continue;
+        auto* candidate = qobject_cast<ModalDialog*>(widget);
+        if (candidate && candidate->isVisible() && !candidate->property("checked").toBool()) {
+          found = candidate;
+          break;
+        }
+      }
+      if (found) {
+        ModalDialog* dialog = found;
         dialog->setProperty("checked", true);
         QTest::qWait(250);  // let the enter motion finish before measuring
+        if (!found) return;
         for (auto* layout : dialog->findChildren<QBoxLayout*>()) {
           int buttons = 0;
           for (int i = 0; i < layout->count(); ++i) {
