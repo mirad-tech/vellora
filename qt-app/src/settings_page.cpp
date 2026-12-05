@@ -203,6 +203,10 @@ class SelectPopup final : public QWidget {
     const int row = rowAt(event->position().toPoint());
     if (row >= 0 && row != hovered_) { hovered_ = row; update(); }
   }
+  // Keep the press: an ignored press goes on to the window, where the
+  // outside-click filter below would close the menu before the release
+  // picks the option.
+  void mousePressEvent(QMouseEvent* event) override { event->accept(); }
   void mouseReleaseEvent(QMouseEvent* event) override {
     if (event->button() != Qt::LeftButton) return;
     const int row = rowAt(event->position().toPoint());
