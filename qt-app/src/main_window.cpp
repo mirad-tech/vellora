@@ -762,7 +762,9 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
 void MainWindow::refreshIdentity() {
   const QString status = opening_ ? ui::tr("正在打开文件")
       : busy_ ? ui::tr("正在保存")
-      : !failure_.isEmpty() ? failure_ : savedFeedback_ ? ui::tr("已保存")
+      : !failure_.isEmpty() ? failure_
+      : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
+      : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
   toolbar_->setDocumentName(documentName_, status, dirty_);
@@ -866,7 +868,13 @@ bool MainWindow::recoverMissingDocument() {
           .arg(documentName_),
       ui::tr("在原位置重新创建"), ui::tr("继续编辑"), false, ui::tr("另存为…"));
   if (session_ != expectedSession || documentPath_ != path) return false;
-  if (answer == 2) return saveTo(path);
+  if (answer == 2) {
+    // Back meanwhile (restored, a branch switched back): an ordinary save keeps
+    // the baseline the core holds, so a different file is a conflict rather
+    // than overwritten by the draft.
+    if (QFileInfo::exists(path)) return save();
+    return saveTo(path);
+  }
   if (answer == 3) return saveAs();
   return false;
 }
@@ -1716,7 +1724,22 @@ void MainWindow::autoSaveNow() {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
     return;
   }
+  // Deleted or moved elsewhere: asking where to save on every pause would take
+  // the keys meant for the text. Auto-save waits; Ctrl+S, closing or switching
+  // files still offer recreating it or Save As.
+  if (documentMissing()) {
+    autoSavePausedPath_ = documentPath_;
+    autoSavePausedSession_ = session_;
+    refreshIdentity();
+    return;
+  }
+  autoSavePausedPath_.clear();
   save();
+}
+
+bool MainWindow::autoSavePaused() const {
+  return !autoSavePausedPath_.isEmpty() && autoSavePausedPath_ == documentPath_ &&
+         autoSavePausedSession_ == session_;
 }
 
 bool MainWindow::autoSaveBeforeLeaving() {

@@ -497,6 +497,69 @@ class ConflictRegressions : public QObject {
     QCOMPARE(promptsSeen_.size(), 1);
   }
 
+  // Auto-save never asks about a deleted file: a prompt on every pause took the
+  // keys meant for the text (0.2.7 draft). Ctrl+S still offers recovery.
+  void autoSaveWaitsWhileTheFileIsMissing() {
+    QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
+    const QSettings::Format format = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const auto restore = qScopeGuard([this, format] { stopPrompts(); QSettings::setDefaultFormat(format); });
+    { QSettings settings; settings.clear(); }
+    const QString path = fixture();
+    answerPrompts({});
+    MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1; w.setPreferences(prefs);
+    w.openPath(path, true); waitIdle(w);
+    auto* view = w.findChild<SourceView*>(); view->setFocus(); view->moveCursor(QTextCursor::End);
+    QVERIFY(QFile::remove(path));
+    QTest::keyClicks(view, "AB"); QTest::qWait(2500);
+    QTest::keyClicks(view, "CD"); QTest::qWait(2500);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(view->toPlainText().endsWith("ABCD"));
+    QVERIFY(!QFileInfo::exists(path));
+    answerPrompts({QStringLiteral("在原位置重新创建")});
+    save(w);
+    QCOMPARE(promptsSeen_.size(), 1);
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("已被删除或移动")), qPrintable(promptsSeen_.first()));
+    QVERIFY(readBytes(path).endsWith("ABCD"));
+  }
+
+  // The file came back while the recovery prompt was open: "recreate" saves
+  // against the original baseline, so the restored file is a conflict and is
+  // never overwritten by the draft.
+  void recreatingAFileThatCameBackIsAConflict() {
+    const auto stop = qScopeGuard([this] { stopPrompts(); });
+    MainWindow w; w.show(); w.activateWindow();
+    const QString path = fixture(); w.openPath(path, true); waitIdle(w); edit(w, true);
+    const QString local = draft(w, true);
+    QVERIFY(QFile::remove(path));
+    const QByteArray restored("# Restored elsewhere\n");
+    bool prompted = false, conflicted = false;
+    QTimer driver;
+    connect(&driver, &QTimer::timeout, this, [&] {
+      for (QWidget* widget : QApplication::allWidgets()) {
+        auto* dialog = qobject_cast<ModalDialog*>(widget);
+        if (!dialog || !dialog->isVisible()) continue;
+        if (dialog->objectName() == QStringLiteral("conflictModal")) {
+          conflicted = true; QTest::keyClick(dialog, Qt::Key_Escape); dialog->close(); return;
+        }
+        if (prompted) continue;
+        for (auto* b : dialog->findChildren<QPushButton*>()) {
+          if (b->text() != QStringLiteral("在原位置重新创建")) continue;
+          prompted = true; writeBytes(path, restored); b->click(); return;
+        }
+      }
+    });
+    driver.start(20);
+    save(w);
+    QTRY_VERIFY_WITH_TIMEOUT(conflicted, 5000);
+    driver.stop();
+    QVERIFY(prompted);
+    QCOMPARE(readBytes(path), restored);
+    QCOMPARE(draft(w, true), local);
+  }
+
   // Closing, or opening another file, over a deleted document can keep the
   // edits through Save As instead of only discarding them.
   void leavingDeletedFileOffersSaveAs() {

@@ -1130,6 +1130,10 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>“%1” was deleted or moved, and your changes aren&apos;t saved yet.</translation>
     </message>
     <message>
+        <source>文件已被删除或移动，自动保存已暂停</source>
+        <translation>File deleted or moved. Auto-save paused</translation>
+    </message>
+    <message>
         <source>在原位置重新创建</source>
         <translation>Recreate File</translation>
     </message>

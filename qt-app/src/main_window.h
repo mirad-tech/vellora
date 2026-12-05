@@ -179,6 +179,8 @@ class MainWindow : public QMainWindow {
   void autoSaveNow();
   // Auto-save is on and the edits were saved: the caller need not ask.
   bool autoSaveBeforeLeaving();
+  // Auto-save found the open file deleted or moved and waits for Ctrl+S.
+  bool autoSavePaused() const;
   bool openSourceByDefault() const;
   void rememberLastView(bool source);
   void watchDocument();
@@ -243,6 +245,8 @@ class MainWindow : public QMainWindow {
   // Disk content the user chose to keep their version over; not asked again.
   QString declinedDiskContent_;
   bool externalPromptOpen_ = false;
+  QString autoSavePausedPath_;
+  quint64 autoSavePausedSession_ = 0;
   bool lastViewSource_ = false;
 
   app_settings::Preferences preferences_;
