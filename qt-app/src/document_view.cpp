@@ -1402,6 +1402,8 @@ struct DocumentView::BuildContext {
     }
   }
 
+  QVector<Qt::Alignment> columnAlignments;
+
   void fillTableCell(QTextTable* table, int row, int column, const QJsonArray& runs,
                      bool headerCell, int segment, const QJsonArray& headerRows,
                      const QHash<QPair<int, int>, QJsonObject>& cellHeaders) {
@@ -1431,6 +1433,7 @@ struct DocumentView::BuildContext {
     spacer.setTopMargin(0);
     spacer.setBottomMargin(0);
     spacer.setLineHeight(7, QTextBlockFormat::FixedHeight);
+    spacer.setAlignment(column < columnAlignments.size() ? columnAlignments.at(column) : Qt::AlignLeft);
     cellCursor.setBlockFormat(spacer);
     insertInvisibleAnchorText(cellCursor);
 
@@ -1442,7 +1445,7 @@ struct DocumentView::BuildContext {
     cellBlock.setProperty(TableColumnProperty, column);
     // Presentation preference only: the retained plan keeps the authored
     // Markdown alignment markers for serialization and saving.
-    cellBlock.setAlignment(Qt::AlignLeft);
+    cellBlock.setAlignment(column < columnAlignments.size() ? columnAlignments.at(column) : Qt::AlignLeft);
     cellBlock.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
     cellBlock.setTopMargin(0);
     cellBlock.setBottomMargin(0);
@@ -1548,6 +1551,16 @@ struct DocumentView::BuildContext {
     QTextTable* table = cursor.insertTable(rows.size() + 1, columns, tableFormat);
     view.tableRefs_.append({table, natural});
 
+    // Column alignment from the delimiter row (:---, :---:, ---:). Cells
+    // without one stay left aligned. Set while filling, so a large table
+    // costs no extra pass over its blocks.
+    columnAlignments = QVector<Qt::Alignment>(columns, Qt::AlignLeft);
+    const QJsonArray alignments = block.value(QStringLiteral("align")).toArray();
+    for (int column = 0; column < columns && column < alignments.size(); ++column) {
+      const QString value = alignments.at(column).toString();
+      if (value == QStringLiteral("center")) columnAlignments[column] = Qt::AlignHCenter;
+      else if (value == QStringLiteral("right")) columnAlignments[column] = Qt::AlignRight;
+    }
     const bool headerBold = !block.value(QStringLiteral("headerIsBody")).toBool();
     for (int column = 0; column < columns; ++column) {
       fillTableCell(table, 0, column, header.at(column).toArray(), headerBold, segment, headerRows,
@@ -1561,26 +1574,7 @@ struct DocumentView::BuildContext {
                       segment, headerRows, cellHeaders);
       }
     }
-    // Column alignment from the delimiter row (:---, :---:, ---:). Cells
-    // without one stay left aligned.
-    const QJsonArray alignments = block.value(QStringLiteral("align")).toArray();
-    for (int column = 0; column < columns && column < alignments.size(); ++column) {
-      const QString value = alignments.at(column).toString();
-      const Qt::Alignment horizontal = value == QStringLiteral("center") ? Qt::AlignHCenter
-                                       : value == QStringLiteral("right") ? Qt::AlignRight
-                                                                          : Qt::Alignment();
-      if (horizontal == Qt::Alignment()) continue;
-      for (int row = 0; row <= rows.size(); ++row) {
-        const QTextTableCell cell = table->cellAt(row, column);
-        if (!cell.isValid()) continue;
-        for (QTextBlock text = view.document_->findBlock(cell.firstPosition());
-             text.isValid() && text.position() <= cell.lastPosition(); text = text.next()) {
-          QTextBlockFormat aligned = text.blockFormat();
-          aligned.setAlignment(horizontal);
-          QTextCursor(text).setBlockFormat(aligned);
-        }
-      }
-    }
+    columnAlignments.clear();
 
     for (const auto& span : spans) {
       if (span.rows > 1 || span.columns > 1) {
