@@ -1145,5 +1145,29 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>另存为</source>
         <translation>Save As</translation>
     </message>
+    <message>
+        <source>阅读宽度预览</source>
+        <translation>Reading width preview</translation>
+    </message>
+    <message>
+        <source>Markdown 是一种轻量的标记语言，用简单的符号写出标题、列表和链接。在这里调整字号和阅读宽度时，这段文字会按正文的实际排版换行：宽度越大，每行容纳的字越多，行数越少。</source>
+        <translation>Markdown is a lightweight markup language that uses simple symbols for headings, lists and links. As you change the text size and reading width here, this paragraph wraps the way the document does: the wider the column, the more words fit on each line and the fewer lines it takes.</translation>
+    </message>
+    <message>
+        <source>所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。</source>
+        <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.</translation>
+    </message>
+    <message>
+        <source>无法打开链接</source>
+        <translation>Can’t Open Link</translation>
+    </message>
+    <message>
+        <source>系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：</source>
+        <translation>The system couldn’t open this link. A default browser may not be set. Copy the link and open it in a browser:</translation>
+    </message>
+    <message>
+        <source>复制链接</source>
+        <translation>Copy Link</translation>
+    </message>
 </context>
 </TS>

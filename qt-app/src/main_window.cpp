@@ -392,7 +392,8 @@ void MainWindow::chooseFile() {
   afterComposition([this, request] {
     pendingOpenPath_.clear();
     pendingOpenTimer_.stop();
-    if (!confirmDiscard() || request != openRequestId_) return;
+    // Same choices as switching from the file panel: save, discard or stay.
+    if (!confirmSwitch() || request != openRequestId_) return;
     QString path;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
@@ -985,7 +986,7 @@ void MainWindow::openLink(const QString& href) {
       const QString originDocument = documentPath_;
       const quint64 expectedSession = session_;
       const quint64 request = ++openRequestId_;
-      const bool discard = confirmDiscard();
+      const bool discard = confirmSwitch();
       if (request != openRequestId_ || session_ != expectedSession || documentPath_ != originDocument) return;
       if (!discard) {
         refreshIdentity();
@@ -2138,7 +2139,7 @@ void MainWindow::startUpdateDownload() {
   // Portable copy, no file for this build, or an AppImage in a folder this
   // user cannot write: the release page instead.
   if (!asset || !updateInstallable()) {
-    if (latestRelease_.page.isValid()) QDesktopServices::openUrl(latestRelease_.page);
+    if (latestRelease_.page.isValid()) openUrlOrExplain(this, latestRelease_.page);
     return;
   }
   if (!downloadedUpdate_.isEmpty() || (updateDownloader_ && updateDownloader_->isRunning())) {

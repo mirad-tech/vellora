@@ -1561,6 +1561,26 @@ struct DocumentView::BuildContext {
                       segment, headerRows, cellHeaders);
       }
     }
+    // Column alignment from the delimiter row (:---, :---:, ---:). Cells
+    // without one stay left aligned.
+    const QJsonArray alignments = block.value(QStringLiteral("align")).toArray();
+    for (int column = 0; column < columns && column < alignments.size(); ++column) {
+      const QString value = alignments.at(column).toString();
+      const Qt::Alignment horizontal = value == QStringLiteral("center") ? Qt::AlignHCenter
+                                       : value == QStringLiteral("right") ? Qt::AlignRight
+                                                                          : Qt::Alignment();
+      if (horizontal == Qt::Alignment()) continue;
+      for (int row = 0; row <= rows.size(); ++row) {
+        const QTextTableCell cell = table->cellAt(row, column);
+        if (!cell.isValid()) continue;
+        for (QTextBlock text = view.document_->findBlock(cell.firstPosition());
+             text.isValid() && text.position() <= cell.lastPosition(); text = text.next()) {
+          QTextBlockFormat aligned = text.blockFormat();
+          aligned.setAlignment(horizontal);
+          QTextCursor(text).setBlockFormat(aligned);
+        }
+      }
+    }
 
     for (const auto& span : spans) {
       if (span.rows > 1 || span.columns > 1) {
@@ -2793,6 +2813,56 @@ bool blockContainsInlineImage(const QTextBlock& block) {
     }
   }
   return false;
+}
+
+// Ordered list markers are literal text. After an item is inserted, removed
+// or moved, number the whole list again the way serialization will write it,
+// so the screen matches the saved file without reopening it.
+void renumberOrderedList(const QTextBlock& anchor) {
+  const auto segmentOfBlock = [](const QTextBlock& block) {
+    return block.isValid() && block.blockFormat().hasProperty(SegmentProperty)
+               ? block.blockFormat().intProperty(SegmentProperty) : -1;
+  };
+  const int segment = segmentOfBlock(anchor);
+  if (segment < 0) return;
+  QTextBlock block = anchor;
+  while (segmentOfBlock(block.previous()) == segment) block = block.previous();
+  QHash<int, int> numbers;
+  int previousDepth = -1;
+  for (; segmentOfBlock(block) == segment; block = block.next()) {
+    QTextBlockFormat format = block.blockFormat();
+    const bool list = format.hasProperty(ListNumberProperty) || format.intProperty(RoleProperty) == RoleListItem;
+    if (!list) continue;
+    const int depth = format.hasProperty(ListDepthProperty) ? format.intProperty(ListDepthProperty) : -1;
+    if (depth <= previousDepth) {
+      for (int key : numbers.keys()) if (key > depth) numbers.remove(key);
+    }
+    previousDepth = depth;
+    if (!format.boolProperty(ListOrderedProperty)) continue;
+    const int number = numbers.contains(depth) ? numbers.value(depth) : format.intProperty(ListNumberProperty);
+    numbers[depth] = number + 1;
+    if (format.hasProperty(TaskCheckedProperty)) {
+      if (format.intProperty(ListNumberProperty) != number) {
+        format.setProperty(ListNumberProperty, number);
+        QTextCursor(block).setBlockFormat(format);
+      }
+      continue;
+    }
+    const QString marker = QStringLiteral("%1. ").arg(number);
+    auto it = block.begin();
+    if (it.atEnd() || !it.fragment().charFormat().boolProperty(ListMarkerProperty)) continue;
+    const QTextFragment fragment = it.fragment();
+    if (fragment.text() == marker && format.intProperty(ListNumberProperty) == number) continue;
+    const QTextCharFormat markerFormat = fragment.charFormat();
+    QTextCursor edit(block);
+    edit.setPosition(fragment.position());
+    edit.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+    edit.insertText(marker, markerFormat);
+    format = block.blockFormat();
+    format.setProperty(ListNumberProperty, number);
+    format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+    QTextCursor(block).setBlockFormat(format);
+  }
 }
 
 void removeLeadingListMarker(const QTextBlock& block) {
@@ -4160,8 +4230,12 @@ void DocumentView::deleteBackward() {
   if (cursor_.hasSelection()) {
     removeSelectionForEdit(cursor_);
   } else if (blockEditable(block) && cursor_.position() > block.position()) {
+    // The character Backspace removes is the one just before the caret. (A
+    // cursor selecting it backwards reports the format of the character
+    // before that one, which made the last letter after a list marker
+    // remove the marker instead.)
     QTextCursor previous = cursor_;
-    previous.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
+    previous.clearSelection();
     if (previous.charFormat().boolProperty(ListMarkerProperty)) {
       changeListLevel(-1, block.blockFormat().intProperty(ListDepthProperty) == 0);
       cursor_.endEditBlock(); return;
@@ -4179,6 +4253,7 @@ void DocumentView::deleteBackward() {
     }
   }
   normalizeBlockImage(cursor_);
+  renumberOrderedList(cursor_.block());
   cursor_.endEditBlock();
   resetCaretBlink(); ensureCaretVisible(); viewport()->update();
 }
@@ -4223,6 +4298,7 @@ void DocumentView::deleteForward() {
   cursor_.beginEditBlock();
   cursor_.deleteChar();
   normalizeBlockImage(cursor_);
+  renumberOrderedList(cursor_.block());
   cursor_.endEditBlock();
   resetCaretBlink(); ensureCaretVisible(); viewport()->update();
 }
@@ -4289,6 +4365,9 @@ void DocumentView::splitBlockAtCursor() {
     const QString marker = format.hasProperty(TaskCheckedProperty) ? QStringLiteral("\u2610  ") :
         format.boolProperty(ListOrderedProperty) ? QStringLiteral("%1. ").arg(format.intProperty(ListNumberProperty)) : QStringLiteral("\u2022  ");
     QTextCharFormat markerFormat = bodyFormat(); markerFormat.setProperty(ListMarkerProperty, true);
+    // Number the items after this one first: editing the document drops the
+    // cursor's pending format, and typing must continue as body text.
+    renumberOrderedList(cursor_.block());
     cursor_.insertText(marker, markerFormat); cursor_.setCharFormat(continuation);
   }
   cursor_.endEditBlock();
@@ -4947,6 +5026,7 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
     childFormat.setLeftMargin(24*(childDepth+1)+childFormat.intProperty(QuoteDepthProperty)*18);
     QTextCursor childCursor(child); childCursor.setBlockFormat(childFormat);
   }
+  renumberOrderedList(block);
   cursor_.endEditBlock(); resetCaretBlink(); ensureCaretVisible(); viewport()->update();
 }
 

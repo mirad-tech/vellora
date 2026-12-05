@@ -770,6 +770,21 @@ class SettingsRegressions : public QObject {
 
     auto* reset = page->findChild<QPushButton*>(QStringLiteral("resetButton"));
     QVERIFY(reset->isVisible());
+    // Restoring asks first: Cancel keeps every setting, the primary resets.
+    const auto answer = [&w](const QString& label) {
+      QTimer::singleShot(0, &w, [&w, label] {
+        for (auto* dialog : w.findChildren<ModalDialog*>()) {
+          if (!dialog->isVisible()) continue;
+          for (auto* button : dialog->findChildren<QPushButton*>())
+            if (button->text() == label) { button->click(); return; }
+        }
+      });
+    };
+    const Preferences before = w.preferences();
+    answer(ui::tr("取消"));
+    reset->click();
+    QCOMPARE(w.preferences(), before);
+    answer(ui::tr("恢复默认"));
     reset->click();
     QCOMPARE(w.preferences(), Preferences());
     QVERIFY(systemTile->isChecked());

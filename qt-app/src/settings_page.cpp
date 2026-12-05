@@ -27,6 +27,9 @@
 #include <QPointer>
 #include <QTime>
 #include <QTimer>
+#include <QResizeEvent>
+#include <QTextLayout>
+#include <QtMath>
 
 #include <utility>
 
@@ -893,6 +896,7 @@ class ShortcutRow final : public QWidget {
  public:
   ShortcutRow(shortcuts::Action action, QWidget* parent) : QWidget(parent), action_(action) {
     setAttribute(Qt::WA_StyledBackground, true);
+    setCursor(Qt::PointingHandCursor);
     setProperty("cardRow", true);
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(16, 8, 10, 8);
@@ -902,17 +906,23 @@ class ShortcutRow final : public QWidget {
     name_ = new QLabel(shortcuts::name(action), this);
     name_->setProperty("rowLabel", true);
     name_->setTextFormat(Qt::PlainText);
+    // Clicks on the name reach the row, which starts recording.
+    name_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     line->addWidget(name_);
     tag_ = new QLabel(this);
     tag_->setObjectName(QStringLiteral("shortcutTag"));
     tag_->setTextFormat(Qt::PlainText);
     tag_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    tag_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     tag_->hide();
     line->addWidget(tag_, 0, Qt::AlignVCenter);
     line->addStretch(1);
     keys_ = new KeyCapsButton(this);
     keys_->setAccessibleName(ui::tr("%1 的快捷键").arg(shortcuts::name(action)));
     line->addWidget(keys_);
+    // Focus from a click anywhere on the row goes to the keys.
+    setFocusPolicy(Qt::ClickFocus);
+    setFocusProxy(keys_);
     reset_ = iconButton(this, ui::tr("恢复默认"));
     reset_->setFixedSize(28, 28);
     line->addWidget(reset_);
@@ -925,6 +935,7 @@ class ShortcutRow final : public QWidget {
     message_->setObjectName(QStringLiteral("shortcutConflict"));
     message_->setTextFormat(Qt::PlainText);
     message_->setWordWrap(true);
+    message_->setCursor(Qt::ArrowCursor);
     conflictLayout->addWidget(message_, 1);
     replace_ = new QPushButton(ui::tr("改到这里"), conflict_);
     replace_->setFixedHeight(26);
@@ -973,6 +984,21 @@ class ShortcutRow final : public QWidget {
            combination_.contains(filter, Qt::CaseInsensitive);
   }
 
+ protected:
+  // The whole row starts recording, not only the key caps: a click on the
+  // name or the empty space between acts like a click on the keys.
+  void mousePressEvent(QMouseEvent* event) override {
+    // (A hidden conflict line keeps a stale default geometry: test visibility.)
+    const bool onConflict = conflict_->isVisible() && conflict_->geometry().contains(event->position().toPoint());
+    if (event->button() == Qt::LeftButton && !onConflict) {
+      event->accept();
+      keys_->setFocus(Qt::MouseFocusReason);
+      keys_->click();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+
  private:
   shortcuts::Action action_;
   QString combination_;
@@ -984,6 +1010,92 @@ class ShortcutRow final : public QWidget {
   QLabel* message_ = nullptr;
   QPushButton* replace_ = nullptr;
   QPushButton* dismiss_ = nullptr;
+};
+
+// A scaled-down page for the reading width preview. The paragraph is laid out
+// at the real text size and the real column width, then drawn smaller so the
+// widest setting fills the box: its line breaks and words per line match the
+// document, and switching widths visibly widens or narrows the column.
+class WidthPreview final : public QWidget {
+ public:
+  explicit WidthPreview(const QString& text, QWidget* parent) : QWidget(parent), text_(text) {
+    setObjectName(QStringLiteral("widthPreview"));
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setAccessibleName(ui::tr("阅读宽度预览"));
+  }
+  void setLayoutParameters(int columnWidth, qreal textScale) {
+    columnWidth_ = columnWidth;
+    textScale_ = textScale;
+    relayout();
+  }
+  qreal drawScale() const { return width() > 0 ? width() / qreal(kWidest) : 0; }
+
+ protected:
+  void resizeEvent(QResizeEvent* event) override {
+    QWidget::resizeEvent(event);
+    updateHeight();
+  }
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    const qreal scale = drawScale();
+    if (scale <= 0) return;
+    const qreal column = columnWidth_ * scale;
+    const qreal left = (width() - column) / 2;
+    // The window edges, then the text column the document uses.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme::hover());
+    painter.drawRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    painter.setBrush(theme::bg());
+    painter.drawRect(QRectF(left, 0, column, height()));
+    painter.setPen(theme::text());
+    painter.translate(left + textInset() * scale, kPadding);
+    painter.scale(scale, scale);
+    for (int i = 0; i < lines_.size(); ++i) {
+      const QPointF origin(0, i * lineHeight() + (lineHeight() - metrics().height()) / 2 + metrics().ascent());
+      painter.setFont(font());
+      painter.drawText(origin, lines_.at(i));
+    }
+  }
+
+ private:
+  static constexpr int kWidest = 1000;
+  static constexpr int kPadding = 8;
+  // The setting being previewed, not the scale the document uses right now.
+  QFont font() const {
+    QFont body = theme::bodyFont(16);
+    body.setPixelSize(qRound(16 * textScale_));
+    return body;
+  }
+  QFontMetricsF metrics() const { return QFontMetricsF(font()); }
+  qreal lineHeight() const { return 28 * textScale_; }
+  // The document keeps this much space on each side of the text column.
+  static int textInset() { return theme::documentPaddingInline(); }
+  void relayout() {
+    lines_.clear();
+    QTextLayout layout(text_, font());
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+      line.setLineWidth(qMax(160, columnWidth_ - 2 * textInset()));
+      lines_.append(text_.mid(line.textStart(), line.textLength()).trimmed());
+    }
+    layout.endLayout();
+    updateHeight();
+    update();
+  }
+  void updateHeight() {
+    const int wanted = qCeil(lines_.size() * lineHeight() * drawScale()) + 2 * kPadding;
+    if (height() != wanted) setFixedHeight(wanted);
+  }
+
+  QString text_;
+  int columnWidth_ = 800;
+  qreal textScale_ = 1;
+  QStringList lines_;
 };
 
 // ---------------------------------------------------------------- SettingsPage
@@ -1088,6 +1200,11 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   connect(resetButton_, &QPushButton::clicked, this, [this] {
     const app_settings::Preferences defaults;
     if (preferences_ == defaults) return;
+    // Every setting, custom shortcuts included, and there is no undo: ask first.
+    if (ModalDialog::ask(this, ui::tr("恢复默认设置"),
+                         ui::tr("所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。"),
+                         ui::tr("恢复默认"), ui::tr("取消"), true) != 2)
+      return;
     setPreferences(defaults);
     publish();
   });
@@ -1309,6 +1426,7 @@ void SettingsPage::buildAppearance() {
   connect(readingWidth_, &SelectBox::currentChanged, this, [this](int index) {
     if (updating_) return;
     preferences_.readingWidth = static_cast<app_settings::ReadingWidth>(index);
+    refreshPreview();
     publish();
   });
   addRow(card, ui::tr("阅读宽度"), ui::tr("正文每行的最大宽度"), readingWidth_);
@@ -1329,6 +1447,12 @@ void SettingsPage::buildAppearance() {
   preview_->setObjectName(QStringLiteral("previewText"));
   preview_->setTextFormat(Qt::PlainText);
   previewLayout->addWidget(preview_);
+  previewLayout->addSpacing(6);
+  widthPreview_ = new WidthPreview(
+      ui::tr("Markdown 是一种轻量的标记语言，用简单的符号写出标题、列表和链接。在这里调整字号和阅读宽度时，"
+             "这段文字会按正文的实际排版换行：宽度越大，每行容纳的字越多，行数越少。"),
+      previewBox);
+  previewLayout->addWidget(widthPreview_);
   previewRowLayout->addWidget(previewBox);
   card->layout()->addWidget(previewRow);
   updateRowDividers(card);
@@ -1673,7 +1797,7 @@ void SettingsPage::buildUpdates() {
   releaseButton_->hide();
   connect(releaseButton_, &QPushButton::clicked, this, [this] {
     if (installable_ || updateState_ == UpdateState::ReadyToInstall) emit updateActionRequested();
-    else if (releasePage_.isValid()) QDesktopServices::openUrl(releasePage_);
+    else if (releasePage_.isValid()) openUrlOrExplain(this, releasePage_);
   });
   statusLayout->addWidget(releaseButton_, 0, Qt::AlignVCenter);
   checkButton_ = new QPushButton(ui::tr("检查更新"), statusRow);
@@ -1768,7 +1892,7 @@ void SettingsPage::buildAbout() {
     link->setIconSize(QSize(14, 14));
     link->setLayoutDirection(Qt::RightToLeft);
     const QUrl url(target.second);
-    connect(link, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(url); });
+    connect(link, &QPushButton::clicked, this, [this, url] { openUrlOrExplain(this, url); });
     card->layout()->addWidget(link);
   }
   updateRowDividers(card);
@@ -1785,8 +1909,14 @@ QLabel* SettingsPage::hint(QWidget* parent, const QString& text) {
 
 void SettingsPage::refreshPreview() {
   if (!preview_) return;
-  QFont font = theme::bodyFont(qRound(16 * app_settings::textScale(preferences_.textSize)));
+  const qreal scale = app_settings::textScale(preferences_.textSize);
+  QFont font = theme::bodyFont(16);
+  font.setPixelSize(qRound(16 * scale));
   preview_->setFont(font);
+  // The page style sheet sets every label's size; this one follows the setting.
+  preview_->setStyleSheet(QStringLiteral("font-size: %1px;").arg(qRound(16 * scale)));
+  if (widthPreview_)
+    widthPreview_->setLayoutParameters(app_settings::readingWidthPixels(preferences_.readingWidth), scale);
 }
 
 void SettingsPage::setPreferences(const app_settings::Preferences& preferences) {
@@ -2163,7 +2293,7 @@ UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& 
   open_->setCursor(Qt::PointingHandCursor);
   connect(open_, &QPushButton::clicked, this, [this, page, installable] {
     if (installable) emit updateRequested();
-    else QDesktopServices::openUrl(page);
+    else openUrlOrExplain(this, page);
     emit dismissed();
   });
   layout->addWidget(open_);
