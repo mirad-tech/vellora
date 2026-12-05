@@ -1,4 +1,8 @@
 #include "chrome.h"
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QGuiApplication>
+#include <QUrl>
 #include <algorithm>
 
 #include <QApplication>
@@ -1645,6 +1649,17 @@ QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
 }
 
 QString chromeToolButtonStyle() { return toolButtonStyle(); }
+
+bool openUrlOrExplain(QWidget* parent, const QUrl& url) {
+  if (QDesktopServices::openUrl(url)) return true;
+  const QString link = url.toString();
+  const int answer = ModalDialog::ask(parent, ui::tr("无法打开链接"),
+      ui::tr("系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：") +
+          QStringLiteral("\n") + link,
+      ui::tr("复制链接"), ui::tr("取消"));
+  if (answer == 2 && QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(link);
+  return false;
+}
 
 QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss) {
   auto* scrim = new Scrim(host);

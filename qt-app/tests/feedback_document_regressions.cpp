@@ -102,7 +102,7 @@ class FeedbackDocumentRegressions : public QObject {
     QVERIFY(view.findChildren<QPushButton*>().isEmpty());
     QCOMPARE(draft(view,source),source);
   }
-  void tableVisualAlignmentIsLeftButMarkdownMarkersSurviveEdit() {
+  void tableColumnAlignmentShowsAndMarkdownMarkersSurviveEdit() {
     const QString source="| Left | Centre | Right |\n| :--- | :---: | ---: |\n| one | two | three |\n";
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const QString path=directory.filePath("alignment.md");
@@ -111,12 +111,13 @@ class FeedbackDocumentRegressions : public QObject {
     const QString sessionPath=opened.value("document").toObject().value("path").toString(); QVERIFY(!sessionPath.isEmpty());
     DocumentView view; load(view,source); QVERIFY(!view.tableRefs_.isEmpty());
     QTextTable* table=view.tableRefs_.first().table; QVERIFY(table);
+    const Qt::Alignment columns[]={Qt::AlignLeft,Qt::AlignHCenter,Qt::AlignRight};
     for(int r=0;r<table->rows();++r)for(int c=0;c<table->columns();++c) {
       const auto cell=table->cellAt(r,c);
       QVERIFY(cell.format().toTableCellFormat().leftPadding()>0);
       QVERIFY(cell.format().toTableCellFormat().leftPadding()<=12);
       for(auto it=cell.begin();!it.atEnd();++it) if(it.currentBlock().isValid())
-        QCOMPARE(it.currentBlock().blockFormat().alignment(),Qt::Alignment(Qt::AlignLeft));
+        QCOMPARE(it.currentBlock().blockFormat().alignment()&Qt::AlignHorizontal_Mask,columns[c]);
     }
     QCOMPARE(draft(view,source),source);
     QVERIFY(view.revealText("two")); QTest::keyClicks(&view,"changed");

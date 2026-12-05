@@ -82,6 +82,30 @@ class SerializationRegressions : public QObject {
     DocumentView reopened; load(reopened, saved);
     QVERIFY(reopened.document()->toPlainText().contains("| A | B |\n:--- | ---:"));
   }
+  void orderedListRenumbersWhileEditing() {
+    const QString original = QStringLiteral("1. first\n2. second\n3. third\n\nTail\n");
+    DocumentView view; load(view, original); QVERIFY(view.revealText("first"));
+    QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Return); insert(view, "n");
+    QVERIFY(view.document()->toPlainText().contains("1. first\n2. n\n3. second\n4. third"));
+    // Backspace after the only letter removes the letter, not the marker.
+    QTest::keyClick(&view, Qt::Key_Backspace);
+    QVERIFY(view.document()->toPlainText().contains("1. first\n2. \n3. second\n4. third"));
+    QTest::keyClick(&view, Qt::Key_Backspace);  // leaves the list
+    QTest::keyClick(&view, Qt::Key_Backspace);  // joins the line above
+    QVERIFY(view.document()->toPlainText().contains("1. first\n2. second\n3. third"));
+    QCOMPARE(save(original, view), original);
+  }
+  void tableColumnAlignmentIsShown() {
+    const QString original = QStringLiteral("| L | C | R |\n|:--|:-:|--:|\n| a | b | c |\n");
+    DocumentView view; load(view, original);
+    QHash<QString, Qt::Alignment> seen;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      seen.insert(block.text(), block.blockFormat().alignment() & Qt::AlignHorizontal_Mask);
+    QCOMPARE(seen.value("b"), Qt::Alignment(Qt::AlignHCenter));
+    QCOMPARE(seen.value("c"), Qt::Alignment(Qt::AlignRight));
+    QCOMPARE(seen.value("R"), Qt::Alignment(Qt::AlignRight));
+    QVERIFY(!(seen.value("a") & (Qt::AlignRight | Qt::AlignHCenter)));
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"

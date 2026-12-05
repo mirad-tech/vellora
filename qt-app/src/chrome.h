@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QUrl>
 #include <functional>
 #include <QVector>
 #include <QWidget>
@@ -35,6 +36,10 @@ QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss);
 // the settings page so its back buttons match the bar.
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20);
 QString chromeToolButtonStyle();
+
+// Opens a web page in the system browser. When the system reports that it
+// could not, says so in a dialog over `parent` and offers to copy the link.
+bool openUrlOrExplain(QWidget* parent, const QUrl& url);
 
 class SegmentedControl : public QWidget {
   Q_OBJECT
