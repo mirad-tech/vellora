@@ -361,11 +361,14 @@ jobs:
         run: ./qt-app/build.sh --test
 
       - name: Package dmg (Apple silicon + Intel)
+        # Still package when a suite fails, so the build can be looked at.
+        if: ${{ !cancelled() }}
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
         run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
 
       - name: Screenshots of the packaged app
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p shots
           dmg="$(ls dist/Vellora-*-macos.dmg)"
@@ -386,6 +389,7 @@ jobs:
           ls -l shots
 
       - name: Upload dmg
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: vellora-macos-dmg
