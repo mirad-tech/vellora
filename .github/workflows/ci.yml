@@ -409,6 +409,79 @@ jobs:
           path: shots/*.png
           if-no-files-found: warn
 
+  # Installs the dmg built above on other Macs: an older system (macOS 14),
+  # an Intel Mac (runs the x86_64 half of the universal app), and macOS 15 in
+  # dark mode. Opens a document the way Finder does, checks the app is still
+  # running and did not crash, and takes a desktop screenshot.
+  macos-smoke:
+    name: macOS smoke (${{ matrix.label }})
+    needs: macos
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: macOS 14
+            dark: false
+          - os: macos-15-intel
+            label: Intel
+            dark: false
+          - os: macos-15
+            label: dark mode
+            dark: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download dmg
+        uses: actions/download-artifact@v4
+        with:
+          name: vellora-macos-dmg
+          path: dist
+
+      - name: Install from dmg, open a document, screenshot
+        env:
+          DARK: ${{ matrix.dark }}
+          LABEL: ${{ matrix.os }}${{ matrix.dark && '-dark' || '' }}
+        run: |
+          set -x
+          sw_vers; uname -m
+          mkdir -p shots
+          dmg="$(ls dist/Vellora-*-macos.dmg)"
+          mount="$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')"
+          cp -R "$mount/Vellora.app" /Applications/
+          hdiutil detach "$mount"
+          lipo -archs /Applications/Vellora.app/Contents/MacOS/Vellora
+          if [ "$DARK" = true ]; then
+            osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' \
+              || defaults write -g AppleInterfaceStyle Dark
+          fi
+          open -a /Applications/Vellora.app "$PWD/README.md"
+          sleep 10
+          screencapture -x "shots/desktop-$LABEL.png" || true
+          pid="$(pgrep -x Vellora)" || { echo "::error::Vellora is not running after open"; ls ~/Library/Logs/DiagnosticReports || true; exit 1; }
+          # Which architecture the process actually runs as (arm64 or x86_64).
+          ps -o pid=,comm= -p "$pid"; vmmap --summary "$pid" 2>/dev/null | grep -i 'process:\|arch' || true
+          osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
+          sleep 3
+          if ls ~/Library/Logs/DiagnosticReports/Vellora* 2>/dev/null; then
+            cat ~/Library/Logs/DiagnosticReports/Vellora* | head -200
+            echo "::error::Vellora left a crash report"; exit 1
+          fi
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
+          done
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-smoke-${{ matrix.os }}${{ matrix.dark && '-dark' || '' }}
+          path: shots/*.png
+          if-no-files-found: warn
+
   # Opens four generated documents (8 KB to 5.5 MB, tools/memory/gen_docs.py)
   # in the app this run built, each on a fresh profile, and fails when peak or
   # settled memory exceeds tools/memory/budget.json. The latest release is
