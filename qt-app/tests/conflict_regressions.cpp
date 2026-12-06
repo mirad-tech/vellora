@@ -558,7 +558,11 @@ class ConflictRegressions : public QObject {
     writeOpener(0);
     answerPrompts({});
     QVERIFY(openUrlOrExplain(&host, QUrl(QStringLiteral("https://example.com/"))));
-    QTRY_VERIFY(QFile(log).size() > 0 && QString::fromUtf8([&] { QFile f(log); f.open(QIODevice::ReadOnly); return f.readAll(); }()).count('\n') == 2);
+    const auto calls = [&] {
+      QFile file(log);
+      return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : qsizetype(0);
+    };
+    QTRY_COMPARE(calls(), qsizetype(2));
     QTest::qWait(300);
     QVERIFY(promptsSeen_.isEmpty());
   }

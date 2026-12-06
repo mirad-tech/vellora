@@ -1682,7 +1682,9 @@ void explainUnopenedUrl(QWidget* parent, const QUrl& url) {
 bool openWithXdgOpen(QWidget* parent, const QUrl& url) {
   const QString program = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
   if (program.isEmpty()) return false;
-  auto* process = new QProcess(qApp);
+  // No parent: a QProcess deleted at quit kills its child, and an xdg-open
+  // still waiting on the browser would take the browser with it.
+  auto* process = new QProcess;
   process->setProgram(program);
   process->setArguments({url.toString(QUrl::FullyEncoded)});
   process->setStandardOutputFile(QProcess::nullDevice());
