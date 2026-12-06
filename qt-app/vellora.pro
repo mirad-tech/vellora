@@ -32,6 +32,14 @@ HEADERS += \
 include($$PWD/bridge.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
+# macOS: Vellora.app with its icon, version and the Markdown document types
+# Finder offers it for (Open With, or set as the default app for .md).
+macx {
+    TARGET = Vellora
+    ICON = $$PWD/../installer/macos/vellora.icns
+    QMAKE_INFO_PLIST = $$PWD/../installer/macos/Info.plist
+    QMAKE_TARGET_BUNDLE_PREFIX = io.github.mirad-tech
+}
 VERSION = 0.2.10
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"

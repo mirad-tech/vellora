@@ -123,9 +123,42 @@ jobs:
             dist/*.AppImage.zsync
           if-no-files-found: error
 
+  macos:
+    name: macOS dmg
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Install Qt 6.12.1 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Package dmg (Apple silicon + Intel)
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          VELLORA_VERSION: ${{ needs.version.outputs.version }}
+        run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
   draft:
     name: Draft GitHub release
-    needs: [version, windows, linux]
+    needs: [version, windows, linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,6 +182,7 @@ jobs:
           test -f "Vellora-$VERSION-aarch64.AppImage"
           test -s "Vellora-$VERSION-x86_64.AppImage.zsync"
           test -s "Vellora-$VERSION-aarch64.AppImage.zsync"
+          test -f "Vellora-$VERSION-macos.dmg"
           sha256sum * | awk '{ print $2; print toupper($1); print "" }' > ../SHA256.txt
           { echo "# Vellora $VERSION"; echo; echo "Draft. Release notes to be written."; echo; echo '```text'; cat ../SHA256.txt; echo '```'; } > ../notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \

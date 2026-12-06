@@ -319,6 +319,87 @@ jobs:
           path: dist/*.AppImage
           if-no-files-found: error
 
+  macos:
+    name: macOS (Qt 6.12.1 + Rust, dmg)
+    # Not a required check yet: no one has tried the macOS build on a real Mac.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Install Qt 6.12.1 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Build and run Rust + Qt regression suites
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          QT_QPA_PLATFORM: offscreen
+        run: ./qt-app/build.sh --test
+
+      - name: Package dmg (Apple silicon + Intel)
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+        run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: Screenshots of the packaged app
+        run: |
+          mkdir -p shots
+          dmg="$(ls dist/Vellora-*-macos.dmg)"
+          mount="$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')"
+          cp -R "$mount/Vellora.app" /Applications/
+          hdiutil detach "$mount"
+          # Window capture from Qt itself (test-hook build, isolated settings).
+          for lang in zh en; do
+            VELLORA_TEST_INSTANCE="shot-$lang" VELLORA_LANG="$lang" \
+              VELLORA_SCREENSHOT="$PWD/shots/window-$lang.png" \
+              ./target/qt-release/test-app/Vellora "$PWD/README.md" || true
+          done
+          # The packaged app on the real desktop, opened the way Finder opens a file.
+          open -a /Applications/Vellora.app "$PWD/README.md"
+          sleep 8
+          screencapture -x shots/desktop.png || true
+          osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
+          ls -l shots
+
+      - name: Upload dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-screenshots
+          path: shots/*.png
+          if-no-files-found: warn
+
   # Opens four generated documents (8 KB to 5.5 MB, tools/memory/gen_docs.py)
   # in the app this run built, each on a fresh profile, and fails when peak or
   # settled memory exceeds tools/memory/budget.json. The latest release is

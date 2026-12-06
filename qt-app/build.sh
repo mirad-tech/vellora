@@ -4,9 +4,11 @@
 #
 # Requires: Rust (cargo), a C++17 compiler, make, and Qt 6 (qtbase + qtsvg)
 # with qmake6 or qmake on PATH. Set QMAKE to pick a specific qmake.
+# macOS: builds Vellora.app; --universal builds it for Apple silicon and Intel
+# (needs the aarch64-apple-darwin and x86_64-apple-darwin Rust targets).
 #
-# Usage: qt-app/build.sh [--debug] [--clean] [--test] [--build-root DIR]
-#                        [--cargo-target-dir DIR] [--jobs N]
+# Usage: qt-app/build.sh [--debug] [--clean] [--test] [--universal]
+#                        [--build-root DIR] [--cargo-target-dir DIR] [--jobs N]
 set -euo pipefail
 
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +16,9 @@ native="$(dirname "$project")"
 spec=release
 clean=0
 run_tests=0
+universal=0
+macos=0
+[[ "$(uname -s)" == Darwin ]] && macos=1
 build_root=""
 cargo_target_dir="${CARGO_TARGET_DIR:-}"
 jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
@@ -23,10 +28,11 @@ while [[ $# -gt 0 ]]; do
     --debug) spec=debug ;;
     --clean) clean=1 ;;
     --test) run_tests=1 ;;
+    --universal) universal=1 ;;
     --build-root) build_root="$2"; shift ;;
     --cargo-target-dir) cargo_target_dir="$2"; shift ;;
     --jobs|-j) jobs="$2"; shift ;;
-    -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -54,8 +60,22 @@ echo "Qt: $qt_version ($QMAKE); output: $build_root"
 export CARGO_TARGET_DIR="$cargo_target_dir"
 cargo_args=(build --manifest-path "$native/Cargo.toml" --locked -p vellora-bridge)
 [[ "$spec" == release ]] && cargo_args+=(--release)
-cargo "${cargo_args[@]}"
-bridge="$cargo_target_dir/$spec"
+qmake_extra=()
+if [[ "$universal" == 1 ]]; then
+  [[ "$macos" == 1 ]] || { echo "--universal is for macOS only." >&2; exit 2; }
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo "${cargo_args[@]}" --target "$target"
+  done
+  bridge="$cargo_target_dir/universal/$spec"
+  mkdir -p "$bridge"
+  lipo -create -output "$bridge/libvellora_bridge.a" \
+    "$cargo_target_dir/aarch64-apple-darwin/$spec/libvellora_bridge.a" \
+    "$cargo_target_dir/x86_64-apple-darwin/$spec/libvellora_bridge.a"
+  qmake_extra+=('QMAKE_APPLE_DEVICE_ARCHS=x86_64 arm64')
+else
+  cargo "${cargo_args[@]}"
+  bridge="$cargo_target_dir/$spec"
+fi
 [[ -f "$bridge/libvellora_bridge.a" ]] || { echo "Missing newly built bridge: $bridge" >&2; exit 1; }
 
 if [[ "$run_tests" == 1 ]]; then
@@ -63,7 +83,7 @@ if [[ "$run_tests" == 1 ]]; then
 fi
 
 build_qt_project() {
-  local pro="$1" output="$2" test_hooks="${3:-0}" defines
+  local pro="$1" output="$2" test_hooks="${3:-0}" defines bundle=()
   mkdir -p "$output"
   (
     cd "$output"
@@ -71,14 +91,17 @@ build_qt_project() {
     if [[ "$clean" == 1 && -f Makefile ]]; then make clean; fi
     if [[ "$test_hooks" == 1 ]]; then defines='DEFINES+=VELLORA_ENABLE_TEST_HOOKS'
     else defines='DEFINES-=VELLORA_ENABLE_TEST_HOOKS'; fi
+    # The suites launch the hook-enabled app as ../test-app/Vellora on macOS.
+    [[ "$macos" == 1 && "$test_hooks" == 1 ]] && bundle=('CONFIG-=app_bundle')
     "$QMAKE" "$pro" "$defines" "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$bridge" \
-      ${PREFIX:+"PREFIX=$PREFIX"}
+      ${PREFIX:+"PREFIX=$PREFIX"} ${qmake_extra[@]+"${qmake_extra[@]}"} ${bundle[@]+"${bundle[@]}"}
     make -j"$jobs"
   )
 }
 
 build_qt_project "$project/vellora.pro" "$build_root/app"
-exe="$build_root/app/vellora"
+if [[ "$macos" == 1 ]]; then exe="$build_root/app/Vellora.app/Contents/MacOS/Vellora"
+else exe="$build_root/app/vellora"; fi
 [[ -x "$exe" ]] || { echo "Missing built app: $exe" >&2; exit 1; }
 
 if [[ "$run_tests" == 1 ]]; then
