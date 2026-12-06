@@ -326,6 +326,10 @@ class NativeRegressions : public QObject {
     open("> quote\n");QVERIFY(view.revealText("quote"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClicks(&view,"outside");QCOMPARE(edited(),QString("> quote\n\noutside"));
     open("**bold**\n");QVERIFY(view.revealText("bold"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClicks(&view,"X");QCOMPARE(edited(),QString("**bold**\n\n**X**"));
     open("10. parent\n11. child\n");QVERIFY(view.revealText("child"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Tab);QCOMPARE(edited(),QString("10. parent\n    1. child"));  // indented past "10. ", numbered as a new list
+    // Backspace on the marker of an emptied item between two items: the empty line it leaves is not saved as a "&nbsp;" line splitting the list.
+    open("- one\n- two\n- three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("- one\n- three"));
+    open("1. one\n2. two\n3. three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("1. one\n2. three"));
+    open("- one\n- two\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(!edited().startsWith("- one\n- "));QVERIFY(edited().startsWith("- one"));  // the last item still leaves the list
   }
   void authorizedImageBytesRevalidateOnRead() {
     const auto path=fixture("# Image\n");const QString imagePath=files_.filePath("checked.png");QImage image(24,24,QImage::Format_RGB32);image.fill(Qt::red);QVERIFY(image.save(imagePath));

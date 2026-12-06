@@ -529,6 +529,41 @@ class ConflictRegressions : public QObject {
     QVERIFY(launched.isEmpty());
   }
 
+#if defined(Q_OS_LINUX)
+  // Linux: xdg-open starting is not the link opening. When it exits with an
+  // error (no browser), the copy offer appears; a clean exit stays quiet.
+  void xdgOpenFailureOffersToCopy() {
+    QTemporaryDir bin; QVERIFY(bin.isValid());
+    const QString log = bin.filePath(QStringLiteral("calls.log"));
+    const QString script = bin.filePath(QStringLiteral("xdg-open"));
+    auto writeOpener = [&](int code) {
+      QFile file(script); QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      file.write(QStringLiteral("#!/bin/sh\necho \"$1\" >> '%1'\nexit %2\n").arg(log).arg(code).toUtf8());
+      file.close();
+      QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    };
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(bin.path()) + ':' + oldPath);
+    const auto restore = qScopeGuard([this, oldPath] { qputenv("PATH", oldPath); stopPrompts(); });
+    QWidget host; host.resize(640, 480); host.show(); QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QGuiApplication::clipboard()->clear();
+
+    writeOpener(3);
+    answerPrompts({QStringLiteral("复制链接")});
+    QVERIFY(openUrlOrExplain(&host, QUrl(QStringLiteral("https://example.com/a+b?q=1"))));
+    QTRY_COMPARE(promptsSeen_.size(), 1);
+    QVERIFY2(promptsSeen_.first().contains(QStringLiteral("无法打开链接")), qPrintable(promptsSeen_.first()));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("https://example.com/a+b?q=1"));
+
+    writeOpener(0);
+    answerPrompts({});
+    QVERIFY(openUrlOrExplain(&host, QUrl(QStringLiteral("https://example.com/"))));
+    QTRY_VERIFY(QFile(log).size() > 0 && QString::fromUtf8([&] { QFile f(log); f.open(QIODevice::ReadOnly); return f.readAll(); }()).count('\n') == 2);
+    QTest::qWait(300);
+    QVERIFY(promptsSeen_.isEmpty());
+  }
+#endif
+
   void autoSaveWaitsWhileTheFileIsMissing() {
     QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
     const QSettings::Format format = QSettings::defaultFormat();
