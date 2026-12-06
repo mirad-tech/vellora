@@ -161,9 +161,18 @@ class ThemeRegressions : public QObject {
 
     // Search panel and outline panel follow dark raised/bg surfaces.
     window.openSearchPanel(false);
-    QTest::qWait(250);
     auto* search = window.findChild<SearchPanel*>();
     QVERIFY(search && search->isVisible());
+    // The panel fades in (200 ms); grab() draws through that effect, so a
+    // grab before the last frame blends the surface with what is behind it.
+    // A slow machine (the macOS runner) can still be mid-fade after a fixed
+    // wait, so wait for the entrance itself to finish.
+    auto* entrance = search->graphicsEffect()
+                         ? search->graphicsEffect()->findChild<QVariantAnimation*>("surfaceEnterAnimation")
+                         : nullptr;
+    QVERIFY(entrance);
+    QTRY_VERIFY_WITH_TIMEOUT(entrance->state() == QAbstractAnimation::Stopped, 5000);
+    QCoreApplication::processEvents();
     const QImage searchImage = search->grab().toImage();
     QVERIFY(countColour(searchImage, theme::raised()) > 500);
   }
