@@ -22,6 +22,9 @@
 // The hook-enabled app built beside the suites by build.ps1 / build.sh.
 #ifdef Q_OS_WIN
 static const char* const testAppPath = "../test-app/vellora.exe";
+#elif defined(Q_OS_MACOS)
+// build.sh builds the hook-enabled app without a bundle on macOS.
+static const char* const testAppPath = "../test-app/Vellora";
 #else
 static const char* const testAppPath = "../test-app/vellora";
 #endif

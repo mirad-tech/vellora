@@ -319,6 +319,179 @@ jobs:
           path: dist/*.AppImage
           if-no-files-found: error
 
+  macos:
+    name: macOS (Qt 6.12.1 + Rust, dmg)
+    # Not a required check yet: no one has tried the macOS build on a real Mac.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Install Qt 6.12.1 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Build and run Rust + Qt regression suites
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          QT_QPA_PLATFORM: offscreen
+        run: ./qt-app/build.sh --test
+
+      - name: Package dmg (Apple silicon + Intel)
+        # Still package when a suite fails, so the build can be looked at.
+        if: ${{ !cancelled() }}
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+        run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: Screenshots of the packaged app
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          dmg="$(ls dist/Vellora-*-macos.dmg)"
+          mount="$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')"
+          cp -R "$mount/Vellora.app" /Applications/
+          hdiutil detach "$mount"
+          # Window capture from Qt itself (test-hook build, isolated settings).
+          for lang in zh en; do
+            VELLORA_TEST_INSTANCE="shot-$lang" VELLORA_LANG="$lang" \
+              VELLORA_SCREENSHOT="$PWD/shots/window-$lang.png" \
+              ./target/qt-release/test-app/Vellora "$PWD/README.md" || true
+          done
+          # The packaged app on the real desktop, opened the way Finder opens a file.
+          open -a /Applications/Vellora.app "$PWD/README.md"
+          sleep 8
+          screencapture -x shots/desktop.png || true
+          osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
+          ls -l shots
+          # Also in the log as JPEG/base64, for readers without artifact access.
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
+          done
+
+      - name: Upload dmg
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-screenshots
+          path: shots/*.png
+          if-no-files-found: warn
+
+  # Installs the dmg built above on an Intel Mac (runs the x86_64 half of the
+  # universal app) and on macOS 15 in dark mode. (GitHub no longer offers
+  # macos-14 runners.) Opens a document the way Finder does, checks the app is still
+  # running and did not crash, and takes a desktop screenshot.
+  macos-smoke:
+    name: macOS smoke (${{ matrix.label }})
+    needs: macos
+    # The dmg is packaged even when a regression suite fails, so still try it.
+    if: ${{ !cancelled() && needs.macos.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            label: Intel
+            dark: false
+          - os: macos-15
+            label: dark mode
+            dark: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download dmg
+        uses: actions/download-artifact@v4
+        with:
+          name: vellora-macos-dmg
+          path: dist
+
+      - name: Install from dmg, open a document, screenshot
+        env:
+          DARK: ${{ matrix.dark }}
+          LABEL: ${{ matrix.os }}${{ matrix.dark && '-dark' || '' }}
+        run: |
+          set -x
+          sw_vers; uname -m
+          mkdir -p shots
+          dmg="$(ls dist/Vellora-*-macos.dmg)"
+          mount="$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')"
+          cp -R "$mount/Vellora.app" /Applications/
+          hdiutil detach "$mount"
+          lipo -archs /Applications/Vellora.app/Contents/MacOS/Vellora
+          if [ "$DARK" = true ]; then
+            osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' \
+              || defaults write -g AppleInterfaceStyle Dark
+          fi
+          open -a /Applications/Vellora.app "$PWD/README.md"
+          sleep 10
+          screencapture -x "shots/desktop-$LABEL.png" || true
+          pid="$(pgrep -x Vellora)" || { echo "::error::Vellora is not running after open"; ls ~/Library/Logs/DiagnosticReports || true; exit 1; }
+          # Which architecture the process actually runs as (arm64 or x86_64).
+          ps -o pid=,comm= -p "$pid"; vmmap --summary "$pid" 2>/dev/null | grep -i 'process:\|arch' || true
+          # Quit the way the Dock's Quit and logging out do (an Apple Event).
+          # Qt may answer the event itself, so osascript's reply is not checked;
+          # the process has to be gone a few seconds later.
+          osascript -e 'quit app "Vellora"' || true
+          for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Vellora >/dev/null || break; sleep 1; done
+          if pgrep -x Vellora >/dev/null; then
+            screencapture -x "shots/after-quit-$LABEL.png" || true
+            pkill -x Vellora || true
+            echo "::error::Vellora did not quit on the quit Apple Event"; quit_failed=1
+          fi
+          sleep 2
+          if ls ~/Library/Logs/DiagnosticReports/Vellora* 2>/dev/null; then
+            cat ~/Library/Logs/DiagnosticReports/Vellora* | head -200
+            echo "::error::Vellora left a crash report"; exit 1
+          fi
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            { set +x; } 2>/dev/null
+            echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
+          done
+          [ -z "${quit_failed:-}" ]
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-smoke-${{ matrix.os }}${{ matrix.dark && '-dark' || '' }}
+          path: shots/*.png
+          if-no-files-found: warn
+
   # Opens four generated documents (8 KB to 5.5 MB, tools/memory/gen_docs.py)
   # in the app this run built, each on a fresh profile, and fails when peak or
   # settled memory exceeds tools/memory/budget.json. The latest release is

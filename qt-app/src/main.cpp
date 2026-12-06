@@ -2,6 +2,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileOpenEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -27,12 +28,42 @@
 #include "ui_language.h"
 #include "ui_text.h"
 
+namespace {
+
+#ifdef Q_OS_MACOS
+// Finder hands a double-clicked or dropped-on-Dock file to the running app as
+// a QFileOpenEvent, never on the command line.
+class FileOpenFilter : public QObject {
+ public:
+  explicit FileOpenFilter(MainWindow* window) : QObject(window), window_(window) {}
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (event->type() != QEvent::FileOpen) return QObject::eventFilter(watched, event);
+    const QString path = static_cast<QFileOpenEvent*>(event)->file();
+    if (!path.isEmpty() &&
+        (path.endsWith(".md", Qt::CaseInsensitive) || path.endsWith(".markdown", Qt::CaseInsensitive))) {
+      if (window_->isMinimized()) window_->showNormal();
+      window_->raise();
+      window_->activateWindow();
+      window_->openPath(QFileInfo(path).absoluteFilePath(), false);
+    }
+    return true;
+  }
+
+ private:
+  MainWindow* window_;
+};
+#endif
+
+}  // namespace
+
 int main(int argc, char** argv) {
   heap_trim::configure();
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.2.10"));
+  app.setApplicationVersion(QStringLiteral("0.2.11"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
@@ -144,6 +175,9 @@ int main(int argc, char** argv) {
       QTimer::singleShot(2000, socket, [socket] { socket->disconnectFromServer(); });
     }
   });
+#ifdef Q_OS_MACOS
+  app.installEventFilter(new FileOpenFilter(&window));
+#endif
   window.show();
 
 #ifdef VELLORA_ENABLE_TEST_HOOKS
