@@ -416,6 +416,8 @@ jobs:
   macos-smoke:
     name: macOS smoke (${{ matrix.label }})
     needs: macos
+    # The dmg is packaged even when a regression suite fails, so still try it.
+    if: ${{ !cancelled() && needs.macos.result != 'skipped' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
