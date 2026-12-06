@@ -1,6 +1,6 @@
 # Build-only Qt distribution. Never runs Setup or changes installed applications.
 param(
-  [string]$Version = '0.2.9',
+  [string]$Version = '0.2.10',
   [string]$QtRoot = $env:QT_ROOT,
   [string]$BuildRoot,
   [string]$CargoTargetDir,

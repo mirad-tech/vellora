@@ -40,6 +40,9 @@ QString chromeToolButtonStyle();
 // Opens a web page in the system browser. When the system reports that it
 // could not, says so in a dialog over `parent` and offers to copy the link.
 bool openUrlOrExplain(QWidget* parent, const QUrl& url);
+// Tests only: replaces the system launcher used by openUrlOrExplain. An
+// empty function restores it.
+void setUrlOpenerForTesting(std::function<bool(const QUrl&)> opener);
 
 class SegmentedControl : public QWidget {
   Q_OBJECT

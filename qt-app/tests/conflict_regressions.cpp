@@ -499,6 +499,36 @@ class ConflictRegressions : public QObject {
 
   // Auto-save never asks about a deleted file: a prompt on every pause took the
   // keys meant for the text (0.2.7 draft). Ctrl+S still offers recovery.
+  // A web link in the document that the system cannot open offers to copy it,
+  // the same as the links in Settings; an unsafe link is only refused.
+  void unopenedDocumentLinkOffersToCopy() {
+    QStringList launched;
+    bool succeed = false;
+    setUrlOpenerForTesting([&](const QUrl& url) { launched << url.toString(); return succeed; });
+    const auto restore = qScopeGuard([this] { setUrlOpenerForTesting({}); stopPrompts(); });
+    const QString path = fixture();
+    MainWindow w; w.show(); w.openPath(path); waitIdle(w);
+    auto* view = w.findChild<DocumentView*>(); QVERIFY(view);
+    QGuiApplication::clipboard()->clear();
+    answerPrompts({QStringLiteral("继续访问"), QStringLiteral("复制链接")});
+    emit view->linkActivated(QStringLiteral("https://example.com/a?b=1"));
+    QTRY_COMPARE(promptsSeen_.size(), 2);
+    QCOMPARE(launched, QStringList{QStringLiteral("https://example.com/a?b=1")});
+    QVERIFY2(promptsSeen_.last().contains(QStringLiteral("无法打开链接")), qPrintable(promptsSeen_.last()));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("https://example.com/a?b=1"));
+    // Opened: no further prompt after the confirmation.
+    succeed = true; launched.clear();
+    answerPrompts({QStringLiteral("继续访问")});
+    emit view->linkActivated(QStringLiteral("https://example.com/"));
+    QTRY_COMPARE(launched.size(), 1); QTest::qWait(200);
+    QCOMPARE(promptsSeen_.size(), 1);
+    // Unsafe: never reaches the launcher.
+    launched.clear(); answerPrompts({});
+    emit view->linkActivated(QStringLiteral("javascript:alert(1)"));
+    QTest::qWait(300);
+    QVERIFY(launched.isEmpty());
+  }
+
   void autoSaveWaitsWhileTheFileIsMissing() {
     QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
     const QSettings::Format format = QSettings::defaultFormat();

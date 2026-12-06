@@ -979,8 +979,15 @@ void MainWindow::openLink(const QString& href) {
       const QString url = inspected.value("url").toString();
       if (ask(ui::tr("安全提示"), ui::tr("您即将访问外部链接，确认离开此应用程序吗？\n\n%1").arg(url),
               ui::tr("继续访问"), ui::tr("取消")) != 2) return;
-      const QJsonObject opened = bridge::openExternal(url);
-      if (!opened.value("ok").toBool()) showError(opened.value("message").toString());
+      // The link checker above only lets http and https through. The system
+      // opens it the same way as the links in Settings, and when it cannot,
+      // offers to copy the link.
+      const QUrl target(url, QUrl::StrictMode);
+      if (!target.isValid() || (target.scheme() != QStringLiteral("http") && target.scheme() != QStringLiteral("https"))) {
+        showError(ui::tr("链接无效。"));
+        return;
+      }
+      openUrlOrExplain(this, target);
     } else {
       if (initialRequest != openRequestId_) return;
       const QString originDocument = documentPath_;

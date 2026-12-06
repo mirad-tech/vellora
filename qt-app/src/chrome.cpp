@@ -1650,8 +1650,18 @@ QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
 
 QString chromeToolButtonStyle() { return toolButtonStyle(); }
 
+namespace {
+std::function<bool(const QUrl&)>& urlOpener() {
+  static std::function<bool(const QUrl&)> opener;
+  return opener;
+}
+}  // namespace
+
+void setUrlOpenerForTesting(std::function<bool(const QUrl&)> opener) { urlOpener() = std::move(opener); }
+
 bool openUrlOrExplain(QWidget* parent, const QUrl& url) {
-  if (QDesktopServices::openUrl(url)) return true;
+  const bool opened = urlOpener() ? urlOpener()(url) : QDesktopServices::openUrl(url);
+  if (opened) return true;
   const QString link = url.toString();
   const int answer = ModalDialog::ask(parent, ui::tr("无法打开链接"),
       ui::tr("系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：") +
