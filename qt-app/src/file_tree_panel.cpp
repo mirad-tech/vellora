@@ -98,6 +98,17 @@ class VisibleEntryFilter final : public QSortFilterProxyModel {
     if (files->fileName(index).startsWith(QLatin1Char('.'))) return false;
     return !files->fileInfo(index).isHidden();
   }
+
+#ifdef Q_OS_MACOS
+  // QFileSystemModel mixes folders in with files on macOS, as Finder does;
+  // keep folders first like on Windows and Linux, in the model's name order.
+  bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
+    const auto* files = static_cast<const QFileSystemModel*>(sourceModel());
+    const bool leftDir = files->isDir(left);
+    if (leftDir != files->isDir(right)) return leftDir;
+    return left.row() < right.row();
+  }
+#endif
 };
 
 class FileTreeDelegate final : public QStyledItemDelegate {
@@ -578,6 +589,9 @@ void FileTreePanel::rebuildModel() {
   for (int column = 1; column < model_->columnCount(); ++column) tree_->setColumnHidden(column, true);
   const QModelIndex root = model_->setRootPath(rootPath_);
   model_->sort(0, Qt::AscendingOrder);
+#ifdef Q_OS_MACOS
+  proxy_->sort(0, Qt::AscendingOrder);
+#endif
   tree_->setRootIndex(proxy_->mapFromSource(root));
   connect(model_, &QFileSystemModel::directoryLoaded, this, [this](const QString& path) {
     if (pendingScroll_ >= 0 && samePath(path, rootPath_)) {

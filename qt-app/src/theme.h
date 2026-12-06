@@ -215,7 +215,9 @@ inline QStringList monoFamilies() {
 #if defined(Q_OS_WIN)
   return {QStringLiteral("Cascadia Code"), QStringLiteral("Consolas"), QStringLiteral("Microsoft YaHei UI")};
 #elif defined(Q_OS_MACOS)
-  return {QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("PingFang SC"),
+  // "SF Mono" isn't a family Qt can find by name, and each miss costs a font
+  // alias scan at startup.
+  return {QStringLiteral("Menlo"), QStringLiteral("PingFang SC"),
           systemFamily(QFontDatabase::FixedFont)};
 #else
   return {QStringLiteral("Cascadia Code"),       QStringLiteral("JetBrains Mono"),
