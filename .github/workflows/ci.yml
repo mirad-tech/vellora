@@ -387,6 +387,11 @@ jobs:
           screencapture -x shots/desktop.png || true
           osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
           ls -l shots
+          # Also in the log as JPEG/base64, for readers without artifact access.
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
+          done
 
       - name: Upload dmg
         if: ${{ !cancelled() }}
