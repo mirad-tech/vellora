@@ -82,6 +82,20 @@ class SerializationRegressions : public QObject {
     DocumentView reopened; load(reopened, saved);
     QVERIFY(reopened.document()->toPlainText().contains("| A | B |\n:--- | ---:"));
   }
+  void indentedOrderedItemStartsItsOwnListAtOne() {
+    const QString original = QStringLiteral("1. a\n2. b\n3. c\n4. d\n");
+    DocumentView view; load(view, original); QVERIFY(view.revealText("c"));
+    QTest::keyClick(&view, Qt::Key_Tab);
+    QVERIFY2(view.document()->toPlainText().contains("1. a\n2. b\n1. c\n3. d"), qPrintable(view.document()->toPlainText()));
+    QCOMPARE(save(original, view), QStringLiteral("1. a\n2. b\n   1. c\n3. d\n"));
+    // A second indented item continues the nested list.
+    QVERIFY(view.revealText("d")); QTest::keyClick(&view, Qt::Key_Tab);
+    QCOMPARE(save(original, view), QStringLiteral("1. a\n2. b\n   1. c\n   2. d\n"));
+    // Moving both back out restores the original numbering.
+    QTest::keyClick(&view, Qt::Key_Tab, Qt::ShiftModifier);
+    QVERIFY(view.revealText("c")); QTest::keyClick(&view, Qt::Key_Tab, Qt::ShiftModifier);
+    QCOMPARE(save(original, view), original);
+  }
   void orderedListRenumbersWhileEditing() {
     const QString original = QStringLiteral("1. first\n2. second\n3. third\n\nTail\n");
     DocumentView view; load(view, original); QVERIFY(view.revealText("first"));

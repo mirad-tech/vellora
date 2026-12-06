@@ -5008,6 +5008,19 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
   } else {
     format.setProperty(ListDepthProperty, depth);
     format.setLeftMargin(24 * (depth + 1) + format.intProperty(QuoteDepthProperty) * 18);
+    if (depth > oldDepth && format.boolProperty(ListOrderedProperty)) {
+      // An item indented into a list of its own starts that list at 1; one
+      // indented after an existing sibling continues its numbering.
+      int number = 1;
+      for (auto before = block.previous(); before.isValid() && segmentOf(before) == segmentOf(block); before = before.previous()) {
+        const auto beforeFormat = before.blockFormat();
+        if (!beforeFormat.hasProperty(ListDepthProperty)) continue;
+        const int beforeDepth = beforeFormat.intProperty(ListDepthProperty);
+        if (beforeDepth < depth) break;
+        if (beforeDepth == depth) { number = beforeFormat.intProperty(ListNumberProperty) + 1; break; }
+      }
+      format.setProperty(ListNumberProperty, number);
+    }
   }
   format.setProperty(StructureChangedProperty, true);
   QTextCursor change(block); change.setBlockFormat(format);
