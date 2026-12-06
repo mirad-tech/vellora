@@ -1158,6 +1158,10 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.</translation>
     </message>
     <message>
+        <source>链接无效。</source>
+        <translation>Invalid link.</translation>
+    </message>
+    <message>
         <source>无法打开链接</source>
         <translation>Can’t Open Link</translation>
     </message>
