@@ -409,9 +409,9 @@ jobs:
           path: shots/*.png
           if-no-files-found: warn
 
-  # Installs the dmg built above on other Macs: an older system (macOS 14),
-  # an Intel Mac (runs the x86_64 half of the universal app), and macOS 15 in
-  # dark mode. Opens a document the way Finder does, checks the app is still
+  # Installs the dmg built above on an Intel Mac (runs the x86_64 half of the
+  # universal app) and on macOS 15 in dark mode. (GitHub no longer offers
+  # macos-14 runners.) Opens a document the way Finder does, checks the app is still
   # running and did not crash, and takes a desktop screenshot.
   macos-smoke:
     name: macOS smoke (${{ matrix.label }})
@@ -421,9 +421,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
-            label: macOS 14
-            dark: false
           - os: macos-15-intel
             label: Intel
             dark: false
@@ -463,16 +460,27 @@ jobs:
           pid="$(pgrep -x Vellora)" || { echo "::error::Vellora is not running after open"; ls ~/Library/Logs/DiagnosticReports || true; exit 1; }
           # Which architecture the process actually runs as (arm64 or x86_64).
           ps -o pid=,comm= -p "$pid"; vmmap --summary "$pid" 2>/dev/null | grep -i 'process:\|arch' || true
-          osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
-          sleep 3
+          # Quit the way the Dock's Quit and logging out do (an Apple Event).
+          # Qt may answer the event itself, so osascript's reply is not checked;
+          # the process has to be gone a few seconds later.
+          osascript -e 'quit app "Vellora"' || true
+          for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Vellora >/dev/null || break; sleep 1; done
+          if pgrep -x Vellora >/dev/null; then
+            screencapture -x "shots/after-quit-$LABEL.png" || true
+            pkill -x Vellora || true
+            echo "::error::Vellora did not quit on the quit Apple Event"; quit_failed=1
+          fi
+          sleep 2
           if ls ~/Library/Logs/DiagnosticReports/Vellora* 2>/dev/null; then
             cat ~/Library/Logs/DiagnosticReports/Vellora* | head -200
             echo "::error::Vellora left a crash report"; exit 1
           fi
           for f in shots/*.png; do
             sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            { set +x; } 2>/dev/null
             echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
           done
+          [ -z "${quit_failed:-}" ]
 
       - name: Upload screenshot
         if: always()
