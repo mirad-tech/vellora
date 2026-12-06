@@ -137,6 +137,12 @@ if [[ "$run_tests" == 1 ]]; then
   done
   failed=()
   export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+  # macOS: /var/folders (the temp folder) is a symlink to /private/var, and the
+  # core reports the resolved spelling; give the suites the resolved one too.
+  if [[ "$macos" == 1 ]]; then
+    TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)/"
+    export TMPDIR
+  fi
   for suite in "${suites[@]}"; do
     IFS=: read -r pro out bin <<<"$suite"
     [[ -z "$selected" || " $selected " == *" $pro "* ]] || continue

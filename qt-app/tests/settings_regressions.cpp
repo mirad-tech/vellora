@@ -386,7 +386,8 @@ class SettingsRegressions : public QObject {
     QCOMPARE(gear->x(), toolbar->width() - 44);
     QCOMPARE(named(toolbar, ui::tr("侧边栏"))->x(), toolbar->width() - 80);
     QCOMPARE(named(toolbar, ui::tr("查找"))->x(), toolbar->width() - 116);
-    QVERIFY(gear->toolTip().contains(QStringLiteral("Ctrl+,")));
+    // Native text: "Ctrl+," on Windows and Linux, the Command glyph on macOS.
+    QVERIFY(gear->toolTip().contains(QKeySequence(QStringLiteral("Ctrl+,")).toString(QKeySequence::NativeText)));
     auto* view = w.findChild<DocumentView*>();
 
     gear->click();
