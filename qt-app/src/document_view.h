@@ -27,11 +27,9 @@
 #include <QTimer>
 #include <QVector>
 
-class QTextBlock;
 class QTextDocument;
 class QTextTable;
 class QPainter;
-class QPushButton;
 class QPropertyAnimation;
 class QSyntaxHighlighter;
 class AccessibleDocumentView;
@@ -143,14 +141,9 @@ class DocumentView : public QAbstractScrollArea {
   struct QuoteBar {
     QRectF rect;
   };
-  struct RuleLine {
-    QPointF from;
-    QPointF to;
-  };
   struct ImageBox {
     QRectF rect;
     QString path;
-    bool rounded = true;
   };
   struct TableBox {
     QRectF rect;
@@ -165,30 +158,6 @@ class DocumentView : public QAbstractScrollArea {
   };
   struct TableRef {
     QTextTable* table = nullptr;
-    QVector<qreal> natural;
-  };
-
-  /// A table whose natural width exceeds the reading column. QTextTable cannot
-  /// scroll horizontally (negative block margins are clamped), so these are
-  /// reserved by a spacer block and painted by hand with their own scroll state.
-  struct TableRun {
-    QString text;
-    bool bold = false;
-    bool italic = false;
-    bool strike = false;
-    bool code = false;
-    QString href;
-  };
-  struct PaintedTable {
-    int blockPosition = 0;
-    QRectF rect;
-    QVector<qreal> columns;
-    QVector<QVector<QVector<TableRun>>> cells;
-    qreal columnWidth = 0;
-    qreal scroll = 0;
-    qreal maxScroll = 0;
-    QRectF scrollTrack;
-    QRectF scrollThumb;
   };
 
   struct BuildContext;
@@ -210,10 +179,8 @@ class DocumentView : public QAbstractScrollArea {
   };
   QHash<int, RawSurface> rawSurfaces_;
   bool previewMode_ = false;
-  bool taskListPreview_ = false;
   bool readOnly_ = false;
-  // A block action applied without its key (see handleCodeBlockKey), or -1.
-  int forcedBlockAction_ = -1;
+  void clearRawSurfaces();
   void layoutRawSurfaces();
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();
@@ -236,8 +203,22 @@ class DocumentView : public QAbstractScrollArea {
   int copiedNode_ = -1;
   int copyErrorNode_ = -1;
   QTimer* copyFeedbackTimer_ = nullptr;
+  void updateCopyAccessibleDescription(const QString& description);
   void resetCodeCopyFeedback();
   QRectF codeTextBounds(const QTextBlock& block, const QRectF& blockRect) const;
+
+  void clearImageCaches();
+  void releaseLayoutVectors();
+  qreal horizontalScrollForNode(int node) const;
+  QRectF cachedBlockRect(const QTextBlock& block) const;
+  QString rawBlockSource(int node) const;
+  void shiftDecorationsBelow(const QRectF& oldRect, qreal delta, int afterBlockNumber, int skipTableIndex = -1);
+  void appendInlineCodeBoxes(const QTextBlock& block, const QRectF& blockRect, qreal scrollOffset = 0);
+  void clipHorizontalRegion(QPainter& painter, const HorizontalRegion& region) const;
+  QString linkAtCursor(const QTextCursor& cursor) const;
+  void finishComposition();
+  void finishCaretAction();
+  QString serializeBlockBody(const QTextBlock& block) const;
 
   void clearSearchHighlight();
   void stopHeadingScroll();
@@ -245,7 +226,6 @@ class DocumentView : public QAbstractScrollArea {
   QPropertyAnimation* headingScroll_ = nullptr;
   void applySearchHighlight(const QString& query);
   void paintDecorations(QPainter& painter);
-  void paintTables(QPainter& painter);
   void paintCaret(QPainter& painter);
 
   int segmentOf(const QTextBlock& block) const;
@@ -260,10 +240,12 @@ class DocumentView : public QAbstractScrollArea {
   void refreshBlockGeometry(const QTextBlock& block);
   void refreshTableGeometry(const QTextBlock& block);
   QString inlineMarkdown(const QTextBlock& block) const;
+  QRectF caretRectangleAt(const QTextBlock& block, int localPosition) const;
   QRectF caretRectangle() const;
   void ensureCaretVisible();
   void moveCursor(QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode);
   bool handleReadOnlyOrEmptyKey(QKeyEvent* event);
+  bool applyBlockStructureAction(int action);
   bool handleBlockStructureShortcut(QKeyEvent* event, bool editable);
   bool handleInlineMarkShortcut(QKeyEvent* event, bool editable);
   bool handleCodeBlockKey(QKeyEvent* event, bool editable);
@@ -325,13 +307,11 @@ class DocumentView : public QAbstractScrollArea {
 
   QVector<CodeBox> codeBoxes_;
   QVector<QuoteBar> quoteBars_;
-  QVector<RuleLine> ruleLines_;
+  QVector<QLineF> ruleLines_;
   QVector<ImageBox> imageBoxes_;
   QVector<TableBox> tableBoxes_;
   QVector<InlineBox> inlineBoxes_;
   QVector<TableRef> tableRefs_;
-  QVector<PaintedTable> paintedTables_;
-  int draggingTable_ = -1;
   qreal dragStartX_ = 0;
   qreal dragStartScroll_ = 0;
   QRectF emptyButtonRect_;

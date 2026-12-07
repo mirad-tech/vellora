@@ -49,10 +49,6 @@ impl SaveBaseline {
     Self { digest: content_digest(content.as_bytes()), pending: None }
   }
 
-  pub fn digest(&self) -> ContentDigest {
-    self.digest
-  }
-
   fn conflict(&mut self, digest: ContentDigest) -> CommandResult<DocumentPayload> {
     // Tokens are process-unique and only accepted from this exact open session.
     // They grant no path access: session validation always runs before saving.
@@ -186,7 +182,7 @@ fn atomic_write_with(
 }
 
 #[cfg(windows)]
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
   use std::os::windows::ffi::OsStrExt;
   path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
@@ -251,21 +247,22 @@ mod tests {
   use super::*;
   use tempfile::tempdir;
 
+  fn temp_file(name: &str, content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(name);
+    fs::write(&path, content).unwrap();
+    (dir, path)
+  }
+
   fn conflict_token(result: CommandResult<DocumentPayload>) -> String {
-    match result {
-      CommandResult::Err { code, conflict_token: Some(token), .. } => {
-        assert_eq!(code, "FILE_CHANGED");
-        token
-      }
-      other => panic!("expected conflict, got {other:?}"),
-    }
+    let err = result.into_result().unwrap_err();
+    assert_eq!(err.code, "FILE_CHANGED");
+    err.conflict_token.expect("expected conflict token")
   }
 
   #[test]
   fn same_size_external_changes_require_confirmation_of_the_current_version() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("note.md");
-    fs::write(&path, "first").unwrap();
+    let (_dir, path) = temp_file("note.md", "first");
     let mut baseline = SaveBaseline::new("first");
     fs::write(&path, "other").unwrap();
     let first = conflict_token(baseline.save(path.to_str().unwrap(), "draft", None));
@@ -274,10 +271,7 @@ mod tests {
     let second = conflict_token(baseline.save(path.to_str().unwrap(), "draft", Some(&first)));
     assert_ne!(first, second);
     assert_eq!(fs::read_to_string(&path).unwrap(), "again");
-    assert!(matches!(
-      baseline.save(path.to_str().unwrap(), "draft", Some(&second)),
-      CommandResult::Ok { .. }
-    ));
+    baseline.save(path.to_str().unwrap(), "draft", Some(&second)).into_result().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "draft");
     assert_eq!(baseline.digest, content_digest(b"draft"));
     assert!(baseline.pending.is_none());
@@ -287,9 +281,7 @@ mod tests {
 
   #[test]
   fn tokens_are_not_reusable_after_reopening_or_between_sessions() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("note.md");
-    fs::write(&path, "external").unwrap();
+    let (_dir, path) = temp_file("note.md", "external");
     let mut first = SaveBaseline::new("original");
     let token = conflict_token(first.save(path.to_str().unwrap(), "draft", None));
     let mut reopened = SaveBaseline::new("external");
@@ -300,9 +292,7 @@ mod tests {
 
   #[test]
   fn detects_external_write_between_temporary_write_and_replacement() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("note.md");
-    fs::write(&path, "original").unwrap();
+    let (dir, path) = temp_file("note.md", "original");
     let result = atomic_write_with(&path, b"draft", &content_digest(b"original"), |stage| {
       if stage == SaveStage::Replace {
         fs::write(&path, "external")?;
@@ -317,9 +307,7 @@ mod tests {
   #[test]
   fn write_sync_and_replace_failures_keep_original_and_remove_temporary_files() {
     for failing_stage in [SaveStage::Write, SaveStage::Sync, SaveStage::Replace] {
-      let dir = tempdir().unwrap();
-      let path = dir.path().join("note.md");
-      fs::write(&path, "original").unwrap();
+      let (dir, path) = temp_file("note.md", "original");
       let result = atomic_write_with(&path, b"draft", &content_digest(b"original"), |stage| {
         if stage == failing_stage {
           Err(io::Error::other("injected disk failure"))
@@ -338,8 +326,10 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("deleted.md");
     let mut baseline = SaveBaseline::new("original");
-    let result = baseline.save(path.to_str().unwrap(), "draft", None);
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_FOUND"));
+    assert_eq!(
+      baseline.save(path.to_str().unwrap(), "draft", None).into_result().unwrap_err().code,
+      "NOT_FOUND"
+    );
     assert!(!path.exists());
     assert_eq!(baseline.digest, content_digest(b"original"));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -347,9 +337,7 @@ mod tests {
 
   #[test]
   fn readonly_target_is_not_replaced() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("readonly.md");
-    fs::write(&path, "original").unwrap();
+    let (dir, path) = temp_file("readonly.md", "original");
     let original_permissions = fs::metadata(&path).unwrap().permissions();
     let mut readonly = original_permissions.clone();
     readonly.set_readonly(true);
@@ -366,9 +354,7 @@ mod tests {
   #[test]
   fn windows_file_open_without_delete_sharing_cannot_be_replaced() {
     use std::os::windows::fs::OpenOptionsExt;
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("occupied.md");
-    fs::write(&path, "original").unwrap();
+    let (dir, path) = temp_file("occupied.md", "original");
     let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
     let result = atomic_write(&path, b"draft", &content_digest(b"original"));
     assert!(matches!(result, Err(SaveFailure::Io(_))));
@@ -391,9 +377,7 @@ mod tests {
       (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, false),
       (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, true),
     ] {
-      let dir = tempdir().unwrap();
-      let target = dir.path().join("note.md");
-      fs::write(&target, b"original").unwrap();
+      let (dir, target) = temp_file("note.md", "original");
       let backup = tempfile::NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
       let backup_path = backup.to_path_buf();
       // Reproduce the documented on-disk state at each native error boundary.
@@ -429,9 +413,7 @@ mod tests {
   #[test]
   fn replacement_preserves_unix_mode() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("private.md");
-    fs::write(&path, "original").unwrap();
+    let (_dir, path) = temp_file("private.md", "original");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     atomic_write(&path, b"draft", &content_digest(b"original")).unwrap();
     assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o640);
@@ -440,7 +422,6 @@ mod tests {
   #[cfg(windows)]
   #[test]
   fn windows_replacement_preserves_the_targets_protected_acl() {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
       GetFileSecurityW, GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION,
@@ -465,10 +446,8 @@ mod tests {
       assert_ne!(ok, 0, "{}", io::Error::last_os_error());
       descriptor
     }
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("private.md");
-    fs::write(&path, "original").unwrap();
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (_dir, path) = temp_file("private.md", "original");
+    let wide = wide_path(&path);
     let mut descriptor = dacl(&wide);
     let mut present = 0;
     let mut defaulted = 0;

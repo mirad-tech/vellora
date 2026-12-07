@@ -13,6 +13,7 @@
 #include "source_view.h"
 #include "theme.h"
 #include "ui_language.h"
+#include "test_helpers.h"
 #include "ui_text.h"
 #include "app_update.h"
 #include "update_check.h"
@@ -36,25 +37,10 @@ class SettingsRegressions : public QObject {
   QSettings::Format format_ = QSettings::NativeFormat;
 
   static void write(const QString& path, const QByteArray& bytes) {
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) qFatal("fixture folder");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
-      qFatal("fixture write");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
   }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer;
-    timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    QTest::qWait(50);
-  }
-  static QToolButton* named(QWidget* parent, const QString& name) {
-    for (auto* button : parent->findChildren<QToolButton*>()) {
-      if (button->accessibleName() == name) return button;
-    }
-    return nullptr;
-  }
+  static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w, 50); }
+  static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
   static void clearStore() {
     QSettings settings;
     settings.clear();
@@ -75,11 +61,7 @@ class SettingsRegressions : public QObject {
     QTest::keyClick(target, Qt::Key_Comma, Qt::ControlModifier);
   }
   void shot(QWidget* widget, const QString& name) {
-    const QString folder = qEnvironmentVariable("VELLORA_SETTINGS_SHOTS");
-    if (folder.isEmpty()) return;
-    QDir().mkpath(folder);
-    QCoreApplication::processEvents();
-    widget->grab().save(QDir(folder).filePath(name + QStringLiteral(".png")));
+    test_helpers::saveEnvScreenshot("VELLORA_SETTINGS_SHOTS", widget, name + QStringLiteral(".png"));
   }
 
   // Every visible label or button in `root` whose text does not fit its box.
@@ -159,12 +141,7 @@ class SettingsRegressions : public QObject {
     QCoreApplication::setApplicationName(QStringLiteral("Vellora"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
     // As main.cpp sets up the application, so screenshots match the app.
-    QApplication::setFont(theme::uiFont(14));
-    QApplication::setStyle(new AppStyle);
-    QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
-    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp, [] {
-      QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
-    });
+    test_helpers::installAppUiStyle(true);
     guide_ = files_.filePath(QStringLiteral("guide.md"));
     QByteArray text = "# Guide\n\n";
     for (int i = 0; i < 80; ++i) text += "Paragraph " + QByteArray::number(i) + " of the reading test.\n\n";
@@ -676,11 +653,7 @@ class SettingsRegressions : public QObject {
 
   void topBarStaysVisibleWhileSettingsOpen() {
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -823,11 +796,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideNeverHidesWhileSearchIsOpen() {
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -857,11 +826,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideHidesWhileReadingAndRevealsWithoutMovingTheDocument() {
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     view->setFocus();
@@ -940,11 +905,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideBarNeverCoversTheDockedSidebar() {
     MainWindow w;
-    w.resize(1200, 760);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(1200, 760), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     auto* side = w.findChild<SidePanel*>();
@@ -997,11 +958,7 @@ class SettingsRegressions : public QObject {
     // The first hide scrolls the document by the bar's height. Near the top,
     // or in a short document, that scroll would be cut short, so the bar waits.
     MainWindow w;
-    w.resize(1200, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(1200, 700), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     view->setFocus();
@@ -1061,11 +1018,7 @@ class SettingsRegressions : public QObject {
     // Narrow windows float the sidebar over the document; it follows the
     // bar the same way, and the bar keeps hiding while it is open.
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     auto* side = w.findChild<SidePanel*>();
@@ -1099,11 +1052,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideWaitsForUnsavedChangesAndComposition() {
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -1137,11 +1086,7 @@ class SettingsRegressions : public QObject {
   void textSizeScalesDocumentAndSourceAndKeepsThePlace() {
     MainWindow w;
     w.restoreWorkspace();
-    w.resize(1100, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(1100, 700), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     auto* source = w.findChild<SourceView*>();
     QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
@@ -1176,11 +1121,7 @@ class SettingsRegressions : public QObject {
   void sizeAndWidthChangesAtTheTopStayAtTheTop() {
     MainWindow w;
     w.restoreWorkspace();
-    w.resize(1400, 760);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     QCOMPARE(view->verticalScrollBar()->value(), 0);
     Preferences prefs;
@@ -1198,11 +1139,7 @@ class SettingsRegressions : public QObject {
     const QString path = files_.filePath(QStringLiteral("edit-size.md"));
     write(path, "# Edit\n\nSome text.\n");
     MainWindow w;
-    w.resize(900, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(path);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, path, QSize(900, 700), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     view->setFocus();
     QTest::keyClicks(view, QStringLiteral("x"));
@@ -1228,11 +1165,7 @@ class SettingsRegressions : public QObject {
   void readingWidthChangesTheColumnAndKeepsThePlace() {
     MainWindow w;
     w.restoreWorkspace();
-    w.resize(1400, 760);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    w.openPath(guide_);
-    waitIdle(w);
+    test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true);
     auto* view = w.findChild<DocumentView*>();
     const qreal standard = view->document()->textWidth();
     QCOMPARE(qRound(standard), 800 - 2 * theme::documentPaddingInline());
@@ -1279,9 +1212,7 @@ class SettingsRegressions : public QObject {
       // Off (the default): nothing about the open file is stored.
       MainWindow w;
       w.restoreWorkspace();
-      w.show();
-      w.openPath(path);
-      waitIdle(w);
+      test_helpers::openWindowDoc(w, path, {}, false, 50);
       w.close();
       QSettings settings;
       QVERIFY(!settings.contains(QStringLiteral("session/lastFile")));
@@ -1454,11 +1385,7 @@ class SettingsRegressions : public QObject {
                                  .arg(tag, mode == theme::Mode::Dark ? QStringLiteral("dark")
                                                                      : QStringLiteral("light"));
         MainWindow w;
-        w.resize(900, 640);
-        w.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&w));
-        w.openPath(guide_);
-        waitIdle(w);
+        test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true);
         w.openSettings();
         SettingsPage* page = w.settingsPage();
         QVERIFY(page);

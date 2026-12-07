@@ -5,17 +5,13 @@
 #include <QGuiApplication>
 #include <QProcess>
 #include <QStandardPaths>
-#include <QUrl>
 #include <memory>
 #include <algorithm>
 
 #include <QApplication>
-
-#include <functional>
 #include <QEventLoop>
 #include <QTimer>
 #include <QInputMethodEvent>
-#include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QGraphicsDropShadowEffect>
@@ -25,13 +21,10 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
-#include <QJsonObject>
 #include <QHash>
 #include <QIconEngine>
 #include <QSvgRenderer>
 #include <QStyle>
-#include <QStyleHints>
 #include <QStyleOptionButton>
 #include <QStylePainter>
 #include <QCloseEvent>
@@ -50,6 +43,32 @@
 #include "ui_text.h"
 
 namespace {
+
+void repolish(QWidget* widget) {
+  widget->style()->unpolish(widget);
+  widget->style()->polish(widget);
+}
+
+int outlineIndent(int level) { return 8 + (level - 1) * 12; }
+
+QLabel* makeWrappedLabel(const QString& text, QWidget* parent, const char* objectName, int minHeight = 0) {
+  auto* label = new QLabel(text, parent);
+  if (objectName) label->setObjectName(QString::fromLatin1(objectName));
+  label->setTextFormat(Qt::PlainText);
+  label->setWordWrap(true);
+  label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  if (minHeight > 0) label->setMinimumHeight(minHeight);
+  return label;
+}
+
+int measureLabelHeight(QLabel* label, int width, int minHeight) {
+  label->ensurePolished();
+  label->setMinimumHeight(0);
+  label->setMaximumHeight(QWIDGETSIZE_MAX);
+  const int required = qMax(minHeight, label->heightForWidth(width));
+  label->setFixedHeight(required);
+  return required;
+}
 
 bool surfaceMotionEnabled() {
 #ifdef VELLORA_CHROME_UI_TEST_HOOKS
@@ -73,20 +92,15 @@ QEasingCurve surfaceEasing() {
 // Animate the existing effect, not widget geometry or focus/hit-test state.
 class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
  public:
-  explicit SurfaceEnterEffect(QWidget* owner, bool shadow = true)
-      : QGraphicsDropShadowEffect(owner), animation_(this), shadow_(shadow) {
-    setBlurRadius(shadow ? 24 : 0); setOffset(0, shadow ? 8 : 0);
-    setColor(shadow ? theme::shadowColor() : QColor(Qt::transparent));
+  explicit SurfaceEnterEffect(QWidget* owner) : QGraphicsDropShadowEffect(owner), animation_(this) {
+    setBlurRadius(24); setOffset(0, 8);
+    setColor(theme::shadowColor());
     animation_.setObjectName("surfaceEnterAnimation");
     animation_.setDuration(200); animation_.setEasingCurve(surfaceEasing());
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       progress_ = value.toReal(); update();
     });
-    if (auto* hints = QGuiApplication::styleHints()) {
-      connect(hints, &QStyleHints::colorSchemeChanged, this, [this] {
-        if (shadow_) setColor(theme::shadowColor());
-      });
-    }
+    theme::onColorSchemeChanged(this, [this] { setColor(theme::shadowColor()); });
     owner->installEventFilter(this);
   }
  protected:
@@ -111,7 +125,6 @@ class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
  private:
   QVariantAnimation animation_;
   qreal progress_ = 1;
-  bool shadow_ = true;
 };
 
 class CentredToolButton final : public QToolButton {
@@ -140,33 +153,13 @@ class CentredToolButton final : public QToolButton {
   }
 };
 
-QString toolButtonStyle() {
-  return QStringLiteral(
-             "QToolButton { border: 0; border-radius: 8px; background: transparent; color: %1;"
-             "  padding: 0 8px; height: 32px; font-size: 13px; }"
-             "QToolButton:hover { background: %4; color: %2; }"
-             "QToolButton:pressed { background: %5; }"
-             "QToolButton:checked { background: %5; color: %2; }"
-             "QToolButton:disabled { color: %3; }"
-             "QToolButton:focus { outline: 0; }")
-      .arg(theme::muted().name(), theme::text().name(), theme::faint().name(),
-           theme::rgbaCss(theme::hover()), theme::rgbaCss(theme::pressed()));
-}
-
-QString scrollAreaStyle(int minHandleHeight = 32, bool zeroBorder = false) {
+QString scrollAreaStyle(bool zeroBorder = false) {
   return QStringLiteral(
              "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent;%1 }"
-             "QScrollBar:vertical { width: 10px; background: transparent; margin: 0; border: 0; }"
-             "QScrollBar::handle:vertical { background: %2; margin: 0 1px 0 5px; border-radius: 2px; min-height: %4px; }"
-             "QScrollBar::handle:vertical:hover { background: %3; }"
-             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: 0; background: transparent; }"
              "QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical { width: 0; height: 0; background: transparent; }"
-             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: 0; }"
              "QScrollArea::corner { background: transparent; border: 0; }")
-      .arg(zeroBorder ? QStringLiteral(" border: 0;") : QString(),
-           theme::rgbaCss(theme::scrollbarThumb()),
-           theme::rgbaCss(theme::scrollbarThumbHover()))
-      .arg(minHandleHeight);
+             .arg(zeroBorder ? QStringLiteral(" border: 0;") : QString()) +
+         theme::verticalScrollBarCss(true);
 }
 
 // Renders the stroke SVG at the exact device size each time Qt asks, so an
@@ -225,20 +218,11 @@ QString withShortcut(const QString& text, shortcuts::Action action) {
   return QStringLiteral("%1 (%2)").arg(text, sequence.toString(QKeySequence::NativeText));
 }
 
-QIcon strokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20) {
-  const QString svg = QStringLiteral(
-                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %3 %3' width='%3' height='%3'"
-                          " fill='none' stroke='%1' stroke-width='1.5' stroke-linecap='round'"
-                          " stroke-linejoin='round'>%2</svg>")
-                          .arg((colour.isValid() ? colour : theme::muted()).name(), body).arg(extent);
-  return QIcon(new StrokeIconEngine(svg.toUtf8()));
-}
-
 // QPushButton otherwise clips long outline labels without CSS text-overflow.
 class ElidedOutlineButton final : public QPushButton {
  public:
   ElidedOutlineButton(const QString& text, int level, QWidget* parent)
-      : QPushButton(text, parent), inset_(8 + (level - 1) * 12) {
+      : QPushButton(text, parent), inset_(outlineIndent(level)) {
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     setFixedHeight(32);
     setMinimumWidth(0);
@@ -278,9 +262,7 @@ class Scrim : public QWidget {
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::ArrowCursor);
     if (parent) parent->installEventFilter(this);
-    if (auto* hints = QGuiApplication::styleHints()) {
-      connect(hints, &QStyleHints::colorSchemeChanged, this, [this] { update(); });
-    }
+    theme::onColorSchemeChanged(this, [this] { update(); });
   }
 
   std::function<void()> onDismiss;
@@ -352,22 +334,6 @@ class SegmentButton final : public QPushButton {
 
 SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
   setAccessibleName(ui::tr("查看方式"));
-  createSegments();
-}
-
-SegmentedControl::SegmentedControl(const QStringList& labels, QWidget* parent)
-    : QWidget(parent) {
-  labels_ = labels.isEmpty() ? QStringList{QString()} : labels;
-  // Every segment as wide as the widest (medium-weight) label plus 12 px each
-  // side, never narrower than the toolbar's 56 px segments.
-  const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
-  int segment = 56;
-  for (const QString& label : labels_) segment = qMax(segment, metrics.horizontalAdvance(label) + 24);
-  preferredSize_ = QSize(2 + segment * labels_.size(), 32);
-  createSegments();
-}
-
-void SegmentedControl::createSegments() {
   setFixedSize(preferredSize_);
   setCursor(Qt::PointingHandCursor);
   setAttribute(Qt::WA_Hover, true);
@@ -389,9 +355,7 @@ void SegmentedControl::createSegments() {
   animation_ = new QPropertyAnimation(this, "slider", this);
   animation_->setDuration(120);
   animation_->setEasingCurve(QEasingCurve(QEasingCurve::OutCubic));
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, [this] { update(); });
-  }
+  theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
 QSize SegmentedControl::sizeHint() const { return preferredSize_; }
@@ -517,76 +481,64 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   outer->setContentsMargins(0, 0, 0, 0);
   outer->setSpacing(0);
 
-  auto* fieldRow = new QWidget(this);
-  fieldRow->setFixedHeight(40);
-  auto* fieldLayout = new QHBoxLayout(fieldRow);
-  fieldLayout->setContentsMargins(6, 0, 6, 0);
-  fieldLayout->setSpacing(6);
-
-  auto* prefix = new QWidget(fieldRow);
-  prefix->setFixedWidth(56);
-  auto* prefixLayout = new QHBoxLayout(prefix);
-  prefixLayout->setContentsMargins(0, 0, 0, 0);
-  prefixLayout->setSpacing(4);
-
   auto smallButton = [&](QWidget* host) {
     auto* button = new QToolButton(host);
     button->setAutoRaise(true);
+    button->setIconSize(QSize(16, 16));
     button->setFixedSize(28, 28);
     button->setCursor(Qt::PointingHandCursor);
     return button;
   };
+  auto makeInputRow = [&](const char* objectName, const QString& placeholder,
+                          QWidget*& rowOut, QHBoxLayout*& rowLayoutOut, QLineEdit*& inputOut) {
+    rowOut = new QWidget(this);
+    rowOut->setFixedHeight(40);
+    if (objectName) {
+      rowOut->setObjectName(QLatin1String(objectName));
+      rowOut->setAttribute(Qt::WA_StyledBackground, true);
+    }
+    rowLayoutOut = new QHBoxLayout(rowOut);
+    rowLayoutOut->setContentsMargins(6, 0, 6, 0);
+    rowLayoutOut->setSpacing(6);
+    auto* prefix = new QWidget(rowOut);
+    prefix->setFixedWidth(56);
+    rowLayoutOut->addWidget(prefix);
+    inputOut = new QLineEdit(rowOut);
+    inputOut->setPlaceholderText(placeholder);
+    inputOut->setFixedHeight(40);
+    inputOut->setMinimumWidth(0);
+    rowLayoutOut->addWidget(inputOut, 1);
+    outer->addWidget(rowOut);
+    return prefix;
+  };
 
+  QWidget* fieldRow = nullptr;
+  QHBoxLayout* fieldLayout = nullptr;
+  auto* prefix = makeInputRow(nullptr, ui::tr("查找"), fieldRow, fieldLayout, query_);
+  auto* prefixLayout = new QHBoxLayout(prefix);
+  prefixLayout->setContentsMargins(0, 0, 0, 0);
+  prefixLayout->setSpacing(4);
   replaceToggle_ = smallButton(prefix);
-  replaceToggle_->setIconSize(QSize(16, 16));
   replaceToggle_->setAccessibleName(ui::tr("展开替换"));
   replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
   prefixLayout->addWidget(replaceToggle_);
-
   searchIcon_ = new QLabel(prefix);
   prefixLayout->addWidget(searchIcon_);
   prefixLayout->addStretch(1);
-  fieldLayout->addWidget(prefix);
-
-  query_ = new QLineEdit(fieldRow);
-  query_->setPlaceholderText(ui::tr("查找"));
-  query_->setFixedHeight(40);
-  query_->setMinimumWidth(0);
-  fieldLayout->addWidget(query_, 1);
-
   closeButton_ = smallButton(fieldRow);
-  closeButton_->setIconSize(QSize(16, 16));
-  closeButton_->setFixedSize(28, 28);
   fieldLayout->addWidget(closeButton_);
-  outer->addWidget(fieldRow);
 
   // Replacement row: 40px, icon right-aligned in the 56px prefix column.
-  replaceRow_ = new QWidget(this);
-  replaceRow_->setFixedHeight(40);
-  replaceRow_->setObjectName("replacementRow");
-  replaceRow_->setAttribute(Qt::WA_StyledBackground, true);
-  auto* replaceLayout = new QHBoxLayout(replaceRow_);
-  replaceLayout->setContentsMargins(6, 0, 6, 0);
-  replaceLayout->setSpacing(6);
-  auto* replacePrefix = new QWidget(replaceRow_);
-  replacePrefix->setFixedWidth(56);
+  QHBoxLayout* replaceLayout = nullptr;
+  auto* replacePrefix = makeInputRow("replacementRow", ui::tr("替换为"), replaceRow_, replaceLayout, replacement_);
   auto* replacePrefixLayout = new QHBoxLayout(replacePrefix);
   replacePrefixLayout->setContentsMargins(0, 0, 8, 0);
   replacePrefixLayout->addStretch(1);
   replaceIcon_ = new QLabel(replacePrefix);
   replacePrefixLayout->addWidget(replaceIcon_);
-  replaceLayout->addWidget(replacePrefix);
-
-  replacement_ = new QLineEdit(replaceRow_);
-  replacement_->setPlaceholderText(ui::tr("替换为"));
-  replacement_->setFixedHeight(40);
-  replacement_->setMinimumWidth(0);
-  replaceLayout->addWidget(replacement_, 1);
-
   auto* tail = new QWidget(replaceRow_);
   tail->setFixedWidth(28);
   replaceLayout->addWidget(tail);
-  outer->addWidget(replaceRow_);
 
   // Navigation row: 32px, 1px inset top rule, actions left, count right.
   navRow_ = new QWidget(this);
@@ -598,13 +550,11 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   navLayout->setSpacing(4);
 
   auto* previous = previous_ = smallButton(navRow_);
-  previous->setIconSize(QSize(16, 16));
   previous->setAccessibleName(ui::tr("上一个匹配项"));
   previous->setToolTip(ui::tr("上一个匹配项"));
   navLayout->addWidget(previous);
 
   auto* next = next_ = smallButton(navRow_);
-  next->setIconSize(QSize(16, 16));
   next->setAccessibleName(ui::tr("下一个匹配项"));
   next->setToolTip(ui::tr("下一个匹配项"));
   navLayout->addWidget(next);
@@ -637,30 +587,26 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   navRow_->hide();
   // Keep a single graphics effect on the panel. Nested effects can leave child
   // rows permanently blank in the Windows backing-store composition path.
-  navigationAnimation_ = new QVariantAnimation(this);
-  navigationAnimation_->setObjectName("searchNavigationAnimation");
-  navigationAnimation_->setDuration(200);
-  navigationAnimation_->setEasingCurve(surfaceEasing());
-  connect(navigationAnimation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-    const qreal height = value.toReal(); navRow_->setFixedHeight(qRound(height));
-    adjustSize();
-  });
-  connect(navigationAnimation_, &QVariantAnimation::finished, this, [this] {
+  auto makeRowAnimation = [this](const char* name, QWidget* row, auto onFinish) {
+    auto* anim = new QVariantAnimation(this);
+    anim->setObjectName(QString::fromLatin1(name));
+    anim->setDuration(200);
+    anim->setEasingCurve(surfaceEasing());
+    connect(anim, &QVariantAnimation::valueChanged, this, [this, row](const QVariant& value) {
+      row->setFixedHeight(qRound(value.toReal()));
+      adjustSize();
+    });
+    connect(anim, &QVariantAnimation::finished, this, [this, onFinish] {
+      onFinish();
+      adjustSize();
+    });
+    return anim;
+  };
+  navigationAnimation_ = makeRowAnimation("searchNavigationAnimation", navRow_, [this] {
     if (navigationAnimation_->endValue().toInt() == 0) navRow_->hide();
-    adjustSize();
   });
-
-  replacementAnimation_ = new QVariantAnimation(this);
-  replacementAnimation_->setObjectName("searchReplacementAnimation");
-  replacementAnimation_->setDuration(200);
-  replacementAnimation_->setEasingCurve(surfaceEasing());
-  connect(replacementAnimation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-    replaceRow_->setFixedHeight(qRound(value.toReal()));
-    adjustSize();
-  });
-  connect(replacementAnimation_, &QVariantAnimation::finished, this, [this] {
+  replacementAnimation_ = makeRowAnimation("searchReplacementAnimation", replaceRow_, [this] {
     replaceRow_->setVisible(replaceMode_);
-    adjustSize();
   });
 
   connect(query_, &QLineEdit::textChanged, this, [this](const QString& text) {
@@ -698,9 +644,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
 
   setFixedWidth(theme::searchWidth());
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &SearchPanel::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &SearchPanel::applyTheme);
   hide();
 }
 
@@ -709,6 +653,7 @@ void SearchPanel::applyTheme() {
   const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
                     "#searchPanel { background: %1; border: 1px solid %2; border-radius: 14px; }"
+                    "#replacementRow, #navigationRow { background: transparent; border-top: 1px solid %2; }"
                     "QLineEdit { border: 0; background: transparent; font-size: 14px; color: %3;"
                     "  selection-background-color: %4; selection-color: %5; padding: 0; }"
                     "QLineEdit:focus { outline: 0; }")
@@ -718,10 +663,8 @@ void SearchPanel::applyTheme() {
   const QPalette sel = theme::selectionPalette(palette());
   setPalette(sel);
   QPalette inputPalette = sel;
-  for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
-    inputPalette.setColor(group, QPalette::Text, theme::text());
-    inputPalette.setColor(group, QPalette::PlaceholderText, theme::faint());
-  }
+  inputPalette.setColor(QPalette::Text, theme::text());
+  inputPalette.setColor(QPalette::PlaceholderText, theme::faint());
   query_->setPalette(inputPalette);
   replacement_->setPalette(inputPalette);
 
@@ -734,20 +677,14 @@ void SearchPanel::applyTheme() {
     button->setStyleSheet(smallCss);
   }
 
-  replaceToggle_->setIcon(strokeIcon(replaceMode_ ? "<path d='m4 6 4 4 4-4'/>"
-                                                  : "<path d='M6 4l4 4-4 4'/>", QColor(), 16));
-  searchIcon_->setPixmap(strokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>")
+  updateReplaceToggleIcon();
+  searchIcon_->setPixmap(chromeStrokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>")
                              .pixmap(15, 15));
-  closeButton_->setIcon(strokeIcon("<path d='m5 5 6 6m0-6-6 6'/>", QColor(), 16));
-  replaceIcon_->setPixmap(strokeIcon("<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>")
+  closeButton_->setIcon(chromeStrokeIcon("<path d='m5 5 6 6m0-6-6 6'/>", QColor(), 16));
+  replaceIcon_->setPixmap(chromeStrokeIcon("<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>")
                               .pixmap(16, 16));
-  previous_->setIcon(strokeIcon("<path d='M6 6l2-2 2 2M8 4v8'/>", QColor(), 16));
-  next_->setIcon(strokeIcon("<path d='m6 10 2 2 2-2M8 12V4'/>", QColor(), 16));
-
-  replaceRow_->setStyleSheet(QStringLiteral(
-      "#replacementRow { background: transparent; border-top: 1px solid %1; }").arg(borderCss));
-  navRow_->setStyleSheet(QStringLiteral(
-      "#navigationRow { background: transparent; border-top: 1px solid %1; }").arg(borderCss));
+  previous_->setIcon(chromeStrokeIcon("<path d='M6 6l2-2 2 2M8 4v8'/>", QColor(), 16));
+  next_->setIcon(chromeStrokeIcon("<path d='m6 10 2 2 2-2M8 12V4'/>", QColor(), 16));
 
   const QString actionCss = QStringLiteral(
       "QToolButton { border: 0px solid %1; border-radius: 8px;"
@@ -765,31 +702,41 @@ void SearchPanel::applyTheme() {
   update();
 }
 
-void SearchPanel::restyle() { update(); }
+bool SearchPanel::hasNavigation() const { return !query_->text().trimmed().isEmpty() || replaceMode_; }
 
-void SearchPanel::setNavigationVisible(bool visible) {
-  const int target = visible ? 32 : 0;
-  if (navigationAnimation_->state() == QAbstractAnimation::Running &&
-      navigationAnimation_->endValue().toInt() == target) return;
-  const int start = navRow_->isHidden() ? 0 : navRow_->height();
-  navigationAnimation_->stop();
-  if (!isVisible() || !surfaceMotionEnabled() || start == target) {
-    navRow_->setFixedHeight(target);
-    navRow_->setVisible(visible); adjustSize(); return;
-  }
-  navRow_->setFixedHeight(start); navRow_->show();
-  navigationAnimation_->setStartValue(qreal(start)); navigationAnimation_->setEndValue(qreal(target));
-  navigationAnimation_->start();
+void SearchPanel::updateReplaceToggleIcon() {
+  replaceToggle_->setIcon(chromeStrokeIcon(
+      replaceMode_ ? "<path d='m4 6 4 4 4-4'/>" : "<path d='M6 4l4 4-4 4'/>", QColor(), 16));
 }
 
-void SearchPanel::paintEvent(QPaintEvent* event) { QFrame::paintEvent(event); }
+void SearchPanel::animateRow(QWidget* row, QVariantAnimation* animation, bool visible, int openHeight) {
+  const int target = visible ? openHeight : 0;
+  if (isVisible() && animation->state() == QAbstractAnimation::Running && animation->endValue().toInt() == target) return;
+  const int start = row->isHidden() ? 0 : row->height();
+  animation->stop();
+  if (!isVisible() || !surfaceMotionEnabled() || start == target) {
+    row->setFixedHeight(target);
+    row->setVisible(visible);
+    adjustSize();
+    return;
+  }
+  row->setFixedHeight(start);
+  row->show();
+  animation->setStartValue(qreal(start));
+  animation->setEndValue(qreal(target));
+  animation->start();
+}
+
+void SearchPanel::setNavigationVisible(bool visible) {
+  animateRow(navRow_, navigationAnimation_, visible, 32);
+}
 
 void SearchPanel::openWith(bool replaceMode, const QString& selection) {
   setReplaceVisible(replaceMode);
   show();
   raise();
   if (!selection.isEmpty()) query_->setText(selection);
-  setNavigationVisible(!query_->text().trimmed().isEmpty() || replaceMode_);
+  setNavigationVisible(hasNavigation());
   auto* input = replaceMode && !query_->text().trimmed().isEmpty() ? replacement_ : query_;
   input->setFocus();
   if (input == query_) input->selectAll();
@@ -798,14 +745,8 @@ void SearchPanel::openWith(bool replaceMode, const QString& selection) {
 
 void SearchPanel::closePanel() {
   hide();
-  replacementAnimation_->stop();
-  navigationAnimation_->stop();
-  replaceRow_->setFixedHeight(replaceMode_ ? 40 : 0);
-  replaceRow_->setVisible(replaceMode_);
-  const bool navigation = !query_->text().trimmed().isEmpty() || replaceMode_;
-  navRow_->setFixedHeight(navigation ? 32 : 0);
-  navRow_->setVisible(navigation);
-  adjustSize();
+  animateRow(replaceRow_, replacementAnimation_, replaceMode_, 40);
+  setNavigationVisible(hasNavigation());
 }
 
 QString SearchPanel::query() const { return query_->text(); }
@@ -838,27 +779,11 @@ void SearchPanel::setReplaceVisible(bool visible) {
   auto* navLayout = qobject_cast<QHBoxLayout*>(navRow_->layout());
   navLayout->removeWidget(counter_);
   navLayout->insertWidget(visible ? 2 : navLayout->count(), counter_);
-  setNavigationVisible(!query_->text().trimmed().isEmpty() || visible);
-  const int target = visible ? 40 : 0;
-  if (replacementAnimation_->state() != QAbstractAnimation::Running ||
-      replacementAnimation_->endValue().toInt() != target) {
-    const int start = replaceRow_->isHidden() ? 0 : replaceRow_->height();
-    replacementAnimation_->stop();
-    if (!isVisible() || !surfaceMotionEnabled() || start == target) {
-      replaceRow_->setFixedHeight(target);
-      replaceRow_->setVisible(visible);
-    } else {
-      replaceRow_->setFixedHeight(start);
-      replaceRow_->show();
-      replacementAnimation_->setStartValue(qreal(start));
-      replacementAnimation_->setEndValue(qreal(target));
-      replacementAnimation_->start();
-    }
-  }
+  setNavigationVisible(hasNavigation());
+  animateRow(replaceRow_, replacementAnimation_, visible, 40);
   replaceOne_->setVisible(visible);
   replaceAll_->setVisible(visible);
-  replaceToggle_->setIcon(strokeIcon(visible ? "<path d='m4 6 4 4 4-4'/>"
-                                             : "<path d='M6 4l4 4-4 4'/>", QColor(), 16));
+  updateReplaceToggleIcon();
   adjustSize();
 }
 
@@ -931,9 +856,7 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QFrame(parent) {
   layout->addWidget(scroll_, 1);
 
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &OutlinePanel::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &OutlinePanel::applyTheme);
 }
 
 void OutlinePanel::applyTheme() {
@@ -950,8 +873,9 @@ void OutlinePanel::applyTheme() {
       "QPushButton { border: 0; border-radius: 8px; text-align: left;"
       "  padding: 0 8px; height: 32px; font-size: 13px; color: %1; background: transparent; }"
       "QPushButton:hover { background: %2; }"
-      "QPushButton:focus { outline: 0; }")
-      .arg(theme::text().name(), hoverCss));
+      "QPushButton:focus { outline: 0; }"
+      "QLabel#outlineEmpty { color: %3; font-size: 13px; padding: 8px 12px; }")
+      .arg(theme::text().name(), hoverCss, theme::muted().name()));
   titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
   closeButton_->setStyleSheet(QStringLiteral(
                                   "QToolButton { border: 0; border-radius: 6px; color: %1; font-size: 16px; }"
@@ -959,11 +883,7 @@ void OutlinePanel::applyTheme() {
                                   "QToolButton:disabled { color: %3; }"
                                   "QToolButton:focus { outline: 0; }")
                                   .arg(theme::muted().name(), hoverCss, theme::disabled().name()));
-  scroll_->setStyleSheet(scrollAreaStyle(32, false));
-  if (emptyLabel_) {
-    emptyLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px; padding: 8px 12px;")
-                                   .arg(theme::muted().name()));
-  }
+  scroll_->setStyleSheet(scrollAreaStyle(false));
   applyCurrentHeadingStyle();
   update();
 }
@@ -973,7 +893,7 @@ void OutlinePanel::applyCurrentHeadingStyle() {
   for (int i = 0; i < items_.size(); ++i) {
     items_.at(i)->setProperty("currentHeading", i == current_);
     items_.at(i)->setStyleSheet(QStringLiteral("padding-left: %1px; %2")
-                                    .arg(8 + (levels_.at(i) - 1) * 12)
+                                    .arg(outlineIndent(levels_.at(i)))
                                     .arg(i == current_
                                              ? QStringLiteral("background: %1; font-weight: 500;").arg(activeBg)
                                              : QString()));
@@ -986,12 +906,7 @@ void OutlinePanel::setFloating(bool floating) {
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
   applyTheme();
-  if (floating) {
-    auto* shadow = new SurfaceEnterEffect(this);
-    setGraphicsEffect(shadow);
-  } else {
-    setGraphicsEffect(nullptr);
-  }
+  setGraphicsEffect(floating ? new SurfaceEnterEffect(this) : nullptr);
 }
 
 void OutlinePanel::setEmbedded(bool embedded) {
@@ -1010,7 +925,6 @@ void OutlinePanel::setEmbedded(bool embedded) {
 }
 
 void OutlinePanel::setHeadings(const QJsonArray& headings) {
-  emptyLabel_.clear();
   while (auto* item = list_->takeAt(0)) {
     delete item->widget();
     delete item;
@@ -1020,10 +934,9 @@ void OutlinePanel::setHeadings(const QJsonArray& headings) {
   current_ = -1;
 
   if (headings.isEmpty()) {
-    emptyLabel_ = new QLabel(ui::tr("没有标题"), this);
-    emptyLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px; padding: 8px 12px;")
-                                   .arg(theme::muted().name()));
-    list_->addWidget(emptyLabel_);
+    auto* emptyLabel = new QLabel(ui::tr("没有标题"), this);
+    emptyLabel->setObjectName(QStringLiteral("outlineEmpty"));
+    list_->addWidget(emptyLabel);
     return;
   }
 
@@ -1034,11 +947,11 @@ void OutlinePanel::setHeadings(const QJsonArray& headings) {
     item->setCursor(Qt::PointingHandCursor);
     levels_.append(level);
     item->setToolTip(item->text());
-    item->setStyleSheet(QStringLiteral("padding-left: %1px;").arg(8 + (level - 1) * 12));
     connect(item, &QPushButton::clicked, this, [this, index] { emit headingSelected(index); });
     list_->addWidget(item);
     items_.append(item);
   }
+  applyCurrentHeadingStyle();
 }
 
 void OutlinePanel::setCurrentHeading(int index) {
@@ -1084,43 +997,38 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
   saveButton_->setFixedSize(72, theme::controlHeight());
   connect(saveButton_, &QToolButton::clicked, this, &Toolbar::saveRequested);
 
-  searchButton_ = new QToolButton(this);
-  searchButton_->setAccessibleName(ui::tr("查找"));
-  searchButton_->setCheckable(true);
-  searchButton_->setIconSize(QSize(16, 16));
-  searchButton_->setFixedSize(32, 32);
-  searchButton_->setCursor(Qt::PointingHandCursor);
-  connect(searchButton_, &QToolButton::clicked, this, &Toolbar::searchRequested);
-
-  outlineButton_ = new QToolButton(this);
-  outlineButton_->setAccessibleName(ui::tr("侧边栏"));
-  outlineButton_->setCheckable(true);
-  outlineButton_->setIconSize(QSize(16, 16));
-  outlineButton_->setFixedSize(32, 32);
-  outlineButton_->setCursor(Qt::PointingHandCursor);
-  connect(outlineButton_, &QToolButton::clicked, this, &Toolbar::sidebarRequested);
-
-  settingsButton_ = new QToolButton(this);
-  settingsButton_->setAccessibleName(ui::tr("设置"));
-  settingsButton_->setIconSize(QSize(16, 16));
-  settingsButton_->setFixedSize(32, 32);
-  settingsButton_->setCursor(Qt::PointingHandCursor);
-  connect(settingsButton_, &QToolButton::clicked, this, &Toolbar::settingsRequested);
+  auto makeIconButton = [this](const QString& name, bool checkable, void (Toolbar::*signal)()) {
+    auto* button = new QToolButton(this);
+    button->setAccessibleName(name);
+    button->setCheckable(checkable);
+    button->setIconSize(QSize(16, 16));
+    button->setFixedSize(32, 32);
+    button->setCursor(Qt::PointingHandCursor);
+    connect(button, &QToolButton::clicked, this, signal);
+    return button;
+  };
+  searchButton_ = makeIconButton(ui::tr("查找"), true, &Toolbar::searchRequested);
+  outlineButton_ = makeIconButton(ui::tr("侧边栏"), true, &Toolbar::sidebarRequested);
+  settingsButton_ = makeIconButton(ui::tr("设置"), false, &Toolbar::settingsRequested);
 
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &Toolbar::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &Toolbar::applyTheme);
   layoutControls();
   updateAvailability();
+}
+
+void Toolbar::syncSaveIcon() {
+  const bool primary = saveButton_->property("primary").toBool();
+  saveButton_->setIcon(saveButton_->isEnabled() ? (primary ? saveIconLight_ : saveIconMuted_) : saveIconFaint_);
 }
 
 void Toolbar::applyTheme() {
   setStyleSheet(QStringLiteral("Toolbar { background: %1; border-bottom: 1px solid %2; }")
                     .arg(theme::bg().name(), theme::rgbaCss(theme::border())));
 
-  const QString buttonCss = toolButtonStyle();
-  openButton_->setIcon(strokeIcon("<path d='M2.5 6V4.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V8M3.5 16.5h12l2-8h-12l-2 8-1-10'/>"));
+  const QString buttonCss = chromeToolButtonStyle();
+  const QString iconButtonCss = buttonCss + QStringLiteral("QToolButton { padding: 0; }");
+  openButton_->setIcon(chromeStrokeIcon("<path d='M2.5 6V4.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V8M3.5 16.5h12l2-8h-12l-2 8-1-10'/>"));
   // The button keeps its fixed 64 px. A label wider than 打开 (English "Open")
   // trims the side padding instead of eliding to "...": icon, the style's 4 px
   // gap and the 13 px label are centred in what is left.
@@ -1140,9 +1048,9 @@ void Toolbar::applyTheme() {
   const QString saveBody = QStringLiteral(
       "<path d='M5 3.5h8.5l3 3v8.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5Z'/>"
       "<path d='M7 3.5v4h5.5v-4M7 16.5v-5h6v5'/>");
-  saveIconMuted_ = strokeIcon(saveBody);
-  saveIconLight_ = strokeIcon(saveBody, theme::surface());
-  saveIconFaint_ = strokeIcon(saveBody, theme::disabled());
+  saveIconMuted_ = chromeStrokeIcon(saveBody);
+  saveIconLight_ = chromeStrokeIcon(saveBody, theme::surface());
+  saveIconFaint_ = chromeStrokeIcon(saveBody, theme::disabled());
   saveButton_->setStyleSheet(QStringLiteral(
       "QToolButton { border: 0; border-radius: 8px; background: transparent; color: %1;"
       "  font-size: 13px; font-weight: 500; padding: 0 6px; }"
@@ -1154,31 +1062,25 @@ void Toolbar::applyTheme() {
       .arg(theme::muted().name(), theme::text().name(), theme::disabled().name(),
            theme::surface().name(), theme::rgbaCss(theme::hover()),
            theme::rgbaCss(theme::pressed()), theme::primaryHover().name()));
-  if (saveButton_->property("primary").toBool()) {
-    saveButton_->setIcon(saveButton_->isEnabled() ? saveIconLight_ : saveIconFaint_);
-  } else {
-    saveButton_->setIcon(saveButton_->isEnabled() ? saveIconMuted_ : saveIconFaint_);
-  }
-  saveButton_->style()->unpolish(saveButton_);
-  saveButton_->style()->polish(saveButton_);
+  syncSaveIcon();
+  repolish(saveButton_);
 
-  searchButton_->setIcon(strokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>"));
-  searchButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0; }"));
+  searchButton_->setIcon(chromeStrokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>"));
+  searchButton_->setStyleSheet(iconButtonCss);
 
-  outlineButton_->setIcon(strokeIcon("<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>"));
-  outlineButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0; }"));
+  outlineButton_->setIcon(chromeStrokeIcon("<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>"));
+  outlineButton_->setStyleSheet(iconButtonCss);
 
   // Gear: six teeth around a ring, drawn in the same 1.5 px stroke.
-  settingsButton_->setIcon(strokeIcon(
+  settingsButton_->setIcon(chromeStrokeIcon(
       "<circle cx='10' cy='10' r='2.5'/>"
       // Six teeth with full rotational symmetry around (10, 10).
       "<path d='M8.31 2.69h3.38l-.05 1.95 2.18 1.26 1.67-1.01 1.68 2.92-1.71.93v2.52l1.71.93-1.68 2.92"
       "-1.67-1.01-2.18 1.26.05 1.95H8.31l.05-1.95-2.18-1.26-1.67 1.01-1.68-2.92 1.71-.93V8.74l-1.71-.93"
       " 1.68-2.92 1.67 1.01 2.18-1.26Z'/>"));
   settingsButton_->setStyleSheet(
-      buttonCss + QStringLiteral("QToolButton { padding: 0; }"
-                                 "QToolButton[active=\"true\"] { background: %1; color: %2; }")
-                      .arg(theme::rgbaCss(theme::pressed()), theme::text().name()));
+      iconButtonCss + QStringLiteral("QToolButton[active=\"true\"] { background: %1; color: %2; }")
+                          .arg(theme::rgbaCss(theme::pressed()), theme::text().name()));
 
   mode_->update();
   update();
@@ -1227,10 +1129,8 @@ void Toolbar::setDocumentName(const QString& name, const QString& status, bool u
   statusLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;")
                                  .arg(theme::muted().name()));
   saveButton_->setProperty("primary", unsaved);
-  saveButton_->setIcon(unsaved ? saveIconLight_
-                               : (saveButton_->isEnabled() ? saveIconMuted_ : saveIconFaint_));
-  saveButton_->style()->unpolish(saveButton_);
-  saveButton_->style()->polish(saveButton_);
+  syncSaveIcon();
+  repolish(saveButton_);
 }
 
 void Toolbar::setMode(int mode) { mode_->setCurrent(mode, false); }
@@ -1247,11 +1147,7 @@ void Toolbar::updateAvailability() {
 }
 void Toolbar::setSaveEnabled(bool enabled) {
   saveButton_->setEnabled(enabled);
-  if (saveButton_->property("primary").toBool()) {
-    saveButton_->setIcon(enabled ? saveIconLight_ : saveIconFaint_);
-  } else {
-    saveButton_->setIcon(enabled ? saveIconMuted_ : saveIconFaint_);
-  }
+  syncSaveIcon();
 }
 void Toolbar::setSidebarChecked(bool checked) { outlineButton_->setChecked(checked); }
 void Toolbar::setSearchChecked(bool checked) { searchButton_->setChecked(checked); }
@@ -1259,8 +1155,7 @@ void Toolbar::setSettingsChecked(bool checked) {
   // Not a checkable button (a click toggles the page in MainWindow); the
   // "active" property draws the same pressed look as the checked buttons.
   settingsButton_->setProperty("active", checked);
-  settingsButton_->style()->unpolish(settingsButton_);
-  settingsButton_->style()->polish(settingsButton_);
+  repolish(settingsButton_);
 }
 
 // ---------------------------------------------------------------- ModalDialog
@@ -1276,13 +1171,8 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(24, 24, 24, 24);
   layout->setSpacing(0);
-  auto* titleLabel = new QLabel(title, this);
-  titleLabel->setObjectName("title");
-  titleLabel->setTextFormat(Qt::PlainText);
-  titleLabel->setWordWrap(true);
-  titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  titleLabel->setMinimumHeight(24);
-  layout->addWidget(titleLabel);
+  titleLabel_ = makeWrappedLabel(title, this, "title", 24);
+  layout->addWidget(titleLabel_);
   layout->addSpacing(8);
   bodyScroll_ = new QScrollArea(this);
   bodyScroll_->setObjectName("modalBodyScroll");
@@ -1294,49 +1184,36 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   bodyTextLayout_ = new QVBoxLayout(bodyText_);
   bodyTextLayout_->setContentsMargins(0, 0, 0, 0);
   bodyTextLayout_->setSpacing(0);
-  auto* messageLabel = new QLabel(message, bodyText_);
-  messageLabel->setObjectName("message");
-  messageLabel->setTextFormat(Qt::PlainText);
-  messageLabel->setWordWrap(true);
-  messageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  messageLabel->setMinimumHeight(22);
-  bodyTextLayout_->addWidget(messageLabel);
+  messageLabel_ = makeWrappedLabel(message, bodyText_, "message", 22);
+  bodyTextLayout_->addWidget(messageLabel_);
   bodyScroll_->setWidget(bodyText_);
   layout->addWidget(bodyScroll_);
   layout->addSpacing(32);
 
-  auto* buttons = new QHBoxLayout();
-  buttons->setSpacing(8);
-  buttons->addStretch(1);
+  buttonRow_ = new QHBoxLayout();
+  buttonRow_->setSpacing(8);
+  buttonRow_->addStretch(1);
   if (!secondary.isEmpty()) {
     auto* secondaryButton = new QPushButton(secondary, this);
     secondaryButton->setFixedHeight(32);
-    connect(secondaryButton, &QPushButton::clicked, this, [this] {
-      result_ = 1;
-      close();
-    });
-    buttons->addWidget(secondaryButton);
+    connect(secondaryButton, &QPushButton::clicked, this, [this] { result_ = 1; close(); });
+    buttonRow_->addWidget(secondaryButton);
   }
   auto* primaryButton = new QPushButton(primary, this);
   primaryButton->setFixedHeight(32);
   primaryButton->setProperty("primary", true);
   if (destructive) primaryButton->setProperty("destructive", true);
   primaryButton->setDefault(true);
-  connect(primaryButton, &QPushButton::clicked, this, [this] {
-    result_ = 2;
-    close();
-  });
-  buttons->addWidget(primaryButton);
-  layout->addLayout(buttons);
+  connect(primaryButton, &QPushButton::clicked, this, [this] { result_ = 2; close(); });
+  buttonRow_->addWidget(primaryButton);
+  layout->addLayout(buttonRow_);
 
   auto* shadow = new QGraphicsDropShadowEffect(this);
   shadow->setBlurRadius(48);
   shadow->setOffset(0, 16);
   setGraphicsEffect(shadow);
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &ModalDialog::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &ModalDialog::applyTheme);
   fitToParent();
 }
 
@@ -1359,7 +1236,7 @@ void ModalDialog::applyTheme() {
                          theme::muted().name(), hoverCss, theme::primaryHover().name(),
                          theme::dangerText().name(), theme::dangerBg().name(),
                          theme::dangerBgHover().name()));
-  bodyScroll_->setStyleSheet(scrollAreaStyle(32, true));
+  bodyScroll_->setStyleSheet(scrollAreaStyle(true));
   if (auto* feedback = findChild<QLabel*>(QStringLiteral("conflictError"))) {
     feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
   }
@@ -1380,38 +1257,26 @@ void ModalDialog::fitToParent() {
   const int margin = availableHeight < 260 ? 12 : 24;
   outer->setContentsMargins(margin, margin, margin, margin);
   const int textWidth = qMax(1, cardWidth - 2 * margin - 2 * frameWidth());
-  auto* title = findChild<QLabel*>("title");
-  title->ensurePolished();
-  // QLabel::heightForWidth includes its minimum height. Release the previous
-  // measurement before measuring a shorter message or a newly wider card.
-  title->setMinimumHeight(0);
-  title->setMaximumHeight(QWIDGETSIZE_MAX);
-  title->setFixedHeight(qMax(24, title->heightForWidth(textWidth)));
-  auto* actions = qobject_cast<QBoxLayout*>(outer->itemAt(outer->count()-1)->layout());
+  const int titleHeight = measureLabelHeight(titleLabel_, textWidth, 24);
   int buttonsWidth = 0, buttonsCount = 0;
-  for (int i = 0; i < actions->count(); ++i) {
-    if (auto* widget = actions->itemAt(i)->widget(); widget && !widget->isHidden()) {
+  for (int i = 0; i < buttonRow_->count(); ++i) {
+    if (auto* widget = buttonRow_->itemAt(i)->widget(); widget && !widget->isHidden()) {
       widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
       widget->installEventFilter(this);
     }
   }
-  const bool stacked = buttonsWidth + qMax(0, buttonsCount-1) * actions->spacing() > textWidth;
-  actions->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-  const int actionHeight = stacked ? buttonsCount * 32 + qMax(0, buttonsCount-1) * actions->spacing() : 32;
+  const bool stacked = buttonsWidth + qMax(0, buttonsCount - 1) * buttonRow_->spacing() > textWidth;
+  buttonRow_->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+  const int actionHeight = stacked ? buttonsCount * 32 + qMax(0, buttonsCount - 1) * buttonRow_->spacing() : 32;
   const int gap = availableHeight < 260 ? 16 : 32;
   outer->itemAt(outer->count()-2)->spacerItem()->changeSize(0, gap, QSizePolicy::Minimum, QSizePolicy::Fixed);
-  const int fixedHeight = 2 * margin + 2 * frameWidth() + title->height() + 8 + gap + actionHeight;
+  const int fixedHeight = 2 * margin + 2 * frameWidth() + titleHeight + 8 + gap + actionHeight;
   const int maximumBody = qMax(1, availableHeight - fixedHeight);
   auto measureBody = [&](int width) {
     int height = 0;
     for (auto* label : bodyText_->findChildren<QLabel*>(QString(), Qt::FindDirectChildrenOnly)) {
-      if (label->isHidden()) continue;
-      label->ensurePolished();
-      label->setMinimumHeight(0);
-      label->setMaximumHeight(QWIDGETSIZE_MAX);
-      const int required = qMax(label->objectName() == "message" ? 22 : 0, label->heightForWidth(width));
-      label->setFixedHeight(required);
-      height += required;
+      if (!label->isHidden())
+        height += measureLabelHeight(label, width, label == messageLabel_ ? 22 : 0);
     }
     return height;
   };
@@ -1457,8 +1322,6 @@ bool ModalDialog::eventFilter(QObject* watched, QEvent* event) {
   return QFrame::eventFilter(watched, event);
 }
 
-void ModalDialog::paintEvent(QPaintEvent* event) { QFrame::paintEvent(event); }
-
 void ModalDialog::keyPressEvent(QKeyEvent* event) {
   if (property("conflictBusy").toBool()) { event->accept(); return; }
   if (scrollBodyForKey(event)) return;
@@ -1496,163 +1359,167 @@ void ModalDialog::closeEvent(QCloseEvent* event) {
   emit finished();
 }
 
+namespace {
+
+int runModalSession(QWidget* parent, const QString& title, const QString& message,
+                    const QString& primary, const QString& secondary, bool destructive,
+                    const std::function<void(Scrim*, ModalDialog*, QEventLoop&)>& setup,
+                    const std::function<void()>& afterLoop = {},
+                    const std::function<bool()>& restoreFocus = {},
+                    bool syncDelete = false) {
+  QWidget* host = parent ? parent->window() : nullptr;
+  auto* scrim = new Scrim(host);
+  if (host) scrim->setGeometry(host->rect());
+  auto* dialog = new ModalDialog(scrim, title, message, primary, secondary, destructive);
+  QPointer<QWidget> previousFocus = QApplication::focusWidget();
+  QEventLoop loop;
+  QObject::connect(dialog, &ModalDialog::finished, &loop, &QEventLoop::quit);
+  setup(scrim, dialog, loop);
+  loop.exec();
+  if (afterLoop) afterLoop();
+  const int result = dialog->result();
+  scrim->hide();
+  if (syncDelete) delete scrim;
+  else scrim->deleteLater();
+  if (previousFocus && (!restoreFocus || restoreFocus())) previousFocus->setFocus(Qt::OtherFocusReason);
+  return result;
+}
+
+}  // namespace
+
 int ModalDialog::ask(QWidget* parent, const QString& title, const QString& message,
                      const QString& primary, const QString& secondary, bool destructive,
                      const QString& tertiary) {
-  QWidget* host = parent != nullptr ? parent->window() : nullptr;
-  auto* scrim = new Scrim(host);
-  if (host != nullptr) scrim->setGeometry(host->rect());
-
-  auto* dialog = new ModalDialog(scrim, title, message, primary, secondary, destructive);
-  if (!tertiary.isEmpty()) {
-    auto* layout = qobject_cast<QVBoxLayout*>(dialog->layout());
-    if (layout != nullptr) {
-      auto* row = qobject_cast<QHBoxLayout*>(layout->itemAt(layout->count() - 1)->layout());
-      if (row != nullptr) {
-        auto* tertiaryButton = new QPushButton(tertiary, dialog);
-        tertiaryButton->setFixedHeight(32);
-        QObject::connect(tertiaryButton, &QPushButton::clicked, dialog, [dialog] {
-          dialog->result_ = 3;
-          dialog->close();
-        });
-        row->insertWidget(0, tertiaryButton);
-      }
-    }
-  }
-  dialog->fitToParent();
-
-  scrim->show();
-  scrim->raise();
-  QPointer<QWidget> previousFocus = QApplication::focusWidget();
-  scrim->setFocus();
-  dialog->show();
-  dialog->raise();
-  const auto buttons = dialog->findChildren<QPushButton*>();
-  if (!buttons.isEmpty()) buttons.first()->setFocus(Qt::OtherFocusReason);
-
-  QEventLoop loop;
-  QObject::connect(dialog, &ModalDialog::finished, &loop, &QEventLoop::quit);
-  scrim->onDismiss = [&loop, dialog] {
-    dialog->result_ = 1;
-    loop.quit();
-  };
-  loop.exec();
-
-  int result = dialog->result_;
-  if (result == 0) result = 1;
-  scrim->hide();
-  scrim->deleteLater();
-  if (previousFocus) previousFocus->setFocus(Qt::OtherFocusReason);
-  return result;
+  const int result = runModalSession(
+      parent, title, message, primary, secondary, destructive,
+      [&](Scrim* scrim, ModalDialog* dialog, QEventLoop& loop) {
+        if (!tertiary.isEmpty()) {
+          auto* tertiaryButton = new QPushButton(tertiary, dialog);
+          tertiaryButton->setFixedHeight(32);
+          QObject::connect(tertiaryButton, &QPushButton::clicked, dialog, [dialog] {
+            dialog->result_ = 3;
+            dialog->close();
+          });
+          dialog->buttonRow_->insertWidget(0, tertiaryButton);
+        }
+        dialog->fitToParent();
+        scrim->show();
+        scrim->raise();
+        scrim->setFocus();
+        dialog->show();
+        dialog->raise();
+        const auto buttons = dialog->findChildren<QPushButton*>();
+        if (!buttons.isEmpty()) buttons.first()->setFocus(Qt::OtherFocusReason);
+        scrim->onDismiss = [&loop, dialog] {
+          dialog->result_ = 1;
+          loop.quit();
+        };
+      });
+  return result == 0 ? 1 : result;
 }
 
 int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
     const std::function<QJsonObject(bool, const QString&)>& resolve,
     const std::function<bool()>& current) {
-  auto* host = parent ? parent->window() : nullptr;
-  auto* scrim = new Scrim(host);
-  if (host) scrim->setGeometry(host->rect());
-  auto* dialog = new ModalDialog(scrim, ui::tr("文件已被外部修改"),
-      conflict.value("message").toString(), ui::tr("覆盖外部版本"),
-      ui::tr("继续编辑"), true);
-  dialog->setObjectName(QStringLiteral("conflictModal"));
-  dialog->setAccessibleName(ui::tr("文件已被外部修改"));
-  auto* layout = qobject_cast<QVBoxLayout*>(dialog->layout());
-  auto* row = qobject_cast<QHBoxLayout*>(layout->itemAt(layout->count()-1)->layout());
-  const auto existing = dialog->findChildren<QPushButton*>();
-  auto* cancel = existing.at(0);
-  auto* confirm = existing.at(1);
-  auto* reload = new QPushButton(ui::tr("重新加载"), dialog);
-  reload->setFixedHeight(32);
-  row->insertWidget(row->count()-1, reload);
-  auto* message = dialog->findChild<QLabel*>(QStringLiteral("message"));
-  auto* feedback = new QLabel(dialog->bodyText_);
-  feedback->setObjectName(QStringLiteral("conflictError"));
-  feedback->setTextFormat(Qt::PlainText);
-  feedback->setWordWrap(true);
-  feedback->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
-  feedback->hide();
-  dialog->bodyTextLayout_->addWidget(feedback);
-  QObject::disconnect(confirm, nullptr, dialog, nullptr);
-  confirm->setDefault(false);
-  int step = 0; // choose, overwrite, reload
-  const auto arrange = [&] {
-    dialog->fitToParent();
-  };
-  const auto choose = [&](int next) {
-    step = next;
-    feedback->clear(); feedback->hide();
-    message->setText(step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
-        : step == 2 ? ui::tr("重新加载将放弃当前草稿，确认继续？")
-        : conflict.value("message").toString());
-    confirm->setText(step == 1 ? ui::tr("确认覆盖")
-        : step == 2 ? ui::tr("放弃草稿并重新加载") : ui::tr("覆盖外部版本"));
-    reload->setVisible(step == 0);
-    arrange();
-    cancel->setFocus(Qt::OtherFocusReason);
-  };
-  QObject::connect(reload, &QPushButton::clicked, dialog, [&] { choose(2); });
-  QObject::connect(confirm, &QPushButton::clicked, dialog, [&] {
-    if (dialog->property("conflictBusy").toBool()) return;
-    if (!current()) { dialog->close(); return; }
-    if (step == 0) { choose(1); return; }
-    dialog->setProperty("conflictBusy", true);
-    for (auto* button : dialog->findChildren<QPushButton*>()) button->setEnabled(false);
-    // Publish the disabled state before invoking synchronous native I/O.
-    QTimer::singleShot(0, dialog, [&] {
-      const QJsonObject result = current() ? resolve(step == 2, conflict.value("conflictToken").toString()) : QJsonObject();
-      dialog->setProperty("conflictBusy", false);
-      if (!current() || result.value("ok").toBool()) {
-        dialog->result_ = result.value("ok").toBool() ? (step == 2 ? 3 : 2) : 1;
-        dialog->close();
-        return;
-      }
-      for (auto* button : dialog->findChildren<QPushButton*>()) button->setEnabled(true);
-      if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
-        conflict = result;
-        choose(0);
-      } else {
-        feedback->setText(result.value("message").toString());
-        feedback->setAccessibleName(feedback->text());
-        feedback->show();
-        arrange();
-      }
-    });
-  });
-  QPointer<QWidget> previousFocus = QApplication::focusWidget();
-  QEventLoop loop;
-  QObject::connect(dialog, &ModalDialog::finished, &loop, &QEventLoop::quit);
-  // Unlike discard prompts, clicking outside a conflict is not a choice.
-  scrim->onDismiss = [dialog] {
-    if (!dialog->property("conflictBusy").toBool() && QApplication::keyboardModifiers() == Qt::NoModifier) {
-      // Escape is handled by the dialog; backdrop clicks deliberately do nothing.
-      dialog->setFocus(Qt::OtherFocusReason);
-    }
-  };
   QTimer stale;
-  QObject::connect(&stale, &QTimer::timeout, dialog, [&] {
-    if (!current() && !dialog->property("conflictBusy").toBool()) dialog->close();
-  });
-  stale.start(40);
-  scrim->show(); scrim->raise(); dialog->show(); dialog->raise(); choose(0);
-  loop.exec();
-  stale.stop();
-  const int result = dialog->result_;
-  scrim->hide();
-  // Delete synchronously: callbacks above borrow this stack frame.
-  delete scrim;
-  if (previousFocus && current()) previousFocus->setFocus(Qt::OtherFocusReason);
-  return result;
+  return runModalSession(
+      parent, ui::tr("文件已被外部修改"), conflict.value("message").toString(),
+      ui::tr("覆盖外部版本"), ui::tr("继续编辑"), true,
+      [&](Scrim* scrim, ModalDialog* dialog, QEventLoop&) {
+        dialog->setObjectName(QStringLiteral("conflictModal"));
+        dialog->setAccessibleName(ui::tr("文件已被外部修改"));
+        const auto existing = dialog->findChildren<QPushButton*>();
+        auto* cancel = existing.at(0);
+        auto* confirm = existing.at(1);
+        auto* reload = new QPushButton(ui::tr("重新加载"), dialog);
+        reload->setFixedHeight(32);
+        dialog->buttonRow_->insertWidget(dialog->buttonRow_->count() - 1, reload);
+        auto* feedback = makeWrappedLabel(QString(), dialog->bodyText_, "conflictError");
+        feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
+        feedback->hide();
+        dialog->bodyTextLayout_->addWidget(feedback);
+        QObject::disconnect(confirm, nullptr, dialog, nullptr);
+        confirm->setDefault(false);
+        int step = 0; // choose, overwrite, reload
+        const auto choose = [dialog, feedback, confirm, reload, cancel, &step, &conflict](int next) {
+          step = next;
+          feedback->clear(); feedback->hide();
+          dialog->messageLabel_->setText(step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
+              : step == 2 ? ui::tr("重新加载将放弃当前草稿，确认继续？")
+              : conflict.value("message").toString());
+          confirm->setText(step == 1 ? ui::tr("确认覆盖")
+              : step == 2 ? ui::tr("放弃草稿并重新加载") : ui::tr("覆盖外部版本"));
+          reload->setVisible(step == 0);
+          dialog->fitToParent();
+          cancel->setFocus(Qt::OtherFocusReason);
+        };
+        QObject::connect(reload, &QPushButton::clicked, dialog, [choose] { choose(2); });
+        QObject::connect(confirm, &QPushButton::clicked, dialog, [dialog, feedback, choose, &step, &conflict, &resolve, &current] {
+          if (dialog->property("conflictBusy").toBool()) return;
+          if (!current()) { dialog->close(); return; }
+          if (step == 0) { choose(1); return; }
+          dialog->setProperty("conflictBusy", true);
+          for (auto* button : dialog->findChildren<QPushButton*>()) button->setEnabled(false);
+          // Publish the disabled state before invoking synchronous native I/O.
+          QTimer::singleShot(0, dialog, [dialog, feedback, choose, &step, &conflict, &resolve, &current] {
+            const QJsonObject result = current() ? resolve(step == 2, conflict.value("conflictToken").toString()) : QJsonObject();
+            dialog->setProperty("conflictBusy", false);
+            if (!current() || result.value("ok").toBool()) {
+              dialog->result_ = result.value("ok").toBool() ? (step == 2 ? 3 : 2) : 1;
+              dialog->close();
+              return;
+            }
+            for (auto* button : dialog->findChildren<QPushButton*>()) button->setEnabled(true);
+            if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
+              conflict = result;
+              choose(0);
+            } else {
+              feedback->setText(result.value("message").toString());
+              feedback->setAccessibleName(feedback->text());
+              feedback->show();
+              dialog->fitToParent();
+            }
+          });
+        });
+        // Unlike discard prompts, clicking outside a conflict is not a choice.
+        scrim->onDismiss = [dialog] {
+          if (!dialog->property("conflictBusy").toBool() && QApplication::keyboardModifiers() == Qt::NoModifier) {
+            // Escape is handled by the dialog; backdrop clicks deliberately do nothing.
+            dialog->setFocus(Qt::OtherFocusReason);
+          }
+        };
+        QObject::connect(&stale, &QTimer::timeout, dialog, [dialog, &current] {
+          if (!current() && !dialog->property("conflictBusy").toBool()) dialog->close();
+        });
+        stale.start(40);
+        scrim->show(); scrim->raise(); dialog->show(); dialog->raise(); choose(0);
+      },
+      [&] { stale.stop(); }, current, true);
 }
 
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) { return new SurfaceEnterEffect(owner); }
 
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
-  return strokeIcon(body, colour, extent);
+  const QString svg = QStringLiteral(
+                          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %3 %3' width='%3' height='%3'"
+                          " fill='none' stroke='%1' stroke-width='1.5' stroke-linecap='round'"
+                          " stroke-linejoin='round'>%2</svg>")
+                          .arg((colour.isValid() ? colour : theme::muted()).name(), body).arg(extent);
+  return QIcon(new StrokeIconEngine(svg.toUtf8()));
 }
 
-QString chromeToolButtonStyle() { return toolButtonStyle(); }
+QString chromeToolButtonStyle() {
+  return QStringLiteral(
+             "QToolButton { border: 0; border-radius: 8px; background: transparent; color: %1;"
+             "  padding: 0 8px; height: 32px; font-size: 13px; }"
+             "QToolButton:hover { background: %4; color: %2; }"
+             "QToolButton:pressed { background: %5; }"
+             "QToolButton:checked { background: %5; color: %2; }"
+             "QToolButton:disabled { color: %3; }"
+             "QToolButton:focus { outline: 0; }")
+      .arg(theme::muted().name(), theme::text().name(), theme::faint().name(),
+           theme::rgbaCss(theme::hover()), theme::rgbaCss(theme::pressed()));
+}
 
 namespace {
 std::function<bool(const QUrl&)>& urlOpener() {
@@ -1727,13 +1594,6 @@ bool openUrlOrExplain(QWidget* parent, const QUrl& url) {
   if (opened) return true;
   explainUnopenedUrl(parent, url);
   return false;
-}
-
-QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss) {
-  auto* scrim = new Scrim(host);
-  if (host != nullptr) scrim->setGeometry(host->rect());
-  scrim->onDismiss = std::move(onDismiss);
-  return scrim;
 }
 
 void Toolbar::refreshShortcutHints() {

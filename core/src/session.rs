@@ -143,10 +143,9 @@ pub fn open_link_session(
 
   match crate::link_access::inspect_markdown_link(session.to_string_lossy().as_ref(), href) {
     CommandResult::Ok { data: LinkInspectData::Markdown { document, .. }, .. } => {
-      set_current_document(state, &document);
-      *lock_mutex(&state.has_unsaved_changes) = false;
-      clear_close_flags_if_idle(state);
-      CommandResult::success(DocumentPayload { document })
+      let result = CommandResult::success(DocumentPayload { document });
+      remember_opened(state, &result);
+      result
     }
     CommandResult::Ok { data: LinkInspectData::External { .. }, .. } => CommandResult::failure(
       "UNSUPPORTED_LINK",
@@ -177,33 +176,53 @@ pub fn save_document_session(
   baseline.save(session.to_string_lossy().as_ref(), content, conflict_token)
 }
 
-fn rename_busy() -> &'static str {
-  text(
-    "无法重命名：文件或文件夹可能正被其他程序使用，或没有写入权限。",
-    "Can't rename: the file or folder may be in use by another program, or you don't have write permission.",
-  )
+fn entry_missing() -> &'static str {
+  text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved.")
+}
+
+fn session_contains(current: &Option<PathBuf>, entry: &Path, is_dir: bool) -> bool {
+  current.as_deref().is_some_and(|doc| contains_document(doc, entry, is_dir))
+}
+
+fn rename_or_move_failure<T>(
+  error: &io::Error,
+  code: &str,
+  busy: &str,
+  exists: &str,
+  zh_prefix: &str,
+  en_prefix: &str,
+  check_other_drive: bool,
+) -> CommandResult<T> {
+  // ERROR_NOT_SAME_DEVICE on Windows, EXDEV elsewhere: the move would be a copy.
+  if check_other_drive && error.raw_os_error() == Some(if cfg!(windows) { 17 } else { 18 }) {
+    return CommandResult::failure("OTHER_DRIVE", other_drive());
+  }
+  match error.kind() {
+    io::ErrorKind::NotFound => CommandResult::failure("NOT_FOUND", entry_missing()),
+    io::ErrorKind::AlreadyExists => CommandResult::failure("TARGET_EXISTS", exists),
+    io::ErrorKind::PermissionDenied => CommandResult::failure(code, busy),
+    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION have no stable ErrorKind.
+    _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => CommandResult::failure(code, busy),
+    _ => CommandResult::failure(
+      code,
+      if is_english() { format!("{en_prefix}{error}") } else { format!("{zh_prefix}{error}") },
+    ),
+  }
 }
 
 fn rename_failure<T>(error: &io::Error) -> CommandResult<T> {
-  match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure(
-      "NOT_FOUND",
-      text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved."),
+  rename_or_move_failure(
+    error,
+    "RENAME_FAILED",
+    text(
+      "无法重命名：文件或文件夹可能正被其他程序使用，或没有写入权限。",
+      "Can't rename: the file or folder may be in use by another program, or you don't have write permission.",
     ),
-    io::ErrorKind::AlreadyExists => CommandResult::failure(
-      "TARGET_EXISTS",
-      text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
-    ),
-    io::ErrorKind::PermissionDenied => CommandResult::failure("RENAME_FAILED", rename_busy()),
-    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION have no stable ErrorKind.
-    _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => {
-      CommandResult::failure("RENAME_FAILED", rename_busy())
-    }
-    _ => CommandResult::failure(
-      "RENAME_FAILED",
-      if is_english() { format!("Can't rename: {error}") } else { format!("无法重命名：{error}") },
-    ),
-  }
+    text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
+    "无法重命名：",
+    "Can't rename: ",
+    false,
+  )
 }
 
 /// `document` is inside `from` (checked case-insensitively on Windows), so its
@@ -216,54 +235,99 @@ fn relocate(document: &Path, from: &Path, to: &Path) -> PathBuf {
   moved
 }
 
+/// Moves `source` to `target` without replacement while holding the session
+/// lock, relocating the active session path when it sits at or inside `source`.
+fn relocate_entry_session(
+  state: &SessionState,
+  source: &Path,
+  target: &Path,
+  is_dir: bool,
+  is_link: bool,
+  fallback_name: String,
+  on_error: fn(&io::Error) -> CommandResult<RenamePayload>,
+) -> CommandResult<RenamePayload> {
+  let mut current = lock_mutex(&state.current_document);
+  let moves_session = !is_link && session_contains(&current, source, is_dir);
+  if let Err(error) = rename::rename_no_replace(source, target) {
+    return on_error(&error);
+  }
+  let session_path =
+    if moves_session { current.as_deref().map(|doc| relocate(doc, source, target)) } else { None };
+  if let Some(moved) = &session_path {
+    *current = Some(moved.clone());
+  }
+  let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(fallback_name);
+  CommandResult::success(RenamePayload {
+    path: target.to_string_lossy().into_owned(),
+    name,
+    is_dir,
+    session_path: session_path.map(|moved| moved.to_string_lossy().into_owned()),
+  })
+}
+
 /// Renames a Markdown file or a folder in place. When the entry is, or contains,
 /// the open document, the session moves to the new path inside the same critical
 /// section as saves, so a queued save can never target the old name. The save
 /// baseline and any pending conflict token are content digests, not paths: they
 /// stay valid, and the editor keeps its draft, undo history and dirty state.
+struct ResolvedEntry {
+  source: PathBuf,
+  is_dir: bool,
+  is_link: bool,
+}
+
+fn resolve_tree_entry<T>(
+  path: &str,
+  require_absolute: bool,
+  allow_link: bool,
+  root_message: &str,
+  unsupported_message: &str,
+  on_io_error: fn(&io::Error) -> CommandResult<T>,
+) -> Result<ResolvedEntry, CommandResult<T>> {
+  let trimmed = path.trim();
+  if trimmed.is_empty() || (require_absolute && !Path::new(trimmed).is_absolute()) {
+    return Err(CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path.")));
+  }
+  if Path::new(trimmed).file_name().is_none() {
+    return Err(CommandResult::failure("INVALID_ARGUMENT", root_message));
+  }
+  let (source, own) = rename::resolve_entry(Path::new(trimmed)).map_err(|error| on_io_error(&error))?;
+  let is_link = own.file_type().is_symlink();
+  if is_link && !allow_link {
+    return Err(CommandResult::failure(
+      "UNSUPPORTED_LINK",
+      text("暂不支持删除符号链接或目录联接。", "Deleting symbolic links or junctions isn't supported yet."),
+    ));
+  }
+  let metadata = if is_link { fs::metadata(&source).map_err(|error| on_io_error(&error))? } else { own };
+  let is_dir = metadata.is_dir();
+  if !is_dir && !(metadata.is_file() && file_access::is_markdown_path(&source)) {
+    return Err(CommandResult::failure("UNSUPPORTED_FILE_TYPE", unsupported_message));
+  }
+  Ok(ResolvedEntry { source, is_dir, is_link })
+}
+
 pub fn rename_entry_session(
   state: &SessionState,
   path: &str,
   new_name: &str,
 ) -> CommandResult<RenamePayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let trimmed = path.trim();
-  if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."));
-  }
-  if Path::new(trimmed).file_name().is_none() {
-    return CommandResult::failure(
-      "INVALID_ARGUMENT",
-      text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
-    );
-  }
-  // The entry itself is never followed: renaming a symlink or junction renames
-  // the link, not the folder or file it points to.
-  let (source, own) = match rename::resolve_entry(Path::new(trimmed)) {
+  let entry = match resolve_tree_entry(
+    path,
+    false,
+    true,
+    text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
+    text(
+      "只能重命名 .md、.markdown 文件或文件夹。",
+      "Only .md and .markdown files or folders can be renamed.",
+    ),
+    rename_failure,
+  ) {
     Ok(entry) => entry,
-    Err(error) => return rename_failure(&error),
+    Err(failure) => return failure,
   };
-  let is_link = own.file_type().is_symlink();
-  // What a link points to decides only whether it is renamed as a file or a folder.
-  let metadata = if is_link {
-    match fs::metadata(&source) {
-      Ok(metadata) => metadata,
-      Err(error) => return rename_failure(&error),
-    }
-  } else {
-    own
-  };
-  let is_dir = metadata.is_dir();
-  let supported = is_dir || (metadata.is_file() && file_access::is_markdown_path(&source));
-  if !supported {
-    return CommandResult::failure(
-      "UNSUPPORTED_FILE_TYPE",
-      text(
-        "只能重命名 .md、.markdown 文件或文件夹。",
-        "Only .md and .markdown files or folders can be renamed.",
-      ),
-    );
-  }
+  let ResolvedEntry { source, is_dir, is_link } = entry;
   if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
     return CommandResult::failure("INVALID_NAME", message);
   }
@@ -282,51 +346,8 @@ pub fn rename_entry_session(
     });
   }
 
-  // Held across the rename so an open that bypasses `document_operation` cannot
-  // interleave between the disk change and the session update.
-  let mut current = lock_mutex(&state.current_document);
-  // The session holds the opened file with every link resolved, so renaming a
-  // link never moves it.
-  let moves_session = !is_link
-    && current.as_deref().is_some_and(|document| {
-      if is_dir {
-        path_policy::is_path_inside_directory(document, &source)
-      } else {
-        path_policy::paths_equal(document, &source)
-      }
-    });
   let target = parent.join(new_name);
-  if let Err(error) = rename::rename_no_replace(&source, &target) {
-    return rename_failure(&error);
-  }
-  // The disk now spells the entry exactly as requested, including case-only
-  // renames. Not canonicalized: that would follow a renamed link.
-  let renamed = target;
-  let session_path = if moves_session {
-    current.as_deref().map(|document| relocate(document, &source, &renamed))
-  } else {
-    None
-  };
-  if let Some(moved) = &session_path {
-    *current = Some(moved.clone());
-  }
-  let name = renamed
-    .file_name()
-    .map(|name| name.to_string_lossy().into_owned())
-    .unwrap_or_else(|| new_name.to_string());
-  CommandResult::success(RenamePayload {
-    path: renamed.to_string_lossy().into_owned(),
-    name,
-    is_dir,
-    session_path: session_path.map(|moved| moved.to_string_lossy().into_owned()),
-  })
-}
-
-fn move_busy() -> &'static str {
-  text(
-    "无法移动：文件或文件夹可能正被其他程序使用，或没有写入权限。",
-    "Can't move: the file or folder may be in use by another program, or you don't have write permission.",
-  )
+  relocate_entry_session(state, &source, &target, is_dir, is_link, new_name.to_string(), rename_failure)
 }
 
 fn other_drive() -> &'static str {
@@ -341,27 +362,18 @@ fn target_taken() -> &'static str {
 }
 
 fn move_failure<T>(error: &io::Error) -> CommandResult<T> {
-  // ERROR_NOT_SAME_DEVICE on Windows, EXDEV elsewhere: the move would be a copy.
-  let other_drive_code = if cfg!(windows) { 17 } else { 18 };
-  if error.raw_os_error() == Some(other_drive_code) {
-    return CommandResult::failure("OTHER_DRIVE", other_drive());
-  }
-  match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure(
-      "NOT_FOUND",
-      text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved."),
+  rename_or_move_failure(
+    error,
+    "MOVE_FAILED",
+    text(
+      "无法移动：文件或文件夹可能正被其他程序使用，或没有写入权限。",
+      "Can't move: the file or folder may be in use by another program, or you don't have write permission.",
     ),
-    io::ErrorKind::AlreadyExists => CommandResult::failure("TARGET_EXISTS", target_taken()),
-    io::ErrorKind::PermissionDenied => CommandResult::failure("MOVE_FAILED", move_busy()),
-    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION have no stable ErrorKind.
-    _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => {
-      CommandResult::failure("MOVE_FAILED", move_busy())
-    }
-    _ => CommandResult::failure(
-      "MOVE_FAILED",
-      if is_english() { format!("Can't move: {error}") } else { format!("无法移动：{error}") },
-    ),
-  }
+    target_taken(),
+    "无法移动：",
+    "Can't move: ",
+    true,
+  )
 }
 
 /// Both canonical paths start on the same drive or share. A different volume
@@ -393,27 +405,14 @@ struct MovePlan {
 
 /// Checks a move of `path` into `directory` without touching the disk.
 fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T>> {
-  let trimmed = path.trim();
-  if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
-    return Err(CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path.")));
-  }
-  if Path::new(trimmed).file_name().is_none() {
-    return Err(CommandResult::failure(
-      "INVALID_ARGUMENT",
-      text("不能移动磁盘根目录。", "Can't move the root of a drive."),
-    ));
-  }
-  // As for a rename, the entry itself is never followed: a link moves as the link.
-  let (source, own) = rename::resolve_entry(Path::new(trimmed)).map_err(|error| move_failure(&error))?;
-  let is_link = own.file_type().is_symlink();
-  let metadata = if is_link { fs::metadata(&source).map_err(|error| move_failure(&error))? } else { own };
-  let is_dir = metadata.is_dir();
-  if !is_dir && !(metadata.is_file() && file_access::is_markdown_path(&source)) {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_FILE_TYPE",
-      text("只能移动 .md、.markdown 文件或文件夹。", "Only .md and .markdown files or folders can be moved."),
-    ));
-  }
+  let ResolvedEntry { source, is_dir, is_link } = resolve_tree_entry(
+    path,
+    true,
+    true,
+    text("不能移动磁盘根目录。", "Can't move the root of a drive."),
+    text("只能移动 .md、.markdown 文件或文件夹。", "Only .md and .markdown files or folders can be moved."),
+    move_failure,
+  )?;
   let folder = directory.trim();
   if folder.is_empty() || !Path::new(folder).is_absolute() {
     return Err(CommandResult::failure(
@@ -478,8 +477,7 @@ pub fn inspect_move_session(
     Err(failure) => return failure,
   };
   let current = lock_mutex(&state.current_document);
-  let contains_session =
-    !plan.is_link && current.as_deref().is_some_and(|doc| contains_document(doc, &plan.source, plan.is_dir));
+  let contains_session = !plan.is_link && session_contains(&current, &plan.source, plan.is_dir);
   CommandResult::success(MoveTargetPayload {
     path: plan.source.to_string_lossy().into_owned(),
     name: plan.name,
@@ -509,28 +507,15 @@ pub fn move_entry_session(state: &SessionState, path: &str, directory: &str) -> 
       session_path: None,
     });
   }
-  // Held across the move so an open that bypasses `document_operation` cannot
-  // interleave between the disk change and the session update.
-  let mut current = lock_mutex(&state.current_document);
-  let moves_session =
-    !plan.is_link && current.as_deref().is_some_and(|doc| contains_document(doc, &plan.source, plan.is_dir));
-  if let Err(error) = rename::rename_no_replace(&plan.source, &plan.target) {
-    return move_failure(&error);
-  }
-  let session_path = if moves_session {
-    current.as_deref().map(|doc| relocate(doc, &plan.source, &plan.target))
-  } else {
-    None
-  };
-  if let Some(moved) = &session_path {
-    *current = Some(moved.clone());
-  }
-  CommandResult::success(RenamePayload {
-    path: plan.target.to_string_lossy().into_owned(),
-    name: plan.name,
-    is_dir: plan.is_dir,
-    session_path: session_path.map(|moved| moved.to_string_lossy().into_owned()),
-  })
+  relocate_entry_session(
+    state,
+    &plan.source,
+    &plan.target,
+    plan.is_dir,
+    plan.is_link,
+    plan.name,
+    move_failure,
+  )
 }
 
 /// What the platform did with an entry handed to it for deletion.
@@ -546,19 +531,15 @@ pub enum DiskDelete {
 }
 
 fn delete_busy(code: Option<u32>) -> String {
+  let base = text(
+    "无法删除：文件或文件夹可能正被其他程序使用，或没有权限",
+    "Can't delete: the file or folder may be in use by another program, or you don't have permission",
+  );
   match (is_english(), code) {
-    (false, None) => "无法删除：文件或文件夹可能正被其他程序使用，或没有权限。".to_string(),
-    (false, Some(code)) => {
-      format!("无法删除：文件或文件夹可能正被其他程序使用，或没有权限（错误 0x{code:08X}）。")
-    }
-    (true, None) => {
-      "Can't delete: the file or folder may be in use by another program, or you don't have permission."
-        .to_string()
-    }
-    (true, Some(code)) => format!(
-      "Can't delete: the file or folder may be in use by another program, or you don't have permission \
-       (error 0x{code:08X})."
-    ),
+    (false, None) => format!("{base}。"),
+    (false, Some(code)) => format!("{base}（错误 0x{code:08X}）。"),
+    (true, None) => format!("{base}."),
+    (true, Some(code)) => format!("{base} (error 0x{code:08X})."),
   }
 }
 
@@ -570,13 +551,9 @@ fn not_recyclable() -> String {
   }
 }
 
-fn delete_missing() -> &'static str {
-  text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved.")
-}
-
 fn delete_io_failure<T>(error: &io::Error) -> CommandResult<T> {
   match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure("NOT_FOUND", delete_missing()),
+    io::ErrorKind::NotFound => CommandResult::failure("NOT_FOUND", entry_missing()),
     io::ErrorKind::PermissionDenied => CommandResult::failure("DELETE_FAILED", delete_busy(None)),
     _ => CommandResult::failure(
       "DELETE_FAILED",
@@ -589,7 +566,7 @@ fn delete_code_failure<T>(code: i32) -> CommandResult<T> {
   let code = code as u32;
   // HRESULT_FROM_WIN32 of ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND.
   if matches!(code, 0x8007_0002 | 0x8007_0003) {
-    return CommandResult::failure("NOT_FOUND", delete_missing());
+    return CommandResult::failure("NOT_FOUND", entry_missing());
   }
   CommandResult::failure("DELETE_FAILED", delete_busy(Some(code)))
 }
@@ -597,37 +574,15 @@ fn delete_code_failure<T>(code: i32) -> CommandResult<T> {
 /// Checks an entry the file tree asks to delete, without following it. Returns
 /// the entry as the disk spells it and whether it is a folder.
 fn delete_target<T>(path: &str) -> Result<(PathBuf, bool), CommandResult<T>> {
-  let trimmed = path.trim();
-  if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
-    return Err(CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path.")));
-  }
-  if Path::new(trimmed).file_name().is_none() {
-    return Err(CommandResult::failure(
-      "INVALID_ARGUMENT",
-      text("不能删除磁盘根目录。", "Can't delete the root of a drive."),
-    ));
-  }
-  let resolved = rename::resolve_entry(Path::new(trimmed));
-  let (source, own) = resolved.map_err(|error| delete_io_failure(&error))?;
-  // The shell can reach through a link into the folder it points to, so a link
-  // is refused rather than handed over.
-  if own.file_type().is_symlink() {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text("暂不支持删除符号链接或目录联接。", "Deleting symbolic links or junctions isn't supported yet."),
-    ));
-  }
-  let is_dir = own.is_dir();
-  if !is_dir && !(own.is_file() && file_access::is_markdown_path(&source)) {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_FILE_TYPE",
-      text(
-        "只能删除 .md、.markdown 文件或文件夹。",
-        "Only .md and .markdown files or folders can be deleted.",
-      ),
-    ));
-  }
-  Ok((source, is_dir))
+  let entry = resolve_tree_entry(
+    path,
+    true,
+    false,
+    text("不能删除磁盘根目录。", "Can't delete the root of a drive."),
+    text("只能删除 .md、.markdown 文件或文件夹。", "Only .md and .markdown files or folders can be deleted."),
+    delete_io_failure,
+  )?;
+  Ok((entry.source, entry.is_dir))
 }
 
 fn contains_document(document: &Path, entry: &Path, is_dir: bool) -> bool {
@@ -646,7 +601,7 @@ pub fn inspect_delete_session(state: &SessionState, path: &str) -> CommandResult
     Err(failure) => return failure,
   };
   let current = lock_mutex(&state.current_document);
-  let contains_session = current.as_deref().is_some_and(|doc| contains_document(doc, &source, is_dir));
+  let contains_session = session_contains(&current, &source, is_dir);
   let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
   CommandResult::success(DeleteTargetPayload {
     path: source.to_string_lossy().into_owned(),
@@ -675,7 +630,7 @@ pub fn delete_entry_session(
   // Held across the deletion so an open that bypasses `document_operation`
   // cannot interleave between the disk change and the session update.
   let mut current = lock_mutex(&state.current_document);
-  let closes = current.as_deref().is_some_and(|document| contains_document(document, &source, is_dir));
+  let closes = session_contains(&current, &source, is_dir);
   match delete(&source, permanent) {
     DiskDelete::Deleted => {}
     DiskDelete::NotRecyclable => return CommandResult::failure("RECYCLE_UNAVAILABLE", not_recyclable()),
@@ -777,14 +732,15 @@ mod tests {
   use tempfile::tempdir;
 
   /// Open and return the session path as stored by the backend (canonical).
-  fn open_session(state: &SessionState, path: &str, content: &str) -> String {
+  fn open_session(state: &SessionState, path: &Path, content: &str) -> String {
     fs::write(path, content).unwrap();
-    let result = file_access::read_markdown_file(path);
+    let result = file_access::read_markdown_file(path.to_str().unwrap());
     remember_opened(state, &result);
-    match result {
-      CommandResult::Ok { data, .. } => data.document.path,
-      CommandResult::Err { code, message, .. } => panic!("{code}: {message}"),
-    }
+    result.into_result().unwrap().document.path
+  }
+
+  fn err_code<T: std::fmt::Debug>(result: CommandResult<T>) -> String {
+    result.into_result().unwrap_err().code
   }
 
   #[test]
@@ -795,15 +751,12 @@ mod tests {
     fs::write(&target, "# target").unwrap();
 
     let state = SessionState::default();
-    let session_path = open_session(&state, source.to_str().unwrap(), "# source\n\n[t](target.md)\n");
+    let session_path = open_session(&state, &source, "# source\n\n[t](target.md)\n");
     *lock_mutex(&state.has_unsaved_changes) = true;
 
     let before = lock_mutex(&state.current_document).clone();
-    let result = inspect_link_session(&state, &session_path, "target.md");
-    assert!(
-      matches!(result, CommandResult::Ok { data: LinkInspectData::Markdown { .. }, .. }),
-      "unexpected: {result:?}"
-    );
+    let result = inspect_link_session(&state, &session_path, "target.md").into_result().unwrap();
+    assert!(matches!(result, LinkInspectData::Markdown { .. }));
     assert_eq!(*lock_mutex(&state.current_document), before);
     assert!(*lock_mutex(&state.has_unsaved_changes));
   }
@@ -816,19 +769,14 @@ mod tests {
     fs::write(&target, "# target body").unwrap();
 
     let state = SessionState::default();
-    let session_path = open_session(&state, source.to_str().unwrap(), "# source");
+    let session_path = open_session(&state, &source, "# source");
     *lock_mutex(&state.has_unsaved_changes) = true;
 
-    let result = open_link_session(&state, &session_path, "target.md");
-    match result {
-      CommandResult::Ok { data, .. } => {
-        assert_eq!(data.document.content, "# target body");
-        let current = lock_mutex(&state.current_document).clone().unwrap();
-        assert!(path_policy::paths_equal(&current, std::path::Path::new(&data.document.path)));
-        assert!(!*lock_mutex(&state.has_unsaved_changes));
-      }
-      CommandResult::Err { code, message, .. } => panic!("{code}: {message}"),
-    }
+    let data = open_link_session(&state, &session_path, "target.md").into_result().unwrap();
+    assert_eq!(data.document.content, "# target body");
+    let current = lock_mutex(&state.current_document).clone().unwrap();
+    assert!(path_policy::paths_equal(&current, Path::new(&data.document.path)));
+    assert!(!*lock_mutex(&state.has_unsaved_changes));
   }
 
   #[test]
@@ -839,23 +787,20 @@ mod tests {
     fs::write(&target, "# target").unwrap();
 
     let state = SessionState::default();
-    let session_path = open_session(&state, source.to_str().unwrap(), "# source\n\n[t](target.md)\n");
+    let session_path = open_session(&state, &source, "# source\n\n[t](target.md)\n");
     *lock_mutex(&state.has_unsaved_changes) = true;
     begin_close_request(&state, CloseAction::CloseWindow);
 
-    let inspected = inspect_link_session(&state, &session_path, "target.md");
-    assert!(matches!(inspected, CommandResult::Ok { data: LinkInspectData::Markdown { .. }, .. }));
+    assert!(matches!(
+      inspect_link_session(&state, &session_path, "target.md").into_result().unwrap(),
+      LinkInspectData::Markdown { .. }
+    ));
 
     fs::remove_file(&target).unwrap();
 
-    let opened = open_link_session(&state, &session_path, "target.md");
-    match &opened {
-      CommandResult::Err { code, .. } => assert_eq!(code, "NOT_FOUND"),
-      other => panic!("expected NOT_FOUND, got {other:?}"),
-    }
-
+    assert_eq!(err_code(open_link_session(&state, &session_path, "target.md")), "NOT_FOUND");
     let current = lock_mutex(&state.current_document).clone().unwrap();
-    assert!(path_policy::paths_equal(&current, std::path::Path::new(&session_path)));
+    assert!(path_policy::paths_equal(&current, Path::new(&session_path)));
     assert!(*lock_mutex(&state.has_unsaved_changes));
     // Failure must not clear close-protection flags
     assert!(lock_mutex(&state.close_state).prompt_pending);
@@ -866,28 +811,20 @@ mod tests {
     let dir = tempdir().unwrap();
     let source = dir.path().join("source.md");
     let state = SessionState::default();
-    let session_path = open_session(&state, source.to_str().unwrap(), "# source");
+    let session_path = open_session(&state, &source, "# source");
     let before = lock_mutex(&state.current_document).clone();
     *lock_mutex(&state.has_unsaved_changes) = true;
 
-    let ext = open_link_session(&state, &session_path, "https://example.com/");
-    assert!(matches!(ext, CommandResult::Err { .. }));
-    assert_eq!(*lock_mutex(&state.current_document), before);
-    assert!(*lock_mutex(&state.has_unsaved_changes));
+    for href in ["https://example.com/", "javascript:alert(1)", "../secret.md"] {
+      assert!(open_link_session(&state, &session_path, href).into_result().is_err(), "{href}");
+      assert_eq!(*lock_mutex(&state.current_document), before);
+      assert!(*lock_mutex(&state.has_unsaved_changes));
+    }
 
-    let dang = open_link_session(&state, &session_path, "javascript:alert(1)");
-    assert!(matches!(dang, CommandResult::Err { .. }));
-    assert_eq!(*lock_mutex(&state.current_document), before);
-
-    let trav = open_link_session(&state, &session_path, "../secret.md");
-    assert!(matches!(trav, CommandResult::Err { .. }));
-    assert_eq!(*lock_mutex(&state.current_document), before);
-
-    let mismatch = open_link_session(&state, r"C:\other\not-session.md", "target.md");
-    assert!(matches!(
-      mismatch,
-      CommandResult::Err { code, .. } if code == "SESSION_MISMATCH"
-    ));
+    assert_eq!(
+      err_code(open_link_session(&state, r"C:\other\not-session.md", "target.md")),
+      "SESSION_MISMATCH"
+    );
     assert_eq!(*lock_mutex(&state.current_document), before);
     assert!(*lock_mutex(&state.has_unsaved_changes));
   }
@@ -907,15 +844,13 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     *lock_mutex(&state.has_unsaved_changes) = true;
     begin_close_request(&state, CloseAction::CloseWindow);
-    let result = save_document_session(&state, &session, "saved revision", None);
-    assert!(matches!(result, CommandResult::Ok { .. }), "{result:?}");
+    save_document_session(&state, &session, "saved revision", None).into_result().unwrap();
     assert!(*lock_mutex(&state.has_unsaved_changes));
     assert!(lock_mutex(&state.close_state).prompt_pending);
-    let result = save_document_session(&state, &session, "next revision", None);
-    assert!(matches!(result, CommandResult::Ok { .. }), "{result:?}");
+    save_document_session(&state, &session, "next revision", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "next revision");
   }
 
@@ -924,12 +859,11 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     *lock_mutex(&state.has_unsaved_changes) = true;
     begin_close_request(&state, CloseAction::CloseWindow);
     fs::write(&path, "external").unwrap();
-    let result = save_document_session(&state, &session, "draft", None);
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "FILE_CHANGED"));
+    assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "FILE_CHANGED");
     assert_eq!(fs::read_to_string(&path).unwrap(), "external");
     assert!(*lock_mutex(&state.has_unsaved_changes));
     assert!(lock_mutex(&state.close_state).prompt_pending);
@@ -942,21 +876,17 @@ mod tests {
     let path = dir.path().join("source.md");
     let target = dir.path().join("target.md");
     let state = SessionState::default();
-    let source = open_session(&state, path.to_str().unwrap(), "original");
+    let source = open_session(&state, &path, "original");
     fs::write(&path, "external").unwrap();
     fs::write(&target, "target").unwrap();
-    let token = match save_document_session(&state, &source, "draft", None) {
-      CommandResult::Err { conflict_token: Some(token), .. } => token,
-      other => panic!("{other:?}"),
-    };
-    let destination = match open_link_session(&state, &source, "target.md") {
-      CommandResult::Ok { data, .. } => data.document.path,
-      other => panic!("{other:?}"),
-    };
-    let old_path = save_document_session(&state, &source, "stale", Some(&token));
-    assert!(matches!(old_path, CommandResult::Err { ref code, .. } if code == "SESSION_MISMATCH"));
-    let new_path = save_document_session(&state, &destination, "stale", Some(&token));
-    assert!(matches!(new_path, CommandResult::Err { ref code, .. } if code == "FILE_CHANGED"));
+    let token = save_document_session(&state, &source, "draft", None)
+      .into_result()
+      .unwrap_err()
+      .conflict_token
+      .unwrap();
+    let destination = open_link_session(&state, &source, "target.md").into_result().unwrap().document.path;
+    assert_eq!(err_code(save_document_session(&state, &source, "stale", Some(&token))), "SESSION_MISMATCH");
+    assert_eq!(err_code(save_document_session(&state, &destination, "stale", Some(&token))), "FILE_CHANGED");
     assert_eq!(fs::read_to_string(&target).unwrap(), "target");
     assert_eq!(fs::read_to_string(&path).unwrap(), "external");
   }
@@ -968,7 +898,7 @@ mod tests {
     let path = dir.path().join("source.md");
     let target = dir.path().join("target.md");
     let state = Arc::new(SessionState::default());
-    let source = open_session(&state, path.to_str().unwrap(), "original");
+    let source = open_session(&state, &path, "original");
     let operation = lock_mutex(&state.document_operation);
     let (started_tx, started_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -980,11 +910,11 @@ mod tests {
     });
     started_rx.recv().unwrap();
     assert!(done_rx.try_recv().is_err());
-    open_session(&state, target.to_str().unwrap(), "target");
+    open_session(&state, &target, "target");
     drop(operation);
     let result = done_rx.recv().unwrap();
     worker.join().unwrap();
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "SESSION_MISMATCH"));
+    assert_eq!(err_code(result), "SESSION_MISMATCH");
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
     assert_eq!(fs::read_to_string(&target).unwrap(), "target");
   }
@@ -994,22 +924,17 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     *lock_mutex(&state.has_unsaved_changes) = true;
-    let renamed = match rename_entry_session(&state, &session, "renamed.md") {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let renamed = rename_entry_session(&state, &session, "renamed.md").into_result().unwrap();
     let moved = renamed.session_path.clone().expect("session moved");
     assert_eq!(moved, renamed.path);
     assert_eq!(renamed.name, "renamed.md");
     assert!(!renamed.is_dir);
     assert!(!path.exists());
     assert!(*lock_mutex(&state.has_unsaved_changes));
-    let stale = save_document_session(&state, &session, "draft", None);
-    assert!(matches!(stale, CommandResult::Err { ref code, .. } if code == "SESSION_MISMATCH"));
-    let saved = save_document_session(&state, &moved, "draft", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "SESSION_MISMATCH");
+    save_document_session(&state, &moved, "draft", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("renamed.md")).unwrap(), "draft");
     assert!(!path.exists());
   }
@@ -1019,18 +944,16 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     fs::write(&path, "external").unwrap();
-    let token = match save_document_session(&state, &session, "draft", None) {
-      CommandResult::Err { conflict_token: Some(token), .. } => token,
-      other => panic!("{other:?}"),
-    };
-    let moved = match rename_entry_session(&state, &session, "moved.md") {
-      CommandResult::Ok { data, .. } => data.session_path.unwrap(),
-      other => panic!("{other:?}"),
-    };
-    let result = save_document_session(&state, &moved, "draft", Some(&token));
-    assert!(matches!(result, CommandResult::Ok { .. }), "{result:?}");
+    let token = save_document_session(&state, &session, "draft", None)
+      .into_result()
+      .unwrap_err()
+      .conflict_token
+      .unwrap();
+    let moved =
+      rename_entry_session(&state, &session, "moved.md").into_result().unwrap().session_path.unwrap();
+    save_document_session(&state, &moved, "draft", Some(&token)).into_result().unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("moved.md")).unwrap(), "draft");
   }
 
@@ -1041,16 +964,12 @@ mod tests {
     fs::create_dir_all(folder.join("deep")).unwrap();
     let path = folder.join("deep").join("note.md");
     let state = SessionState::default();
-    open_session(&state, path.to_str().unwrap(), "original");
-    let renamed = match rename_entry_session(&state, folder.to_str().unwrap(), "published") {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    open_session(&state, &path, "original");
+    let renamed = rename_entry_session(&state, folder.to_str().unwrap(), "published").into_result().unwrap();
     assert!(renamed.is_dir);
     let moved = PathBuf::from(renamed.session_path.unwrap());
     assert!(moved.ends_with(Path::new("published").join("deep").join("note.md")), "{moved:?}");
-    let saved = save_document_session(&state, moved.to_str().unwrap(), "next", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    save_document_session(&state, moved.to_str().unwrap(), "next", None).into_result().unwrap();
     let published = dir.path().join("published").join("deep").join("note.md");
     assert_eq!(fs::read_to_string(published).unwrap(), "next");
     assert!(!folder.exists());
@@ -1062,10 +981,9 @@ mod tests {
     let path = dir.path().join("a.md");
     fs::write(dir.path().join("b.md"), "keep").unwrap();
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "mine");
+    let session = open_session(&state, &path, "mine");
     let before = lock_mutex(&state.current_document).clone();
-    let result = rename_entry_session(&state, &session, "b.md");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "TARGET_EXISTS"), "{result:?}");
+    assert_eq!(err_code(rename_entry_session(&state, &session, "b.md")), "TARGET_EXISTS");
     assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "keep");
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
     assert_eq!(*lock_mutex(&state.current_document), before);
@@ -1077,12 +995,9 @@ mod tests {
     let other = dir.path().join("other.md");
     fs::write(&other, "other").unwrap();
     let state = SessionState::default();
-    let session = open_session(&state, dir.path().join("open.md").to_str().unwrap(), "open");
-    let result = rename_entry_session(&state, other.to_str().unwrap(), "elsewhere.md");
-    assert!(
-      matches!(result, CommandResult::Ok { ref data, .. } if data.session_path.is_none()),
-      "{result:?}"
-    );
+    let session = open_session(&state, &dir.path().join("open.md"), "open");
+    let data = rename_entry_session(&state, other.to_str().unwrap(), "elsewhere.md").into_result().unwrap();
+    assert!(data.session_path.is_none());
     assert_eq!(require_session_document(&state, &session).unwrap(), PathBuf::from(&session));
     assert!(dir.path().join("elsewhere.md").exists());
   }
@@ -1092,16 +1007,13 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
-    let moved = match rename_entry_session(&state, &session, "Note.md") {
-      CommandResult::Ok { data, .. } => data.session_path.unwrap(),
-      other => panic!("{other:?}"),
-    };
+    let session = open_session(&state, &path, "body");
+    let moved =
+      rename_entry_session(&state, &session, "Note.md").into_result().unwrap().session_path.unwrap();
     assert_eq!(Path::new(&moved).file_name().unwrap(), "Note.md");
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(names, vec![std::ffi::OsString::from("Note.md")]);
-    let saved = save_document_session(&state, &moved, "next", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    save_document_session(&state, &moved, "next", None).into_result().unwrap();
   }
 
   #[test]
@@ -1109,18 +1021,16 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
+    let session = open_session(&state, &path, "body");
     for name in ["note.txt", "a/b.md", "con.md", "bad?.md", "trailing.md "] {
-      let result = rename_entry_session(&state, &session, name);
-      assert!(
-        matches!(result, CommandResult::Err { ref code, .. } if code == "INVALID_NAME"),
-        "{name}: {result:?}"
-      );
+      assert_eq!(err_code(rename_entry_session(&state, &session, name)), "INVALID_NAME", "{name}");
     }
     let text = dir.path().join("notes.txt");
     fs::write(&text, "x").unwrap();
-    let result = rename_entry_session(&state, text.to_str().unwrap(), "notes.md");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "UNSUPPORTED_FILE_TYPE"));
+    assert_eq!(
+      err_code(rename_entry_session(&state, text.to_str().unwrap(), "notes.md")),
+      "UNSUPPORTED_FILE_TYPE"
+    );
     assert!(path.exists() && text.exists());
     assert_eq!(require_session_document(&state, &session).unwrap(), PathBuf::from(&session));
   }
@@ -1132,12 +1042,11 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("occupied.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     let before = lock_mutex(&state.current_document).clone();
     // FILE_SHARE_READ only (no FILE_SHARE_DELETE): MoveFileExW must fail with sharing violation.
     let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-    let result = rename_entry_session(&state, &session, "moved.md");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "RENAME_FAILED"), "{result:?}");
+    assert_eq!(err_code(rename_entry_session(&state, &session, "moved.md")), "RENAME_FAILED");
     assert!(path.exists());
     assert!(!dir.path().join("moved.md").exists());
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
@@ -1152,12 +1061,10 @@ mod tests {
     fs::create_dir_all(&other_dir).unwrap();
     let open_path = dir.path().join("open.md");
     let state = SessionState::default();
-    let session = open_session(&state, open_path.to_str().unwrap(), "open");
-    let result = rename_entry_session(&state, other_dir.to_str().unwrap(), "renamed_dir");
-    assert!(
-      matches!(result, CommandResult::Ok { ref data, .. } if data.is_dir && data.session_path.is_none()),
-      "{result:?}"
-    );
+    let session = open_session(&state, &open_path, "open");
+    let data =
+      rename_entry_session(&state, other_dir.to_str().unwrap(), "renamed_dir").into_result().unwrap();
+    assert!(data.is_dir && data.session_path.is_none());
     assert!(!other_dir.exists());
     assert!(dir.path().join("renamed_dir").is_dir());
     assert_eq!(require_session_document(&state, &session).unwrap(), PathBuf::from(&session));
@@ -1172,12 +1079,9 @@ mod tests {
     fs::create_dir_all(&sibling_dir).unwrap();
     let doc_path = sibling_dir.join("doc.md");
     let state = SessionState::default();
-    let session = open_session(&state, doc_path.to_str().unwrap(), "sibling");
-    let result = rename_entry_session(&state, prefix_dir.to_str().unwrap(), "a_new");
-    assert!(
-      matches!(result, CommandResult::Ok { ref data, .. } if data.is_dir && data.session_path.is_none()),
-      "{result:?}"
-    );
+    let session = open_session(&state, &doc_path, "sibling");
+    let data = rename_entry_session(&state, prefix_dir.to_str().unwrap(), "a_new").into_result().unwrap();
+    assert!(data.is_dir && data.session_path.is_none());
     assert!(!prefix_dir.exists());
     assert!(dir.path().join("a_new").is_dir());
     assert!(doc_path.exists());
@@ -1197,12 +1101,8 @@ mod tests {
     }
     let state = SessionState::default();
     // Opened through the link: the session reports the real file.
-    let session = open_session(&state, link.join("doc.md").to_str().unwrap(), "body");
-    let result = rename_entry_session(&state, link.to_str().unwrap(), "link2");
-    let data = match result {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let session = open_session(&state, &link.join("doc.md"), "body");
+    let data = rename_entry_session(&state, link.to_str().unwrap(), "link2").into_result().unwrap();
     assert!(data.is_dir);
     assert!(data.session_path.is_none());
     assert!(Path::new(&data.path).ends_with("link2"), "{data:?}");
@@ -1211,8 +1111,7 @@ mod tests {
     assert!(fs::symlink_metadata(&link).is_err());
     assert!(fs::symlink_metadata(dir.path().join("link2")).unwrap().file_type().is_symlink());
     assert_eq!(fs::read_to_string(&doc).unwrap(), "body");
-    let saved = save_document_session(&state, &session, "next", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    save_document_session(&state, &session, "next", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(&doc).unwrap(), "next");
   }
 
@@ -1221,11 +1120,10 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("gone.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "original");
+    let session = open_session(&state, &path, "original");
     let before = lock_mutex(&state.current_document).clone();
     fs::remove_file(&path).unwrap();
-    let result = rename_entry_session(&state, &session, "moved.md");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_FOUND"), "{result:?}");
+    assert_eq!(err_code(rename_entry_session(&state, &session, "moved.md")), "NOT_FOUND");
     assert!(!dir.path().join("moved.md").exists());
     assert_eq!(*lock_mutex(&state.current_document), before);
   }
@@ -1298,31 +1196,14 @@ mod tests {
     panic!("the deleter ran for {entry:?}");
   }
 
-  fn deleted(result: CommandResult<DeletePayload>) -> DeletePayload {
-    match result {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    }
-  }
-
-  fn failure_code<T: std::fmt::Debug>(result: CommandResult<T>) -> String {
-    match result {
-      CommandResult::Err { code, .. } => code,
-      other => panic!("{other:?}"),
-    }
-  }
-
   #[test]
   fn deleting_the_open_file_closes_the_session_and_drops_its_draft() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
+    let session = open_session(&state, &path, "body");
     *lock_mutex(&state.has_unsaved_changes) = true;
-    let target = match inspect_delete_session(&state, &session) {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let target = inspect_delete_session(&state, &session).into_result().unwrap();
     assert!(target.contains_session);
     assert!(!target.is_dir);
     assert_eq!(target.name, "note.md");
@@ -1331,8 +1212,9 @@ mod tests {
     let result = delete_entry_session(&state, &session, false, |entry, permanent| {
       calls.push(permanent);
       remove_for_test(entry, permanent)
-    });
-    let result = deleted(result);
+    })
+    .into_result()
+    .unwrap();
     assert_eq!(calls, [false]);
     assert!(result.closed_session);
     assert!(!result.permanent);
@@ -1340,8 +1222,7 @@ mod tests {
     assert!(lock_mutex(&state.current_document).is_none());
     assert!(!*lock_mutex(&state.has_unsaved_changes));
     // A save queued before the deletion can never write the file back.
-    let saved = save_document_session(&state, &session, "draft", None);
-    assert_eq!(failure_code(saved), "NO_DOCUMENT");
+    assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "NO_DOCUMENT");
     assert!(!path.exists());
   }
 
@@ -1354,15 +1235,16 @@ mod tests {
     fs::create_dir_all(&draft).unwrap();
     fs::write(draft.join("other.md"), "other").unwrap();
     let state = SessionState::default();
-    open_session(&state, drafts.join("deep").join("note.md").to_str().unwrap(), "body");
-    let inspected = inspect_delete_session(&state, draft.to_str().unwrap());
-    assert!(matches!(inspected, CommandResult::Ok { ref data, .. } if !data.contains_session));
-    let sibling = deleted(delete_entry_session(&state, draft.to_str().unwrap(), false, remove_for_test));
+    open_session(&state, &drafts.join("deep").join("note.md"), "body");
+    assert!(!inspect_delete_session(&state, draft.to_str().unwrap()).into_result().unwrap().contains_session);
+    let sibling =
+      delete_entry_session(&state, draft.to_str().unwrap(), false, remove_for_test).into_result().unwrap();
     assert!(sibling.is_dir);
     assert!(!sibling.closed_session);
     assert!(!draft.exists());
     assert!(lock_mutex(&state.current_document).is_some());
-    let parent = deleted(delete_entry_session(&state, drafts.to_str().unwrap(), false, remove_for_test));
+    let parent =
+      delete_entry_session(&state, drafts.to_str().unwrap(), false, remove_for_test).into_result().unwrap();
     assert!(parent.closed_session);
     assert!(!drafts.exists());
     assert!(lock_mutex(&state.current_document).is_none());
@@ -1373,19 +1255,22 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
-    let refused = delete_entry_session(&state, &session, false, |_, _| DiskDelete::NotRecyclable);
-    assert_eq!(failure_code(refused), "RECYCLE_UNAVAILABLE");
+    let session = open_session(&state, &path, "body");
+    assert_eq!(
+      err_code(delete_entry_session(&state, &session, false, |_, _| DiskDelete::NotRecyclable)),
+      "RECYCLE_UNAVAILABLE"
+    );
     let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
       delete_entry_session(&state, &session, false, |_, _| DiskDelete::NotRecyclable)
     });
     let trash = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+    let err = refused.into_result().unwrap_err();
     assert_eq!(
-      refused.as_err().map(|error| (error.code, error.message)),
-      Some((
+      (err.code, err.message),
+      (
         "RECYCLE_UNAVAILABLE".to_string(),
         format!("This location doesn't support the {trash}, or the item is too large to fit in it.")
-      ))
+      )
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "body");
     assert!(lock_mutex(&state.current_document).is_some());
@@ -1393,8 +1278,9 @@ mod tests {
     let result = delete_entry_session(&state, &session, true, |entry, permanent| {
       asked = Some(permanent);
       remove_for_test(entry, permanent)
-    });
-    let result = deleted(result);
+    })
+    .into_result()
+    .unwrap();
     assert_eq!(asked, Some(true));
     assert!(result.permanent);
     assert!(result.closed_session);
@@ -1406,19 +1292,23 @@ mod tests {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
+    let session = open_session(&state, &path, "body");
     // ERROR_SHARING_VIOLATION as an HRESULT: another program holds the file.
     let sharing = 0x8007_0020_u32 as i32;
-    let busy = delete_entry_session(&state, &session, false, |_, _| DiskDelete::Failed(sharing));
-    assert_eq!(failure_code(busy), "DELETE_FAILED");
+    assert_eq!(
+      err_code(delete_entry_session(&state, &session, false, |_, _| DiskDelete::Failed(sharing))),
+      "DELETE_FAILED"
+    );
     assert!(path.exists());
     assert!(lock_mutex(&state.current_document).is_some());
     // Reported as failed, but the entry is gone: the session must not outlive it.
     let gone = delete_entry_session(&state, &session, false, |entry, _| {
       fs::remove_file(entry).unwrap();
       DiskDelete::Failed(-1)
-    });
-    assert!(deleted(gone).closed_session);
+    })
+    .into_result()
+    .unwrap();
+    assert!(gone.closed_session);
     assert!(lock_mutex(&state.current_document).is_none());
   }
 
@@ -1428,16 +1318,23 @@ mod tests {
     let state = SessionState::default();
     let text = dir.path().join("notes.txt");
     fs::write(&text, "x").unwrap();
-    let result = delete_entry_session(&state, text.to_str().unwrap(), false, never_delete);
-    assert_eq!(failure_code(result), "UNSUPPORTED_FILE_TYPE");
+    assert_eq!(
+      err_code(delete_entry_session(&state, text.to_str().unwrap(), false, never_delete)),
+      "UNSUPPORTED_FILE_TYPE"
+    );
     assert!(text.exists());
     let missing = dir.path().join("missing.md");
-    let result = delete_entry_session(&state, missing.to_str().unwrap(), false, never_delete);
-    assert_eq!(failure_code(result), "NOT_FOUND");
+    assert_eq!(
+      err_code(delete_entry_session(&state, missing.to_str().unwrap(), false, never_delete)),
+      "NOT_FOUND"
+    );
     let root = if cfg!(windows) { "C:\\" } else { "/" };
     for path in ["", "relative.md", root] {
-      let result = delete_entry_session(&state, path, false, never_delete);
-      assert_eq!(failure_code(result), "INVALID_ARGUMENT", "{path}");
+      assert_eq!(
+        err_code(delete_entry_session(&state, path, false, never_delete)),
+        "INVALID_ARGUMENT",
+        "{path}"
+      );
     }
     let real = dir.path().join("real");
     fs::create_dir_all(&real).unwrap();
@@ -1447,17 +1344,12 @@ mod tests {
       eprintln!("skipped the link case: this system cannot create a directory link");
       return;
     }
-    let result = delete_entry_session(&state, link.to_str().unwrap(), false, never_delete);
-    assert_eq!(failure_code(result), "UNSUPPORTED_LINK");
+    assert_eq!(
+      err_code(delete_entry_session(&state, link.to_str().unwrap(), false, never_delete)),
+      "UNSUPPORTED_LINK"
+    );
     assert_eq!(fs::read_to_string(real.join("doc.md")).unwrap(), "keep");
     assert!(fs::symlink_metadata(&link).is_ok());
-  }
-
-  fn moved(result: CommandResult<RenamePayload>) -> RenamePayload {
-    match result {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    }
   }
 
   #[test]
@@ -1467,26 +1359,21 @@ mod tests {
     let archive = dir.path().join("archive");
     fs::create_dir(&archive).unwrap();
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "body");
+    let session = open_session(&state, &path, "body");
     *lock_mutex(&state.has_unsaved_changes) = true;
-    let target = match inspect_move_session(&state, &session, archive.to_str().unwrap()) {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let target = inspect_move_session(&state, &session, archive.to_str().unwrap()).into_result().unwrap();
     assert!(target.contains_session);
     assert!(!target.same_folder);
     assert!(!target.is_dir);
     assert!(Path::new(&target.target).ends_with(Path::new("archive").join("note.md")), "{target:?}");
     assert!(path.exists(), "inspecting must not move");
-    let result = moved(move_entry_session(&state, &session, archive.to_str().unwrap()));
+    let result = move_entry_session(&state, &session, archive.to_str().unwrap()).into_result().unwrap();
     let moved_session = result.session_path.clone().expect("session moved");
     assert_eq!(moved_session, result.path);
     assert!(!path.exists());
     assert!(*lock_mutex(&state.has_unsaved_changes));
-    let stale = save_document_session(&state, &session, "draft", None);
-    assert_eq!(failure_code(stale), "SESSION_MISMATCH");
-    let saved = save_document_session(&state, &moved_session, "draft", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "SESSION_MISMATCH");
+    save_document_session(&state, &moved_session, "draft", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(archive.join("note.md")).unwrap(), "draft");
   }
 
@@ -1498,14 +1385,15 @@ mod tests {
     fs::create_dir_all(drafts.join("deep")).unwrap();
     fs::create_dir(&published).unwrap();
     let state = SessionState::default();
-    open_session(&state, drafts.join("deep").join("note.md").to_str().unwrap(), "body");
-    let result = moved(move_entry_session(&state, drafts.to_str().unwrap(), published.to_str().unwrap()));
+    open_session(&state, &drafts.join("deep").join("note.md"), "body");
+    let result = move_entry_session(&state, drafts.to_str().unwrap(), published.to_str().unwrap())
+      .into_result()
+      .unwrap();
     assert!(result.is_dir);
     let session = PathBuf::from(result.session_path.unwrap());
     let expected = Path::new("published").join("drafts").join("deep").join("note.md");
     assert!(session.ends_with(&expected), "{session:?}");
-    let saved = save_document_session(&state, session.to_str().unwrap(), "next", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    save_document_session(&state, session.to_str().unwrap(), "next", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(dir.path().join(&expected)).unwrap(), "next");
     assert!(!drafts.exists());
   }
@@ -1521,38 +1409,38 @@ mod tests {
     fs::create_dir_all(folder.join("inner")).unwrap();
     fs::write(sub.join("a.md"), "keep").unwrap();
     let state = SessionState::default();
-    let session = open_session(&state, path.to_str().unwrap(), "mine");
+    let session = open_session(&state, &path, "mine");
     let before = lock_mutex(&state.current_document).clone();
-    let taken = move_entry_session(&state, &session, sub.to_str().unwrap());
-    assert_eq!(failure_code(taken), "TARGET_EXISTS");
+    assert_eq!(err_code(move_entry_session(&state, &session, sub.to_str().unwrap())), "TARGET_EXISTS");
     assert_eq!(fs::read_to_string(sub.join("a.md")).unwrap(), "keep");
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
     assert_eq!(*lock_mutex(&state.current_document), before);
     for into in [folder.clone(), folder.join("inner")] {
-      let result = move_entry_session(&state, folder.to_str().unwrap(), into.to_str().unwrap());
-      assert_eq!(failure_code(result), "INVALID_TARGET", "{into:?}");
+      assert_eq!(
+        err_code(move_entry_session(&state, folder.to_str().unwrap(), into.to_str().unwrap())),
+        "INVALID_TARGET",
+        "{into:?}"
+      );
     }
     assert!(folder.join("inner").is_dir());
     // Already in that folder: nothing changes and the session stays put.
-    let inspected = inspect_move_session(&state, &session, root);
-    assert!(matches!(inspected, CommandResult::Ok { ref data, .. } if data.same_folder), "{inspected:?}");
-    let same = moved(move_entry_session(&state, &session, root));
+    assert!(inspect_move_session(&state, &session, root).into_result().unwrap().same_folder);
+    let same = move_entry_session(&state, &session, root).into_result().unwrap();
     assert!(same.session_path.is_none());
     assert!(path.exists());
     assert_eq!(*lock_mutex(&state.current_document), before);
     let text = dir.path().join("notes.txt");
     fs::write(&text, "x").unwrap();
-    let result = move_entry_session(&state, text.to_str().unwrap(), sub.to_str().unwrap());
-    assert_eq!(failure_code(result), "UNSUPPORTED_FILE_TYPE");
+    assert_eq!(
+      err_code(move_entry_session(&state, text.to_str().unwrap(), sub.to_str().unwrap())),
+      "UNSUPPORTED_FILE_TYPE"
+    );
     let missing = dir.path().join("missing");
-    let result = move_entry_session(&state, &session, missing.to_str().unwrap());
-    assert_eq!(failure_code(result), "NOT_FOUND");
-    let result = move_entry_session(&state, &session, text.to_str().unwrap());
-    assert_eq!(failure_code(result), "NOT_A_DIRECTORY");
-    let cases = [("", root), ("relative.md", root), (session.as_str(), ""), (session.as_str(), "sub")];
-    for (from, into) in cases {
-      let result = move_entry_session(&state, from, into);
-      assert_eq!(failure_code(result), "INVALID_ARGUMENT", "{from} -> {into}");
+    assert_eq!(err_code(move_entry_session(&state, &session, missing.to_str().unwrap())), "NOT_FOUND");
+    assert_eq!(err_code(move_entry_session(&state, &session, text.to_str().unwrap())), "NOT_A_DIRECTORY");
+    for (from, into) in [("", root), ("relative.md", root), (session.as_str(), ""), (session.as_str(), "sub")]
+    {
+      assert_eq!(err_code(move_entry_session(&state, from, into)), "INVALID_ARGUMENT", "{from} -> {into}");
     }
     assert!(text.exists());
     assert!(path.exists());
@@ -1573,15 +1461,15 @@ mod tests {
       return;
     }
     let state = SessionState::default();
-    let session = open_session(&state, link.join("doc.md").to_str().unwrap(), "body");
-    let result = moved(move_entry_session(&state, link.to_str().unwrap(), elsewhere.to_str().unwrap()));
+    let session = open_session(&state, &link.join("doc.md"), "body");
+    let result =
+      move_entry_session(&state, link.to_str().unwrap(), elsewhere.to_str().unwrap()).into_result().unwrap();
     assert!(result.is_dir);
     assert!(result.session_path.is_none());
     assert!(fs::symlink_metadata(elsewhere.join("link")).unwrap().file_type().is_symlink());
     assert!(fs::symlink_metadata(&link).is_err());
     assert_eq!(fs::read_to_string(&doc).unwrap(), "body");
-    let saved = save_document_session(&state, &session, "next", None);
-    assert!(matches!(saved, CommandResult::Ok { .. }), "{saved:?}");
+    save_document_session(&state, &session, "next", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(&doc).unwrap(), "next");
   }
 }

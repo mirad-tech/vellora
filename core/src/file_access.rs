@@ -42,34 +42,35 @@ pub fn read_markdown_file(file_path: &str) -> CommandResult<DocumentPayload> {
     );
   }
 
-  let canonical = match fs::canonicalize(&path) {
-    Ok(p) => p,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "NOT_FOUND",
-        text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-      );
-    }
-    Err(_) => path.clone(),
+  let not_found = || {
+    CommandResult::failure(
+      "NOT_FOUND",
+      text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
+    )
   };
-
-  let metadata = match fs::metadata(&canonical) {
-    Ok(m) => m,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "NOT_FOUND",
-        text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-      );
-    }
-    Err(_) => {
-      return CommandResult::failure(
+  let read_io_error = |err: std::io::Error| {
+    if err.kind() == std::io::ErrorKind::NotFound {
+      not_found()
+    } else {
+      CommandResult::failure(
         "READ_FAILED",
         text(
           "无法读取文件，请检查权限或文件状态。",
           "Can't read the file. Check its permissions and status.",
         ),
-      );
+      )
     }
+  };
+
+  let canonical = match fs::canonicalize(&path) {
+    Ok(p) => p,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return not_found(),
+    Err(_) => path.clone(),
+  };
+
+  let metadata = match fs::metadata(&canonical) {
+    Ok(m) => m,
+    Err(err) => return read_io_error(err),
   };
 
   if !metadata.is_file() {
@@ -81,21 +82,7 @@ pub fn read_markdown_file(file_path: &str) -> CommandResult<DocumentPayload> {
 
   let content = match fs::read_to_string(&canonical) {
     Ok(c) => c,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "NOT_FOUND",
-        text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-      );
-    }
-    Err(_) => {
-      return CommandResult::failure(
-        "READ_FAILED",
-        text(
-          "无法读取文件，请检查权限或文件状态。",
-          "Can't read the file. Check its permissions and status.",
-        ),
-      );
-    }
+    Err(err) => return read_io_error(err),
   };
 
   let name =

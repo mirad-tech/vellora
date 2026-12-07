@@ -4,7 +4,6 @@
 
 #include <QAccessibleWidget>
 #include <QAbstractTextDocumentLayout>
-#include <QApplication>
 #include <QEvent>
 #include <QPointer>
 #include <QScrollBar>
@@ -14,10 +13,8 @@
 #include <QTextLayout>
 #include <QTextTable>
 #include <QTimer>
-#include <QtMath>
 
 #include <functional>
-#include <algorithm>
 
 class DocumentSemanticNode;
 
@@ -34,6 +31,26 @@ QString plain(QString text) {
   text.replace(QChar(0xfdd0), QLatin1Char('\n'));
   text.replace(QChar(0xfdd1), QLatin1Char('\n'));
   return text;
+}
+
+QString fragmentPlainText(const QTextFragment& fragment) {
+  QString text = plain(fragment.text());
+  const auto format = fragment.charFormat();
+  if (format.hasProperty(QTextFormat::UserProperty + 17))
+    text.replace(QChar::ObjectReplacementCharacter, format.stringProperty(QTextFormat::UserProperty + 18));
+  return text;
+}
+
+template <typename Target>
+void emitAccessibleEvent(Target* target, QAccessible::Event type) {
+  QAccessibleEvent event(target, type);
+  QAccessible::updateAccessibility(&event);
+}
+
+void emitAccessibleEvents(const QVector<QAccessible::Id>& ids, QAccessible::Event type) {
+  for (auto id : ids) {
+    if (auto* item = QAccessible::accessibleInterface(id)) emitAccessibleEvent(item, type);
+  }
 }
 
 class AccessibilityObserver final : public QObject {
@@ -208,17 +225,15 @@ class AccessibleDocumentView final : public QAccessibleWidget,
     const qreal first = line.cursorToX(local);
     const int next = layout->nextCursorPosition(local, QTextLayout::SkipCharacters);
     const qreal last = next <= line.textStart() + line.textLength() ? line.cursorToX(next) : first;
-    qreal x = blockRect.left() + qMin(first, last);
-    // Match DocumentView's code/table horizontal scrolling exactly.
-    for (const auto& region : v->horizontalRegions_)
-      if (region.node == block.blockFormat().intProperty(QTextFormat::UserProperty + 21)) {
-        x -= region.scroll;
-        break;
-      }
-    QRectF rectangle(x + v->contentLeft(),
-                     blockRect.top() + line.y() + v->topPadding() - v->scrollValue(),
-                     qMax<qreal>(1, qAbs(last - first)), line.height());
-    rectangle.translate(v->viewport()->mapToGlobal(QPoint(0, 0)));
+    const QRectF rectangle(blockRect.left() + qMin(first, last), blockRect.top() + line.y(),
+                           qMax<qreal>(1, qAbs(last - first)), line.height());
+    return toGlobalRect(v, rectangle, block.blockFormat().intProperty(QTextFormat::UserProperty + 21));
+  }
+
+  static QRect toGlobalRect(const DocumentView* v, QRectF rectangle, int nodeId) {
+    rectangle.translate(-v->horizontalScrollForNode(nodeId), 0);
+    rectangle.translate(v->contentLeft(), v->topPadding() - v->scrollValue());
+    rectangle.translate(v->viewport()->mapToGlobal(QPoint()));
     return rectangle.toAlignedRect();
   }
 
@@ -386,9 +401,10 @@ class AccessibleDocumentView final : public QAccessibleWidget,
     if (offset < 0 || offset > characterCount()) return {};
     auto range = boundaryRange(offset, type);
     if (direction < 0) {
-      if (offset == characterCount()) range = boundaryRange(offset, type);
-      else if (range.first > 0) range = boundaryRange(range.first - 1, type);
-      else return {};
+      if (offset != characterCount()) {
+        if (range.first > 0) range = boundaryRange(range.first - 1, type);
+        else return {};
+      }
     } else if (direction > 0) {
       if (range.second < characterCount()) range = boundaryRange(range.second, type);
       else return {};
@@ -442,8 +458,7 @@ class AccessibleDocumentView final : public QAccessibleWidget,
         snapshot_ = current;
         QAccessible::updateAccessibility(&event);
       } else {
-        QAccessibleEvent event(v, QAccessible::TextAttributeChanged);
-        QAccessible::updateAccessibility(&event);
+        emitAccessibleEvent(v, QAccessible::TextAttributeChanged);
       }
     }
     const auto currentSelection = v->selectionState();
@@ -473,15 +488,11 @@ class AccessibleDocumentView final : public QAccessibleWidget,
       lastState_ = currentState;
       QAccessibleStateChangeEvent event(v, changes);
       QAccessible::updateAccessibility(&event);
-      if (changes.focused && currentState.focused) {
-        QAccessibleEvent focus(v, QAccessible::Focus);
-        QAccessible::updateAccessibility(&focus);
-      }
+      if (changes.focused && currentState.focused) emitAccessibleEvent(v, QAccessible::Focus);
     }
     if (geometryDirty_) {
       geometryDirty_ = false;
-      QAccessibleEvent event(v, QAccessible::LocationChanged);
-      QAccessible::updateAccessibility(&event);
+      emitAccessibleEvent(v, QAccessible::LocationChanged);
     }
   }
 
@@ -635,34 +646,33 @@ class DocumentSemanticNode final : public QAccessibleInterface,
   QAccessibleInterface* summary() const override { return nullptr; }
   int rowCount() const override { return textTable ? textTable->rows() : 0; }
   int columnCount() const override { return textTable ? textTable->columns() : 0; }
+  static DocumentSemanticNode* semanticNode(QAccessible::Id id) {
+    return dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
+  }
   QAccessibleInterface* cellAt(int r, int c) const override {
     if (r < 0 || c < 0 || r >= rowCount() || c >= columnCount()) return nullptr;
     for (auto id : children) {
-      auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
+      auto* item = semanticNode(id);
       if (item && r >= item->row && r < item->row + item->rowSpan && c >= item->column && c < item->column + item->columnSpan) return item;
     }
     return nullptr;
   }
-  QString columnDescription(int c) const override {
-    if (c < 0 || c >= columnCount()) return {};
+  QString axisDescription(bool col, int index) const {
+    if (index < 0 || index >= (col ? columnCount() : rowCount())) return {};
     QStringList labels;
     for (auto id : children) {
-      auto* header = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
-      if (header && header->kind == QAccessible::ColumnHeader && (header->scope == "col" || header->scope == "auto")
-          && c >= header->column && c < header->column + header->columnSpan) labels.append(header->name);
+      auto* header = semanticNode(id);
+      if (!header) continue;
+      const bool match = col ? (header->kind == QAccessible::ColumnHeader && (header->scope == "col" || header->scope == "auto") &&
+                                index >= header->column && index < header->column + header->columnSpan)
+                             : (header->kind == QAccessible::RowHeader && header->scope == "row" &&
+                                index >= header->row && index < header->row + header->rowSpan);
+      if (match) labels.append(header->name);
     }
     return labels.join(QLatin1Char('\n'));
   }
-  QString rowDescription(int r) const override {
-    if (r < 0 || r >= rowCount()) return {};
-    QStringList labels;
-    for (auto id : children) {
-      auto* header = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
-      if (header && header->kind == QAccessible::RowHeader && header->scope == "row"
-          && r >= header->row && r < header->row + header->rowSpan) labels.append(header->name);
-    }
-    return labels.join(QLatin1Char('\n'));
-  }
+  QString columnDescription(int c) const override { return axisDescription(true, c); }
+  QString rowDescription(int r) const override { return axisDescription(false, r); }
   bool isSelected() const override {
     if (!isValid() || !textTable || row < 0) return false;
     const auto selection = view_->selectionState();
@@ -679,23 +689,21 @@ class DocumentSemanticNode final : public QAccessibleInterface,
   }
   QList<QAccessibleInterface*> selectedCells() const override {
     QList<QAccessibleInterface*> result;
-    for (auto id : children) {
-      auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
-      if (item && item->isSelected()) result.append(item);
-    }
+    for (auto id : children) if (auto* item = semanticNode(id); item && item->isSelected()) result.append(item);
     return result;
   }
   int selectedCellCount() const override { return selectedCells().size(); }
-  bool isRowSelected(int r) const override {
-    if (r < 0 || r >= rowCount()) return false;
-    for (int c = 0; c < columnCount(); ++c) { auto* cell = cellAt(r, c); if (!cell || !cell->tableCellInterface()->isSelected()) return false; }
+  bool isAxisSelected(bool col, int index) const {
+    if (index < 0 || index >= (col ? columnCount() : rowCount())) return false;
+    const int limit = col ? rowCount() : columnCount();
+    for (int i = 0; i < limit; ++i) {
+      auto* cell = col ? cellAt(i, index) : cellAt(index, i);
+      if (!cell || !cell->tableCellInterface()->isSelected()) return false;
+    }
     return true;
   }
-  bool isColumnSelected(int c) const override {
-    if (c < 0 || c >= columnCount()) return false;
-    for (int r = 0; r < rowCount(); ++r) { auto* cell = cellAt(r, c); if (!cell || !cell->tableCellInterface()->isSelected()) return false; }
-    return true;
-  }
+  bool isRowSelected(int r) const override { return isAxisSelected(false, r); }
+  bool isColumnSelected(int c) const override { return isAxisSelected(true, c); }
   QList<int> selectedRows() const override { QList<int> result; for (int r = 0; r < rowCount(); ++r) if (isRowSelected(r)) result.append(r); return result; }
   QList<int> selectedColumns() const override { QList<int> result; for (int c = 0; c < columnCount(); ++c) if (isColumnSelected(c)) result.append(c); return result; }
   int selectedRowCount() const override { return selectedRows().size(); }
@@ -711,29 +719,23 @@ class DocumentSemanticNode final : public QAccessibleInterface,
   int rowExtent() const override { return rowSpan; }
   int columnExtent() const override { return columnSpan; }
   QAccessibleInterface* table() const override { return parent(); }
-  QList<QAccessibleInterface*> columnHeaderCells() const override {
+  QList<QAccessibleInterface*> headerCells(bool col) const {
     QList<QAccessibleInterface*> result;
     auto* parentTable = dynamic_cast<DocumentSemanticNode*>(parent());
     if (!parentTable || !isCell()) return result;
     for (auto id : parentTable->children) {
-      auto* header = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
-      if (header && header != this && header->kind == QAccessible::ColumnHeader
-          && (header->scope == "col" || header->scope == "auto") && header->row < row
-          && header->column < column + columnSpan && column < header->column + header->columnSpan) result.append(header);
+      auto* header = semanticNode(id);
+      if (!header || header == this) continue;
+      const bool match = col ? (header->kind == QAccessible::ColumnHeader && (header->scope == "col" || header->scope == "auto") &&
+                                header->row < row && header->column < column + columnSpan && column < header->column + header->columnSpan)
+                             : (header->kind == QAccessible::RowHeader && header->scope == "row" &&
+                                header->column < column && header->row < row + rowSpan && row < header->row + header->rowSpan);
+      if (match) result.append(header);
     }
     return result;
   }
-  QList<QAccessibleInterface*> rowHeaderCells() const override {
-    QList<QAccessibleInterface*> result;
-    auto* parentTable = dynamic_cast<DocumentSemanticNode*>(parent());
-    if (!parentTable || !isCell()) return result;
-    for (auto id : parentTable->children) {
-      auto* header = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
-      if (header && header != this && header->kind == QAccessible::RowHeader && header->scope == "row" && header->column < column
-          && header->row < row + rowSpan && row < header->row + header->rowSpan) result.append(header);
-    }
-    return result;
-  }
+  QList<QAccessibleInterface*> columnHeaderCells() const override { return headerCells(true); }
+  QList<QAccessibleInterface*> rowHeaderCells() const override { return headerCells(false); }
  private:
   AccessibleDocumentView* owner_;
   QPointer<DocumentView> view_;
@@ -784,10 +786,7 @@ QRect AccessibleDocumentView::semanticRect(int start, int end, QTextTable* table
   const auto block = v->document_->findBlock(start);
   const int node = table ? table->format().intProperty(QTextFormat::UserProperty + 21)
                          : block.blockFormat().intProperty(QTextFormat::UserProperty + 21);
-  for (const auto& region : v->horizontalRegions_) if (region.node == node) { rectangle.translate(-region.scroll, 0); break; }
-  rectangle.translate(v->contentLeft(), v->topPadding() - v->scrollValue());
-  rectangle.translate(v->viewport()->mapToGlobal(QPoint()));
-  return rectangle.toAlignedRect();
+  return toGlobalRect(v, rectangle, node);
 }
 
 void AccessibleDocumentView::ensureSemantics() const {
@@ -803,7 +802,7 @@ void AccessibleDocumentView::ensureSemantics() const {
   QVector<QAccessible::Id> attributesChanged, tablesChanged;
   QHash<QAccessible::Id, QVector<QAccessible::Id>> previousChildren;
   QHash<QAccessible::Id, QString> previousListMetadata;
-  for (auto id : semanticNodes_) if (auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id))) {
+  for (auto id : semanticNodes_) if (auto* item = DocumentSemanticNode::semanticNode(id)) {
     previousChildren.insert(id, item->children);
     if (item->isList()) previousListMetadata.insert(id, item->listMetadata());
   }
@@ -811,7 +810,7 @@ void AccessibleDocumentView::ensureSemantics() const {
                      const QString& name = QString(), const QString& description = QString()) {
     kept.insert(key);
     auto id = semanticNodes_.value(key);
-    auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id));
+    auto* item = DocumentSemanticNode::semanticNode(id);
     if (item && item->kind != role) { QAccessible::deleteAccessibleInterface(id); item = nullptr; }
     if (!item) {
       item = new DocumentSemanticNode(const_cast<AccessibleDocumentView*>(this));
@@ -824,7 +823,7 @@ void AccessibleDocumentView::ensureSemantics() const {
     item->name = name; item->description = description; item->children.clear();
     item->textTable = nullptr; item->target.clear(); item->level = 0; item->row = -1; item->column = -1;
     if (!parent) roots.append(id);
-    else if (auto* parentItem = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(parent))) parentItem->children.append(id);
+    else if (auto* parentItem = DocumentSemanticNode::semanticNode(parent)) parentItem->children.append(id);
     return item;
   };
   auto inlines = [&](const QTextBlock& block, QAccessible::Id parent, const QString& key) {
@@ -833,12 +832,10 @@ void AccessibleDocumentView::ensureSemantics() const {
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment(); const auto format = fragment.charFormat();
       if (!fragment.isValid()) continue;
-      const bool imageMetadata = format.hasProperty(QTextFormat::UserProperty + 17);
-      const bool image = imageMetadata && fragment.text().contains(QChar::ObjectReplacementCharacter);
+      const bool image = format.hasProperty(QTextFormat::UserProperty + 17) && fragment.text().contains(QChar::ObjectReplacementCharacter);
       QAccessible::Id inlineParent = parent;
       if (format.isAnchor() && !format.anchorHref().isEmpty()) {
-        QString label = plain(fragment.text());
-        if (imageMetadata) label.replace(QChar::ObjectReplacementCharacter, format.stringProperty(QTextFormat::UserProperty + 18));
+        const QString label = fragmentPlainText(fragment);
         if (previousLink && previousLink->end == fragment.position() && previousLink->target == format.anchorHref()) {
           previousLink->end += fragment.length(); previousLink->name += label;
         } else {
@@ -874,10 +871,7 @@ void AccessibleDocumentView::ensureSemantics() const {
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment();
       if (!fragment.isValid() || fragment.charFormat().boolProperty(QTextFormat::UserProperty + 12)) continue;
-      QString part = plain(fragment.text());
-      if (fragment.charFormat().hasProperty(QTextFormat::UserProperty + 17))
-        part.replace(QChar::ObjectReplacementCharacter, fragment.charFormat().stringProperty(QTextFormat::UserProperty + 18));
-      label += part;
+      label += fragmentPlainText(fragment);
     }
     return label;
   };
@@ -987,7 +981,7 @@ void AccessibleDocumentView::ensureSemantics() const {
       extendLists(block.position() + block.length() - 1);
     }
     if (block.blockFormat().intProperty(QTextFormat::UserProperty + 1) == 1) {
-      auto* previous = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(semanticNodes_.value(key)));
+      auto* previous = DocumentSemanticNode::semanticNode(semanticNodes_.value(key));
       const int oldLevel = previous ? previous->level : -1;
       auto* heading = acquire(key, QAccessible::Heading, parent, block.position(), block.position() + block.length() - 1, blockLabel(block));
       heading->level = block.blockFormat().intProperty(QTextFormat::UserProperty + 7);
@@ -996,10 +990,10 @@ void AccessibleDocumentView::ensureSemantics() const {
     }
     inlines(block, parent, key);
   }
-  for (auto id : semanticNodes_) if (auto* list = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id))) {
+  for (auto id : semanticNodes_) if (auto* list = DocumentSemanticNode::semanticNode(id)) {
     if (list->kind != QAccessible::List) continue;
     int position = 0;
-    for (auto child : list->children) if (auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(child))) {
+    for (auto child : list->children) if (auto* item = DocumentSemanticNode::semanticNode(child)) {
       item->listPosition = ++position; item->listSize = list->children.size();
     }
   }
@@ -1010,19 +1004,15 @@ void AccessibleDocumentView::ensureSemantics() const {
     reordered = true;
   }
   reordered |= roots != semanticRoots_;
-  for (auto id : semanticNodes_) if (auto* item = dynamic_cast<DocumentSemanticNode*>(QAccessible::accessibleInterface(id))) {
+  for (auto id : semanticNodes_) if (auto* item = DocumentSemanticNode::semanticNode(id)) {
     if (previousChildren.contains(id) && previousChildren.value(id) != item->children) reordered = true;
     if (previousListMetadata.contains(id) && previousListMetadata.value(id) != item->listMetadata()) attributesChanged.append(id);
   }
   semanticRoots_ = roots;
   rebuildingSemantics_ = false;
-  if (reordered) { QAccessibleEvent event(v, QAccessible::ObjectReorder); QAccessible::updateAccessibility(&event); }
-  for (auto id : renamed) if (auto* item = QAccessible::accessibleInterface(id)) {
-    QAccessibleEvent event(item, QAccessible::NameChanged); QAccessible::updateAccessibility(&event);
-  }
-  for (auto id : attributesChanged) if (auto* item = QAccessible::accessibleInterface(id)) {
-    QAccessibleEvent event(item, QAccessible::ObjectAttributeChanged); QAccessible::updateAccessibility(&event);
-  }
+  if (reordered) emitAccessibleEvent(v, QAccessible::ObjectReorder);
+  emitAccessibleEvents(renamed, QAccessible::NameChanged);
+  emitAccessibleEvents(attributesChanged, QAccessible::ObjectAttributeChanged);
   for (auto id : tablesChanged) if (auto* item = QAccessible::accessibleInterface(id)) {
     QAccessibleTableModelChangeEvent event(item, QAccessibleTableModelChangeEvent::ModelReset); QAccessible::updateAccessibility(&event);
   }
@@ -1049,9 +1039,8 @@ QAccessibleInterface* AccessibleDocumentView::childAt(int x, int y) const {
   const auto* v = view();
   const int offset = v && v->document_ ? v->document_->documentLayout()->hitTest(
     v->hitDocumentPoint(v->viewport()->mapFromGlobal(QPoint(x, y))), Qt::FuzzyHit) : -1;
-  for (auto id : semanticRoots_) if (auto* item = QAccessible::accessibleInterface(id))
-    if (auto* semantic = dynamic_cast<DocumentSemanticNode*>(item))
-      if (offset >= semantic->start && offset <= semantic->end && !item->state().invisible && item->rect().contains(x, y)) return item;
+  for (auto id : semanticRoots_) if (auto* semantic = DocumentSemanticNode::semanticNode(id))
+    if (offset >= semantic->start && offset <= semantic->end && !semantic->state().invisible && semantic->rect().contains(x, y)) return semantic;
   return QAccessibleWidget::childAt(x, y);
 }
 

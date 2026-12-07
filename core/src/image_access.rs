@@ -40,20 +40,32 @@ fn mime_for_extension(ext: &str) -> Option<&'static str> {
   }
 }
 
-fn has_protocol(value: &str) -> bool {
-  let bytes = value.as_bytes();
-  if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-    return false;
+fn unsupported_image_source<T>() -> CommandResult<T> {
+  CommandResult::failure(
+    "UNSUPPORTED_IMAGE_SOURCE",
+    text(
+      "仅支持当前 Markdown 文件旁的相对路径图片。",
+      "Only images with a relative path next to this Markdown file are supported.",
+    ),
+  )
+}
+
+fn image_not_found<T>() -> CommandResult<T> {
+  CommandResult::failure(
+    "IMAGE_NOT_FOUND",
+    text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
+  )
+}
+
+fn image_io_error<T>(err: &std::io::Error) -> CommandResult<T> {
+  if err.kind() == std::io::ErrorKind::NotFound {
+    image_not_found()
+  } else {
+    CommandResult::failure(
+      "IMAGE_READ_FAILED",
+      text("无法读取图片，请检查权限或文件状态。", "Can't read the image. Check its permissions and status."),
+    )
   }
-  for (i, b) in bytes.iter().enumerate() {
-    if *b == b':' {
-      return i > 0;
-    }
-    if !(b.is_ascii_alphanumeric() || *b == b'+' || *b == b'.' || *b == b'-') {
-      return false;
-    }
-  }
-  false
 }
 
 struct OpenedLocalImage {
@@ -79,14 +91,8 @@ fn open_authorized_local_image<T>(
   let trimmed = raw_src.trim();
   let cleaned = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
 
-  if has_protocol(cleaned) || Path::new(cleaned).is_absolute() {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_IMAGE_SOURCE",
-      text(
-        "仅支持当前 Markdown 文件旁的相对路径图片。",
-        "Only images with a relative path next to this Markdown file are supported.",
-      ),
-    ));
+  if crate::link_access::protocol_of(cleaned).is_some() || Path::new(cleaned).is_absolute() {
+    return Err(unsupported_image_source());
   }
 
   let extension = Path::new(cleaned).extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -98,13 +104,7 @@ fn open_authorized_local_image<T>(
   };
 
   let Some(image_path) = resolve_document_relative_path(Path::new(document_path), cleaned) else {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_IMAGE_SOURCE",
-      text(
-        "仅支持当前 Markdown 文件旁的相对路径图片。",
-        "Only images with a relative path next to this Markdown file are supported.",
-      ),
-    ));
+    return Err(unsupported_image_source());
   };
 
   let file = match open_image_file(&image_path) {
@@ -118,30 +118,10 @@ fn open_authorized_local_image<T>(
   if !opened_image_matches(&file, &image_path) {
     return Err(CommandResult::failure("UNSUPPORTED_IMAGE_SOURCE", "Image path changed while opening."));
   }
-  let metadata = match file.metadata() {
-    Ok(m) => m,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return Err(CommandResult::failure(
-        "IMAGE_NOT_FOUND",
-        text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-      ));
-    }
-    Err(_) => {
-      return Err(CommandResult::failure(
-        "IMAGE_READ_FAILED",
-        text(
-          "无法读取图片，请检查权限或文件状态。",
-          "Can't read the image. Check its permissions and status.",
-        ),
-      ));
-    }
-  };
+  let metadata = file.metadata().map_err(|err| image_io_error(&err))?;
 
   if !metadata.is_file() {
-    return Err(CommandResult::failure(
-      "IMAGE_NOT_FOUND",
-      text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-    ));
+    return Err(image_not_found());
   }
 
   let limit = max_bytes.unwrap_or(DEFAULT_MAX_MARKDOWN_IMAGE_BYTES);
@@ -203,25 +183,9 @@ pub fn read_local_image(
   let modified_at = metadata_modified_token(&opened.metadata);
   let capacity = usize::try_from(opened.metadata.len()).unwrap_or(0);
   let mut bytes = Vec::with_capacity(capacity);
-  let read_result = opened.file.take(opened.limit.saturating_add(1)).read_to_end(&mut bytes);
-  match read_result {
-    Ok(_) => {}
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "IMAGE_NOT_FOUND",
-        text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-      );
-    }
-    Err(_) => {
-      return CommandResult::failure(
-        "IMAGE_READ_FAILED",
-        text(
-          "无法读取图片，请检查权限或文件状态。",
-          "Can't read the image. Check its permissions and status.",
-        ),
-      );
-    }
-  };
+  if let Err(err) = opened.file.take(opened.limit.saturating_add(1)).read_to_end(&mut bytes) {
+    return image_io_error(&err);
+  }
 
   if bytes.len() as u64 > opened.limit {
     return CommandResult::failure("IMAGE_TOO_LARGE", "Image exceeds the size limit.");

@@ -13,7 +13,7 @@ use crate::types::{CommandResult, EmptyPayload, LinkInspectData};
 
 const DANGEROUS_PROTOCOLS: &[&str] = &["javascript:", "data:", "vbscript:", "file:"];
 
-fn protocol_of(value: &str) -> Option<String> {
+pub(crate) fn protocol_of(value: &str) -> Option<String> {
   let bytes = value.as_bytes();
   if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
     return None;
@@ -29,6 +29,16 @@ fn protocol_of(value: &str) -> Option<String> {
   None
 }
 
+fn unsupported_link() -> CommandResult<LinkInspectData> {
+  CommandResult::failure(
+    "UNSUPPORTED_LINK",
+    text(
+      "只能打开 Markdown 链接或安全外部链接。",
+      "Only Markdown links or safe external links can be opened.",
+    ),
+  )
+}
+
 pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResult<LinkInspectData> {
   if document_path.trim().is_empty() {
     return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
@@ -38,16 +48,13 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
   }
 
   let href = raw_href.trim();
-  let protocol = protocol_of(href);
-
-  if let Some(ref p) = protocol {
+  if let Some(p) = protocol_of(href) {
     if DANGEROUS_PROTOCOLS.contains(&p.as_str()) {
       return CommandResult::failure(
         "DANGEROUS_PROTOCOL",
         text("已阻止不安全链接。", "Blocked an unsafe link."),
       );
     }
-
     if p == "http:" || p == "https:" {
       return match Url::parse(href) {
         Ok(url) => CommandResult::success(LinkInspectData::External {
@@ -57,37 +64,16 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
         Err(_) => CommandResult::failure("UNSUPPORTED_LINK", text("链接无效。", "Invalid link.")),
       };
     }
-
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
+    return unsupported_link();
   }
 
   // The href is passed as authored: `resolve_document_relative_path` drops the
   // query and fragment and percent-decodes it exactly once.
-  let Some(local_path) = resolve_document_relative_path(Path::new(document_path), href) else {
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
+  let Some(local_path) =
+    resolve_document_relative_path(Path::new(document_path), href).filter(|p| is_markdown_path(p))
+  else {
+    return unsupported_link();
   };
-
-  if !is_markdown_path(&local_path) {
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
-  }
 
   match read_markdown_file(local_path.to_string_lossy().as_ref()) {
     CommandResult::Ok { data, .. } => {

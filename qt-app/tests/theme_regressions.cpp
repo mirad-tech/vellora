@@ -9,8 +9,12 @@
 #include "main_window.h"
 #include "source_view.h"
 #include "theme.h"
+#include "test_helpers.h"
 
 namespace {
+
+using test_helpers::countColor;
+using test_helpers::countNearColor;
 
 double relativeLuminance(const QColor& colour) {
   auto channel = [](double value) {
@@ -26,33 +30,9 @@ double contrastRatio(const QColor& a, const QColor& b) {
   return (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
 }
 
-int countColour(const QImage& image, const QColor& target) {
-  int count = 0;
-  for (int y = 0; y < image.height(); ++y) {
-    for (int x = 0; x < image.width(); ++x) {
-      if (image.pixelColor(x, y) == target) ++count;
-    }
-  }
-  return count;
-}
-
-// Link text is thin and anti-aliased, so how many pixels land on the exact
-// accent colour depends on the platform's fonts and rasteriser (Ubuntu 24.04
-// arm64 renders far fewer than Windows or Debian). Count pixels within a small
-// per-channel tolerance of the accent instead; the light and dark accents are
-// far apart, so this still tells which palette the links were drawn with.
+int countColour(const QImage& image, const QColor& target) { return countColor(image, target); }
 int countNearColour(const QImage& image, const QColor& target, int tolerance = 40) {
-  int count = 0;
-  for (int y = 0; y < image.height(); ++y) {
-    for (int x = 0; x < image.width(); ++x) {
-      const QColor c = image.pixelColor(x, y);
-      if (qAbs(c.red() - target.red()) <= tolerance &&
-          qAbs(c.green() - target.green()) <= tolerance &&
-          qAbs(c.blue() - target.blue()) <= tolerance)
-        ++count;
-    }
-  }
-  return count;
+  return countNearColor(image, target, tolerance);
 }
 
 QByteArray accentCounts(const QImage& image) {
@@ -62,15 +42,7 @@ QByteArray accentCounts(const QImage& image) {
       .toUtf8();
 }
 
-void setScheme(Qt::ColorScheme scheme) {
-  qApp->setProperty("velloraTestDark", scheme == Qt::ColorScheme::Dark);
-  if (auto* hints = QGuiApplication::styleHints()) {
-    hints->setColorScheme(scheme);
-    QMetaObject::invokeMethod(hints, "colorSchemeChanged", Qt::DirectConnection,
-                              Q_ARG(Qt::ColorScheme, scheme));
-  }
-  QCoreApplication::processEvents();
-}
+void setScheme(Qt::ColorScheme scheme) { test_helpers::setTestColorScheme(scheme); }
 
 }  // namespace
 
@@ -80,20 +52,13 @@ class ThemeRegressions : public QObject {
 
   QString fixture(const QByteArray& content, const QString& name = QStringLiteral("theme.md")) {
     const QString path = files_.filePath(name);
-    QFile file(path);
-    if (file.open(QIODevice::WriteOnly)) file.write(content);
+    test_helpers::writeBytes(path, content);
     return path;
   }
 
  private slots:
   void initTestCase() { QVERIFY(files_.isValid()); }
-  void cleanup() {
-    qApp->setProperty("velloraTestDark", QVariant());
-    if (auto* hints = QGuiApplication::styleHints()) {
-      hints->unsetColorScheme();
-    }
-    QCoreApplication::processEvents();
-  }
+  void cleanup() { test_helpers::resetTestColorScheme(); }
 
   void darkAndLightTokensHaveDistinctAccessiblePalettes() {
     setScheme(Qt::ColorScheme::Light);

@@ -82,10 +82,8 @@ pub fn resolve_entry(path: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
 /// renamed as itself.
 #[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-  use std::os::windows::ffi::OsStrExt;
   use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-  let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-  let (source, target) = (wide(from), wide(to));
+  let (source, target) = (crate::reliable_save::wide_path(from), crate::reliable_save::wide_path(to));
   // Flags 0: no MOVEFILE_REPLACE_EXISTING, so an existing target fails with
   // ERROR_ALREADY_EXISTS, and no MOVEFILE_COPY_ALLOWED, so nothing is copied.
   // NTFS still allows a case-only change of the same entry.
@@ -234,13 +232,10 @@ fn create_new_file(path: &Path) -> io::Result<()> {
 /// entry. An empty `name` picks the first free "未命名.md", "未命名 2.md", ...
 pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<EntryPayload> {
   let trimmed = directory.trim();
-  if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."));
-  }
   // Keep the folder as the caller named it: canonicalizing would follow a
   // junction or symlink, and the file tree would no longer find the new file.
   let directory = Path::new(trimmed);
-  if !directory.is_absolute() {
+  if trimmed.is_empty() || !directory.is_absolute() {
     return CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."));
   }
   match fs::metadata(directory) {
@@ -306,19 +301,20 @@ pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
       text("只能删除 .md 或 .markdown 文件。", "Only .md or .markdown files can be deleted."),
     );
   }
+  let remove_failed = |error: io::Error| {
+    CommandResult::failure(
+      "REMOVE_FAILED",
+      if is_english() {
+        format!("Can't delete the file: {error}")
+      } else {
+        format!("无法删除文件：{error}")
+      },
+    )
+  };
   let metadata = match fs::symlink_metadata(path) {
     Ok(metadata) => metadata,
     Err(error) if error.kind() == io::ErrorKind::NotFound => return CommandResult::success(EmptyPayload {}),
-    Err(error) => {
-      return CommandResult::failure(
-        "REMOVE_FAILED",
-        if is_english() {
-          format!("Can't delete the file: {error}")
-        } else {
-          format!("无法删除文件：{error}")
-        },
-      )
-    }
+    Err(error) => return remove_failed(error),
   };
   if !metadata.is_file() {
     return CommandResult::failure(
@@ -335,14 +331,7 @@ pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
   match fs::remove_file(path) {
     Ok(()) => CommandResult::success(EmptyPayload {}),
     Err(error) if error.kind() == io::ErrorKind::NotFound => CommandResult::success(EmptyPayload {}),
-    Err(error) => CommandResult::failure(
-      "REMOVE_FAILED",
-      if is_english() {
-        format!("Can't delete the file: {error}")
-      } else {
-        format!("无法删除文件：{error}")
-      },
-    ),
+    Err(error) => remove_failed(error),
   }
 }
 
@@ -400,10 +389,7 @@ mod tests {
   fn untitled_files_never_replace_existing_ones() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("未命名.md"), "keep").unwrap();
-    let created = match create_markdown_entry(dir.path().to_str().unwrap(), "") {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let created = create_markdown_entry(dir.path().to_str().unwrap(), "").into_result().unwrap();
     assert_eq!(created.name, "未命名 2.md");
     assert_eq!(fs::read_to_string(dir.path().join("未命名.md")).unwrap(), "keep");
     assert!(fs::read(dir.path().join("未命名 2.md")).unwrap().is_empty());
@@ -415,12 +401,8 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let directory = dir.path().to_str().unwrap();
     let names = with_language(Language::English, || {
-      [create_markdown_entry(directory, ""), create_markdown_entry(directory, "")].map(
-        |result| match result {
-          CommandResult::Ok { data, .. } => data.name,
-          other => panic!("{other:?}"),
-        },
-      )
+      [create_markdown_entry(directory, ""), create_markdown_entry(directory, "")]
+        .map(|result| result.into_result().unwrap().name)
     });
     assert_eq!(names, ["Untitled.md".to_string(), "Untitled 2.md".to_string()]);
     assert_eq!(validate_new_name("", true), Err("名称不能为空。"));
@@ -434,12 +416,8 @@ mod tests {
       );
       assert_eq!(validate_new_name("con.md", true), Err("This name is reserved by Windows. Choose another."));
       assert_eq!(validate_new_name("notes.txt", true), Err("File extension must be .md or .markdown."));
-      match create_markdown_entry("relative", "") {
-        CommandResult::Err { code, message, .. } => {
-          assert_eq!((code.as_str(), message.as_str()), ("INVALID_ARGUMENT", "Invalid path."))
-        }
-        other => panic!("{other:?}"),
-      }
+      let err = create_markdown_entry("relative", "").into_result().unwrap_err();
+      assert_eq!((err.code.as_str(), err.message.as_str()), ("INVALID_ARGUMENT", "Invalid path."));
     });
   }
 
@@ -447,26 +425,24 @@ mod tests {
   fn named_creation_validates_and_refuses_existing_entries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap();
-    assert!(matches!(create_markdown_entry(root, "notes.md"), CommandResult::Ok { .. }));
-    let again = create_markdown_entry(root, "notes.md");
-    assert!(matches!(again, CommandResult::Err { ref code, .. } if code == "TARGET_EXISTS"), "{again:?}");
+    create_markdown_entry(root, "notes.md").into_result().unwrap();
+    assert_eq!(create_markdown_entry(root, "notes.md").into_result().unwrap_err().code, "TARGET_EXISTS");
     if cfg!(windows) {
-      let other_case = create_markdown_entry(root, "NOTES.md");
-      assert!(matches!(other_case, CommandResult::Err { ref code, .. } if code == "TARGET_EXISTS"));
+      assert_eq!(create_markdown_entry(root, "NOTES.md").into_result().unwrap_err().code, "TARGET_EXISTS");
     }
     for name in ["notes.txt", "bad?.md", "con.md", " lead.md"] {
-      let result = create_markdown_entry(root, name);
-      assert!(
-        matches!(result, CommandResult::Err { ref code, .. } if code == "INVALID_NAME"),
-        "{name}: {result:?}"
-      );
+      assert_eq!(create_markdown_entry(root, name).into_result().unwrap_err().code, "INVALID_NAME", "{name}");
     }
     let missing = dir.path().join("missing");
-    let result = create_markdown_entry(missing.to_str().unwrap(), "");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_FOUND"), "{result:?}");
+    assert_eq!(
+      create_markdown_entry(missing.to_str().unwrap(), "").into_result().unwrap_err().code,
+      "NOT_FOUND"
+    );
     let file = dir.path().join("notes.md");
-    let result = create_markdown_entry(file.to_str().unwrap(), "");
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_A_DIRECTORY"), "{result:?}");
+    assert_eq!(
+      create_markdown_entry(file.to_str().unwrap(), "").into_result().unwrap_err().code,
+      "NOT_A_DIRECTORY"
+    );
   }
 
   #[test]
@@ -479,14 +455,10 @@ mod tests {
       eprintln!("skipped: this system cannot create a directory link");
       return;
     }
-    let created = match create_markdown_entry(link.to_str().unwrap(), "") {
-      CommandResult::Ok { data, .. } => data,
-      other => panic!("{other:?}"),
-    };
+    let created = create_markdown_entry(link.to_str().unwrap(), "").into_result().unwrap();
     assert!(Path::new(&created.path).starts_with(&link), "{created:?}");
     assert_eq!(PathBuf::from(&created.real_path), fs::canonicalize(real.join("未命名.md")).unwrap());
-    let relative = create_markdown_entry("relative", "");
-    assert!(matches!(relative, CommandResult::Err { ref code, .. } if code == "INVALID_ARGUMENT"));
+    assert_eq!(create_markdown_entry("relative", "").into_result().unwrap_err().code, "INVALID_ARGUMENT");
   }
 
   #[test]
@@ -494,26 +466,26 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let empty = dir.path().join("empty.md");
     fs::write(&empty, "").unwrap();
-    assert!(matches!(remove_empty_markdown(empty.to_str().unwrap()), CommandResult::Ok { .. }));
+    remove_empty_markdown(empty.to_str().unwrap()).into_result().unwrap();
     assert!(!empty.exists());
-    assert!(matches!(remove_empty_markdown(empty.to_str().unwrap()), CommandResult::Ok { .. }));
+    remove_empty_markdown(empty.to_str().unwrap()).into_result().unwrap();
 
     let written = dir.path().join("written.md");
     fs::write(&written, "keep").unwrap();
-    let result = remove_empty_markdown(written.to_str().unwrap());
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_EMPTY"), "{result:?}");
+    assert_eq!(remove_empty_markdown(written.to_str().unwrap()).into_result().unwrap_err().code, "NOT_EMPTY");
     assert_eq!(fs::read_to_string(&written).unwrap(), "keep");
 
     let text = dir.path().join("empty.txt");
     fs::write(&text, "").unwrap();
-    let result = remove_empty_markdown(text.to_str().unwrap());
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "UNSUPPORTED_FILE_TYPE"));
+    assert_eq!(
+      remove_empty_markdown(text.to_str().unwrap()).into_result().unwrap_err().code,
+      "UNSUPPORTED_FILE_TYPE"
+    );
     assert!(text.exists());
 
     let folder = dir.path().join("folder.md");
     fs::create_dir(&folder).unwrap();
-    let result = remove_empty_markdown(folder.to_str().unwrap());
-    assert!(matches!(result, CommandResult::Err { ref code, .. } if code == "NOT_A_FILE"), "{result:?}");
+    assert_eq!(remove_empty_markdown(folder.to_str().unwrap()).into_result().unwrap_err().code, "NOT_A_FILE");
     assert!(folder.is_dir());
   }
 

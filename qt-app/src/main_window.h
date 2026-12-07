@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVector>
 #include <functional>
+#include <optional>
 
 #include "app_settings.h"
 #include "update_check.h"
@@ -25,10 +26,6 @@ class SettingsPage;
 class UpdateNotice;
 namespace app_update {
 class Downloader;
-}
-namespace update_check {
-class Checker;
-struct Result;
 }
 class QStackedLayout;
 class QHBoxLayout;
@@ -124,7 +121,6 @@ class MainWindow : public QMainWindow {
   void setToolbarHidden(bool hidden, bool animate = true);
   void updateToolbarAutoHide();
   void showUpdateResult(const update_check::Result& result, bool silent);
-  void positionUpdateNotice();
   void chooseFile();
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void finishAsync();
@@ -138,17 +134,30 @@ class MainWindow : public QMainWindow {
   // Writes the draft to `path`, created when absent, and makes it the open
   // document; the draft, undo history and scroll are kept.
   bool saveTo(const QString& path);
+  void resetSessionState();
+  void setDocumentFields(const QString& path = {}, const QString& name = {}, const QString& content = {},
+                         const QString& lineEnding = QStringLiteral("\n"));
+  void applyDocumentPlan(QJsonObject& payload, const QString& markdown);
+  void runWorker(bool& busyFlag, std::function<QJsonObject()> work, std::function<void(QJsonObject)> onDone);
+  void runAsyncPlan(const QString& markdown, std::function<void(QJsonObject)> onReady);
+  void noteDocumentEdited();
+  QJsonObject runTreeMutation(bool folder, const QString& rebaseFrom, std::function<QJsonObject()> op);
+  void pruneFreshFiles(const QString& path, const QString& extra = QString());
+  void retargetSessionPath(const QString& sessionPath, const QString& newName = QString());
+  bool isOperationBusy() const { return modalOpen_ || busy_ || opening_ || planning_; }
+  bool isBusy() const { return isOperationBusy() || compositionActive(); }
+  void focusActiveView();
+  void afterConfirmedSwitch(std::function<void(quint64)> action);
+  bool confirmSaveOrDiscard(const QString& message, const QString& saveLabel, const QString& discardLabel);
   // Takes the payload by value so its plan can be handed to the view as the
   // only reference and freed as soon as the view is built (see setPlan).
   void applyDocument(QJsonObject payload);
   void setMode(int mode);
   void setModeWithPlan(int mode, const QJsonObject* precomputedPlan);
   void refreshIdentity();
-  void markDirtyIfNeeded();
   void refreshOutline(const QJsonObject& plan);
   void refreshOutlineForDraft(bool force = false);
   void updateActiveHeading();
-  void runSearch(bool forward = true);
   void refreshSearch(bool resetIndex = false);
   void showSourceMatch(int index);
   void replaceCurrent();
@@ -265,7 +274,8 @@ class MainWindow : public QMainWindow {
   QString downloadedUpdate_;
   QString updateFailure_;
   bool installOnClose_ = false;
-  bool updateInstallable() const;
+  std::optional<update_check::Asset> installableUpdateAsset() const;
+  bool updateInstallable() const { return installableUpdateAsset().has_value(); }
   void startUpdateDownload();
   void restartToUpdate();
   void syncUpdateState();

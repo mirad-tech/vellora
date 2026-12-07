@@ -2,7 +2,6 @@
 
 #include <QApplication>
 #include <QCoreApplication>
-#include <QDesktopServices>
 #include <QGraphicsDropShadowEffect>
 #include <QListWidget>
 #include <QStackedWidget>
@@ -16,7 +15,6 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStyle>
-#include <QStyleHints>
 #include <QVBoxLayout>
 #include <QAction>
 #include <QIcon>
@@ -56,32 +54,92 @@ QString languageTag(app_settings::LanguageChoice choice) {
                                                            : QString();
 }
 
+void repolish(QWidget* widget) {
+  widget->style()->unpolish(widget);
+  widget->style()->polish(widget);
+}
+
+template <typename Layout>
+Layout* zeroLayout(QWidget* parent = nullptr, int spacing = 0) {
+  auto* layout = parent ? new Layout(parent) : new Layout;
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(spacing);
+  return layout;
+}
+
+QLabel* plainLabel(const QString& text, QWidget* parent, bool wrap = false) {
+  auto* label = new QLabel(text, parent);
+  label->setTextFormat(Qt::PlainText);
+  if (wrap) {
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  }
+  return label;
+}
+
+QPushButton* actionButton(const QString& text, QWidget* parent, int height = 32,
+                          const char* objectName = nullptr) {
+  auto* button = new QPushButton(text, parent);
+  if (objectName) button->setObjectName(QString::fromLatin1(objectName));
+  button->setFixedHeight(height);
+  button->setCursor(Qt::PointingHandCursor);
+  return button;
+}
+
+QString appVersionText() {
+  const QString version = QCoreApplication::applicationVersion();
+  return QStringLiteral("Vellora %1").arg(version.isEmpty() ? QStringLiteral("-") : version);
+}
+
+QString firstShortcutText(shortcuts::Action action) {
+  const QKeySequence seq = shortcuts::sequence(action);
+  return shortcuts::toText(seq.isEmpty() ? QKeyCombination() : seq[0]);
+}
+
+int keyCapWidth(const QString& part, const QFontMetrics& metrics) {
+  return part == QStringLiteral("/") ? metrics.horizontalAdvance(part) + 4
+                                     : qMax(22, metrics.horizontalAdvance(part) + 14);
+}
+
+int keyCapsTotalWidth(const QStringList& parts, const QFontMetrics& metrics, int gap = 4) {
+  int total = 0;
+  for (const QString& part : parts) total += keyCapWidth(part, metrics) + gap;
+  return total > 0 ? total - gap : 0;
+}
+
+template <typename Layout>
+Layout* makeCardRow(QWidget* card, QWidget*& rowOut, int top, int bottom, int spacing = 0) {
+  rowOut = new QWidget(card);
+  rowOut->setAttribute(Qt::WA_StyledBackground, true);
+  rowOut->setProperty("cardRow", true);
+  auto* layout = new Layout(rowOut);
+  layout->setContentsMargins(16, top, 16, bottom);
+  if (spacing > 0) layout->setSpacing(spacing);
+  card->layout()->addWidget(rowOut);
+  return layout;
+}
+
+void configureInteractiveButton(QAbstractButton* button) {
+  button->setCursor(Qt::PointingHandCursor);
+  button->setFocusPolicy(Qt::StrongFocus);
+  button->setAttribute(Qt::WA_Hover, true);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- ToggleSwitch
 
 ToggleSwitch::ToggleSwitch(QWidget* parent) : QAbstractButton(parent) {
   setCheckable(true);
-  setCursor(Qt::PointingHandCursor);
-  setFocusPolicy(Qt::StrongFocus);
-  setAttribute(Qt::WA_Hover, true);
+  configureInteractiveButton(this);
   setFixedSize(sizeHint());
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, [this] { update(); });
-  }
+  theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
 QSize ToggleSwitch::sizeHint() const { return QSize(40, 24); }
 
-void ToggleSwitch::enterEvent(QEnterEvent* event) {
-  QAbstractButton::enterEvent(event);
-  update();
-}
-
-void ToggleSwitch::leaveEvent(QEvent* event) {
-  QAbstractButton::leaveEvent(event);
-  update();
-}
+void ToggleSwitch::enterEvent(QEnterEvent* event) { QAbstractButton::enterEvent(event); update(); }
+void ToggleSwitch::leaveEvent(QEvent* event) { QAbstractButton::leaveEvent(event); update(); }
 
 void ToggleSwitch::keyPressEvent(QKeyEvent* event) {
   if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
@@ -286,9 +344,7 @@ class SelectPopup final : public QWidget {
 
 SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
     : QAbstractButton(parent), labels_(labels.isEmpty() ? QStringList{QString()} : labels) {
-  setCursor(Qt::PointingHandCursor);
-  setFocusPolicy(Qt::StrongFocus);
-  setAttribute(Qt::WA_Hover, true);
+  configureInteractiveButton(this);
   setFixedSize(sizeHint());
   setText(labels_.value(current_));
   setAccessibleDescription(text());
@@ -296,9 +352,7 @@ SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
     if (isOpen()) popup_->close();
     else openPopup();
   });
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, [this] { update(); });
-  }
+  theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
 QSize SelectBox::sizeHint() const {
@@ -394,25 +448,10 @@ void SelectBox::keyPressEvent(QKeyEvent* event) {
   QAbstractButton::keyPressEvent(event);
 }
 
-void SelectBox::enterEvent(QEnterEvent* event) {
-  QAbstractButton::enterEvent(event);
-  update();
-}
-
-void SelectBox::leaveEvent(QEvent* event) {
-  QAbstractButton::leaveEvent(event);
-  update();
-}
-
-void SelectBox::focusInEvent(QFocusEvent* event) {
-  QAbstractButton::focusInEvent(event);
-  update();
-}
-
-void SelectBox::focusOutEvent(QFocusEvent* event) {
-  QAbstractButton::focusOutEvent(event);
-  update();
-}
+void SelectBox::enterEvent(QEnterEvent* event) { QAbstractButton::enterEvent(event); update(); }
+void SelectBox::leaveEvent(QEvent* event) { QAbstractButton::leaveEvent(event); update(); }
+void SelectBox::focusInEvent(QFocusEvent* event) { QAbstractButton::focusInEvent(event); update(); }
+void SelectBox::focusOutEvent(QFocusEvent* event) { QAbstractButton::focusOutEvent(event); update(); }
 
 // ---------------------------------------------------------------- page parts
 
@@ -458,21 +497,13 @@ class SettingRow final : public QWidget {
     layout_->setContentsMargins(indented ? 32 : 16, 12, 16, 12);
     layout_->setSpacing(16);
     auto* textBox = new QWidget(this);
-    auto* textLayout = new QVBoxLayout(textBox);
-    textLayout->setContentsMargins(0, 0, 0, 0);
-    textLayout->setSpacing(2);
-    label_ = new QLabel(text, textBox);
+    auto* textLayout = zeroLayout<QVBoxLayout>(textBox, 2);
+    label_ = plainLabel(text, textBox, true);
     label_->setProperty(indented ? "rowLabelMuted" : "rowLabel", true);
-    label_->setTextFormat(Qt::PlainText);
-    label_->setWordWrap(true);
-    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     if (control) label_->setBuddy(control);
     textLayout->addWidget(label_);
-    description_ = new QLabel(description, textBox);
+    description_ = plainLabel(description, textBox, true);
     description_->setProperty("hint", true);
-    description_->setTextFormat(Qt::PlainText);
-    description_->setWordWrap(true);
-    description_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     description_->setVisible(!description.isEmpty());
     textLayout->addWidget(description_);
     textBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -534,8 +565,7 @@ void updateRowDividers(QWidget* card) {
     const bool divided = !first;
     if (widget->property("divided").toBool() != divided) {
       widget->setProperty("divided", divided);
-      widget->style()->unpolish(widget);
-      widget->style()->polish(widget);
+      repolish(widget);
     }
     first = false;
   }
@@ -610,29 +640,21 @@ void paintKeyCaps(QPainter* painter, const QRect& area, const QStringList& parts
   const QFontMetrics metrics(font);
   constexpr int kGap = 4;
   constexpr int kHeight = 22;
-  int total = 0;
-  auto widthOf = [&](const QString& part) {
-    return part == QStringLiteral("/") ? metrics.horizontalAdvance(part) + 4
-                                       : qMax(22, metrics.horizontalAdvance(part) + 14);
-  };
-  for (const QString& part : parts) total += widthOf(part) + kGap;
-  total -= kGap;
+  const int total = keyCapsTotalWidth(parts, metrics, kGap);
   int x = alignRight ? area.right() - total + 1 : area.left();
   const int y = area.center().y() - kHeight / 2 + 1;
   for (const QString& part : parts) {
-    const int w = widthOf(part);
+    const int w = keyCapWidth(part, metrics);
     if (part == QStringLiteral("/")) {
       painter->setPen(theme::faint());
       painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
-      x += w + kGap;
-      continue;
+    } else {
+      painter->setPen(QPen(border, 1));
+      painter->setBrush(fill);
+      painter->drawRoundedRect(QRectF(x + 0.5, y + 0.5, w - 1, kHeight - 1), 5, 5);
+      painter->setPen(text);
+      painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     }
-    const QRectF cap(x + 0.5, y + 0.5, w - 1, kHeight - 1);
-    painter->setPen(QPen(border, 1));
-    painter->setBrush(fill);
-    painter->drawRoundedRect(cap, 5, 5);
-    painter->setPen(text);
-    painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     x += w + kGap;
   }
 }
@@ -671,11 +693,7 @@ class FixedKeyCaps final : public QWidget {
   }
   QSize sizeHint() const override {
     const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
-    int total = 0;
-    for (const QString& part : parts_)
-      total += (part == QStringLiteral("/") ? metrics.horizontalAdvance(part) + 4
-                                           : qMax(22, metrics.horizontalAdvance(part) + 14)) + 4;
-    return QSize(total, 30);
+    return QSize(keyCapsTotalWidth(parts_, metrics) + (parts_.isEmpty() ? 0 : 4), 30);
   }
 
  protected:
@@ -701,9 +719,7 @@ class ThemeTile final : public QAbstractButton {
     setAccessibleName(text);
     setCheckable(true);
     setAutoExclusive(true);
-    setCursor(Qt::PointingHandCursor);
-    setFocusPolicy(Qt::StrongFocus);
-    setAttribute(Qt::WA_Hover, true);
+    configureInteractiveButton(this);
     setMinimumSize(96, 104);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   }
@@ -800,9 +816,7 @@ class ThemeTile final : public QAbstractButton {
 class KeyCapsButton final : public QAbstractButton {
  public:
   explicit KeyCapsButton(QWidget* parent) : QAbstractButton(parent) {
-    setCursor(Qt::PointingHandCursor);
-    setFocusPolicy(Qt::StrongFocus);
-    setAttribute(Qt::WA_Hover, true);
+    configureInteractiveButton(this);
     setFixedHeight(30);
   }
   void setCombination(const QString& combination, bool changed) {
@@ -830,12 +844,9 @@ class KeyCapsButton final : public QAbstractButton {
   QSize sizeHint() const override {
     const QFontMetrics metrics(theme::uiFont(12, QFont::Medium));
     if (recording_ || combination_.isEmpty()) {
-      const QString text = recording_ ? ui::tr("按下新快捷键…") : ui::tr("未设置");
-      return QSize(metrics.horizontalAdvance(text) + 24, 30);
+      return QSize(metrics.horizontalAdvance(recording_ ? ui::tr("按下新快捷键…") : ui::tr("未设置")) + 24, 30);
     }
-    int total = 0;
-    for (const QString& part : keyParts(combination_)) total += qMax(22, metrics.horizontalAdvance(part) + 14) + 4;
-    return QSize(total - 4 + 12, 30);
+    return QSize(keyCapsTotalWidth(keyParts(combination_), metrics) + 12, 30);
   }
 
  protected:
@@ -903,15 +914,12 @@ class ShortcutRow final : public QWidget {
     outer->setSpacing(6);
     auto* line = new QHBoxLayout;
     line->setSpacing(8);
-    name_ = new QLabel(shortcuts::name(action), this);
+    name_ = plainLabel(shortcuts::name(action), this);
     name_->setProperty("rowLabel", true);
-    name_->setTextFormat(Qt::PlainText);
-    // Clicks on the name reach the row, which starts recording.
     name_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     line->addWidget(name_);
-    tag_ = new QLabel(this);
+    tag_ = plainLabel(QString(), this);
     tag_->setObjectName(QStringLiteral("shortcutTag"));
-    tag_->setTextFormat(Qt::PlainText);
     tag_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     tag_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     tag_->hide();
@@ -931,20 +939,14 @@ class ShortcutRow final : public QWidget {
     auto* conflictLayout = new QHBoxLayout(conflict_);
     conflictLayout->setContentsMargins(0, 0, 0, 2);
     conflictLayout->setSpacing(8);
-    message_ = new QLabel(conflict_);
+    message_ = plainLabel(QString(), conflict_, true);
     message_->setObjectName(QStringLiteral("shortcutConflict"));
-    message_->setTextFormat(Qt::PlainText);
-    message_->setWordWrap(true);
     message_->setCursor(Qt::ArrowCursor);
     conflictLayout->addWidget(message_, 1);
-    replace_ = new QPushButton(ui::tr("改到这里"), conflict_);
-    replace_->setFixedHeight(26);
-    replace_->setCursor(Qt::PointingHandCursor);
+    replace_ = actionButton(ui::tr("改到这里"), conflict_, 26);
     conflictLayout->addWidget(replace_);
-    dismiss_ = new QPushButton(ui::tr("取消"), conflict_);
+    dismiss_ = actionButton(ui::tr("取消"), conflict_, 26);
     dismiss_->setProperty("link", true);
-    dismiss_->setFixedHeight(26);
-    dismiss_->setCursor(Qt::PointingHandCursor);
     conflictLayout->addWidget(dismiss_);
     conflict_->hide();
     outer->addWidget(conflict_);
@@ -958,17 +960,15 @@ class ShortcutRow final : public QWidget {
   QString combinationText() const { return combination_; }
 
   void display(const QMap<QString, QString>& overrides) {
-    const QList<QKeyCombination> list = shortcuts::bindings(action_, overrides);
     QStringList texts;
-    for (const QKeyCombination& combination : list) texts.append(shortcuts::toText(combination));
+    for (const QKeyCombination& combination : shortcuts::bindings(action_, overrides))
+      texts.append(shortcuts::toText(combination));
     combination_ = texts.value(0);
     const bool changed = overrides.contains(id());
-    QStringList defaultTexts;
-    for (const QKeyCombination& combination : shortcuts::defaults(action_))
-      defaultTexts.append(shortcuts::toText(combination));
-    keys_->setCombination(texts.join(QStringLiteral(" / ")).isEmpty() ? QString() : texts.value(0), changed);
+    const QList<QKeyCombination> defaults = shortcuts::defaults(action_);
+    keys_->setCombination(combination_, changed);
     if (texts.size() > 1) keys_->setToolTip(texts.join(QStringLiteral("  ")));
-    tag_->setText(ui::tr("默认 %1").arg(defaultTexts.isEmpty() ? ui::tr("无") : defaultTexts.first()));
+    tag_->setText(ui::tr("默认 %1").arg(defaults.isEmpty() ? ui::tr("无") : shortcuts::toText(defaults.first())));
     tag_->setVisible(changed);
     reset_->setVisible(changed);
   }
@@ -1119,18 +1119,14 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   setAccessibleName(ui::tr("设置"));
   setAttribute(Qt::WA_StyledBackground, true);
 
-  auto* outer = new QHBoxLayout(this);
-  outer->setContentsMargins(0, 0, 0, 0);
-  outer->setSpacing(0);
+  auto* outer = zeroLayout<QHBoxLayout>(this);
 
   // ---- Category column: back to the document, title, list; reset and the
   // version at the foot.
   nav_ = new QWidget(this);
   nav_->setObjectName(QStringLiteral("settingsNav"));
   nav_->setAttribute(Qt::WA_StyledBackground, true);
-  auto* navLayout = new QVBoxLayout(nav_);
-  navLayout->setContentsMargins(0, 0, 0, 0);
-  navLayout->setSpacing(0);
+  auto* navLayout = zeroLayout<QVBoxLayout>(nav_);
   auto* navHeader = new QWidget(nav_);
   auto* navHeaderLayout = new QHBoxLayout(navHeader);
   navHeaderLayout->setContentsMargins(12, 14, 12, 10);
@@ -1139,10 +1135,9 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   backButton_->setObjectName(QStringLiteral("settingsBackButton"));
   connect(backButton_, &QToolButton::clicked, this, &SettingsPage::closeRequested);
   navHeaderLayout->addWidget(backButton_);
-  title_ = new QLabel(ui::tr("设置"), navHeader);
-  title_->setObjectName(QStringLiteral("title"));
-  title_->setTextFormat(Qt::PlainText);
-  navHeaderLayout->addWidget(title_, 1);
+  auto* title = plainLabel(ui::tr("设置"), navHeader);
+  title->setObjectName(QStringLiteral("title"));
+  navHeaderLayout->addWidget(title, 1);
   navLayout->addWidget(navHeader);
 
   list_ = new QListWidget(nav_);
@@ -1159,8 +1154,9 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   list_->setFocusPolicy(Qt::StrongFocus);
   list_->setItemDelegate(new CategoryDelegate(this, list_));
   for (int i = 0; i < CategoryCount; ++i) {
-    auto* item = new QListWidgetItem(categoryName(static_cast<Category>(i)), list_);
-    item->setData(Qt::AccessibleTextRole, categoryName(static_cast<Category>(i)));
+    const QString name = categoryName(static_cast<Category>(i));
+    auto* item = new QListWidgetItem(name, list_);
+    item->setData(Qt::AccessibleTextRole, name);
   }
   list_->setCurrentRow(0);
   list_->installEventFilter(this);
@@ -1175,9 +1171,8 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
     if (!wide_) openCategory(static_cast<Category>(index.row()), false);
   });
   auto* listBox = new QWidget(nav_);
-  auto* listBoxLayout = new QVBoxLayout(listBox);
+  auto* listBoxLayout = zeroLayout<QVBoxLayout>(listBox);
   listBoxLayout->setContentsMargins(8, 0, 8, 0);
-  listBoxLayout->setSpacing(0);
   listBoxLayout->addWidget(list_);
   navLayout->addWidget(listBox);
   // Wide: the footer sits at the bottom of the column. Narrow: right below
@@ -1192,12 +1187,9 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   auto* footerLayout = new QVBoxLayout(footer);
   footerLayout->setContentsMargins(8, 8, 8, 12);
   footerLayout->setSpacing(2);
-  resetButton_ = new QPushButton(ui::tr("恢复默认设置"), footer);
-  resetButton_->setObjectName(QStringLiteral("resetButton"));
-  resetButton_->setProperty("ghost", true);
-  resetButton_->setFixedHeight(32);
-  resetButton_->setCursor(Qt::PointingHandCursor);
-  connect(resetButton_, &QPushButton::clicked, this, [this] {
+  auto* resetButton = actionButton(ui::tr("恢复默认设置"), footer, 32, "resetButton");
+  resetButton->setProperty("ghost", true);
+  connect(resetButton, &QPushButton::clicked, this, [this] {
     const app_settings::Preferences defaults;
     if (preferences_ == defaults) return;
     // Every setting, custom shortcuts included, and there is no undo: ask first.
@@ -1208,13 +1200,11 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
     setPreferences(defaults);
     publish();
   });
-  footerLayout->addWidget(resetButton_);
-  const QString version = QCoreApplication::applicationVersion();
-  versionFooter_ = new QLabel(QStringLiteral("Vellora %1").arg(version.isEmpty() ? QStringLiteral("-") : version), footer);
-  versionFooter_->setObjectName(QStringLiteral("versionFooter"));
-  versionFooter_->setTextFormat(Qt::PlainText);
-  versionFooter_->setContentsMargins(12, 4, 12, 0);
-  footerLayout->addWidget(versionFooter_);
+  footerLayout->addWidget(resetButton);
+  auto* versionFooter = plainLabel(appVersionText(), footer);
+  versionFooter->setObjectName(QStringLiteral("versionFooter"));
+  versionFooter->setContentsMargins(12, 4, 12, 0);
+  footerLayout->addWidget(versionFooter);
   navLayout->addWidget(footer);
   navLayout->addStretch(0);
   outer->addWidget(nav_);
@@ -1223,9 +1213,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   // lede and cards, scrolling on their own.
   contentPane_ = new QWidget(this);
   contentPane_->setObjectName(QStringLiteral("settingsContent"));
-  auto* contentLayout = new QVBoxLayout(contentPane_);
-  contentLayout->setContentsMargins(0, 0, 0, 0);
-  contentLayout->setSpacing(0);
+  auto* contentLayout = zeroLayout<QVBoxLayout>(contentPane_);
   contentHeader_ = new QWidget(contentPane_);
   auto* contentHeaderLayout = new QHBoxLayout(contentHeader_);
   contentHeaderLayout->setContentsMargins(12, 12, 12, 0);
@@ -1236,9 +1224,8 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   contentHeaderLayout->addWidget(listBackButton_);
   // The category's name is the page's own heading; this label only names
   // it for assistive technology.
-  categoryTitle_ = new QLabel(contentHeader_);
+  categoryTitle_ = plainLabel(QString(), contentHeader_);
   categoryTitle_->setObjectName(QStringLiteral("categoryTitle"));
-  categoryTitle_->setTextFormat(Qt::PlainText);
   categoryTitle_->hide();
   contentHeaderLayout->addStretch(1);
   contentLayout->addWidget(contentHeader_);
@@ -1264,9 +1251,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
 
   setPreferences(preferences_);
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &SettingsPage::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &SettingsPage::applyTheme);
   wide_ = width() >= kWideWidth;
   updateLayoutMode(true);
   showCategory(Appearance);
@@ -1295,34 +1280,23 @@ QWidget* SettingsPage::buildPage(Category category, QVBoxLayout** layoutOut, QWi
   scroll->setAccessibleName(categoryName(category));
   auto* holder = new QWidget;
   holder->setObjectName(QStringLiteral("settingsBody"));
-  auto* holderLayout = new QVBoxLayout(holder);
+  auto* holderLayout = zeroLayout<QVBoxLayout>(holder);
   holderLayout->setContentsMargins(32, 0, 32, 32);
-  holderLayout->setSpacing(0);
-  // One readable column, centred (side margins follow the width, see
-  // eventFilter), never wider than 584 px however wide the window.
   holder->installEventFilter(this);
   auto* body = new QWidget(holder);
   body->setObjectName(QStringLiteral("settingsColumn"));
-  auto* columnLayout = new QVBoxLayout(body);
-  columnLayout->setContentsMargins(0, 0, 0, 0);
-  columnLayout->setSpacing(0);
+  auto* columnLayout = zeroLayout<QVBoxLayout>(body);
   auto* header = new QWidget(body);
   auto* headerLayout = new QHBoxLayout(header);
   headerLayout->setContentsMargins(0, 28, 0, 0);
   headerLayout->setSpacing(16);
   auto* titles = new QWidget(header);
-  auto* titlesLayout = new QVBoxLayout(titles);
-  titlesLayout->setContentsMargins(0, 0, 0, 0);
-  titlesLayout->setSpacing(6);
-  auto* pageTitle = new QLabel(categoryName(category), titles);
+  auto* titlesLayout = zeroLayout<QVBoxLayout>(titles, 6);
+  auto* pageTitle = plainLabel(categoryName(category), titles);
   pageTitle->setObjectName(QStringLiteral("pageTitle"));
-  pageTitle->setTextFormat(Qt::PlainText);
   titlesLayout->addWidget(pageTitle);
-  auto* lede = new QLabel(pageLede(category), titles);
+  auto* lede = plainLabel(pageLede(category), titles, true);
   lede->setObjectName(QStringLiteral("pageLede"));
-  lede->setTextFormat(Qt::PlainText);
-  lede->setWordWrap(true);
-  lede->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   titlesLayout->addWidget(lede);
   titles->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   headerLayout->addWidget(titles, 1);
@@ -1332,9 +1306,7 @@ QWidget* SettingsPage::buildPage(Category category, QVBoxLayout** layoutOut, QWi
   }
   columnLayout->addWidget(header);
   columnLayout->addSpacing(20);
-  auto* layout = new QVBoxLayout;
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
+  auto* layout = zeroLayout<QVBoxLayout>();
   columnLayout->addLayout(layout);
   columnLayout->addStretch(1);
   holderLayout->addWidget(body);
@@ -1347,28 +1319,21 @@ QWidget* SettingsPage::buildPage(Category category, QVBoxLayout** layoutOut, QWi
 }
 
 QWidget* SettingsPage::section(QWidget* parent, QVBoxLayout* layout, const QString& title) {
-  // Title and card share one box, so hiding a section (a shortcut search)
-  // also removes the space above it.
   auto* box = new QWidget(parent);
   box->setObjectName(QStringLiteral("sectionBox"));
-  auto* boxLayout = new QVBoxLayout(box);
-  boxLayout->setContentsMargins(0, 0, 0, 0);
-  boxLayout->setSpacing(0);
+  auto* boxLayout = zeroLayout<QVBoxLayout>(box);
   box->setProperty("spaced", layout->count() > 0);
   if (layout->count() > 0) boxLayout->setContentsMargins(0, 24, 0, 0);
   if (!title.isEmpty()) {
-    auto* label = new QLabel(title, box);
+    auto* label = plainLabel(title, box);
     label->setProperty("sectionTitle", true);
-    label->setTextFormat(Qt::PlainText);
     label->setContentsMargins(4, 0, 0, 8);
     boxLayout->addWidget(label);
   }
   auto* card = new QFrame(box);
   card->setObjectName(QStringLiteral("card"));
   card->setAttribute(Qt::WA_StyledBackground, true);
-  auto* cardLayout = new QVBoxLayout(card);
-  cardLayout->setContentsMargins(0, 0, 0, 0);
-  cardLayout->setSpacing(0);
+  zeroLayout<QVBoxLayout>(card);
   boxLayout->addWidget(card);
   layout->addWidget(box);
   return card;
@@ -1381,6 +1346,39 @@ QWidget* SettingsPage::addRow(QWidget* card, const QString& label, const QString
   if (descriptionOut) *descriptionOut = row->description();
   updateRowDividers(card);
   return row;
+}
+
+SelectBox* SettingsPage::addSelectRow(QWidget* card, const QString& label, const QString& description,
+                                      const QStringList& options, const char* objectName,
+                                      std::function<void(int)> onChange, QLabel** descriptionOut,
+                                      bool indented) {
+  auto* box = new SelectBox(options, card);
+  box->setObjectName(QString::fromLatin1(objectName));
+  box->setAccessibleName(label);
+  connect(box, &SelectBox::currentChanged, this, [this, fn = std::move(onChange)](int index) {
+    if (updating_) return;
+    fn(index);
+    publish();
+  });
+  addRow(card, label, description, box, descriptionOut, indented);
+  return box;
+}
+
+ToggleSwitch* SettingsPage::addToggleRow(QWidget* card, const QString& label, const QString& description,
+                                         const char* objectName, bool app_settings::Preferences::*field,
+                                         std::function<void()> afterChange, QLabel** descriptionOut) {
+  auto* toggle = new ToggleSwitch(card);
+  toggle->setObjectName(QString::fromLatin1(objectName));
+  toggle->setAccessibleName(label);
+  connect(toggle, &ToggleSwitch::toggled, this,
+          [this, field, fn = std::move(afterChange)](bool on) {
+            if (updating_) return;
+            preferences_.*field = on;
+            if (fn) fn();
+            publish();
+          });
+  addRow(card, label, description, toggle, descriptionOut);
+  return toggle;
 }
 
 // ---- Appearance: theme tiles, then reading size and width with a preview.
@@ -1410,31 +1408,16 @@ void SettingsPage::buildAppearance() {
   card->layout()->addWidget(tiles);
 
   card = section(body, layout, ui::tr("阅读"));
-  textSize_ = new SelectBox({ui::tr("小"), ui::tr("标准"), ui::tr("大"), ui::tr("特大")}, card);
-  textSize_->setObjectName(QStringLiteral("textSizeChoice"));
-  textSize_->setAccessibleName(ui::tr("字号"));
-  connect(textSize_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.textSize = static_cast<app_settings::TextSize>(index);
-    refreshPreview();
-    publish();
-  });
-  addRow(card, ui::tr("字号"), ui::tr("文档正文的文字大小"), textSize_);
-  readingWidth_ = new SelectBox({ui::tr("窄"), ui::tr("标准"), ui::tr("宽")}, card);
-  readingWidth_->setObjectName(QStringLiteral("readingWidthChoice"));
-  readingWidth_->setAccessibleName(ui::tr("阅读宽度"));
-  connect(readingWidth_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.readingWidth = static_cast<app_settings::ReadingWidth>(index);
-    refreshPreview();
-    publish();
-  });
-  addRow(card, ui::tr("阅读宽度"), ui::tr("正文每行的最大宽度"), readingWidth_);
-  auto* previewRow = new QWidget(card);
-  previewRow->setAttribute(Qt::WA_StyledBackground, true);
-  previewRow->setProperty("cardRow", true);
-  auto* previewRowLayout = new QVBoxLayout(previewRow);
-  previewRowLayout->setContentsMargins(16, 12, 16, 12);
+  textSize_ = addEnumRow(card, ui::tr("字号"), ui::tr("文档正文的文字大小"),
+                         {ui::tr("小"), ui::tr("标准"), ui::tr("大"), ui::tr("特大")},
+                         "textSizeChoice", &app_settings::Preferences::textSize,
+                         [this] { refreshPreview(); });
+  readingWidth_ = addEnumRow(card, ui::tr("阅读宽度"), ui::tr("正文每行的最大宽度"),
+                             {ui::tr("窄"), ui::tr("标准"), ui::tr("宽")},
+                             "readingWidthChoice", &app_settings::Preferences::readingWidth,
+                             [this] { refreshPreview(); });
+  QWidget* previewRow = nullptr;
+  auto* previewRowLayout = makeCardRow<QVBoxLayout>(card, previewRow, 12, 12);
   auto* previewBox = new QFrame(previewRow);
   previewBox->setObjectName(QStringLiteral("previewBox"));
   auto* previewLayout = new QVBoxLayout(previewBox);
@@ -1443,9 +1426,8 @@ void SettingsPage::buildAppearance() {
   auto* previewTitle = new QLabel(ui::tr("预览"), previewBox);
   previewTitle->setObjectName(QStringLiteral("previewTitle"));
   previewLayout->addWidget(previewTitle);
-  preview_ = new QLabel(ui::tr("Vellora 是一个原生的 Markdown 编辑器。"), previewBox);
+  preview_ = plainLabel(ui::tr("Vellora 是一个原生的 Markdown 编辑器。"), previewBox);
   preview_->setObjectName(QStringLiteral("previewText"));
-  preview_->setTextFormat(Qt::PlainText);
   previewLayout->addWidget(preview_);
   previewLayout->addSpacing(6);
   widthPreview_ = new WidthPreview(
@@ -1454,7 +1436,6 @@ void SettingsPage::buildAppearance() {
       previewBox);
   previewLayout->addWidget(widthPreview_);
   previewRowLayout->addWidget(previewBox);
-  card->layout()->addWidget(previewRow);
   updateRowDividers(card);
 }
 
@@ -1463,62 +1444,33 @@ void SettingsPage::buildEditing() {
   QVBoxLayout* layout = nullptr;
   QWidget* body = buildPage(Editing, &layout);
   QWidget* card = section(body, layout, ui::tr("保存"));
-  autoSave_ = new SelectBox({ui::tr("关闭"), ui::tr("输入停顿后"), ui::tr("离开时")}, card);
-  autoSave_->setObjectName(QStringLiteral("autoSaveChoice"));
-  autoSave_->setAccessibleName(ui::tr("自动保存"));
-  connect(autoSave_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.autoSave = static_cast<app_settings::AutoSave>(index);
-    refreshEditingDescriptions();
-    publish();
-  });
-  addRow(card, ui::tr("自动保存"), QStringLiteral(" "), autoSave_, &autoSaveHint_);
-  autoSaveDelay_ = new SelectBox({ui::tr("%1 秒").arg(1), ui::tr("%1 秒").arg(3), ui::tr("%1 秒").arg(10)}, card);
-  autoSaveDelay_->setObjectName(QStringLiteral("autoSaveDelayChoice"));
-  autoSaveDelay_->setAccessibleName(ui::tr("停顿时长"));
-  connect(autoSaveDelay_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.autoSaveDelaySeconds = index == 0 ? 1 : index == 2 ? 10 : 3;
-    publish();
-  });
-  delayRow_ = addRow(card, ui::tr("停顿时长"), QString(), autoSaveDelay_, nullptr, true);
-  externalChange_ = new SelectBox({ui::tr("询问"), ui::tr("自动重新加载")}, card);
-  externalChange_->setObjectName(QStringLiteral("externalChangeChoice"));
-  externalChange_->setAccessibleName(ui::tr("文件被其他程序修改时"));
-  connect(externalChange_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.externalChange = static_cast<app_settings::ExternalChange>(index);
-    publish();
-  });
-  addRow(card, ui::tr("文件被其他程序修改时"), ui::tr("有未保存的更改时总会先询问，不会覆盖你的草稿。"),
-         externalChange_);
+  autoSave_ = addEnumRow(card, ui::tr("自动保存"), QStringLiteral(" "),
+                         {ui::tr("关闭"), ui::tr("输入停顿后"), ui::tr("离开时")},
+                         "autoSaveChoice", &app_settings::Preferences::autoSave,
+                         [this] { refreshEditingDescriptions(); }, &autoSaveHint_);
+  autoSaveDelay_ = addSelectRow(card, ui::tr("停顿时长"), QString(),
+                                {ui::tr("%1 秒").arg(1), ui::tr("%1 秒").arg(3), ui::tr("%1 秒").arg(10)},
+                                "autoSaveDelayChoice",
+                                [this](int i) { preferences_.autoSaveDelaySeconds = i == 0 ? 1 : i == 2 ? 10 : 3; },
+                                nullptr, true);
+  delayRow_ = autoSaveDelay_->parentWidget();
+  externalChange_ = addEnumRow(card, ui::tr("文件被其他程序修改时"),
+                               ui::tr("有未保存的更改时总会先询问，不会覆盖你的草稿。"),
+                               {ui::tr("询问"), ui::tr("自动重新加载")}, "externalChangeChoice",
+                               &app_settings::Preferences::externalChange);
 
   card = section(body, layout, ui::tr("打开与删除"));
-  defaultView_ = new SelectBox({ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")}, card);
-  defaultView_->setObjectName(QStringLiteral("defaultViewChoice"));
-  defaultView_->setAccessibleName(ui::tr("默认查看方式"));
-  connect(defaultView_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.defaultView = static_cast<app_settings::DefaultView>(index);
-    publish();
-  });
-  addRow(card, ui::tr("默认查看方式"), QStringLiteral(" "), defaultView_, &defaultViewHint_);
-  moveToTrash_ = new ToggleSwitch(card);
-  moveToTrash_->setObjectName(QStringLiteral("moveToTrashToggle"));
-  moveToTrash_->setAccessibleName(ui::trTrash("删除文件时移到回收站"));
-  connect(moveToTrash_, &ToggleSwitch::toggled, this, [this](bool on) {
-    if (updating_) return;
-    preferences_.moveToTrash = on;
-    refreshEditingDescriptions();
-    publish();
-  });
-  addRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "), moveToTrash_, &trashHint_);
+  defaultView_ = addEnumRow(card, ui::tr("默认查看方式"), QStringLiteral(" "),
+                            {ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")},
+                            "defaultViewChoice", &app_settings::Preferences::defaultView,
+                            {}, &defaultViewHint_);
+  moveToTrash_ = addToggleRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "),
+                              "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
+                              [this] { refreshEditingDescriptions(); }, &trashHint_);
 }
 
 void SettingsPage::refreshEditingDescriptions() {
-  const QString save = shortcuts::toText(shortcuts::sequence(shortcuts::Action::Save).isEmpty()
-                                             ? QKeyCombination()
-                                             : shortcuts::sequence(shortcuts::Action::Save)[0]);
+  const QString save = firstShortcutText(shortcuts::Action::Save);
   switch (preferences_.autoSave) {
     case app_settings::AutoSave::Off:
       autoSaveHint_->setText(save.isEmpty() ? ui::tr("只在手动保存时保存。")
@@ -1531,9 +1483,7 @@ void SettingsPage::refreshEditingDescriptions() {
   }
   delayRow_->setVisible(preferences_.autoSave == app_settings::AutoSave::AfterPause);
   updateRowDividers(delayRow_->parentWidget());
-  const QString mode = shortcuts::toText(shortcuts::sequence(shortcuts::Action::ToggleMode).isEmpty()
-                                             ? QKeyCombination()
-                                             : shortcuts::sequence(shortcuts::Action::ToggleMode)[0]);
+  const QString mode = firstShortcutText(shortcuts::Action::ToggleMode);
   defaultViewHint_->setText(mode.isEmpty() ? ui::tr("打开文档时使用的视图。")
                                            : ui::tr("打开文档时使用的视图，可随时按 %1 切换。").arg(mode));
   trashHint_->setText(preferences_.moveToTrash ? ui::trTrash("在侧边栏删除的文件和文件夹可以从回收站找回。")
@@ -1545,56 +1495,26 @@ void SettingsPage::buildInterface() {
   QVBoxLayout* layout = nullptr;
   QWidget* body = buildPage(Interface, &layout);
   QWidget* card = section(body, layout, ui::tr("阅读"));
-  networkImages_ = new ToggleSwitch(card);
-  networkImages_->setObjectName(QStringLiteral("networkImagesToggle"));
-  networkImages_->setAccessibleName(ui::tr("显示网络图片"));
-  connect(networkImages_, &ToggleSwitch::toggled, this, [this](bool on) {
-    if (updating_) return;
-    preferences_.showNetworkImages = on;
-    publish();
-  });
-  addRow(card, ui::tr("显示网络图片"), ui::tr("从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。"),
-         networkImages_);
-  autoHide_ = new ToggleSwitch(card);
-  autoHide_->setObjectName(QStringLiteral("autoHideToggle"));
-  autoHide_->setAccessibleName(ui::tr("阅读时自动隐藏顶部栏"));
-  connect(autoHide_, &ToggleSwitch::toggled, this, [this](bool on) {
-    if (updating_) return;
-    preferences_.autoHideToolbar = on;
-    publish();
-  });
-  addRow(card, ui::tr("阅读时自动隐藏顶部栏"), ui::tr("向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。"),
-         autoHide_);
+  networkImages_ = addToggleRow(card, ui::tr("显示网络图片"),
+                                ui::tr("从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。"),
+                                "networkImagesToggle", &app_settings::Preferences::showNetworkImages);
+  autoHide_ = addToggleRow(card, ui::tr("阅读时自动隐藏顶部栏"),
+                           ui::tr("向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。"),
+                           "autoHideToggle", &app_settings::Preferences::autoHideToolbar);
 
   card = section(body, layout, ui::tr("启动与语言"));
-  restoreLastFile_ = new ToggleSwitch(card);
-  restoreLastFile_->setObjectName(QStringLiteral("restoreLastFileToggle"));
-  restoreLastFile_->setAccessibleName(ui::tr("启动时打开上次的文件"));
-  connect(restoreLastFile_, &ToggleSwitch::toggled, this, [this](bool on) {
-    if (updating_) return;
-    preferences_.restoreLastFile = on;
-    publish();
-  });
-  addRow(card, ui::tr("启动时打开上次的文件"), QString(), restoreLastFile_);
-  language_ = new SelectBox({ui::tr("跟随系统"), kChineseName, kEnglishName}, card);
-  language_->setObjectName(QStringLiteral("languageChoice"));
-  language_->setAccessibleName(ui::tr("界面语言"));
-  connect(language_, &SelectBox::currentChanged, this, [this](int index) {
-    if (updating_) return;
-    preferences_.language = static_cast<app_settings::LanguageChoice>(index);
-    refreshLanguageHint();
-    publish();
-  });
-  addRow(card, ui::tr("界面语言"), ui::tr("重新启动 Vellora 后生效。"), language_, &languageHint_);
+  restoreLastFile_ = addToggleRow(card, ui::tr("启动时打开上次的文件"), QString(),
+                                  "restoreLastFileToggle", &app_settings::Preferences::restoreLastFile);
+  language_ = addEnumRow(card, ui::tr("界面语言"), ui::tr("重新启动 Vellora 后生效。"),
+                         {ui::tr("跟随系统"), kChineseName, kEnglishName}, "languageChoice",
+                         &app_settings::Preferences::language,
+                         [this] { refreshLanguageHint(); }, &languageHint_);
   languageHint_->setObjectName(QStringLiteral("languageHint"));
 }
 
 // ---- Shortcuts: every action Vellora handles, by group, then the fixed keys.
 void SettingsPage::buildShortcuts() {
-  resetShortcuts_ = new QPushButton(ui::tr("全部恢复默认"));
-  resetShortcuts_->setObjectName(QStringLiteral("resetShortcutsButton"));
-  resetShortcuts_->setFixedHeight(32);
-  resetShortcuts_->setCursor(Qt::PointingHandCursor);
+  resetShortcuts_ = actionButton(ui::tr("全部恢复默认"), nullptr, 32, "resetShortcutsButton");
   connect(resetShortcuts_, &QPushButton::clicked, this, [this] {
     if (preferences_.shortcuts.isEmpty()) return;
     preferences_.shortcuts.clear();
@@ -1617,7 +1537,6 @@ void SettingsPage::buildShortcuts() {
 
   shortcuts::Group currentGroup = shortcuts::group(shortcuts::actionAt(0));
   QWidget* card = nullptr;
-  QWidget* title = nullptr;
   QList<ShortcutRow*> rows;
   auto closeGroup = [&] {
     if (card) shortcutSections_.append({card, rows});
@@ -1629,7 +1548,6 @@ void SettingsPage::buildShortcuts() {
       closeGroup();
       currentGroup = shortcuts::group(action);
       card = section(body, layout, shortcuts::groupName(currentGroup));
-      Q_UNUSED(title);
     }
     auto* row = new ShortcutRow(action, card);
     card->layout()->addWidget(row);
@@ -1647,9 +1565,9 @@ void SettingsPage::buildShortcuts() {
         row->keys()->setRecording(false);
         return;
       }
-      if ((event->key() == Qt::Key_Backspace) && event->modifiers() == Qt::NoModifier) {
+      if (event->key() == Qt::Key_Backspace && event->modifiers() == Qt::NoModifier) {
         row->keys()->setRecording(false);
-        setShortcut(row->id(), QString());
+        setShortcut(row->action(), QString());
         return;
       }
       const QKeyCombination combination = shortcuts::normalized(event);
@@ -1668,14 +1586,14 @@ void SettingsPage::buildShortcuts() {
   closeGroup();
   for (const auto& sectionRows : shortcutSections_) updateRowDividers(sectionRows.first);
 
-  shortcutsEmpty_ = hint(body, ui::tr("没有匹配的快捷键"));
+  shortcutsEmpty_ = plainLabel(ui::tr("没有匹配的快捷键"), body, true);
+  shortcutsEmpty_->setProperty("hint", true);
   shortcutsEmpty_->setAlignment(Qt::AlignCenter);
   shortcutsEmpty_->setContentsMargins(0, 24, 0, 0);
   shortcutsEmpty_->hide();
   layout->addWidget(shortcutsEmpty_);
 
   card = section(body, layout, ui::tr("系统快捷键（不可修改）"));
-  fixedSection_ = card;
   for (const shortcuts::FixedKey& key : shortcuts::fixedKeys()) {
     auto* caps = new FixedKeyCaps(key.keys, card);
     caps->setAccessibleName(key.keys);
@@ -1706,11 +1624,9 @@ void SettingsPage::filterShortcuts() {
   shortcutsEmpty_->setVisible(!any);
 }
 
-void SettingsPage::setShortcut(const QString& id, const QString& combination) {
+void SettingsPage::setShortcut(shortcuts::Action action, const QString& combination) {
   // Only differences from the defaults are stored.
-  shortcuts::Action action = shortcuts::Action::Count;
-  for (int i = 0; i < shortcuts::kActionCount; ++i)
-    if (shortcuts::id(shortcuts::actionAt(i)) == id) action = shortcuts::actionAt(i);
+  const QString id = shortcuts::id(action);
   const QList<QKeyCombination> defaults = shortcuts::defaults(action);
   const bool isDefault = combination.isEmpty() ? defaults.isEmpty()
                                                : (defaults.size() == 1 && shortcuts::toText(defaults.first()) == combination);
@@ -1743,12 +1659,12 @@ void SettingsPage::assignShortcut(ShortcutRow* row, const QString& combination) 
       QList<QKeyCombination> remaining = shortcuts::bindings(other->action(), preferences_.shortcuts);
       remaining.removeAll(shortcuts::fromText(combination));
       preferences_.shortcuts.insert(other->id(), remaining.isEmpty() ? QString() : shortcuts::toText(remaining.first()));
-      setShortcut(row->id(), combination);
+      setShortcut(row->action(), combination);
     });
     return;
   }
   row->hideConflict();
-  setShortcut(row->id(), combination);
+  setShortcut(row->action(), combination);
 }
 
 // ---- Updates: version and status, the check, the startup check.
@@ -1756,66 +1672,40 @@ void SettingsPage::buildUpdates() {
   QVBoxLayout* layout = nullptr;
   QWidget* body = buildPage(Updates, &layout);
   QWidget* card = section(body, layout, QString());
-  auto* statusRow = new QWidget(card);
-  statusRow->setAttribute(Qt::WA_StyledBackground, true);
-  statusRow->setProperty("cardRow", true);
-  auto* statusLayout = new QHBoxLayout(statusRow);
-  statusLayout->setContentsMargins(16, 12, 16, 12);
-  statusLayout->setSpacing(12);
+  QWidget* statusRow = nullptr;
+  auto* statusLayout = makeCardRow<QHBoxLayout>(card, statusRow, 12, 12, 12);
   auto* textBox = new QWidget(statusRow);
-  auto* textLayout = new QVBoxLayout(textBox);
-  textLayout->setContentsMargins(0, 0, 0, 0);
-  textLayout->setSpacing(2);
-  const QString version = QCoreApplication::applicationVersion();
-  auto* versionLabel = new QLabel(QStringLiteral("Vellora %1").arg(version.isEmpty() ? QStringLiteral("-") : version), textBox);
+  auto* textLayout = zeroLayout<QVBoxLayout>(textBox, 2);
+  auto* versionLabel = plainLabel(appVersionText(), textBox);
   versionLabel->setProperty("rowLabel", true);
-  versionLabel->setTextFormat(Qt::PlainText);
   textLayout->addWidget(versionLabel);
   auto* statusLine = new QWidget(textBox);
-  auto* statusLineLayout = new QHBoxLayout(statusLine);
-  statusLineLayout->setContentsMargins(0, 0, 0, 0);
-  statusLineLayout->setSpacing(7);
+  auto* statusLineLayout = zeroLayout<QHBoxLayout>(statusLine, 7);
   updateDot_ = new QWidget(statusLine);
   updateDot_->setObjectName(QStringLiteral("updateDot"));
   updateDot_->setFixedSize(6, 6);
   updateDot_->setAttribute(Qt::WA_StyledBackground, true);
   statusLineLayout->addWidget(updateDot_, 0, Qt::AlignVCenter);
-  updateStatus_ = new QLabel(statusLine);
+  updateStatus_ = plainLabel(QString(), statusLine, true);
   updateStatus_->setObjectName(QStringLiteral("updateStatus"));
-  updateStatus_->setTextFormat(Qt::PlainText);
-  updateStatus_->setWordWrap(true);
-  updateStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   statusLineLayout->addWidget(updateStatus_, 1);
   textLayout->addWidget(statusLine);
   textBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   statusLayout->addWidget(textBox, 1);
-  releaseButton_ = new QPushButton(ui::tr("查看新版本"), statusRow);
-  releaseButton_->setObjectName(QStringLiteral("openReleaseButton"));
+  releaseButton_ = actionButton(ui::tr("查看新版本"), statusRow, 32, "openReleaseButton");
   releaseButton_->setProperty("primary", true);
-  releaseButton_->setFixedHeight(32);
-  releaseButton_->setCursor(Qt::PointingHandCursor);
   releaseButton_->hide();
   connect(releaseButton_, &QPushButton::clicked, this, [this] {
     if (installable_ || updateState_ == UpdateState::ReadyToInstall) emit updateActionRequested();
     else if (releasePage_.isValid()) openUrlOrExplain(this, releasePage_);
   });
   statusLayout->addWidget(releaseButton_, 0, Qt::AlignVCenter);
-  checkButton_ = new QPushButton(ui::tr("检查更新"), statusRow);
-  checkButton_->setObjectName(QStringLiteral("checkUpdatesButton"));
-  checkButton_->setFixedHeight(32);
-  checkButton_->setCursor(Qt::PointingHandCursor);
+  checkButton_ = actionButton(ui::tr("检查更新"), statusRow, 32, "checkUpdatesButton");
   connect(checkButton_, &QPushButton::clicked, this, &SettingsPage::checkForUpdatesRequested);
   statusLayout->addWidget(checkButton_, 0, Qt::AlignVCenter);
-  card->layout()->addWidget(statusRow);
-  startupCheck_ = new ToggleSwitch(card);
-  startupCheck_->setObjectName(QStringLiteral("startupCheckToggle"));
-  startupCheck_->setAccessibleName(ui::tr("启动时自动检查更新"));
-  connect(startupCheck_, &ToggleSwitch::toggled, this, [this](bool on) {
-    if (updating_) return;
-    preferences_.checkUpdatesAtStartup = on;
-    publish();
-  });
-  addRow(card, ui::tr("启动时自动检查更新"), ui::tr("只在有新版本时提示，不会自动下载或安装。"), startupCheck_);
+  startupCheck_ = addToggleRow(card, ui::tr("启动时自动检查更新"),
+                               ui::tr("只在有新版本时提示，不会自动下载或安装。"),
+                               "startupCheckToggle", &app_settings::Preferences::checkUpdatesAtStartup);
   setUpdateState(UpdateState::Idle);
 }
 
@@ -1824,55 +1714,36 @@ void SettingsPage::buildAbout() {
   QVBoxLayout* layout = nullptr;
   QWidget* body = buildPage(About, &layout);
   QWidget* card = section(body, layout, QString());
-  auto* identity = new QWidget(card);
-  identity->setAttribute(Qt::WA_StyledBackground, true);
-  identity->setProperty("cardRow", true);
-  auto* identityLayout = new QHBoxLayout(identity);
-  identityLayout->setContentsMargins(16, 18, 16, 18);
-  identityLayout->setSpacing(14);
+  QWidget* identity = nullptr;
+  auto* identityLayout = makeCardRow<QHBoxLayout>(card, identity, 18, 18, 14);
   auto* icon = new QLabel(identity);
   icon->setFixedSize(44, 44);
   icon->setPixmap(QIcon(QStringLiteral(":/vellora/icon.ico")).pixmap(44, 44));
   identityLayout->addWidget(icon);
   auto* names = new QWidget(identity);
-  auto* namesLayout = new QVBoxLayout(names);
-  namesLayout->setContentsMargins(0, 0, 0, 0);
-  namesLayout->setSpacing(3);
-  const QString version = QCoreApplication::applicationVersion();
-  auto* versionLabel = new QLabel(QStringLiteral("Vellora %1").arg(version.isEmpty() ? QStringLiteral("-") : version), names);
+  auto* namesLayout = zeroLayout<QVBoxLayout>(names, 3);
+  auto* versionLabel = plainLabel(appVersionText(), names);
   versionLabel->setObjectName(QStringLiteral("versionLabel"));
-  versionLabel->setTextFormat(Qt::PlainText);
   versionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   namesLayout->addWidget(versionLabel);
-  auto* edition = new QLabel(QStringLiteral("%1 \u00b7 Qt %2")
+  auto* edition = plainLabel(QStringLiteral("%1 \u00b7 Qt %2")
                                  .arg(app_settings::isPortable() ? ui::tr("便携版") : ui::tr("安装版"),
                                       QString::fromLatin1(qVersion())),
                              names);
   edition->setProperty("hint", true);
-  edition->setTextFormat(Qt::PlainText);
   namesLayout->addWidget(edition);
   identityLayout->addWidget(names, 1);
-  card->layout()->addWidget(identity);
 
-  auto* storageRow = new QWidget(card);
-  storageRow->setAttribute(Qt::WA_StyledBackground, true);
-  storageRow->setProperty("cardRow", true);
-  auto* storageLayout = new QVBoxLayout(storageRow);
-  storageLayout->setContentsMargins(16, 12, 16, 14);
-  storageLayout->setSpacing(8);
-  auto* storageTitle = new QLabel(ui::tr("设置保存位置"), storageRow);
+  QWidget* storageRow = nullptr;
+  auto* storageLayout = makeCardRow<QVBoxLayout>(card, storageRow, 12, 14, 8);
+  auto* storageTitle = plainLabel(ui::tr("设置保存位置"), storageRow);
   storageTitle->setProperty("rowLabel", true);
-  storageTitle->setTextFormat(Qt::PlainText);
   storageLayout->addWidget(storageTitle);
-  auto* storage = new QLabel(app_settings::storageLocation(), storageRow);
+  auto* storage = plainLabel(app_settings::storageLocation(), storageRow, true);
   storage->setObjectName(QStringLiteral("storageLocation"));
-  storage->setTextFormat(Qt::PlainText);
-  storage->setWordWrap(true);
-  storage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   storage->setTextInteractionFlags(Qt::TextSelectableByMouse);
   storage->setAccessibleName(ui::tr("设置保存位置"));
   storageLayout->addWidget(storage);
-  card->layout()->addWidget(storageRow);
   updateRowDividers(card);
 
   card = section(body, layout, ui::tr("链接"));
@@ -1880,13 +1751,10 @@ void SettingsPage::buildAbout() {
                                                {ui::tr("问题反馈"), kIssues},
                                                {ui::tr("许可证 (MIT)"), kLicense}};
   for (const auto& target : targets) {
-    auto* link = new QPushButton(card);
+    auto* link = actionButton(target.first, card, 48);
     link->setProperty("cardLink", true);
     link->setProperty("cardRow", true);
-    link->setText(target.first);
     link->setAccessibleName(target.first);
-    link->setFixedHeight(48);
-    link->setCursor(Qt::PointingHandCursor);
     link->setToolTip(target.second);
     link->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M7 13l6-6M8 7h5v5'/>")));
     link->setIconSize(QSize(14, 14));
@@ -1896,15 +1764,6 @@ void SettingsPage::buildAbout() {
     card->layout()->addWidget(link);
   }
   updateRowDividers(card);
-}
-
-QLabel* SettingsPage::hint(QWidget* parent, const QString& text) {
-  auto* label = new QLabel(text, parent);
-  label->setProperty("hint", true);
-  label->setTextFormat(Qt::PlainText);
-  label->setWordWrap(true);
-  label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  return label;
 }
 
 void SettingsPage::refreshPreview() {
@@ -1953,12 +1812,18 @@ void SettingsPage::refreshLanguageHint() {
   languageHint_->setVisible(restart);
 }
 
+void SettingsPage::syncReleaseButton() {
+  releaseButton_->setText(updateState_ == UpdateState::Downloading        ? ui::tr("正在下载…")
+                          : updateState_ == UpdateState::ReadyToInstall   ? ui::tr("重新启动并更新")
+                          : installable_                                  ? ui::tr("下载并安装")
+                                                                          : ui::tr("查看新版本"));
+  // Never narrower than its words, whatever the row has room for.
+  releaseButton_->setMinimumWidth(releaseButton_->fontMetrics().horizontalAdvance(releaseButton_->text()) + 26);
+}
+
 void SettingsPage::setUpdateInstallable(bool installable) {
   installable_ = installable;
-  if (updateState_ == UpdateState::NewVersion || updateState_ == UpdateState::DownloadFailed) {
-    releaseButton_->setText(installable ? ui::tr("下载并安装") : ui::tr("查看新版本"));
-    releaseButton_->setMinimumWidth(releaseButton_->fontMetrics().horizontalAdvance(releaseButton_->text()) + 26);
-  }
+  if (updateState_ == UpdateState::NewVersion || updateState_ == UpdateState::DownloadFailed) syncReleaseButton();
 }
 
 void SettingsPage::setUpdateState(UpdateState state, const QString& detail, const QUrl& page) {
@@ -1969,12 +1834,7 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
   releaseButton_->setVisible(state == UpdateState::NewVersion || downloading ||
                              state == UpdateState::ReadyToInstall || state == UpdateState::DownloadFailed);
   releaseButton_->setEnabled(!downloading);
-  releaseButton_->setText(downloading                                 ? ui::tr("正在下载…")
-                          : state == UpdateState::ReadyToInstall       ? ui::tr("重新启动并更新")
-                          : installable_                               ? ui::tr("下载并安装")
-                                                                       : ui::tr("查看新版本"));
-  // Never narrower than its words, whatever the row has room for.
-  releaseButton_->setMinimumWidth(releaseButton_->fontMetrics().horizontalAdvance(releaseButton_->text()) + 26);
+  syncReleaseButton();
   QString text;
   QString dot = QStringLiteral("idle");
   switch (state) {
@@ -1999,11 +1859,9 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
   updateStatus_->setText(text);
   updateStatus_->setAccessibleName(text);
   updateStatus_->setProperty("error", state == UpdateState::Failed || state == UpdateState::DownloadFailed);
-  updateStatus_->style()->unpolish(updateStatus_);
-  updateStatus_->style()->polish(updateStatus_);
+  repolish(updateStatus_);
   updateDot_->setProperty("state", dot);
-  updateDot_->style()->unpolish(updateDot_);
-  updateDot_->style()->polish(updateDot_);
+  repolish(updateDot_);
   if (state == UpdateState::NewVersion && releaseButton_->isVisible())
     releaseButton_->setFocus(Qt::OtherFocusReason);
 }
@@ -2033,7 +1891,6 @@ void SettingsPage::applyTheme() {
           "QLabel#updateStatus[error=\"true\"] { color: %7; }"
           "QLabel#shortcutTag { color: %4; font-size: 11px; background: %5; border-radius: 4px; padding: 1px 6px; }"
           "QLabel#shortcutConflict { color: %7; font-size: 12px; }"
-          "QLabel[fixedKeys=\"true\"] { color: %4; font-size: 12px; }"
           "QLabel#previewTitle { font-size: 13px; font-weight: 600; }"
           "QFrame#card { background: %12; border: 1px solid %2; border-radius: 12px; }"
           "QFrame#previewBox { background: %1; border: 1px solid %2; border-radius: 8px; }"
@@ -2070,6 +1927,10 @@ void SettingsPage::applyTheme() {
              "#updateDot[state=\"error\"] { background: %4; }")
              .arg(theme::faint().name(), theme::isDark() ? QStringLiteral("#6fbf73") : QStringLiteral("#3f8f4a"),
                   theme::accent().name(), theme::danger().name());
+  css += QStringLiteral(
+             "QScrollArea#settingsScroll { background: transparent; border: 0; }"
+             "QScrollArea#settingsScroll > QWidget > QWidget { background: transparent; }") +
+         theme::verticalScrollBarCss(true);
   setStyleSheet(css);
   // The back arrows and icon buttons look and behave like the top bar's.
   const QString backCss = chromeToolButtonStyle() + QStringLiteral("QToolButton { padding: 0; }");
@@ -2082,17 +1943,6 @@ void SettingsPage::applyTheme() {
     row->resetButton()->setStyleSheet(backCss);
   }
   if (searchAction_) searchAction_->setIcon(chromeStrokeIcon(kSearchIcon, theme::faint()));
-  const QString scrollCss =
-      QStringLiteral(
-          "QScrollArea { background: transparent; border: 0; }"
-          "QScrollArea > QWidget > QWidget { background: transparent; }"
-          "QScrollBar:vertical { width: 10px; background: transparent; margin: 0; border: 0; }"
-          "QScrollBar::handle:vertical { background: %1; margin: 0 1px 0 5px; border-radius: 2px; min-height: 32px; }"
-          "QScrollBar::handle:vertical:hover { background: %2; }"
-          "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: 0; background: transparent; }"
-          "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: 0; }")
-          .arg(theme::rgbaCss(theme::scrollbarThumb()), theme::rgbaCss(theme::scrollbarThumbHover()));
-  for (QScrollArea* scroll : scrolls_) scroll->setStyleSheet(scrollCss);
   list_->viewport()->update();
   update();
 }
@@ -2112,8 +1962,7 @@ void SettingsPage::updateLayoutMode(bool force) {
   const bool focusInContent = focused && contentPane_->isAncestorOf(focused);
   wide_ = wide;
   nav_->setProperty("wide", wide);
-  nav_->style()->unpolish(nav_);
-  nav_->style()->polish(nav_);
+  repolish(nav_);
   // Same column, different measures: a sidebar when wide, the whole page when
   // narrow, where rows are taller for easier tapping.
   nav_->setMaximumWidth(wide ? 220 : QWIDGETSIZE_MAX);
@@ -2230,17 +2079,12 @@ bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
 }
 
 QList<QWidget*> SettingsPage::focusChain() const {
-  // Tab stops in focus-chain order. A choice is one stop: its checked segment.
   QList<QWidget*> chain;
   for (QWidget* widget = nextInFocusChain(); widget && widget != this;
        widget = widget->nextInFocusChain()) {
     if (!isAncestorOf(widget) || !widget->isVisibleTo(const_cast<SettingsPage*>(this)) ||
         !widget->isEnabled() || !(widget->focusPolicy() & Qt::TabFocus))
       continue;
-    if (qobject_cast<SegmentedControl*>(widget->parentWidget())) {
-      auto* segment = qobject_cast<QAbstractButton*>(widget);
-      if (segment && !segment->isChecked()) continue;
-    }
     if (!chain.contains(widget)) chain.append(widget);
   }
   return chain;
@@ -2251,23 +2095,11 @@ bool SettingsPage::focusNextPrevChild(bool next) {
   // lands in the hidden document behind it.
   const QList<QWidget*> chain = focusChain();
   if (chain.isEmpty()) return false;
-  QWidget* focused = QApplication::focusWidget();
-  int index = chain.indexOf(focused);
-  if (index < 0) {
-    // Focus on an unchecked segment: continue from its control's stop.
-    for (int i = 0; i < chain.size(); ++i) {
-      if (focused && chain[i]->parentWidget() == focused->parentWidget() &&
-          qobject_cast<SegmentedControl*>(focused->parentWidget())) {
-        index = i;
-        break;
-      }
-    }
-  }
+  const int index = chain.indexOf(QApplication::focusWidget());
   const int count = chain.size();
   const int target = index < 0 ? (next ? 0 : count - 1) : (index + (next ? 1 : -1) + count) % count;
   QWidget* widget = chain.at(target);
   widget->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
-  // Keep the focused control on screen when the category scrolls.
   for (QScrollArea* scroll : scrolls_) {
     if (scroll->widget()->isAncestorOf(widget)) scroll->ensureWidgetVisible(widget, 0, 12);
   }
@@ -2280,39 +2112,31 @@ UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& 
     : QFrame(parent) {
   setObjectName(QStringLiteral("updateNotice"));
   setAttribute(Qt::WA_StyledBackground, true);
-  setAccessibleName(ui::tr("Vellora %1 已发布").arg(version));
+  const QString title = ui::tr("Vellora %1 已发布").arg(version);
+  setAccessibleName(title);
   auto* layout = new QHBoxLayout(this);
   layout->setContentsMargins(14, 6, 6, 6);
   layout->setSpacing(6);
-  text_ = new QLabel(ui::tr("Vellora %1 已发布").arg(version), this);
-  text_->setTextFormat(Qt::PlainText);
-  layout->addWidget(text_);
-  open_ = new QPushButton(installable ? ui::tr("立即更新") : ui::tr("查看"), this);
-  open_->setObjectName(QStringLiteral("updateNoticeOpen"));
-  open_->setFixedHeight(28);
-  open_->setCursor(Qt::PointingHandCursor);
-  connect(open_, &QPushButton::clicked, this, [this, page, installable] {
+  layout->addWidget(plainLabel(title, this));
+  auto* open = actionButton(installable ? ui::tr("立即更新") : ui::tr("查看"), this, 28, "updateNoticeOpen");
+  connect(open, &QPushButton::clicked, this, [this, page, installable] {
     if (installable) emit updateRequested();
     else openUrlOrExplain(this, page);
     emit dismissed();
   });
-  layout->addWidget(open_);
-  close_ = new QPushButton(QStringLiteral("\u2715"), this);
-  close_->setObjectName(QStringLiteral("updateNoticeClose"));
-  close_->setAccessibleName(ui::tr("关闭提示"));
-  close_->setToolTip(ui::tr("关闭提示"));
-  close_->setFixedSize(28, 28);
-  close_->setCursor(Qt::PointingHandCursor);
-  connect(close_, &QPushButton::clicked, this, &UpdateNotice::dismissed);
-  layout->addWidget(close_);
+  layout->addWidget(open);
+  auto* close = actionButton(QStringLiteral("\u2715"), this, 28, "updateNoticeClose");
+  close->setAccessibleName(ui::tr("关闭提示"));
+  close->setToolTip(ui::tr("关闭提示"));
+  close->setFixedSize(28, 28);
+  connect(close, &QPushButton::clicked, this, &UpdateNotice::dismissed);
+  layout->addWidget(close);
   auto* shadow = new QGraphicsDropShadowEffect(this);
   shadow->setBlurRadius(24);
   shadow->setOffset(0, 8);
   setGraphicsEffect(shadow);
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &UpdateNotice::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &UpdateNotice::applyTheme);
 }
 
 void UpdateNotice::applyTheme() {
@@ -2325,7 +2149,7 @@ void UpdateNotice::applyTheme() {
           "QPushButton:hover { background: %5; color: %3; }"
           "QPushButton:focus { outline: 0; }"
           "QPushButton#updateNoticeOpen { background: %3; color: %1; font-weight: 500; }"
-          "QPushButton#updateNoticeOpen:hover { background: %7; }"
+          "QPushButton#updateNoticeOpen:hover { background: %6; }"
           "QPushButton#updateNoticeClose { padding: 0; }")
           .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
                theme::muted().name(), theme::rgbaCss(theme::hover()), theme::primaryHover().name()));

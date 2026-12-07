@@ -51,11 +51,6 @@ impl Segment {
   pub fn source_is_current(&self) -> bool {
     !self.dirty && !self.source.is_empty() && self.digest == block_digest(&self.block)
   }
-
-  /// Re-baselines the digest after a caller intentionally reset `dirty`.
-  pub fn refresh_digest(&mut self) {
-    self.digest = block_digest(&self.block);
-  }
 }
 
 pub fn block_digest(block: &Block) -> u64 {
@@ -103,6 +98,17 @@ pub enum Alignment {
   Left,
   Center,
   Right,
+}
+
+impl Alignment {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::None => "none",
+      Self::Left => "left",
+      Self::Center => "center",
+      Self::Right => "right",
+    }
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +239,16 @@ impl Inline {
     }
   }
 
+  pub fn marks_mut(&mut self) -> &mut Marks {
+    match self {
+      Inline::Text { marks, .. }
+      | Inline::Code { marks, .. }
+      | Inline::HardBreak { marks }
+      | Inline::SoftBreak { marks }
+      | Inline::Image { marks, .. } => marks,
+    }
+  }
+
   pub fn plain(&self) -> String {
     match self {
       Inline::Text { text, .. } | Inline::Code { text, .. } => text.clone(),
@@ -284,18 +300,6 @@ impl Block {
       Block::HorizontalRule => {}
     }
   }
-
-  /// Heading level when this block can appear in the outline.
-  pub fn heading_level(&self) -> Option<u8> {
-    match self {
-      Block::Heading { level, .. } => Some(*level),
-      _ => None,
-    }
-  }
-
-  pub fn is_empty_paragraph(&self) -> bool {
-    matches!(self, Block::Paragraph(inlines) if inlines.is_empty())
-  }
 }
 
 fn push_inlines(inlines: &[Inline], out: &mut String) {
@@ -338,16 +342,8 @@ impl Document {
     self.segments.iter().zip(&other.segments).all(|(a, b)| blocks_eq(&a.block, &b.block))
   }
 
-  pub fn blocks(&self) -> impl Iterator<Item = &Block> {
-    self.segments.iter().map(|segment| &segment.block)
-  }
-
   pub fn plain_text(&self) -> String {
     self.segments.iter().map(|segment| segment.block.plain_text()).collect::<Vec<_>>().join("\n")
-  }
-
-  pub fn is_empty(&self) -> bool {
-    self.segments.is_empty() || (self.segments.len() == 1 && self.segments[0].block.is_empty_paragraph())
   }
 }
 

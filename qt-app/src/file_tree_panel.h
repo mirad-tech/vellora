@@ -7,7 +7,6 @@
 #include <QFrame>
 #include <QPersistentModelIndex>
 #include <QIcon>
-#include <QPixmap>
 #include <QSet>
 #include <QTimer>
 
@@ -103,6 +102,9 @@ class FileTreePanel : public QFrame {
  private:
   void rebuildModel();
   void releaseModel();
+  void replaceTreeModel(QAbstractItemModel* model);
+  void resolveRoot();
+  void requestDelete(const QString& path);
   void restoreExpanded();
   void expandAncestors(const QString& path);
   void applyReveal();
@@ -122,7 +124,6 @@ class FileTreePanel : public QFrame {
   QFileSystemModel* model_ = nullptr;
   QSortFilterProxyModel* proxy_ = nullptr;
   QTreeView* tree_ = nullptr;
-  QWidget* header_ = nullptr;
   QLabel* titleLabel_ = nullptr;
   QToolButton* newButton_ = nullptr;
   QToolButton* folderButton_ = nullptr;

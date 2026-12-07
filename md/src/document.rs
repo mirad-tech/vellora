@@ -40,11 +40,7 @@ impl PreservedMarkdown {
 
   /// Replaces the content (open, reload, or a source-mode edit).
   pub fn replace(&mut self, source: &str) {
-    self.original = source.to_string();
-    self.saved = source.to_string();
-    self.document = parse(source);
-    self.original_document = self.document.clone();
-    self.saved_document = self.document.clone();
+    *self = Self::new(source);
   }
 
   pub fn document(&self) -> &Document {
@@ -53,14 +49,6 @@ impl PreservedMarkdown {
 
   pub fn document_mut(&mut self) -> &mut Document {
     &mut self.document
-  }
-
-  pub fn original(&self) -> &str {
-    &self.original
-  }
-
-  pub fn saved(&self) -> &str {
-    &self.saved
   }
 
   pub fn line_ending(&self) -> &'static str {
@@ -93,15 +81,6 @@ impl PreservedMarkdown {
   pub fn is_dirty(&self) -> bool {
     !self.document.content_eq(&self.saved_document)
       || (self.original != self.saved && self.document.content_eq(&self.original_document))
-  }
-
-  /// Structural change check used by tests and by the undo-to-original path.
-  pub fn matches_original(&self) -> bool {
-    self.document.content_eq(&self.original_document)
-  }
-
-  pub fn matches_saved(&self) -> bool {
-    self.document.content_eq(&self.saved_document)
   }
 }
 

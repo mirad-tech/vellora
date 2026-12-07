@@ -3,6 +3,7 @@
 #include "chrome.h"
 #include "source_view.h"
 #include "theme.h"
+#include "test_helpers.h"
 
 class FocusedUiFeedback : public QObject {
   Q_OBJECT
@@ -47,20 +48,10 @@ class FocusedUiFeedback : public QObject {
     QTest::keyClick(bar, Qt::Key_End); QCOMPARE(bar->value(), bar->maximum());
   }
  private slots:
-  void init() {
-    qApp->setProperty("velloraTestDark", false);
-    if (auto* hints = QGuiApplication::styleHints()) {
-      hints->setColorScheme(Qt::ColorScheme::Light);
-      QMetaObject::invokeMethod(hints, "colorSchemeChanged", Qt::DirectConnection,
-                                Q_ARG(Qt::ColorScheme, Qt::ColorScheme::Light));
-    }
-  }
+  void init() { test_helpers::setTestColorScheme(Qt::ColorScheme::Light); }
   void cleanup() {
     qApp->setProperty("velloraTestSurfaceMotion", QVariant());
-    qApp->setProperty("velloraTestDark", QVariant());
-    if (auto* hints = QGuiApplication::styleHints()) {
-      hints->unsetColorScheme();
-    }
+    test_helpers::resetTestColorScheme();
   }
   void softSelectionIsConsistentWithoutChangingSearchColours() {
     QCOMPARE(theme::selectionBg(), QColor("#e8d8c8"));
@@ -260,10 +251,7 @@ class FocusedUiFeedback : public QObject {
     QVERIFY(panel.width() - 1 - trackRight <= 2);
     QVERIFY(bar->mapTo(&panel, bar->rect().bottomRight()).y() <= panel.height() - 12);
     verifyInsetThumbAndDrag(bar);
-    QStyleOptionSlider option; option.initFrom(bar); option.orientation = Qt::Vertical;
-    option.minimum = bar->minimum(); option.maximum = bar->maximum(); option.pageStep = bar->pageStep();
-    QCOMPARE(bar->style()->subControlRect(QStyle::CC_ScrollBar, &option, QStyle::SC_ScrollBarAddLine, bar).height(), 0);
-    QCOMPARE(bar->style()->subControlRect(QStyle::CC_ScrollBar, &option, QStyle::SC_ScrollBarSubLine, bar).height(), 0);
+    test_helpers::verifyScrollBarHasNoArrows(bar);
     bar->setValue(bar->maximum()); QVERIFY(!panel.grab().isNull());
     panel.setFloating(false); QCoreApplication::processEvents();
     const int dockGap = panel.width() - 1 - bar->mapTo(&panel, bar->rect().bottomRight()).x();

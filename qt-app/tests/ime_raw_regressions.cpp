@@ -7,6 +7,7 @@
 #include "remote_images.h"
 #include "theme.h"
 #include "source_view.h"
+#include "test_helpers.h"
 
 class CapturingPreview : public DocumentView {
  public:
@@ -19,14 +20,11 @@ class CapturingPreview : public DocumentView {
 
 class ImeRawRegressions : public QObject {
   Q_OBJECT
-  static void load(DocumentView& view,const QString& text,int width=820) {
-    view.resize(width,800);view.show();view.setPlan(bridge::planFor(text).value("plan").toObject(),{});
-    view.setPreviewContext(text);QApplication::processEvents();view.relayout();view.setFocus();
+  static void load(DocumentView& view, const QString& text, int width = 820) {
+    test_helpers::loadDocument(view, text, {}, QSize(width, 800));
+    view.relayout();
   }
-  static QString draft(DocumentView& view,const QString& source) {
-    QJsonArray edits;for(const auto& e:view.pendingEdits())edits.append(QJsonObject{{"index",e.first},{"markdown",e.second}});
-    return bridge::spliceSegments(source,edits).value("content").toString();
-  }
+  static QString draft(DocumentView& view, const QString& source) { return test_helpers::spliceDraft(view, source); }
   static void composing(DocumentView& view,const QString& text,int cursor) {
     QList<QInputMethodEvent::Attribute> attrs;
     attrs.append(QInputMethodEvent::Attribute(QInputMethodEvent::Cursor,cursor,1,QVariant()));

@@ -118,6 +118,7 @@ pub enum LinkInspectData {
 pub struct EmptyPayload {}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntryPayload {
   /// The new entry as the caller named its folder, links included, so the file
   /// tree finds it under the folder it shows.

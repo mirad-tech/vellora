@@ -20,9 +20,16 @@ namespace theme {
 // colour scheme, which is the behaviour before the setting existed.
 enum class Mode { System = 0, Light = 1, Dark = 2 };
 
+inline QVariant appProperty(const char* name) {
+  return QGuiApplication::instance() ? QGuiApplication::instance()->property(name) : QVariant();
+}
+
+inline void setAppProperty(const char* name, const QVariant& value) {
+  if (QGuiApplication::instance()) QGuiApplication::instance()->setProperty(name, value);
+}
+
 inline Mode mode() {
-  if (QGuiApplication::instance() == nullptr) return Mode::System;
-  const int value = QGuiApplication::instance()->property("velloraThemeMode").toInt();
+  const int value = appProperty("velloraThemeMode").toInt();
   return value == 1 ? Mode::Light : value == 2 ? Mode::Dark : Mode::System;
 }
 
@@ -84,11 +91,10 @@ inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#292926")); }
 // deliberately retain their separate hit()/searchCurrentBg() colours.
 inline QColor selectionBg() { return pick(QColor("#e8d8c8"), QColor("#4a3b2e")); }
 inline QColor selectionText() { return text(); }
-inline QPalette selectionPalette(QPalette palette) {
-  for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
-    palette.setColor(group, QPalette::Highlight, selectionBg());
-    palette.setColor(group, QPalette::HighlightedText, selectionText());
-  }
+inline QPalette selectionPalette(QPalette palette, const QColor& bg = selectionBg(),
+                                 const QColor& fg = selectionText()) {
+  palette.setColor(QPalette::Highlight, bg);
+  palette.setColor(QPalette::HighlightedText, fg);
   return palette;
 }
 inline QColor searchCurrentBg() { return pick(QColor("#9a4f35"), QColor("#a84f32")); }
@@ -99,78 +105,84 @@ inline QColor dangerText() { return pick(QColor("#a33125"), QColor("#f08070")); 
 inline QColor dangerBg() { return pick(QColor("#faeeeb"), QColor("#3b2220")); }
 inline QColor dangerBgHover() { return pick(QColor("#f5dfd9"), QColor("#4b2b28")); }
 
-inline QColor border() { return pick(QColor(11, 11, 11, 26), QColor(240, 240, 236, 28)); }
-inline QColor borderStrong() { return pick(QColor(11, 11, 11, 51), QColor(240, 240, 236, 56)); }
-inline QColor hover() { return pick(QColor(11, 11, 11, 13), QColor(240, 240, 236, 18)); }
-inline QColor pressed() { return pick(QColor(11, 11, 11, 23), QColor(240, 240, 236, 30)); }
-inline QColor scrollbarThumb() { return pick(QColor(11, 11, 11, 51), QColor(240, 240, 236, 56)); }
-inline QColor scrollbarThumbHover() { return pick(QColor(11, 11, 11, 89), QColor(240, 240, 236, 97)); }
-inline QColor codeScrollTrack() { return pick(QColor(11, 11, 11, 16), QColor(240, 240, 236, 20)); }
-inline QColor codeScrollThumb() { return pick(QColor(11, 11, 11, 70), QColor(240, 240, 236, 76)); }
+inline QColor inkAlpha(int lightAlpha, int darkAlpha) {
+  return pick(QColor(11, 11, 11, lightAlpha), QColor(240, 240, 236, darkAlpha));
+}
+inline QColor border() { return inkAlpha(26, 28); }
+inline QColor borderStrong() { return inkAlpha(51, 56); }
+inline QColor hover() { return inkAlpha(13, 18); }
+inline QColor pressed() { return inkAlpha(23, 30); }
+inline QColor scrollbarThumb() { return borderStrong(); }
+inline QColor scrollbarThumbHover() { return inkAlpha(89, 97); }
+inline QColor codeScrollTrack() { return inkAlpha(16, 20); }
+inline QColor codeScrollThumb() { return inkAlpha(70, 76); }
 inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)); }
 inline QColor shadowColor() { return pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 120)); }
 inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 48), QColor(0, 0, 0, 160)); }
 
+inline QString verticalScrollBarCss(bool zeroBorder = false) {
+  const QString borderDecl = zeroBorder ? QStringLiteral(" border: 0;") : QString();
+  return QStringLiteral(
+             "QScrollBar:vertical { width: 10px; background: transparent; margin: 0;%3 }"
+             "QScrollBar::handle:vertical { background: %1; margin: 0 1px 0 5px; border-radius: 2px; min-height: 32px; }"
+             "QScrollBar::handle:vertical:hover { background: %2; }"
+             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0;%3 background: transparent; }"
+             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent;%3 }")
+      .arg(rgbaCss(scrollbarThumb()), rgbaCss(scrollbarThumbHover()), borderDecl);
+}
+
+template <typename Receiver, typename Slot>
+inline void onColorSchemeChanged(Receiver* receiver, Slot&& slot) {
+  if (auto* hints = QGuiApplication::styleHints()) {
+    QObject::connect(hints, &QStyleHints::colorSchemeChanged, receiver, std::forward<Slot>(slot));
+  }
+}
+
 inline QPalette appPalette(QPalette palette = QPalette()) {
   const bool dark = isDark();
-  const QColor window = bg();
-  const QColor base = raised();
-  const QColor fg = text();
-  const QColor dis = disabled();
-  const QColor mid = dark ? QColor("#363633") : QColor("#d9d9d5");
-  const QColor darkRole = dark ? QColor("#2f2f2c") : QColor("#c9c8c4");
-  const QColor lightRole = dark ? QColor("#32322f") : QColor("#ffffff");
-  for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
-    const QColor textColour = group == QPalette::Disabled ? dis : fg;
-    palette.setColor(group, QPalette::Window, window);
-    palette.setColor(group, QPalette::WindowText, textColour);
-    palette.setColor(group, QPalette::Base, base);
-    palette.setColor(group, QPalette::AlternateBase, window);
-    palette.setColor(group, QPalette::Text, textColour);
-    palette.setColor(group, QPalette::Button, base);
-    palette.setColor(group, QPalette::ButtonText, textColour);
-    palette.setColor(group, QPalette::BrightText, searchCurrentText());
-    palette.setColor(group, QPalette::PlaceholderText, faint());
-    palette.setColor(group, QPalette::ToolTipBase, base);
-    palette.setColor(group, QPalette::ToolTipText, fg);
-    palette.setColor(group, QPalette::Link, accent());
-    palette.setColor(group, QPalette::LinkVisited, accent());
-    palette.setColor(group, QPalette::Light, lightRole);
-    palette.setColor(group, QPalette::Midlight, dark ? QColor("#2c2c29") : QColor("#f3f3f0"));
-    palette.setColor(group, QPalette::Mid, mid);
-    palette.setColor(group, QPalette::Dark, darkRole);
-    palette.setColor(group, QPalette::Shadow, dark ? QColor("#0c0c0b") : QColor("#898781"));
-  }
+  const QColor window = bg(), base = raised(), fg = text(), dis = disabled();
+  const QPair<QPalette::ColorRole, QColor> roles[] = {
+      {QPalette::Window, window},
+      {QPalette::WindowText, fg},
+      {QPalette::Base, base},
+      {QPalette::AlternateBase, window},
+      {QPalette::Text, fg},
+      {QPalette::Button, base},
+      {QPalette::ButtonText, fg},
+      {QPalette::BrightText, searchCurrentText()},
+      {QPalette::PlaceholderText, faint()},
+      {QPalette::ToolTipBase, base},
+      {QPalette::ToolTipText, fg},
+      {QPalette::Link, accent()},
+      {QPalette::LinkVisited, accent()},
+      {QPalette::Light, dark ? QColor("#32322f") : QColor("#ffffff")},
+      {QPalette::Midlight, dark ? QColor("#2c2c29") : QColor("#f3f3f0")},
+      {QPalette::Mid, dark ? QColor("#363633") : QColor("#d9d9d5")},
+      {QPalette::Dark, dark ? QColor("#2f2f2c") : QColor("#c9c8c4")},
+      {QPalette::Shadow, dark ? QColor("#0c0c0b") : QColor("#898781")},
+  };
+  for (const auto& role : roles) palette.setColor(role.first, role.second);
+  for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+    palette.setColor(QPalette::Disabled, role, dis);
   return selectionPalette(palette);
 }
 
 inline int radiusControl() { return 8; }
-inline int radiusGroup() { return 12; }
-inline int radiusSearch() { return 14; }
-inline int radiusFloating() { return 16; }
-
 inline int toolbarHeight() { return 52; }
 inline int controlHeight() { return 32; }
-inline int controlHeightCompact() { return 28; }
 inline int searchWidth() { return 360; }
 // Settings > Reading width and Text size, kept on the application like the
 // theme mode. Without a choice: the designed 800 px column and 16 px body.
 inline int documentMaxWidth() {
-  if (QGuiApplication::instance() == nullptr) return 800;
-  const int width = QGuiApplication::instance()->property("velloraReadingWidth").toInt();
+  const int width = appProperty("velloraReadingWidth").toInt();
   return width > 0 ? width : 800;
 }
-inline void setDocumentMaxWidth(int width) {
-  if (QGuiApplication::instance()) QGuiApplication::instance()->setProperty("velloraReadingWidth", width);
-}
+inline void setDocumentMaxWidth(int width) { setAppProperty("velloraReadingWidth", width); }
 inline qreal textScale() {
-  if (QGuiApplication::instance() == nullptr) return 1.0;
-  const qreal scale = QGuiApplication::instance()->property("velloraTextScale").toReal();
+  const qreal scale = appProperty("velloraTextScale").toReal();
   return scale > 0 ? scale : 1.0;
 }
-inline void setTextScale(qreal scale) {
-  if (QGuiApplication::instance()) QGuiApplication::instance()->setProperty("velloraTextScale", scale);
-}
+inline void setTextScale(qreal scale) { setAppProperty("velloraTextScale", scale); }
 // A document line box or text size at the chosen text size.
 inline qreal scaled(qreal designed) { return designed * textScale(); }
 inline int documentPaddingInline() { return 32; }
@@ -238,22 +250,6 @@ inline QString cssFamilies(const QStringList& families) {
     quoted << QLatin1Char('\'') + escaped + QLatin1Char('\'');
   }
   return quoted.join(QStringLiteral(", "));
-}
-
-inline QString uiFamily() {
-#if defined(Q_OS_WIN)
-  return QStringLiteral("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
-#else
-  return withoutEmpty(uiFamilies()).join(QStringLiteral(", "));
-#endif
-}
-
-inline QString monoFamily() {
-#if defined(Q_OS_WIN)
-  return QStringLiteral("Cascadia Code, Consolas, Microsoft YaHei UI");
-#else
-  return withoutEmpty(monoFamilies()).join(QStringLiteral(", "));
-#endif
 }
 
 // Text rendering. Full hinting snaps every stem and curve to the pixel grid,

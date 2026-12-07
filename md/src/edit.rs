@@ -5,7 +5,7 @@
 //! neutral model so the same operation can be replayed against the baseline
 //! golden bytes.
 
-use crate::model::{Block, Document, Inline, Marks, Segment};
+use crate::model::{Block, Document, Inline, Marks};
 use std::{
   ops::Range,
   sync::{Arc, Mutex},
@@ -108,7 +108,8 @@ fn insert_into_block(block: &mut Block, text: &str) -> bool {
 }
 
 fn append_inline(inlines: &mut Vec<Inline>, text: &str) -> bool {
-  super::model::push_text(inlines, text, &last_marks(inlines));
+  let marks = inlines.last().map(|inline| inline.marks().clone()).unwrap_or_default();
+  super::model::push_text(inlines, text, &marks);
   !inlines.is_empty()
 }
 
@@ -128,22 +129,6 @@ fn prepend_inline(inlines: &mut Vec<Inline>, text: &str) -> bool {
       true
     }
   }
-}
-
-fn last_marks(inlines: &[Inline]) -> Marks {
-  match inlines.last() {
-    Some(Inline::Text { marks, .. })
-    | Some(Inline::Code { marks, .. })
-    | Some(Inline::HardBreak { marks })
-    | Some(Inline::SoftBreak { marks })
-    | Some(Inline::Image { marks, .. }) => marks.clone(),
-    None => Marks::default(),
-  }
-}
-
-/// Builds a segment for a block that did not exist in the source (Enter / paste).
-pub fn synthetic_segment(block: Block) -> Segment {
-  Segment::synthetic(block)
 }
 
 /// Replaces one top-level segment with the blocks parsed from `markdown`,
@@ -187,17 +172,13 @@ pub fn apply_edits_checked(
   document: &mut Document,
   edits: &[(usize, String)],
 ) -> Result<usize, &'static str> {
-  validate_edits(document, edits)?;
+  validate_indices(document.segments.len(), edits)?;
   let mut ordered: Vec<_> = edits.iter().collect();
   ordered.sort_by_key(|b| std::cmp::Reverse(b.0));
   for (index, markdown) in ordered {
     replace_segment(document, *index, markdown);
   }
   Ok(edits.len())
-}
-
-fn validate_edits(document: &Document, edits: &[(usize, String)]) -> Result<(), &'static str> {
-  validate_indices(document.segments.len(), edits)
 }
 
 fn validate_indices(segment_count: usize, edits: &[(usize, String)]) -> Result<(), &'static str> {

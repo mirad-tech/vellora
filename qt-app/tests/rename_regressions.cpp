@@ -4,6 +4,9 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "test_helpers.h"
+
+using test_helpers::waitIdle;
 
 // Renaming the open document, or a folder that contains it, must not reopen it:
 // the draft, undo history and dirty state stay, and saves and image reads follow
@@ -14,17 +17,8 @@ class RenameRegressions : public QObject {
 
   QString write(const QString& relative, const QByteArray& bytes) {
     const QString path = files_.filePath(relative);
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) qFatal("fixture folder");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("fixture write");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
     return path;
-  }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer; timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    QCoreApplication::processEvents();
   }
   static void openDocument(MainWindow& w, const QString& path) {
     w.show(); w.activateWindow(); QTest::qWait(20);
@@ -36,11 +30,8 @@ class RenameRegressions : public QObject {
     QTest::keyClick(view, Qt::Key_Right);
     QTest::keyClicks(view, "LOCAL");
   }
-  static QString draft(MainWindow& w) { QString text; w.splicePendingEdits(&text); return text; }
-  static QString readAll(const QString& path) {
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
-  }
+  static QString draft(MainWindow& w) { return test_helpers::windowDraft(w); }
+  static QString readAll(const QString& path) { return test_helpers::readUtf8(path); }
   static bool endsWithPath(const QString& path, const QString& suffix) {
     return QDir::fromNativeSeparators(path).endsWith(suffix, Qt::CaseInsensitive);
   }

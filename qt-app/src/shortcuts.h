@@ -38,27 +38,52 @@ inline constexpr int kActionCount = static_cast<int>(Action::Count);
 
 inline Action actionAt(int index) { return static_cast<Action>(index); }
 
-// Stable id, used as the settings key. Never translated or renamed.
-inline QString id(Action action) {
-  static const char* const ids[kActionCount] = {
-      "open", "save", "settings", "toggleMode", "toggleSidebar", "revealFile",
-      "find", "replace",
-      "bold", "italic", "inlineCode", "strike", "quote", "codeBlock", "orderedList", "bulletList",
-      "paragraph", "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
-      "rename", "delete"};
-  return QString::fromLatin1(ids[static_cast<int>(action)]);
+struct ActionSpec {
+  const char* id;
+  Group group;
+  QString (*name)();
+  QKeyCombination primary;
+  QKeyCombination secondary = {};
+};
+
+inline const ActionSpec& spec(Action action) {
+  constexpr auto ctrl = Qt::ControlModifier;
+  constexpr auto shift = Qt::ShiftModifier;
+  constexpr auto alt = Qt::AltModifier;
+  static const ActionSpec kSpecs[kActionCount] = {
+      {"open", Group::FileAndWindow, [] { return ui::tr("打开文件"); }, ctrl | Qt::Key_O},
+      {"save", Group::FileAndWindow, [] { return ui::tr("保存"); }, ctrl | Qt::Key_S},
+      {"settings", Group::FileAndWindow, [] { return ui::tr("打开设置"); }, ctrl | Qt::Key_Comma},
+      {"toggleMode", Group::FileAndWindow, [] { return ui::tr("切换文档 / 源码"); }, QKeyCombination(Qt::Key_F6)},
+      {"toggleSidebar", Group::FileAndWindow, [] { return ui::tr("显示或隐藏侧边栏"); }, ctrl | Qt::Key_Backslash},
+      {"revealFile", Group::FileAndWindow, [] { return ui::tr("在侧边栏显示文件"); }, (ctrl | shift) | Qt::Key_E},
+      {"find", Group::Find, [] { return ui::tr("查找"); }, ctrl | Qt::Key_F},
+      {"replace", Group::Find, [] { return ui::tr("替换"); }, ctrl | Qt::Key_H},
+      {"bold", Group::Format, [] { return ui::tr("粗体"); }, ctrl | Qt::Key_B},
+      {"italic", Group::Format, [] { return ui::tr("斜体"); }, ctrl | Qt::Key_I},
+      {"inlineCode", Group::Format, [] { return ui::tr("行内代码"); }, ctrl | Qt::Key_E},
+      {"strike", Group::Format, [] { return ui::tr("删除线"); }, (ctrl | shift) | Qt::Key_X, (ctrl | shift) | Qt::Key_S},
+      {"quote", Group::Format, [] { return ui::tr("引用"); }, (ctrl | shift) | Qt::Key_B},
+      {"codeBlock", Group::Format, [] { return ui::tr("代码块"); }, (ctrl | alt) | Qt::Key_C},
+      {"orderedList", Group::Format, [] { return ui::tr("有序列表"); }, (ctrl | shift) | Qt::Key_7},
+      {"bulletList", Group::Format, [] { return ui::tr("无序列表"); }, (ctrl | shift) | Qt::Key_8},
+      {"paragraph", Group::Format, [] { return ui::tr("正文"); }, (ctrl | alt) | Qt::Key_0},
+      {"heading1", Group::Format, [] { return ui::tr("一级标题"); }, (ctrl | alt) | Qt::Key_1},
+      {"heading2", Group::Format, [] { return ui::tr("二级标题"); }, (ctrl | alt) | Qt::Key_2},
+      {"heading3", Group::Format, [] { return ui::tr("三级标题"); }, (ctrl | alt) | Qt::Key_3},
+      {"heading4", Group::Format, [] { return ui::tr("四级标题"); }, (ctrl | alt) | Qt::Key_4},
+      {"heading5", Group::Format, [] { return ui::tr("五级标题"); }, (ctrl | alt) | Qt::Key_5},
+      {"heading6", Group::Format, [] { return ui::tr("六级标题"); }, (ctrl | alt) | Qt::Key_6},
+      {"rename", Group::Files, [] { return ui::tr("重命名"); }, QKeyCombination(Qt::Key_F2)},
+      {"delete", Group::Files, [] { return ui::tr("删除"); }, QKeyCombination(Qt::Key_Delete)},
+  };
+  return kSpecs[static_cast<int>(action)];
 }
 
-inline Group group(Action action) {
-  switch (action) {
-    case Action::Open: case Action::Save: case Action::Settings: case Action::ToggleMode:
-    case Action::ToggleSidebar: case Action::RevealFile:
-      return Group::FileAndWindow;
-    case Action::Find: case Action::Replace: return Group::Find;
-    case Action::Rename: case Action::Delete: return Group::Files;
-    default: return Group::Format;
-  }
-}
+// Stable id, used as the settings key. Never translated or renamed.
+inline QString id(Action action) { return QString::fromLatin1(spec(action).id); }
+inline Group group(Action action) { return spec(action).group; }
+inline QString name(Action action) { return action < Action::Count ? spec(action).name() : QString(); }
 
 inline QString groupName(Group group) {
   switch (group) {
@@ -70,77 +95,15 @@ inline QString groupName(Group group) {
   return QString();
 }
 
-inline QString name(Action action) {
-  switch (action) {
-    case Action::Open: return ui::tr("打开文件");
-    case Action::Save: return ui::tr("保存");
-    case Action::Settings: return ui::tr("打开设置");
-    case Action::ToggleMode: return ui::tr("切换文档 / 源码");
-    case Action::ToggleSidebar: return ui::tr("显示或隐藏侧边栏");
-    case Action::RevealFile: return ui::tr("在侧边栏显示文件");
-    case Action::Find: return ui::tr("查找");
-    case Action::Replace: return ui::tr("替换");
-    case Action::Bold: return ui::tr("粗体");
-    case Action::Italic: return ui::tr("斜体");
-    case Action::InlineCode: return ui::tr("行内代码");
-    case Action::Strike: return ui::tr("删除线");
-    case Action::Quote: return ui::tr("引用");
-    case Action::CodeBlock: return ui::tr("代码块");
-    case Action::OrderedList: return ui::tr("有序列表");
-    case Action::BulletList: return ui::tr("无序列表");
-    case Action::Paragraph: return ui::tr("正文");
-    case Action::Heading1: return ui::tr("一级标题");
-    case Action::Heading2: return ui::tr("二级标题");
-    case Action::Heading3: return ui::tr("三级标题");
-    case Action::Heading4: return ui::tr("四级标题");
-    case Action::Heading5: return ui::tr("五级标题");
-    case Action::Heading6: return ui::tr("六级标题");
-    case Action::Rename: return ui::tr("重命名");
-    case Action::Delete: return ui::tr("删除");
-    case Action::Count: break;
-  }
-  return QString();
-}
-
-inline QList<QKeyCombination> defaults(Action action) {
-  const auto ctrl = Qt::ControlModifier;
-  const auto shift = Qt::ShiftModifier;
-  const auto alt = Qt::AltModifier;
-  switch (action) {
-    case Action::Open: return {ctrl | Qt::Key_O};
-    case Action::Save: return {ctrl | Qt::Key_S};
-    case Action::Settings: return {ctrl | Qt::Key_Comma};
-    case Action::ToggleMode: return {QKeyCombination(Qt::Key_F6)};
-    case Action::ToggleSidebar: return {ctrl | Qt::Key_Backslash};
-    case Action::RevealFile: return {(ctrl | shift) | Qt::Key_E};
-    case Action::Find: return {ctrl | Qt::Key_F};
-    case Action::Replace: return {ctrl | Qt::Key_H};
-    case Action::Bold: return {ctrl | Qt::Key_B};
-    case Action::Italic: return {ctrl | Qt::Key_I};
-    case Action::InlineCode: return {ctrl | Qt::Key_E};
-    // Two defaults: Ctrl+Shift+X and the older Ctrl+Shift+S.
-    case Action::Strike: return {(ctrl | shift) | Qt::Key_X, (ctrl | shift) | Qt::Key_S};
-    case Action::Quote: return {(ctrl | shift) | Qt::Key_B};
-    case Action::CodeBlock: return {(ctrl | alt) | Qt::Key_C};
-    case Action::OrderedList: return {(ctrl | shift) | Qt::Key_7};
-    case Action::BulletList: return {(ctrl | shift) | Qt::Key_8};
-    case Action::Paragraph: return {(ctrl | alt) | Qt::Key_0};
-    case Action::Heading1: return {(ctrl | alt) | Qt::Key_1};
-    case Action::Heading2: return {(ctrl | alt) | Qt::Key_2};
-    case Action::Heading3: return {(ctrl | alt) | Qt::Key_3};
-    case Action::Heading4: return {(ctrl | alt) | Qt::Key_4};
-    case Action::Heading5: return {(ctrl | alt) | Qt::Key_5};
-    case Action::Heading6: return {(ctrl | alt) | Qt::Key_6};
-    case Action::Rename: return {QKeyCombination(Qt::Key_F2)};
-    case Action::Delete: return {QKeyCombination(Qt::Key_Delete)};
-    case Action::Count: break;
-  }
-  return {};
-}
-
 // No key at all. (A default QKeyCombination holds Qt::Key_unknown.)
 inline bool isEmpty(QKeyCombination combination) {
   return combination.key() == Qt::Key_unknown || combination.toCombined() == 0;
+}
+
+inline QList<QKeyCombination> defaults(Action action) {
+  if (action >= Action::Count) return {};
+  const auto& s = spec(action);
+  return isEmpty(s.secondary) ? QList<QKeyCombination>{s.primary} : QList<QKeyCombination>{s.primary, s.secondary};
 }
 
 // A key combination as stored and shown: "Ctrl+Shift+E", empty for none.
@@ -248,15 +211,10 @@ inline QList<FixedKey> fixedKeys() {
 // Whether a combination may be bound at all: it needs Ctrl, Alt or Meta, or
 // is a function key, Delete or Insert, so plain typing is never taken.
 inline bool assignable(QKeyCombination combination) {
-  if (isEmpty(combination)) return false;
+  if (isEmpty(combination) || combination.key() == Qt::Key_Escape) return false;
   const Qt::Key key = combination.key();
-  if (key == Qt::Key_Escape || key == Qt::Key_Tab || key == Qt::Key_Return || key == Qt::Key_Enter ||
-      key == Qt::Key_Backspace)
-    return combination.keyboardModifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier) &&
-           key != Qt::Key_Escape;
-  if (combination.keyboardModifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
-    return true;
-  return (key >= Qt::Key_F1 && key <= Qt::Key_F35) || key == Qt::Key_Delete || key == Qt::Key_Insert;
+  return (combination.keyboardModifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ||
+         (key >= Qt::Key_F1 && key <= Qt::Key_F35) || key == Qt::Key_Delete || key == Qt::Key_Insert;
 }
 
 }  // namespace shortcuts

@@ -5,16 +5,15 @@
 #include <QPushButton>
 #include <QToolButton>
 #include "chrome.h"
+#include "test_helpers.h"
 
 class ChromeAccessibilityRegressions : public QObject {
   Q_OBJECT
-  static QLineEdit* input(SearchPanel& panel,const QString& name) {
-    for(auto* field:panel.findChildren<QLineEdit*>()) if(field->accessibleName()==name)return field;
-    return nullptr;
+  static QLineEdit* input(SearchPanel& panel, const QString& name) {
+    return test_helpers::findByAccessibleName<QLineEdit>(&panel, name);
   }
-  static QToolButton* button(QWidget& widget,const QString& name) {
-    for(auto* control:widget.findChildren<QToolButton*>()) if(control->accessibleName()==name)return control;
-    return nullptr;
+  static QToolButton* button(QWidget& widget, const QString& name) {
+    return test_helpers::findByAccessibleName<QToolButton>(&widget, name);
   }
  private slots:
   void replaceShortcutFocusPreservesQuery() {

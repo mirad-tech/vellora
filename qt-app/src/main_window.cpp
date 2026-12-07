@@ -7,9 +7,7 @@
 #include <QCursor>
 #include <QDragEnterEvent>
 #include <QFileDialog>
-#include <QDir>
 #include <QFileInfo>
-#include <QSettings>
 #include <QFutureWatcher>
 #include <QGraphicsOpacityEffect>
 #include <QPropertyAnimation>
@@ -29,15 +27,12 @@
 #include <QFileSystemWatcher>
 #include <QFile>
 #include <QStringDecoder>
-#include <QStyleHints>
-#include <QTextBlock>
 #include <QVBoxLayout>
 #include <QtMath>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
-#include "app_settings.h"
 #include "shortcuts.h"
 #include "bridge.h"
 #include "chrome.h"
@@ -48,17 +43,37 @@
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
-#include <QDesktopServices>
 
 #include "app_update.h"
 #include "remote_images.h"
-#include "update_check.h"
 
 namespace {
 constexpr int kModeDocument = 0;
 constexpr int kModeSource = 1;
+
 QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
+}
+
+bool isMarkdownPath(const QString& path) {
+  return path.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
+         path.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive);
+}
+
+QString findDropTarget(const QMimeData* mime, bool* isDir) {
+  for (const auto& url : mime->urls()) {
+    if (!url.isLocalFile()) continue;
+    const QString path = url.toLocalFile();
+    if (QFileInfo(path).isDir()) { *isDir = true; return path; }
+    if (isMarkdownPath(path)) { *isDir = false; return path; }
+  }
+  return {};
+}
+
+shortcuts::Action matchWindowShortcut(const QKeyEvent* event) {
+  using shortcuts::Action;
+  return shortcuts::matchAny(event, {Action::Settings, Action::Save, Action::Open, Action::Find, Action::Replace,
+                                     Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode});
 }
 
 // Moves the result out of a finished watcher. watcher->result() returns a copy
@@ -79,14 +94,6 @@ QJsonObject anchorPlan(const QJsonObject& plan) {
     blocks.append(QJsonObject{{"segment", block.value("segment")}, {"source", block.value("source")}});
   }
   return QJsonObject{{"blocks", blocks}};
-}
-
-// A plan built on a worker thread, with that thread's arena trimmed after the
-// parse temporaries are freed (see heap_trim.h).
-QJsonObject planOnWorker(const QString& markdown) {
-  QJsonObject result = bridge::planFor(markdown);
-  heap_trim::releaseFreedMemory();
-  return result;
 }
 
 int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& plan) {
@@ -124,9 +131,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   buildUi();
   toolbar_->refreshShortcutHints();
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &MainWindow::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &MainWindow::applyTheme);
   dirtyTimer_.setSingleShot(true);
   dirtyTimer_.setInterval(120);
   maximumDirtyTimer_.setSingleShot(true);
@@ -151,7 +156,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   pendingOpenTimer_.setInterval(40);
   connect(&pendingOpenTimer_, &QTimer::timeout, this, [this] {
     if (pendingOpenPath_.isEmpty()) { pendingOpenTimer_.stop(); return; }
-    if (modalOpen_ || busy_ || opening_ || planning_ || compositionActive()) return;
+    if (isBusy()) return;
     const QString path = std::exchange(pendingOpenPath_, QString());
     const bool source = pendingOpenSource_;
     const bool offerSave = pendingOpenOfferSave_;
@@ -239,32 +244,20 @@ void MainWindow::buildUi() {
   connect(documentView_, &DocumentView::linkActivated, this, &MainWindow::openLink);
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
     if (applying_ || documentMode_) return;
-    failure_.clear();
-    savedFeedback_ = false;
-    search_->setFeedback(QString());
     draftMarkdown_ = sourceMarkdown();
     if (!outline_->isVisible() && outlineMarkdown_ != draftMarkdown_) {
       outlineMarkdown_.clear();
       outlineSynced_ = false;
     }
     dirty_ = compositionActive() || draftMarkdown_ != savedMarkdown_;
-    refreshIdentity();
-    dirtyTimer_.start();
-    if (!maximumDirtyTimer_.isActive()) maximumDirtyTimer_.start();
-    scheduleAutoSave();
+    noteDocumentEdited();
   });
   connect(documentView_, &DocumentView::contentEdited, this, [this] {
     if (applying_ || !documentMode_) return;
     // Optimistically protect the document immediately, including a close in
     // the same input turn. The debounced serializer then handles undo-to-clean.
     dirty_ = true;
-    failure_.clear();
-    savedFeedback_ = false;
-    search_->setFeedback(QString());
-    refreshIdentity();
-    dirtyTimer_.start();
-    if (!maximumDirtyTimer_.isActive()) maximumDirtyTimer_.start();
-    scheduleAutoSave();
+    noteDocumentEdited();
   });
   connect(sourceView_, &SourceView::compositionStateChanged, this, [this](bool composing) {
     if (composing) { dirty_ = true; savedFeedback_ = false; refreshIdentity(); }
@@ -328,7 +321,7 @@ bool MainWindow::compositionActive() const {
 }
 
 void MainWindow::afterComposition(std::function<void()> action) {
-  if (modalOpen_ || busy_ || opening_ || planning_) return;
+  if (isOperationBusy()) return;
   if (!compositionActive()) { action(); return; }
   const quint64 expectedSession = session_;
   compositionActions_.append([this, expectedSession, action] {
@@ -360,19 +353,20 @@ bool MainWindow::confirmDiscard() {
              ui::tr("放弃更改"), ui::tr("继续编辑"), true) == 2;
 }
 
-bool MainWindow::confirmSwitch() {
+bool MainWindow::confirmSaveOrDiscard(const QString& message, const QString& saveLabel,
+                                      const QString& discardLabel) {
   if (!collectDraft()) return false;
   if (!dirty_) return true;
-  // A deleted file is not saved silently: "保存并切换" offers recreating it
-  // or Save As (recoverMissingDocument).
   const bool missing = documentMissing();
   if (!missing && autoSaveBeforeLeaving()) return true;
-  const int answer = ask(ui::tr("未保存更改"),
-                         missing ? missingDocumentMessage() : ui::tr("当前文档有未保存更改。切换前要保存吗？"),
-                         ui::tr("保存并切换"), ui::tr("继续编辑"), false,
-                         ui::tr("放弃更改"));
-  if (answer == 2) return save();
-  return answer == 3;
+  const int answer = ask(ui::tr("未保存更改"), missing ? missingDocumentMessage() : message,
+                         saveLabel, ui::tr("继续编辑"), false, discardLabel);
+  return answer == 2 ? save() : answer == 3;
+}
+
+bool MainWindow::confirmSwitch() {
+  return confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。切换前要保存吗？"),
+                              ui::tr("保存并切换"), ui::tr("放弃更改"));
 }
 
 void MainWindow::notifyIfAsyncIdle() {
@@ -386,14 +380,24 @@ void MainWindow::finishAsync() {
   notifyIfAsyncIdle();
 }
 
-void MainWindow::chooseFile() {
+void MainWindow::focusActiveView() {
+  if (documentMode_) documentView_->setFocus();
+  else sourceView_->setFocus();
+}
+
+void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action) {
   if (isAsyncBusy()) return;
   const quint64 request = ++openRequestId_;
-  afterComposition([this, request] {
+  afterComposition([this, request, action = std::move(action)] {
     pendingOpenPath_.clear();
     pendingOpenTimer_.stop();
-    // Same choices as switching from the file panel: save, discard or stay.
     if (!confirmSwitch() || request != openRequestId_) return;
+    action(request);
+  });
+}
+
+void MainWindow::chooseFile() {
+  afterConfirmedSwitch([this](quint64 request) {
     QString path;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
@@ -411,7 +415,7 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
   // panel) is shown, so the settings page gives way to it.
   closeSettings();
   const quint64 request = ++openRequestId_;
-  if (modalOpen_ || busy_ || opening_ || planning_) {
+  if (isOperationBusy()) {
     // A started native open already owns the Rust session. Apply its result
     // before attempting the latest queued path, including when that path fails.
     pendingOpenPath_ = path;
@@ -442,101 +446,107 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
   startOpen([path] { return bridge::openDocument(path); }, sourceMode || openSourceByDefault());
 }
 
-QJsonObject MainWindow::renameEntry(const QString& path, const QString& newName) {
-  // A save, open, plan, prompt or IME composition owns the session path while it
-  // runs. Renaming underneath it would retarget work that has already started.
-  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) {
-    return QJsonObject{{"ok", false}, {"code", "BUSY"},
-                       {"message", ui::tr("当前文档正在处理中，请稍后再重命名。")}};
-  }
-  // Windows refuses to rename a folder the file panel is watching.
-  const bool folder = QFileInfo(path).isDir();
-  if (folder) fileTree_->suspendWatching();
-  const QJsonObject result = bridge::renameEntry(path, newName);
-  if (folder) {
-    const bool renamed = result.value("ok").toBool();
-    fileTree_->resumeWatching(renamed ? path : QString(), renamed ? result.value("path").toString() : QString());
-  }
-  const QString sessionPath = result.value("sessionPath").toString();
-  if (result.value("ok").toBool()) {
-    // A new file the user named, or moved with its folder, is theirs to keep.
-    freshFiles_.removeIf([&](const QString& fresh) {
-      return FileTreePanel::samePath(fresh, path) || FileTreePanel::isInside(fresh, path) ||
-             (!sessionPath.isEmpty() && FileTreePanel::samePath(fresh, documentPath_));
-    });
-  }
-  if (!result.value("ok").toBool() || sessionPath.isEmpty() || documentPath_.isEmpty()) return result;
-  // Only the identity changes. applyDocument() would rebuild the view and drop
-  // the draft, undo history and scroll position.
+void MainWindow::noteDocumentEdited() {
+  failure_.clear();
+  savedFeedback_ = false;
+  search_->setFeedback(QString());
+  refreshIdentity();
+  dirtyTimer_.start();
+  if (!maximumDirtyTimer_.isActive()) maximumDirtyTimer_.start();
+  scheduleAutoSave();
+}
+
+void MainWindow::pruneFreshFiles(const QString& path, const QString& extra) {
+  freshFiles_.removeIf([&](const QString& fresh) {
+    return FileTreePanel::samePath(fresh, path) || FileTreePanel::isInside(fresh, path) ||
+           (!extra.isEmpty() && (FileTreePanel::samePath(fresh, extra) || FileTreePanel::isInside(fresh, extra)));
+  });
+}
+
+void MainWindow::retargetSessionPath(const QString& sessionPath, const QString& newName) {
+  if (sessionPath.isEmpty() || documentPath_.isEmpty()) return;
   documentPath_ = sessionPath;
-  if (!result.value("isDir").toBool()) documentName_ = result.value("name").toString();
+  if (!newName.isEmpty()) documentName_ = newName;
   documentView_->setDocumentPath(sessionPath);
   refreshIdentity();
   rememberLastFile();
   fileTree_->revealFile(sessionPath);
+}
+
+QJsonObject MainWindow::runTreeMutation(bool folder, const QString& rebaseFrom,
+                                        std::function<QJsonObject()> op) {
+  if (folder) fileTree_->suspendWatching();
+  const QJsonObject result = op();
+  if (folder) {
+    const bool ok = result.value("ok").toBool() && !rebaseFrom.isEmpty();
+    fileTree_->resumeWatching(ok ? rebaseFrom : QString(), ok ? result.value("path").toString() : QString());
+  }
   return result;
 }
 
-void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourceMode) {
-  opening_ = true;
+QJsonObject MainWindow::renameEntry(const QString& path, const QString& newName) {
+  // A save, open, plan, prompt or IME composition owns the session path while it
+  // runs. Renaming underneath it would retarget work that has already started.
+  if (isBusy()) {
+    return QJsonObject{{"ok", false}, {"code", "BUSY"},
+                       {"message", ui::tr("当前文档正在处理中，请稍后再重命名。")}};
+  }
+  const QJsonObject result = runTreeMutation(QFileInfo(path).isDir(), path,
+                                             [&] { return bridge::renameEntry(path, newName); });
+  if (!result.value("ok").toBool()) return result;
+  const QString sessionPath = result.value("sessionPath").toString();
+  pruneFreshFiles(path, sessionPath.isEmpty() ? QString() : documentPath_);
+  retargetSessionPath(sessionPath, result.value("isDir").toBool() ? QString() : result.value("name").toString());
+  return result;
+}
+
+void MainWindow::runWorker(bool& busyFlag, std::function<QJsonObject()> work,
+                           std::function<void(QJsonObject)> onDone) {
+  busyFlag = true;
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
   refreshIdentity();
-  toolbar_->repaint();
   auto* watcher = new QFutureWatcher<QJsonObject>(this);
   connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
-          [this, watcher, sourceMode] {
-            QJsonObject payload = takeResult(watcher);
+          [this, watcher, onDone = std::move(onDone)]() mutable {
+            QJsonObject result = takeResult(watcher);
             watcher->deleteLater();
-            if (payload.value("ok").toBool()) {
-              const QJsonObject openedPlan =
-                  sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
-              applyDocument(std::move(payload));
-              opening_ = false;
-              heap_trim::releaseSoon(this);
-              if (sourceMode) {
-                setModeWithPlan(kModeSource, &openedPlan);
-                return;
-              }
-            } else {
-              opening_ = false;
-              showOpenError(payload.value("message").toString());
-            }
-            finishAsync();
+            onDone(std::move(result));
           });
-  watcher->setFuture(QtConcurrent::run([openDocument = std::move(openDocument)] {
-    QJsonObject payload = openDocument();
-    // The parse tree, the JSON text and the parser's scratch were freed on
-    // this worker thread, into its own malloc arena: return those pages now.
+  watcher->setFuture(QtConcurrent::run([work = std::move(work)] {
+    QJsonObject result = work();
+    // Return worker-thread arena pages after parse temporaries are freed.
     heap_trim::releaseFreedMemory();
-    return payload;
+    return result;
   }));
 }
-void MainWindow::applyDocument(QJsonObject payload) {
-  QScopedValueRollback<bool> applying(applying_, true);
+
+void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourceMode) {
+  runWorker(opening_, std::move(openDocument), [this, sourceMode](QJsonObject payload) {
+    if (payload.value("ok").toBool()) {
+      const QJsonObject openedPlan =
+          sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
+      applyDocument(std::move(payload));
+      opening_ = false;
+      heap_trim::releaseSoon(this);
+      if (sourceMode) {
+        setModeWithPlan(kModeSource, &openedPlan);
+        return;
+      }
+    } else {
+      opening_ = false;
+      showOpenError(payload.value("message").toString());
+    }
+    finishAsync();
+  });
+  toolbar_->repaint();
+}
+void MainWindow::resetSessionState() {
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
   ++session_;
   deferredClose_ = false;
   compositionActions_.clear();
-  const QJsonObject document = payload.value("document").toObject();
-  documentPath_ = document.value("path").toString();
-  documentName_ = document.value("name").toString();
-  savedMarkdown_ = document.value("content").toString();
-  draftMarkdown_ = savedMarkdown_;
-  documentBaselineMarkdown_ = savedMarkdown_;
-  documentViewMarkdown_ = savedMarkdown_;
-  sourceBaselineMarkdown_ = savedMarkdown_;
-  lineEnding_ = payload.value("lineEnding").toString(QStringLiteral("\n"));
-  // Only the outline is read from the plan after the view is built; keep that
-  // and move the plan itself into the view so it is freed before layout.
-  const QJsonObject outlinePlan{{"outline", payload.value("plan").toObject().value("outline")}};
-  QJsonObject plan = payload.take("plan").toObject();
-  payload = QJsonObject();
-  documentView_->setPlan(std::move(plan), documentPath_);
-  textSizeStale_ = false;
-  documentView_->setPreviewContext(draftMarkdown_);
-  sourceView_->setMarkdown(savedMarkdown_);
   dirty_ = false;
   savedFeedback_ = false;
   failure_.clear();
@@ -551,6 +561,49 @@ void MainWindow::applyDocument(QJsonObject payload) {
   searchQuery_.clear();
   sourceMatches_.clear();
   sourceSearchIndex_ = -1;
+}
+
+void MainWindow::setDocumentFields(const QString& path, const QString& name,
+                                   const QString& content, const QString& lineEnding) {
+  documentPath_ = path;
+  documentName_ = name;
+  savedMarkdown_ = draftMarkdown_ = documentBaselineMarkdown_ = documentViewMarkdown_ = sourceBaselineMarkdown_ = content;
+  lineEnding_ = lineEnding;
+}
+
+void MainWindow::applyDocumentPlan(QJsonObject& payload, const QString& markdown) {
+  QJsonObject plan = payload.take("plan").toObject();
+  payload = QJsonObject();
+  documentView_->setPlan(std::move(plan), documentPath_);
+  textSizeStale_ = false;
+  documentView_->setPreviewContext(markdown);
+}
+
+void MainWindow::runAsyncPlan(const QString& markdown, std::function<void(QJsonObject)> onReady) {
+  runWorker(planning_, [markdown] { return bridge::planFor(markdown); },
+            [this, onReady = std::move(onReady)](QJsonObject result) mutable {
+              planning_ = false;
+              if (!result.value("ok").toBool()) {
+                refreshIdentity();
+                showError(result.value("message").toString());
+                finishAsync();
+                return;
+              }
+              onReady(std::move(result));
+            });
+}
+
+void MainWindow::applyDocument(QJsonObject payload) {
+  QScopedValueRollback<bool> applying(applying_, true);
+  resetSessionState();
+  const QJsonObject document = payload.value("document").toObject();
+  setDocumentFields(document.value("path").toString(), document.value("name").toString(),
+                    document.value("content").toString(), payload.value("lineEnding").toString(QStringLiteral("\n")));
+  // Only the outline is read from the plan after the view is built; keep that
+  // and move the plan itself into the view so it is freed before layout.
+  const QJsonObject outlinePlan{{"outline", payload.value("plan").toObject().value("outline")}};
+  applyDocumentPlan(payload, draftMarkdown_);
+  sourceView_->setMarkdown(savedMarkdown_);
   // The sidebar stays open: its file panel is how documents are switched.
   refreshOutline(outlinePlan);
   updateActiveHeading();
@@ -632,7 +685,7 @@ void MainWindow::setMode(int mode) {
 }
 
 void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
-  if (documentPath_.isEmpty() || modalOpen_ || busy_ || opening_ || planning_) return;
+  if (documentPath_.isEmpty() || isOperationBusy()) return;
   const bool toSource = mode == kModeSource;
   if (toSource == !documentMode_) { toolbar_->setMode(mode); return; }
   toolbar_->setMode(documentMode_ ? kModeDocument : kModeSource);
@@ -688,27 +741,10 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         applySourceSwitch(sourceOffsetForReadingAnchor(anchor, immediatePlan));
         return;
       }
-      const QString markdown = draftMarkdown_;
-      planning_ = true;
-      dirtyTimer_.stop();
-      maximumDirtyTimer_.stop();
-      refreshIdentity();
-      auto* watcher = new QFutureWatcher<QJsonObject>(this);
-      connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
-              [this, watcher, anchor, applySourceSwitch] {
-                const QJsonObject parsed = takeResult(watcher);
-                watcher->deleteLater();
-                planning_ = false;
-                if (!parsed.value("ok").toBool()) {
-                  refreshIdentity();
-                  showError(parsed.value("message").toString());
-                  finishAsync();
-                  return;
-                }
-                applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject()));
-                heap_trim::releaseSoon(this);
-              });
-      watcher->setFuture(QtConcurrent::run([markdown] { return planOnWorker(markdown); }));
+      runAsyncPlan(draftMarkdown_, [this, anchor, applySourceSwitch](QJsonObject parsed) {
+        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject()));
+        heap_trim::releaseSoon(this);
+      });
     } else {
       sourceScroll_ = sourceView_->verticalScrollBar()->value();
       sourceTopInset_ = sourceView_->topInset();
@@ -727,35 +763,14 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       }
       const QString markdown = draftMarkdown_;
       const auto documentSelection = documentView_->selectionState();
-      planning_ = true;
-      dirtyTimer_.stop();
-      maximumDirtyTimer_.stop();
-      refreshIdentity();
-      auto* watcher = new QFutureWatcher<QJsonObject>(this);
-      connect(watcher, &QFutureWatcher<QJsonObject>::finished, this,
-              [this, watcher, markdown, documentSelection, applyDocumentSwitch] {
-                QJsonObject result = takeResult(watcher);
-                watcher->deleteLater();
-                planning_ = false;
-                if (!result.value("ok").toBool()) {
-                  refreshIdentity();
-                  showError(result.value("message").toString());
-                  finishAsync();
-                  return;
-                }
-                documentBaselineMarkdown_ = markdown;
-                documentViewMarkdown_ = markdown;
-                // Moved in as the only reference: freed before layout.
-                QJsonObject plan = result.take("plan").toObject();
-                result = QJsonObject();
-                documentView_->setPlan(std::move(plan), documentPath_);
-                heap_trim::releaseSoon(this);
-                textSizeStale_ = false;
-                documentView_->setPreviewContext(markdown);
-                documentView_->restoreSelectionState(documentSelection);
-                applyDocumentSwitch();
-              });
-      watcher->setFuture(QtConcurrent::run([markdown] { return planOnWorker(markdown); }));
+      runAsyncPlan(markdown, [this, markdown, documentSelection, applyDocumentSwitch](QJsonObject result) {
+        documentBaselineMarkdown_ = markdown;
+        documentViewMarkdown_ = markdown;
+        applyDocumentPlan(result, markdown);
+        heap_trim::releaseSoon(this);
+        documentView_->restoreSelectionState(documentSelection);
+        applyDocumentSwitch();
+      });
     }
   });
 }
@@ -781,10 +796,8 @@ void MainWindow::refreshIdentity() {
   watchDocument();
 }
 
-void MainWindow::markDirtyIfNeeded() { collectDraft(false); }
-
 bool MainWindow::save(QString conflictToken) {
-  if (documentPath_.isEmpty() || modalOpen_ || busy_ || isAsyncBusy() || compositionActive() || !collectDraft()) return false;
+  if (documentPath_.isEmpty() || isBusy() || !collectDraft()) return false;
   const QString path = documentPath_;
   const quint64 expectedSession = session_;
   const auto current = [this, path, expectedSession] {
@@ -881,7 +894,7 @@ bool MainWindow::recoverMissingDocument() {
 }
 
 bool MainWindow::saveAs() {
-  if (documentPath_.isEmpty() || modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) return false;
+  if (documentPath_.isEmpty() || isBusy()) return false;
   const QString path = documentPath_;
   const quint64 expectedSession = session_;
   QString target;
@@ -1109,10 +1122,8 @@ void MainWindow::showSourceMatch(int index) {
   refreshSearch(false);
 }
 
-void MainWindow::runSearch(bool forward) { showSourceMatch(sourceSearchIndex_+(forward?1:-1)); }
-
 void MainWindow::replaceCurrent() {
-  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive() || search_->query().trimmed().isEmpty()) return;
+  if (isBusy() || search_->query().trimmed().isEmpty()) return;
   int changed = 0;
   if (documentMode_) {
     changed = documentView_->replaceCurrent(search_->replacement()) ? 1 : 0;
@@ -1151,7 +1162,7 @@ void MainWindow::replaceCurrent() {
 }
 
 void MainWindow::replaceAll() {
-  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive() || search_->query().trimmed().isEmpty() || !collectDraft()) return;
+  if (isBusy() || search_->query().trimmed().isEmpty() || !collectDraft()) return;
   refreshSearch(false);
   const QString replacement = search_->replacement();
   int count = 0;
@@ -1184,7 +1195,7 @@ void MainWindow::closeSearch() {
   search_->closePanel();toolbar_->setSearchChecked(false);
   documentView_->setSearchQuery(QString(),false);
   sourceView_->setExtraSelections({});
-  if(!applying_) {if(documentMode_)documentView_->setFocus();else sourceView_->setFocus();}
+  if (!applying_) focusActiveView();
   updateToolbarAutoHide();
 }
 
@@ -1367,28 +1378,14 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
     if (ask(ui::tr("移动文件"), message, ui::tr("仍然移动"), ui::tr("取消")) != 2) return;
   }
   // Windows refuses to move a folder the file panel is watching.
-  if (folder) fileTree_->suspendWatching();
-  const QJsonObject result = bridge::moveEntry(path, directory);
-  const bool moved = result.value("ok").toBool();
-  if (folder) fileTree_->resumeWatching(moved ? path : QString(), moved ? result.value("path").toString() : QString());
-  if (!moved) {
+  const QJsonObject result = runTreeMutation(folder, path, [&] { return bridge::moveEntry(path, directory); });
+  if (!result.value("ok").toBool()) {
     showError(result.value("message").toString());
     return;
   }
   // A new file the user moved is theirs to keep, as after a rename.
-  freshFiles_.removeIf([&](const QString& fresh) {
-    return FileTreePanel::samePath(fresh, path) || FileTreePanel::isInside(fresh, path) ||
-           FileTreePanel::samePath(fresh, target.value("path").toString()) ||
-           FileTreePanel::isInside(fresh, target.value("path").toString());
-  });
-  const QString sessionPath = result.value("sessionPath").toString();
-  if (sessionPath.isEmpty() || documentPath_.isEmpty()) return;
-  // Only the identity changes, as after a rename: the view is not rebuilt.
-  documentPath_ = sessionPath;
-  documentView_->setDocumentPath(sessionPath);
-  refreshIdentity();
-  rememberLastFile();
-  fileTree_->revealFile(sessionPath);
+  pruneFreshFiles(path, target.value("path").toString());
+  retargetSessionPath(result.value("sessionPath").toString());
 }
 
 void MainWindow::deleteFromTree(const QString& path) {
@@ -1446,18 +1443,11 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
     // The shell may dispatch window messages while it works. Nothing may save,
     // open or prompt meanwhile: the core holds the session lock.
     QScopedValueRollback<bool> modal(modalOpen_, true);
-    // Windows refuses to delete a folder the file panel is watching.
-    const bool folder = QFileInfo(path).isDir();
-    if (folder) fileTree_->suspendWatching();
-    result = bridge::deleteEntry(path, permanent);
-    if (folder) fileTree_->resumeWatching();
+    result = runTreeMutation(QFileInfo(path).isDir(), QString(),
+                             [&] { return bridge::deleteEntry(path, permanent); });
   }
   if (!result.value("ok").toBool()) return result;
-  const QString removed = result.value("path").toString();
-  freshFiles_.removeIf([&](const QString& fresh) {
-    return FileTreePanel::samePath(fresh, path) || FileTreePanel::isInside(fresh, path) ||
-           FileTreePanel::samePath(fresh, removed) || FileTreePanel::isInside(fresh, removed);
-  });
+  pruneFreshFiles(path, result.value("path").toString());
   if (result.value("closedSession").toBool()) closeDeletedDocument();
   return result;
 }
@@ -1465,46 +1455,19 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
 void MainWindow::closeDeletedDocument() {
   // The core already closed the session; only the view is left to reset.
   QScopedValueRollback<bool> applying(applying_, true);
-  dirtyTimer_.stop();
-  maximumDirtyTimer_.stop();
-  ++session_;
-  compositionActions_.clear();
-  documentPath_.clear();
-  documentName_.clear();
-  savedMarkdown_.clear();
-  draftMarkdown_.clear();
-  documentBaselineMarkdown_.clear();
-  documentViewMarkdown_.clear();
-  sourceBaselineMarkdown_.clear();
-  lineEnding_ = QStringLiteral("\n");
-  dirty_ = false;
-  savedFeedback_ = false;
-  failure_.clear();
-  documentMode_ = true;
-  sourceVisited_ = false;
-  sourceScroll_ = documentScroll_ = sourceSelectionStart_ = sourceSelectionEnd_ = 0;
+  resetSessionState();
+  setDocumentFields();
   documentView_->setEmptyState();
   sourceView_->setMarkdown(QString());
-  toolbar_->setMode(kModeDocument);
-  stack_->setCurrentWidget(documentView_);
-  closeSearch();
-  for (auto* field : search_->findChildren<QLineEdit*>()) field->clear();
-  searchQuery_.clear();
-  sourceMatches_.clear();
-  sourceSearchIndex_ = -1;
   refreshOutline(QJsonObject());
   refreshIdentity();
   rememberLastFile();
 }
 
 void MainWindow::createFileIn(const QString& directory) {
-  if (directory.isEmpty() || isAsyncBusy()) return;
-  const quint64 request = ++openRequestId_;
-  afterComposition([this, directory, request] {
-    pendingOpenPath_.clear();
-    pendingOpenTimer_.stop();
-    // Ask before anything touches the disk: a declined switch leaves no file.
-    if (!confirmSwitch() || request != openRequestId_) return;
+  if (directory.isEmpty()) return;
+  // Ask before anything touches the disk: a declined switch leaves no file.
+  afterConfirmedSwitch([this, directory](quint64) {
     const QJsonObject result = bridge::createMarkdown(directory, QString());
     if (!result.value("ok").toBool()) {
       showError(result.value("message").toString());
@@ -1548,8 +1511,7 @@ void MainWindow::restoreWorkspace() {
 bool MainWindow::openLastFile() {
   if (!preferences_.restoreLastFile || lastFile_.isEmpty() || !documentPath_.isEmpty()) return false;
   const QFileInfo info(lastFile_);
-  const QString suffix = info.suffix().toLower();
-  if (!info.isFile() || (suffix != QStringLiteral("md") && suffix != QStringLiteral("markdown"))) return false;
+  if (!info.isFile() || !isMarkdownPath(lastFile_)) return false;
   openPath(info.absoluteFilePath());
   return true;
 }
@@ -1579,10 +1541,7 @@ void MainWindow::applyTextSize() {
   {
     QScopedValueRollback<bool> applying(applying_, true);
     documentBaselineMarkdown_ = markdown;
-    QJsonObject plan = result.take("plan").toObject();
-    result = QJsonObject();
-    documentView_->setPlan(std::move(plan), documentPath_);
-    documentView_->setPreviewContext(markdown);
+    applyDocumentPlan(result, markdown);
     documentView_->restoreSelectionState(selection);
     if (atTop) documentView_->setScrollValue(0);
     else if (!anchor.isEmpty()) documentView_->restoreReadingAnchor(anchor);
@@ -1632,14 +1591,16 @@ void MainWindow::avoidSearchPanel() {
 
 bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
   QWidget* widget=qobject_cast<QWidget*>(watched);
-  if (widget == search_ && (event->type() == QEvent::Show || event->type() == QEvent::Resize)) {
-    QTimer::singleShot(0, this, [this] { avoidSearchPanel(); });
-  }
-  if ((widget == documentView_->viewport() || widget == sourceView_->viewport()) && event->type() == QEvent::Resize) {
+  if ((widget == search_ && (event->type() == QEvent::Show || event->type() == QEvent::Resize)) ||
+      ((widget == documentView_->viewport() || widget == sourceView_->viewport()) && event->type() == QEvent::Resize)) {
     QTimer::singleShot(0, this, [this] { avoidSearchPanel(); });
   }
   if ((widget == body_ || widget == content_) && event->type() == QEvent::Resize) {
-    QTimer::singleShot(0, this, [this] { layoutSidebar(); positionSearchPanel(); positionUpdateNotice(); });
+    QTimer::singleShot(0, this, [this] {
+      layoutSidebar();
+      positionSearchPanel();
+      if (updateNotice_) updateNotice_->place();
+    });
   }
   if (widget && widget == centralWidget() && event->type() == QEvent::Resize) placeFloatingToolbar();
   if (preferences_.autoHideToolbar && widget && widget->window() == this) {
@@ -1650,14 +1611,11 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
         if (widget == toolbarHotZone_ || widget == toolbar_ || toolbar_->isAncestorOf(widget)) revealToolbar();
         break;
       case QEvent::Leave:
-        // Leaving through the top edge (into the title bar) also counts.
+      case QEvent::MouseMove:
         if (toolbarHidden_ && pointerAtTop()) revealToolbar();
         break;
       case QEvent::KeyPress:
         if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Alt) revealToolbar();
-        break;
-      case QEvent::MouseMove:
-        if (toolbarHidden_ && pointerAtTop()) revealToolbar();
         break;
       default:
         break;
@@ -1676,9 +1634,7 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     }
     if(compositionActive()&&(key->key()==Qt::Key_Escape||key->key()==Qt::Key_Return))return false;
     // Window shortcuts (Settings > Shortcuts) win over the focused widget.
-    using shortcuts::Action;
-    if(shortcuts::matchAny(key,{Action::Open,Action::Save,Action::Find,Action::Settings,Action::Replace,
-                                Action::ToggleMode,Action::RevealFile,Action::ToggleSidebar})!=Action::Count) {
+    if (matchWindowShortcut(key) != shortcuts::Action::Count) {
       keyPressEvent(key);return true;
     }
     // Esc in the rename field only cancels the rename. A docked sidebar stays.
@@ -1697,8 +1653,7 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
 void MainWindow::keyPressEvent(QKeyEvent* event) {
   if(modalOpen_){event->ignore();return;}
   using shortcuts::Action;
-  const Action action=shortcuts::matchAny(event,{Action::Settings,Action::Save,Action::Open,Action::Find,Action::Replace,
-                                                 Action::RevealFile,Action::ToggleSidebar,Action::ToggleMode});
+  const Action action = matchWindowShortcut(event);
   // Document shortcuts (open, find, mode, sidebar) leave the settings page first;
   // saving works from either.
   if(settingsPage_&&action!=Action::Count&&action!=Action::Settings&&action!=Action::Save)closeSettings();
@@ -1728,7 +1683,7 @@ void MainWindow::autoSaveNow() {
   if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return;
   if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_) return;
   // Busy, a prompt or an IME composition: try again once it is over.
-  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) {
+  if (isBusy()) {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
     return;
   }
@@ -1793,9 +1748,7 @@ namespace {
 // ends the core keeps when saving never look like a change made elsewhere.
 QString comparableText(QString text) {
   if (text.startsWith(QChar(0xFEFF))) text.remove(0, 1);
-  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-  return text;
+  return normalizedLines(std::move(text));
 }
 
 QString diskText(const QString& path, bool* ok) {
@@ -1813,7 +1766,7 @@ void MainWindow::checkExternalChange() {
   // Saving replaces the file, which can drop it from the watcher: watch again.
   watchDocument();
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return;
-  if (modalOpen_ || busy_ || isAsyncBusy() || compositionActive()) {
+  if (isBusy()) {
     externalChangeTimer_.start(500);
     return;
   }
@@ -1856,15 +1809,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}
     return;
   }
-  if(!collectDraft()){event->ignore();return;}
-  const bool missing=dirty_&&documentMissing();
-  if(dirty_&&!missing&&autoSaveBeforeLeaving()) {}
-  else if(dirty_) {
-    // "保存并退出" on a deleted file offers recreating it or Save As.
-    const int answer=ask(ui::tr("未保存更改"),missing?missingDocumentMessage():ui::tr("当前文档有未保存更改。"),
-        ui::tr("保存并退出"),ui::tr("继续编辑"),false,ui::tr("不保存并退出"));
-    if(answer==2){if(!save()){event->ignore();return;}}
-    else if(answer!=3){event->ignore();return;}
+  if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出"))) {
+    event->ignore();
+    return;
   }
   if(installOnClose_) {
     installOnClose_=false;
@@ -1881,19 +1828,17 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
-  for(const auto& url:event->mimeData()->urls()) {
-    const QString path=url.toLocalFile();
-    if(url.isLocalFile()&&QFileInfo(path).isDir()){event->acceptProposedAction();return;}
-    if(url.isLocalFile()&&(path.endsWith(".md",Qt::CaseInsensitive)||path.endsWith(".markdown",Qt::CaseInsensitive))){event->acceptProposedAction();return;}
-  }
+  bool isDir = false;
+  if (!findDropTarget(event->mimeData(), &isDir).isEmpty()) event->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {
-  for(const auto& url:event->mimeData()->urls()) {
-    const QString path=url.toLocalFile();
-    if(url.isLocalFile()&&QFileInfo(path).isDir()){openFolder(path);event->acceptProposedAction();return;}
-    if(url.isLocalFile()&&(path.endsWith(".md",Qt::CaseInsensitive)||path.endsWith(".markdown",Qt::CaseInsensitive))){openPath(path);event->acceptProposedAction();return;}
-  }
+  bool isDir = false;
+  const QString path = findDropTarget(event->mimeData(), &isDir);
+  if (path.isEmpty()) return;
+  if (isDir) openFolder(path);
+  else openPath(path);
+  event->acceptProposedAction();
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
@@ -2101,7 +2046,7 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
       updateToolbarAutoHide();
     });
     updateNotice_->show();
-    positionUpdateNotice();
+    updateNotice_->place();
     revealToolbar();
     return;
   }
@@ -2115,14 +2060,16 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
 
 // ---------------------------------------------------------------- In-app update
 
-bool MainWindow::updateInstallable() const {
-  if (latestRelease_.status != update_check::Result::Status::NewVersion) return false;
+std::optional<update_check::Asset> MainWindow::installableUpdateAsset() const {
+  if (latestRelease_.status != update_check::Result::Status::NewVersion) return std::nullopt;
   const app_update::Kind kind = app_update::currentKind();
   const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
                                            app_update::appImageArch());
   // An AppImage is replaced in its own folder, which must be writable.
-  return asset && (kind != app_update::Kind::AppImage ||
-                   QFileInfo(QFileInfo(app_update::downloadPath(kind, *asset)).absolutePath()).isWritable());
+  if (!asset || (kind == app_update::Kind::AppImage &&
+                 !QFileInfo(QFileInfo(app_update::downloadPath(kind, *asset)).absolutePath()).isWritable()))
+    return std::nullopt;
+  return asset;
 }
 
 void MainWindow::syncUpdateState() {
@@ -2140,12 +2087,10 @@ void MainWindow::syncUpdateState() {
 }
 
 void MainWindow::startUpdateDownload() {
-  const app_update::Kind kind = app_update::currentKind();
-  const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
-                                           app_update::appImageArch());
+  const auto asset = installableUpdateAsset();
   // Portable copy, no file for this build, or an AppImage in a folder this
   // user cannot write: the release page instead.
-  if (!asset || !updateInstallable()) {
+  if (!asset) {
     if (latestRelease_.page.isValid()) openUrlOrExplain(this, latestRelease_.page);
     return;
   }
@@ -2169,7 +2114,7 @@ void MainWindow::startUpdateDownload() {
   }
   updateFailure_.clear();
   updateProgress_ = 0;
-  updateDownloader_->start(*asset, app_update::downloadPath(kind, *asset));
+  updateDownloader_->start(*asset, app_update::downloadPath(app_update::currentKind(), *asset));
   syncUpdateState();
 }
 
@@ -2181,10 +2126,6 @@ void MainWindow::restartToUpdate() {
   // Still open: the user kept editing (a close waiting for the input method
   // to finish composing still installs once it closes).
   if (isVisible() && !deferredClose_) installOnClose_ = false;
-}
-
-void MainWindow::positionUpdateNotice() {
-  if (updateNotice_) updateNotice_->place();
 }
 
 // ---------------------------------------------------------------- Top bar auto-hide

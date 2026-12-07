@@ -13,6 +13,7 @@
 #include "code_highlight.h"
 #include "image_decode.h"
 #include "chrome.h"
+#include "test_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
 #include "source_view.h"
@@ -61,28 +62,20 @@ class NativeRegressions : public QObject {
   int sequence_ = 0;
   int dialogs_ = 0;
   QTimer cancelDialogs_;
-  static QByteArray read(const QString& path) {
-    QFile f(path); if (!f.open(QIODevice::ReadOnly)) return {}; return f.readAll();
-  }
+  static QByteArray read(const QString& path) { return test_helpers::readBytes(path); }
   QString fixture(const QByteArray& bytes) {
     const QString path = files_.filePath(QString::number(++sequence_) + ".md");
-    QFile f(path); if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size()) qFatal("Cannot write isolated fixture");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("Cannot write isolated fixture");
     return path;
   }
   static QString openSessionPath(const QString& path) {
-    const auto opened = bridge::openDocument(path);
-    if (!opened.value("ok").toBool()) qFatal("cannot obtain native session path");
-    return opened.value("document").toObject().value("path").toString();
+    const QString real = test_helpers::openSessionPath(path);
+    if (real.isEmpty()) qFatal("cannot obtain native session path");
+    return real;
   }
   static DocumentView* doc(MainWindow& w) { return w.findChild<DocumentView*>(); }
   static SourceView* source(MainWindow& w) { return w.findChild<SourceView*>(); }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer; timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    QCoreApplication::processEvents();
-  }
+  static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static void mode(MainWindow& w, int value) { emit w.findChild<Toolbar*>()->modeChanged(value); waitIdle(w); }
   static void show(MainWindow& w, const QString& path) { w.show(); w.openPath(path); waitIdle(w); w.activateWindow(); QTest::qWait(20); }
   static void sourceAppend(MainWindow& w, const QString& marker) {
@@ -1324,23 +1317,3 @@ class NativeRegressions : public QObject {
 };
 QTEST_MAIN(NativeRegressions)
 #include "regressions.moc"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

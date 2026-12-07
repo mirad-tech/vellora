@@ -21,16 +21,13 @@ class QVariantAnimation;
 class QLineEdit;
 class QPushButton;
 class QToolButton;
+class QHBoxLayout;
 class QVBoxLayout;
 class QScrollArea;
 
 // The floating outline's surface: drop shadow plus the 200 ms enter motion,
 // which respects the system's reduced-motion setting. Shared by the sidebar.
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
-
-// The dimmed in-window backdrop the modal dialogs use, covering `host` and
-// following its size. `onDismiss` runs on a click outside every card or Esc.
-QWidget* createModalScrim(QWidget* host, std::function<void()> onDismiss);
 
 // The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
 // the settings page so its back buttons match the bar.
@@ -50,10 +47,6 @@ class SegmentedControl : public QWidget {
  public:
   // The toolbar's Doc / Source switch: two fixed 56 px segments.
   explicit SegmentedControl(QWidget* parent = nullptr);
-  // Any number of choices, each segment as wide as the widest label needs.
-  explicit SegmentedControl(const QStringList& labels, QWidget* parent = nullptr);
-  int count() const { return labels_.size(); }
-  QString label(int index) const { return labels_.value(index); }
   void setCurrent(int index, bool animate = true);
   int current() const { return current_; }
   qreal slider() const { return slider_; }
@@ -74,7 +67,6 @@ class SegmentedControl : public QWidget {
 
  private:
   QRect segmentRect(int index) const;
-  void createSegments();
   QStringList labels_{ui::tr("文档"), ui::tr("源码")};
   QVector<QPushButton*> segments_;
   QSize preferredSize_{114, 32};
@@ -109,10 +101,11 @@ class SearchPanel : public QFrame {
 
  protected:
   void keyPressEvent(QKeyEvent* event) override;
-  void paintEvent(QPaintEvent* event) override;
 
  private:
-  void restyle();
+  bool hasNavigation() const;
+  void updateReplaceToggleIcon();
+  void animateRow(QWidget* row, QVariantAnimation* animation, bool visible, int openHeight);
   void setNavigationVisible(bool visible);
   bool eventFilter(QObject* watched, QEvent* event) override;
   QToolButton* previous_ = nullptr;
@@ -157,7 +150,6 @@ class OutlinePanel : public QFrame {
   QLabel* titleLabel_ = nullptr;
   QToolButton* closeButton_ = nullptr;
   QScrollArea* scroll_ = nullptr;
-  QPointer<QLabel> emptyLabel_;
   QVBoxLayout* list_ = nullptr;
   QVector<int> levels_;
   bool floating_ = false;
@@ -199,6 +191,7 @@ class Toolbar : public QWidget {
  private:
   void layoutControls();
   void updateAvailability();
+  void syncSaveIcon();
   bool busy_ = false;
   bool documentAvailable_ = false;
   bool statusMuted_ = false;
@@ -227,6 +220,7 @@ class ModalDialog : public QFrame {
                  const QString& primary, const QString& secondary, bool destructive = false,
                  const QString& tertiary = QString());
 
+  int result() const { return result_; }
   void fitToParent();
   void applyTheme();
 
@@ -240,7 +234,6 @@ class ModalDialog : public QFrame {
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
-  void paintEvent(QPaintEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void closeEvent(QCloseEvent* event) override;
   bool focusNextPrevChild(bool next) override;
@@ -248,6 +241,9 @@ class ModalDialog : public QFrame {
  private:
   bool scrollBodyForKey(QKeyEvent* event);
   int result_ = 0;
+  QLabel* titleLabel_ = nullptr;
+  QLabel* messageLabel_ = nullptr;
+  QHBoxLayout* buttonRow_ = nullptr;
   QScrollArea* bodyScroll_ = nullptr;
   QWidget* bodyText_ = nullptr;
   QVBoxLayout* bodyTextLayout_ = nullptr;

@@ -2,19 +2,15 @@
 #include <QtTest>
 #include "bridge.h"
 #include "document_view.h"
+#include "test_helpers.h"
 
 class ParityDocumentRegressions : public QObject {
   Q_OBJECT
   static void load(DocumentView& view, const QString& source) {
-    view.resize(820, 600); view.show();
-    view.setPlan(bridge::planFor(source).value("plan").toObject(), {});
-    view.setPreviewContext(source); QCoreApplication::processEvents(); view.relayout();
+    test_helpers::loadDocument(view, source, {}, QSize(820, 600), true, false);
+    view.relayout();
   }
-  static QString draft(DocumentView& view, const QString& source) {
-    QJsonArray edits;
-    for (const auto& edit : view.pendingEdits()) edits.append(QJsonObject{{"index",edit.first},{"markdown",edit.second}});
-    return bridge::spliceSegments(source, edits).value("content").toString();
-  }
+  static QString draft(DocumentView& view, const QString& source) { return test_helpers::spliceDraft(view, source); }
   static qreal separation(DocumentView& view, const QString& a, const QString& b) {
     const auto first=view.document()->find(a), second=view.document()->find(b);
     if (first.isNull() || second.isNull()) return -1;

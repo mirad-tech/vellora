@@ -121,7 +121,7 @@ fn write_list(list: &List, out: &mut String, indent: &str) {
       if child_index == 0 {
         // First child continues the marker line; subsequent lines of a
         // multi-line paragraph align with the item text.
-        push_indented(out, &body, &continuation, false);
+        push_indented(out, &body, &continuation);
       } else if matches!(child, Block::List(_)) {
         // A nested list follows the item text directly (tight item).
         out.push('\n');
@@ -130,16 +130,14 @@ fn write_list(list: &List, out: &mut String, indent: &str) {
         // Loose item: a blank line separates block children.
         out.push_str("\n\n");
         out.push_str(&continuation);
-        push_indented(out, &body, &continuation, true);
+        push_indented(out, &body, &continuation);
       }
     }
   }
 }
 
 /// Writes `body`, prefixing every line after the first with `continuation`.
-/// `already_indented_first` skips the prefix for a line that was written by the
-/// caller (used after an explicit separator).
-fn push_indented(out: &mut String, body: &str, continuation: &str, already_indented_first: bool) {
+fn push_indented(out: &mut String, body: &str, continuation: &str) {
   for (index, line) in body.split('\n').enumerate() {
     if index > 0 {
       out.push('\n');
@@ -147,12 +145,7 @@ fn push_indented(out: &mut String, body: &str, continuation: &str, already_inden
         out.push_str(continuation);
       }
     }
-    if index == 0 && already_indented_first {
-      // Caller already emitted the continuation prefix.
-      out.push_str(line);
-    } else {
-      out.push_str(line);
-    }
+    out.push_str(line);
   }
 }
 
@@ -161,15 +154,17 @@ fn write_table(table: &Table, out: &mut String) {
   if columns == 0 {
     return;
   }
-
-  out.push('|');
-  for index in 0..columns {
-    out.push(' ');
-    if let Some(cell) = table.header.get(index) {
-      out.push_str(&serialize_inlines(cell));
+  let write_row = |cells: &[Vec<Inline>], out: &mut String| {
+    out.push('|');
+    for index in 0..columns {
+      out.push(' ');
+      if let Some(cell) = cells.get(index) {
+        out.push_str(&serialize_inlines(cell));
+      }
+      out.push_str(" |");
     }
-    out.push_str(" |");
-  }
+  };
+  write_row(&table.header, out);
   out.push('\n');
 
   out.push('|');
@@ -186,14 +181,7 @@ fn write_table(table: &Table, out: &mut String) {
 
   for row in &table.rows {
     out.push('\n');
-    out.push('|');
-    for index in 0..columns {
-      out.push(' ');
-      if let Some(cell) = row.get(index) {
-        out.push_str(&serialize_inlines(cell));
-      }
-      out.push_str(" |");
-    }
+    write_row(row, out);
   }
 }
 
@@ -223,13 +211,7 @@ pub fn serialize_inlines(inlines: &[Inline]) -> String {
       }
       let mut children = inlines[index..end].to_vec();
       for child in &mut children {
-        match child {
-          Inline::Text { marks, .. }
-          | Inline::Code { marks, .. }
-          | Inline::HardBreak { marks }
-          | Inline::SoftBreak { marks }
-          | Inline::Image { marks, .. } => marks.link = None,
-        }
+        child.marks_mut().link = None;
       }
       out.push_str(&reference_link(&serialize_inlines(&children), link.reference.as_ref().unwrap()));
       index = end;
@@ -265,13 +247,7 @@ pub fn serialize_inlines(inlines: &[Inline]) -> String {
     if end > index + 1 {
       let mut group = inlines[index..end].to_vec();
       for run in &mut group {
-        let m = match run {
-          Inline::Text { marks, .. }
-          | Inline::Code { marks, .. }
-          | Inline::HardBreak { marks }
-          | Inline::SoftBreak { marks }
-          | Inline::Image { marks, .. } => marks,
-        };
+        let m = run.marks_mut();
         match outer {
           1 => m.bold = false,
           2 => m.italic = false,

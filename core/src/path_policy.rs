@@ -36,31 +36,13 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
 pub fn is_path_inside_directory(child: &Path, parent: &Path) -> bool {
   let child = normalize_path(child);
   let parent = normalize_path(parent);
-
-  if paths_equal(&child, &parent) {
-    return true;
-  }
-
   let mut child_iter = child.components();
   for parent_component in parent.components() {
-    match child_iter.next() {
-      Some(child_component) => {
-        #[cfg(windows)]
-        {
-          let parent_s = parent_component.as_os_str().to_string_lossy();
-          let child_s = child_component.as_os_str().to_string_lossy();
-          if !parent_s.eq_ignore_ascii_case(&child_s) {
-            return false;
-          }
-        }
-        #[cfg(not(windows))]
-        {
-          if parent_component != child_component {
-            return false;
-          }
-        }
-      }
-      None => return false,
+    let Some(child_component) = child_iter.next() else {
+      return false;
+    };
+    if !paths_equal(Path::new(parent_component.as_os_str()), Path::new(child_component.as_os_str())) {
+      return false;
     }
   }
   true

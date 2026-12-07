@@ -1,10 +1,7 @@
-QT += core gui widgets svg testlib
-CONFIG += c++17 testcase console
-CONFIG -= debug_and_release app_bundle
-TEMPLATE = app
+include($$PWD/test_common.pri)
+QT += svg
 TARGET = vellora-focused-ui-feedback
-DEFINES += NOMINMAX WIN32_LEAN_AND_MEAN VELLORA_CHROME_UI_TEST_HOOKS VELLORA_THEME_TEST_HOOKS
-INCLUDEPATH += $$PWD/../src
-SOURCES += focused_ui_feedback.cpp ../src/chrome.cpp ../src/source_view.cpp
-HEADERS += ../src/chrome.h ../src/source_view.h ../src/theme.h
+DEFINES += VELLORA_CHROME_UI_TEST_HOOKS VELLORA_THEME_TEST_HOOKS
+SOURCES += focused_ui_feedback.cpp $$PWD/../src/chrome.cpp $$PWD/../src/source_view.cpp
+HEADERS += $$PWD/../src/chrome.h $$PWD/../src/source_view.h $$PWD/../src/theme.h
 win32: LIBS += -luser32
