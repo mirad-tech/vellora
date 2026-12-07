@@ -9,7 +9,7 @@ use url::Url;
 use crate::file_access::{is_markdown_path, read_markdown_file};
 use crate::i18n::text;
 use crate::path_policy::resolve_document_relative_path;
-use crate::types::{CommandResult, EmptyPayload, LinkInspectData};
+use crate::types::{CommandResult, LinkInspectData};
 
 const DANGEROUS_PROTOCOLS: &[&str] = &["javascript:", "data:", "vbscript:", "file:"];
 
@@ -102,22 +102,6 @@ pub fn validate_external_url(url: &str) -> Result<String, (String, String)> {
   Ok(parsed.to_string())
 }
 
-/// Open a confirmed HTTP or HTTPS URL through the injected launcher.
-pub fn open_external_url(
-  url: &str,
-  launcher: impl Fn(&str) -> std::io::Result<()>,
-) -> CommandResult<EmptyPayload> {
-  match validate_external_url(url) {
-    Ok(safe) => match launcher(&safe) {
-      Ok(()) => CommandResult::success(EmptyPayload {}),
-      Err(_) => {
-        CommandResult::failure("OPEN_FAILED", text("无法打开外部链接。", "Can't open the external link."))
-      }
-    },
-    Err((code, message)) => CommandResult::failure(code, message),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -203,43 +187,11 @@ mod tests {
   }
 
   #[test]
-  fn open_external_rejects_non_http() {
-    match open_external_url("javascript:alert(1)", |_| Ok(())) {
-      CommandResult::Err { code, .. } => {
-        assert!(code == "DANGEROUS_PROTOCOL" || code == "UNSUPPORTED_LINK" || code == "INVALID_ARGUMENT");
-      }
-      _ => panic!("expected failure"),
-    }
-  }
-
-  #[test]
-  fn open_external_accepts_http_and_https_schemes_only() {
-    match validate_external_url("ftp://example.com") {
-      Err((code, _)) => assert_eq!(code, "DANGEROUS_PROTOCOL"),
-      Ok(url) => panic!("ftp must be rejected, got {url}"),
+  fn external_url_validation_accepts_http_and_https_schemes_only() {
+    for bad in ["javascript:alert(1)", "ftp://example.com", "file:///c:/windows"] {
+      assert!(validate_external_url(bad).is_err(), "{bad}");
     }
     assert!(validate_external_url("https://example.com/a?b=1").is_ok());
     assert!(validate_external_url("http://example.com").is_ok());
-  }
-
-  #[test]
-  fn launcher_is_not_called_for_rejected_links() {
-    use std::cell::Cell;
-    let called = Cell::new(false);
-    let result = open_external_url("file:///c:/windows", |_| {
-      called.set(true);
-      Ok(())
-    });
-    assert!(matches!(result, CommandResult::Err { .. }));
-    assert!(!called.get());
-  }
-
-  #[test]
-  fn launcher_failure_is_reported_as_open_failed() {
-    let result = open_external_url("https://example.com", |_| Err(std::io::Error::other("no browser")));
-    match result {
-      CommandResult::Err { code, .. } => assert_eq!(code, "OPEN_FAILED"),
-      other => panic!("unexpected: {other:?}"),
-    }
   }
 }

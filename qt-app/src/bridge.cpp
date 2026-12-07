@@ -34,7 +34,6 @@ char* vellora_image_stat(const char* documentPath, const char* src);
 char* vellora_image(const char* documentPath, const char* src);
 char* vellora_inspect_link(const char* documentPath, const char* href);
 char* vellora_open_link(const char* documentPath, const char* href);
-char* vellora_open_external(const char* url);
 char* vellora_session_matches(const char* path);
 char* vellora_rename(const char* path, const char* newName);
 char* vellora_create_markdown(const char* directory, const char* name);
@@ -255,7 +254,6 @@ QJsonObject inspectLink(const QString& documentPath, const QString& href) {
 QJsonObject openLink(const QString& documentPath, const QString& href) {
   return consume(vellora_open_link(utf8(documentPath).constData(), utf8(href).constData()));
 }
-QJsonObject openExternal(const QString& url) { return consume(vellora_open_external(utf8(url).constData())); }
 
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits) {
   const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);

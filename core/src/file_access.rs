@@ -133,14 +133,6 @@ pub fn save_markdown_file(
   })
 }
 
-/// Open dialog with the picker injected by the platform layer.
-pub fn choose_markdown_file(pick: impl FnOnce() -> Option<PathBuf>) -> CommandResult<DocumentPayload> {
-  match pick() {
-    Some(path) => read_markdown_file(path.to_string_lossy().as_ref()),
-    None => CommandResult::failure("CANCELED", text("已取消。", "Canceled.")),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -228,14 +220,6 @@ mod tests {
     match read_markdown_file(r"C:\definitely-missing-vellora-file-xyz.md") {
       CommandResult::Err { code, .. } => assert_eq!(code, "NOT_FOUND"),
       _ => panic!("expected failure"),
-    }
-  }
-
-  #[test]
-  fn canceled_dialog_reports_canceled_without_touching_session() {
-    match choose_markdown_file(|| None) {
-      CommandResult::Err { code, .. } => assert_eq!(code, "CANCELED"),
-      other => panic!("expected canceled, got {other:?}"),
     }
   }
 }

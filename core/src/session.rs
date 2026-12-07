@@ -23,36 +23,14 @@ use crate::types::{
   MarkdownDocument, MoveTargetPayload, RenamePayload,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CloseAction {
-  CloseWindow,
-}
-
-#[derive(Debug, Default)]
-pub struct CloseState {
-  pub allow_window_close: bool,
-  pub prompt_pending: bool,
-  pub action: Option<CloseAction>,
-}
-
-#[derive(Debug, Default)]
-pub struct LaunchState {
-  pending_path: Option<String>,
-  frontend_ready: bool,
-}
-
 #[derive(Debug, Default)]
 pub struct SessionState {
   /// Serializes disk reads/session replacement with saves, including the final
-  /// fingerprint check and atomic replacement. Never held by close callbacks.
+  /// fingerprint check and atomic replacement.
   pub document_operation: Mutex<()>,
   save_baseline: Mutex<Option<SaveBaseline>>,
-  launch_state: Mutex<LaunchState>,
   /// Only the currently opened document may be saved / used as a link base.
   pub current_document: Mutex<Option<PathBuf>>,
-  /// Whether the editor reports unsaved changes (for close protection).
-  pub has_unsaved_changes: Mutex<bool>,
-  pub close_state: Mutex<CloseState>,
 }
 
 pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -67,19 +45,6 @@ fn set_current_document(state: &SessionState, document: &MarkdownDocument) {
 pub fn remember_opened(state: &SessionState, result: &CommandResult<DocumentPayload>) {
   if let CommandResult::Ok { data, .. } = result {
     set_current_document(state, &data.document);
-    *lock_mutex(&state.has_unsaved_changes) = false;
-    clear_close_flags_if_idle(state);
-  }
-}
-
-pub fn clear_close_flags(state: &SessionState) {
-  *lock_mutex(&state.close_state) = CloseState::default();
-}
-
-pub fn clear_close_flags_if_idle(state: &SessionState) {
-  let mut close = lock_mutex(&state.close_state);
-  if !close.prompt_pending {
-    *close = CloseState::default();
   }
 }
 
@@ -642,8 +607,6 @@ pub fn delete_entry_session(
     *current = None;
     drop(current);
     *lock_mutex(&state.save_baseline) = None;
-    *lock_mutex(&state.has_unsaved_changes) = false;
-    clear_close_flags_if_idle(state);
   }
   CommandResult::success(DeletePayload {
     path: source.to_string_lossy().into_owned(),
@@ -651,77 +614,6 @@ pub fn delete_entry_session(
     permanent,
     closed_session: closes,
   })
-}
-
-/// Returns `true` when the app is already interactive and the caller must handle
-/// the path now; `false` when it was queued for the initial document handshake.
-pub fn queue_open_path(state: &SessionState, path: String) -> bool {
-  let mut launch = lock_mutex(&state.launch_state);
-  if launch.frontend_ready {
-    true
-  } else {
-    // The app is single-document: the most recent user request wins before startup.
-    launch.pending_path = Some(path);
-    false
-  }
-}
-
-pub fn take_initial_path_and_mark_ready(state: &SessionState) -> Option<String> {
-  let mut launch = lock_mutex(&state.launch_state);
-  launch.frontend_ready = true;
-  launch.pending_path.take()
-}
-
-pub fn mark_ready(state: &SessionState) {
-  lock_mutex(&state.launch_state).frontend_ready = true;
-}
-
-pub fn set_unsaved_changes(state: &SessionState, value: bool) {
-  *lock_mutex(&state.has_unsaved_changes) = value;
-  if !value {
-    // Saving/opening may finish after a close request. Keep that newer
-    // user intent until the editor confirms or cancels the pending prompt.
-    clear_close_flags_if_idle(state);
-  }
-}
-
-/// Returns `true` when a prompt was already pending (the caller must refocus the
-/// existing surface instead of opening a second discard path).
-pub fn begin_close_request(state: &SessionState, action: CloseAction) -> bool {
-  let mut close = lock_mutex(&state.close_state);
-  let already_pending = close.prompt_pending;
-  close.prompt_pending = true;
-  close.action = Some(action);
-  already_pending
-}
-
-pub fn cancel_close_request(state: &SessionState) {
-  let mut close = lock_mutex(&state.close_state);
-  close.prompt_pending = false;
-  close.action = None;
-  close.allow_window_close = false;
-}
-
-pub fn take_pending_close_action(state: &SessionState) -> CloseAction {
-  let mut close = lock_mutex(&state.close_state);
-  close.prompt_pending = false;
-  close.action.take().unwrap_or(CloseAction::CloseWindow)
-}
-
-/// One-shot bypass consumed by the window procedure.
-pub fn take_close_bypass(state: &SessionState) -> bool {
-  let mut close = lock_mutex(&state.close_state);
-  let value = close.allow_window_close;
-  close.allow_window_close = false;
-  if value {
-    close.prompt_pending = false;
-    close.action = None;
-  }
-  value
-}
-
-pub fn allow_next_close(state: &SessionState) {
-  lock_mutex(&state.close_state).allow_window_close = true;
 }
 
 #[cfg(test)]
@@ -744,7 +636,7 @@ mod tests {
   }
 
   #[test]
-  fn inspect_does_not_change_session_or_unsaved() {
+  fn inspect_does_not_change_session() {
     let dir = tempdir().unwrap();
     let source = dir.path().join("source.md");
     let target = dir.path().join("target.md");
@@ -752,13 +644,11 @@ mod tests {
 
     let state = SessionState::default();
     let session_path = open_session(&state, &source, "# source\n\n[t](target.md)\n");
-    *lock_mutex(&state.has_unsaved_changes) = true;
 
     let before = lock_mutex(&state.current_document).clone();
     let result = inspect_link_session(&state, &session_path, "target.md").into_result().unwrap();
     assert!(matches!(result, LinkInspectData::Markdown { .. }));
     assert_eq!(*lock_mutex(&state.current_document), before);
-    assert!(*lock_mutex(&state.has_unsaved_changes));
   }
 
   #[test]
@@ -770,17 +660,15 @@ mod tests {
 
     let state = SessionState::default();
     let session_path = open_session(&state, &source, "# source");
-    *lock_mutex(&state.has_unsaved_changes) = true;
 
     let data = open_link_session(&state, &session_path, "target.md").into_result().unwrap();
     assert_eq!(data.document.content, "# target body");
     let current = lock_mutex(&state.current_document).clone().unwrap();
     assert!(path_policy::paths_equal(&current, Path::new(&data.document.path)));
-    assert!(!*lock_mutex(&state.has_unsaved_changes));
   }
 
   #[test]
-  fn open_fails_after_inspect_when_target_deleted_keeps_session_and_dirty() {
+  fn open_fails_after_inspect_when_target_deleted_keeps_session() {
     let dir = tempdir().unwrap();
     let source = dir.path().join("source.md");
     let target = dir.path().join("target.md");
@@ -788,8 +676,6 @@ mod tests {
 
     let state = SessionState::default();
     let session_path = open_session(&state, &source, "# source\n\n[t](target.md)\n");
-    *lock_mutex(&state.has_unsaved_changes) = true;
-    begin_close_request(&state, CloseAction::CloseWindow);
 
     assert!(matches!(
       inspect_link_session(&state, &session_path, "target.md").into_result().unwrap(),
@@ -801,9 +687,6 @@ mod tests {
     assert_eq!(err_code(open_link_session(&state, &session_path, "target.md")), "NOT_FOUND");
     let current = lock_mutex(&state.current_document).clone().unwrap();
     assert!(path_policy::paths_equal(&current, Path::new(&session_path)));
-    assert!(*lock_mutex(&state.has_unsaved_changes));
-    // Failure must not clear close-protection flags
-    assert!(lock_mutex(&state.close_state).prompt_pending);
   }
 
   #[test]
@@ -813,12 +696,10 @@ mod tests {
     let state = SessionState::default();
     let session_path = open_session(&state, &source, "# source");
     let before = lock_mutex(&state.current_document).clone();
-    *lock_mutex(&state.has_unsaved_changes) = true;
 
     for href in ["https://example.com/", "javascript:alert(1)", "../secret.md"] {
       assert!(open_link_session(&state, &session_path, href).into_result().is_err(), "{href}");
       assert_eq!(*lock_mutex(&state.current_document), before);
-      assert!(*lock_mutex(&state.has_unsaved_changes));
     }
 
     assert_eq!(
@@ -826,47 +707,28 @@ mod tests {
       "SESSION_MISMATCH"
     );
     assert_eq!(*lock_mutex(&state.current_document), before);
-    assert!(*lock_mutex(&state.has_unsaved_changes));
   }
 
   #[test]
-  fn launch_queue_keeps_latest_path_until_frontend_is_ready() {
-    let state = SessionState::default();
-    assert!(!queue_open_path(&state, "first.md".into()));
-    assert!(!queue_open_path(&state, "second.markdown".into()));
-    assert_eq!(take_initial_path_and_mark_ready(&state).as_deref(), Some("second.markdown"));
-    assert!(queue_open_path(&state, "warm.md".into()));
-    assert!(take_initial_path_and_mark_ready(&state).is_none());
-  }
-
-  #[test]
-  fn successful_save_keeps_newer_dirty_state_and_pending_close_intent() {
+  fn consecutive_saves_update_baseline_and_disk() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
     let session = open_session(&state, &path, "original");
-    *lock_mutex(&state.has_unsaved_changes) = true;
-    begin_close_request(&state, CloseAction::CloseWindow);
     save_document_session(&state, &session, "saved revision", None).into_result().unwrap();
-    assert!(*lock_mutex(&state.has_unsaved_changes));
-    assert!(lock_mutex(&state.close_state).prompt_pending);
     save_document_session(&state, &session, "next revision", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "next revision");
   }
 
   #[test]
-  fn save_conflict_preserves_session_dirty_and_close_intent() {
+  fn save_conflict_preserves_session() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("note.md");
     let state = SessionState::default();
     let session = open_session(&state, &path, "original");
-    *lock_mutex(&state.has_unsaved_changes) = true;
-    begin_close_request(&state, CloseAction::CloseWindow);
     fs::write(&path, "external").unwrap();
     assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "FILE_CHANGED");
     assert_eq!(fs::read_to_string(&path).unwrap(), "external");
-    assert!(*lock_mutex(&state.has_unsaved_changes));
-    assert!(lock_mutex(&state.close_state).prompt_pending);
     assert_eq!(require_session_document(&state, &session).unwrap(), PathBuf::from(session));
   }
 
@@ -925,14 +787,12 @@ mod tests {
     let path = dir.path().join("note.md");
     let state = SessionState::default();
     let session = open_session(&state, &path, "original");
-    *lock_mutex(&state.has_unsaved_changes) = true;
     let renamed = rename_entry_session(&state, &session, "renamed.md").into_result().unwrap();
     let moved = renamed.session_path.clone().expect("session moved");
     assert_eq!(moved, renamed.path);
     assert_eq!(renamed.name, "renamed.md");
     assert!(!renamed.is_dir);
     assert!(!path.exists());
-    assert!(*lock_mutex(&state.has_unsaved_changes));
     assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "SESSION_MISMATCH");
     save_document_session(&state, &moved, "draft", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("renamed.md")).unwrap(), "draft");
@@ -1128,62 +988,6 @@ mod tests {
     assert_eq!(*lock_mutex(&state.current_document), before);
   }
 
-  #[test]
-  fn close_request_tracks_latest_intent_and_cancel_preserves_dirty() {
-    let state = SessionState::default();
-    *lock_mutex(&state.has_unsaved_changes) = true;
-
-    assert!(!begin_close_request(&state, CloseAction::CloseWindow));
-    assert!(begin_close_request(&state, CloseAction::CloseWindow));
-    {
-      let close = lock_mutex(&state.close_state);
-      assert!(close.prompt_pending);
-      assert!(!close.allow_window_close);
-      assert_eq!(close.action, Some(CloseAction::CloseWindow));
-    }
-
-    cancel_close_request(&state);
-    let close = lock_mutex(&state.close_state);
-    assert!(!close.prompt_pending);
-    assert_eq!(close.action, None);
-    drop(close);
-    assert!(*lock_mutex(&state.has_unsaved_changes));
-  }
-
-  #[test]
-  fn taking_close_action_clears_prompt_but_keeps_selected_action() {
-    let state = SessionState::default();
-    begin_close_request(&state, CloseAction::CloseWindow);
-    assert_eq!(take_pending_close_action(&state), CloseAction::CloseWindow);
-
-    let close = lock_mutex(&state.close_state);
-    assert!(!close.prompt_pending);
-    assert_eq!(close.action, None);
-  }
-
-  #[test]
-  fn clean_transition_preserves_pending_close_until_confirmation() {
-    let state = SessionState::default();
-    *lock_mutex(&state.has_unsaved_changes) = true;
-    begin_close_request(&state, CloseAction::CloseWindow);
-
-    // Models an async save/open completing after a close request started confirmation.
-    *lock_mutex(&state.has_unsaved_changes) = false;
-    clear_close_flags_if_idle(&state);
-
-    let close = lock_mutex(&state.close_state);
-    assert!(close.prompt_pending);
-    assert_eq!(close.action, Some(CloseAction::CloseWindow));
-  }
-
-  #[test]
-  fn close_bypass_is_consumed_once() {
-    let state = SessionState::default();
-    allow_next_close(&state);
-    assert!(take_close_bypass(&state));
-    assert!(!take_close_bypass(&state));
-  }
-
   fn remove_for_test(entry: &Path, _permanent: bool) -> DiskDelete {
     let removed = if entry.is_dir() { fs::remove_dir_all(entry) } else { fs::remove_file(entry) };
     match removed {
@@ -1202,7 +1006,6 @@ mod tests {
     let path = dir.path().join("note.md");
     let state = SessionState::default();
     let session = open_session(&state, &path, "body");
-    *lock_mutex(&state.has_unsaved_changes) = true;
     let target = inspect_delete_session(&state, &session).into_result().unwrap();
     assert!(target.contains_session);
     assert!(!target.is_dir);
@@ -1220,7 +1023,6 @@ mod tests {
     assert!(!result.permanent);
     assert!(!path.exists());
     assert!(lock_mutex(&state.current_document).is_none());
-    assert!(!*lock_mutex(&state.has_unsaved_changes));
     // A save queued before the deletion can never write the file back.
     assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "NO_DOCUMENT");
     assert!(!path.exists());
@@ -1360,7 +1162,6 @@ mod tests {
     fs::create_dir(&archive).unwrap();
     let state = SessionState::default();
     let session = open_session(&state, &path, "body");
-    *lock_mutex(&state.has_unsaved_changes) = true;
     let target = inspect_move_session(&state, &session, archive.to_str().unwrap()).into_result().unwrap();
     assert!(target.contains_session);
     assert!(!target.same_folder);
@@ -1371,7 +1172,6 @@ mod tests {
     let moved_session = result.session_path.clone().expect("session moved");
     assert_eq!(moved_session, result.path);
     assert!(!path.exists());
-    assert!(*lock_mutex(&state.has_unsaved_changes));
     assert_eq!(err_code(save_document_session(&state, &session, "draft", None)), "SESSION_MISMATCH");
     save_document_session(&state, &moved_session, "draft", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(archive.join("note.md")).unwrap(), "draft");

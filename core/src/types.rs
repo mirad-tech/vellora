@@ -65,17 +65,6 @@ impl<T> CommandResult<T> {
       }
     }
   }
-
-  pub fn as_err(&self) -> Option<CommandError> {
-    match self {
-      Self::Ok { .. } => None,
-      Self::Err { ok: _, code, message, conflict_token } => Some(CommandError {
-        code: code.clone(),
-        message: message.clone(),
-        conflict_token: conflict_token.clone(),
-      }),
-    }
-  }
 }
 
 /// Borrowed view of an error arm. Kept separate so tests can assert on codes
@@ -98,13 +87,6 @@ impl std::error::Error for CommandError {}
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DocumentPayload {
   pub document: MarkdownDocument,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImagePayload {
-  pub src: String,
-  pub mime: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -192,7 +174,7 @@ mod tests {
   #[test]
   fn conflict_message_follows_the_language_and_keeps_its_code() {
     use crate::i18n::{with_language, Language};
-    let message = |result: CommandResult<DocumentPayload>| result.as_err().unwrap();
+    let message = |result: CommandResult<DocumentPayload>| result.into_result().unwrap_err();
     let chinese = message(CommandResult::file_changed("t".into()));
     assert_eq!(chinese.message, "文件已被其他程序修改，请选择保留草稿、重新加载或确认覆盖。");
     let english = with_language(Language::English, || message(CommandResult::file_changed("t".into())));

@@ -11,8 +11,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde_json::{json, Value};
 use vellora_core::session::{self, DiskDelete, SessionState};
 use vellora_core::types::{CommandResult, DocumentPayload};
-use vellora_core::{file_access, i18n, image_access, link_access, rename};
-use vellora_md::{document_line_ending, Alignment, Block, Document, Inline, PreservedMarkdown, Table};
+use vellora_core::{file_access, i18n, image_access, rename};
+use vellora_md::{document_line_ending, Alignment, Block, Document, Inline, Table};
 
 static SESSION: std::sync::OnceLock<SessionState> = std::sync::OnceLock::new();
 
@@ -65,16 +65,16 @@ fn command_json<T: serde::Serialize>(result: CommandResult<T>) -> Value {
   serde_json::to_value(result).unwrap_or_else(|_| error_json("SERIALIZE_ERROR", "failed to serialize result"))
 }
 
-fn document_plan_response(result: CommandResult<DocumentPayload>) -> (Value, Option<PreservedMarkdown>) {
+fn document_plan_response(result: CommandResult<DocumentPayload>) -> (Value, Option<Document>) {
   match result {
     CommandResult::Ok { data, .. } => {
-      let preserved = PreservedMarkdown::new(&data.document.content);
+      let document = vellora_md::parse(&data.document.content);
       let reply = json!({
         "ok": true,
         "document": data.document,
         "lineEnding": document_line_ending(&data.document.content),
       });
-      (reply, Some(preserved))
+      (reply, Some(document))
     }
     CommandResult::Err { code, message, .. } => (error_json(&code, &message), None),
   }
@@ -109,20 +109,20 @@ fn guarded(f: impl FnOnce() -> Value) -> *mut c_char {
 /// [`guarded`] for replies that carry a plan: `f` returns the reply without it
 /// and the parsed document, and the plan is written straight into the reply
 /// text as `"plan"` (see [`write_plan`]), never held as a `Value` tree.
-fn guarded_with_plan(f: impl FnOnce() -> Result<(Value, Option<PreservedMarkdown>), Value>) -> *mut c_char {
+fn guarded_with_plan(f: impl FnOnce() -> Result<(Value, Option<Document>), Value>) -> *mut c_char {
   let text = catch_unwind(AssertUnwindSafe(|| {
-    let (reply, preserved) = match f() {
+    let (reply, document) = match f() {
       Ok(pair) => pair,
       Err(error) => (error, None),
     };
     let mut text = reply.to_string();
-    if let (Some(preserved), Some(b'}')) = (preserved, text.as_bytes().last()) {
+    if let (Some(document), Some(b'}')) = (document, text.as_bytes().last()) {
       text.pop();
       if !text.ends_with('{') {
         text.push(',');
       }
       text.push_str("\"plan\":");
-      write_plan(preserved.document(), &mut text);
+      write_plan(&document, &mut text);
       text.push('}');
     }
     text
@@ -318,7 +318,7 @@ fn table_json(table: &Table) -> Value {
   })
 }
 
-/// The plan as a `Value`, for tests and the small replies that embed one.
+#[cfg(test)]
 fn plan_json(document: &Document) -> Value {
   let mut blocks = Vec::new();
   let outline = plan_blocks(document, |block| blocks.push(block));
@@ -514,62 +514,22 @@ pub unsafe extern "C" fn vellora_open(path: *const c_char) -> *mut c_char {
   })
 }
 
-fn plan_response(content: &str) -> Result<(Value, Option<PreservedMarkdown>), Value> {
-  Ok((json!({ "ok": true }), Some(PreservedMarkdown::new(content))))
-}
-
-/// Renders Markdown bytes into the neutral plan without touching the session.
-///
-/// Document text stops at the first NUL here; the Qt shell uses [`vellora_plan_n`].
-///
-/// # Safety
-///
-/// `content` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_plan(content: *const c_char) -> *mut c_char {
-  guarded_with_plan(|| plan_response(&unsafe { from_c(content) }?))
-}
-
-/// Length-delimited [`vellora_plan`]: every byte of `content` is document text.
+/// Length-delimited Markdown plan builder: every byte of `content` is document text.
 ///
 /// # Safety
 ///
 /// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
 #[no_mangle]
 pub unsafe extern "C" fn vellora_plan_n(content: *const u8, content_len: usize) -> *mut c_char {
-  guarded_with_plan(|| plan_response(&unsafe { from_c_len(content, content_len) }?))
-}
-
-fn save_response(path: &str, content: &str, token: String) -> Value {
-  let token = (!token.is_empty()).then_some(token);
-  command_json(session::save_document_session(state(), path, content, token.as_deref()))
-}
-
-/// Saves through the session; `token` may be empty for a first attempt.
-///
-/// `content` stops at the first NUL here, which would truncate the file on disk;
-/// the Qt shell must use [`vellora_save_n`].
-///
-/// # Safety
-///
-/// `path`, `content`, and `token` must each either be null or point to a valid
-/// NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_save(
-  path: *const c_char,
-  content: *const c_char,
-  token: *const c_char,
-) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    let content = c_arg!(content);
-    let token = c_arg!(token);
-    save_response(&path, &content, token)
+  guarded_with_plan(|| {
+    let content = unsafe { from_c_len(content, content_len) }?;
+    Ok((json!({ "ok": true }), Some(vellora_md::parse(&content))))
   })
 }
 
-/// Length-delimited [`vellora_save`]: every byte of `content` is written, including
-/// U+0000; invalid UTF-8 is rejected with `INVALID_ARGUMENT` instead of being replaced.
+/// Saves through the session; `token` may be empty for a first attempt.
+/// Every byte of `content` is written, including U+0000; invalid UTF-8 is rejected
+/// with `INVALID_ARGUMENT` instead of being replaced.
 ///
 /// # Safety
 ///
@@ -587,42 +547,14 @@ pub unsafe extern "C" fn vellora_save_n(
     let content = c_arg_len!(content, content_len);
     let path = c_arg!(path);
     let token = c_arg!(token);
-    save_response(&path, &content, token)
+    let token = (!token.is_empty()).then_some(token);
+    command_json(session::save_document_session(state(), &path, &content, token.as_deref()))
   })
 }
 
-/// Pure splice: indices belong to the explicitly supplied draft, never global
-/// session state. A failed batch has no side effects and a retry is deterministic.
-///
-/// # Safety
-///
-/// `content` and `edits` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_splice(content: *const c_char, edits: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let content = c_arg!(content);
-    let raw = c_arg!(edits);
-    splice_json_impl(&content, &raw, true)
-  })
-}
-
-/// Text-only pure splice for editor draft collection. The validation and source
-/// preservation contract is identical to vellora_splice; no render plan is built.
-///
-/// # Safety
-///
-/// `content` and `edits` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_splice_text(content: *const c_char, edits: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let content = c_arg!(content);
-    let raw = c_arg!(edits);
-    splice_json_impl(&content, &raw, false)
-  })
-}
-
-/// Length-delimited [`vellora_splice_text`]. `edits` stays a C string: it is JSON,
-/// whose encoder escapes U+0000, so only the draft itself needs an explicit length.
+/// Length-delimited pure text splice for editor draft collection. `edits` stays a
+/// C string: it is JSON, whose encoder escapes U+0000, so only the draft itself
+/// needs an explicit length.
 ///
 /// # Safety
 ///
@@ -637,11 +569,11 @@ pub unsafe extern "C" fn vellora_splice_text_n(
   guarded(|| {
     let content = c_arg_len!(content, content_len);
     let raw = c_arg!(edits);
-    splice_json_impl(&content, &raw, false)
+    splice_json_impl(&content, &raw)
   })
 }
 
-fn splice_json_impl(content: &str, raw: &str, include_plan: bool) -> Value {
+fn splice_json_impl(content: &str, raw: &str) -> Value {
   let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
     return error_json("BAD_EDITS", "edits must be a JSON array");
   };
@@ -655,16 +587,10 @@ fn splice_json_impl(content: &str, raw: &str, include_plan: bool) -> Value {
     };
     list.push((index, markdown.to_string()));
   }
-  let result = match vellora_md::splice_markdown(content, &list) {
-    Ok(result) => result,
-    Err(message) => return error_json("BAD_EDITS", message),
-  };
-  let mut reply = json!({ "ok": true, "content": result, "applied": list.len() });
-  if include_plan {
-    // Reparse the exact output so the returned indices belong to its next revision.
-    reply["plan"] = plan_json(&vellora_md::parse(reply["content"].as_str().unwrap_or("")));
+  match vellora_md::splice_markdown(content, &list) {
+    Ok(result) => json!({ "ok": true, "content": result, "applied": list.len() }),
+    Err(message) => error_json("BAD_EDITS", message),
   }
-  reply
 }
 
 /// Validates and resolves a local image against the open document.
@@ -806,21 +732,6 @@ pub unsafe extern "C" fn vellora_open_link(document_path: *const c_char, href: *
   guarded_with_plan(|| {
     let (document_path, href) = (unsafe { from_c(document_path) }?, unsafe { from_c(href) }?);
     Ok(document_plan_response(session::open_link_session(state(), &document_path, &href)))
-  })
-}
-
-/// Opens an HTTP(S) URL after the caller has confirmed.
-///
-/// # Safety
-///
-/// `url` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_open_external(url: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let url = c_arg!(url);
-    command_json(link_access::open_external_url(&url, |target| {
-      std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn().map(|_| ())
-    }))
   })
 }
 
@@ -1121,9 +1032,9 @@ fn unique_temp_path(prefix: &str) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
   #[test]
-  fn task_leading_marks_survive_plan_export_and_reparse() {
+  fn task_leading_marks_survive_plan() {
     let source = "- [ ] **bold** `code` end\n  - [x] **nested *marks***\n";
-    let mut document = vellora_md::parse(source);
+    let document = vellora_md::parse(source);
     let plan = plan_json(&document);
     let runs = &plan["blocks"][0]["items"][0][0]["runs"];
     assert_eq!(runs[0]["text"], "bold");
@@ -1135,10 +1046,6 @@ mod tests {
     assert_eq!(nested[1]["text"], "marks");
     assert_eq!(nested[1]["bold"], true);
     assert_eq!(nested[1]["italic"], true);
-    document.segments[0].mark_dirty();
-    let exported = vellora_md::to_markdown(&document, "\n");
-    assert!(document.content_eq(&vellora_md::parse(&exported)), "{exported}");
-    assert_eq!(plan_json(&vellora_md::parse(&exported))["blocks"][0]["items"], plan["blocks"][0]["items"]);
   }
 
   #[test]
@@ -1306,11 +1213,11 @@ mod tests {
   #[test]
   fn document_with_nul_bytes_round_trips_through_into_c_string() {
     let original = "before\0middle\0after\n";
-    let preserved = PreservedMarkdown::new(original);
+    let document = vellora_md::parse(original);
     let payload = read_result(into_c_string(json!({
       "ok": true,
       "content": original,
-      "plan": plan_json(preserved.document()),
+      "plan": plan_json(&document),
     })));
     assert_eq!(payload["ok"], true, "{payload}");
     assert_eq!(payload["content"].as_str(), Some(original));
@@ -1327,15 +1234,15 @@ mod tests {
       "before\0middle\0after\n",
     ];
     for source in sources {
-      let preserved = PreservedMarkdown::new(source);
+      let document = vellora_md::parse(source);
       let mut text = String::new();
-      write_plan(preserved.document(), &mut text);
+      write_plan(&document, &mut text);
       let streamed: Value = serde_json::from_str(&text).unwrap();
-      assert_eq!(streamed, plan_json(preserved.document()), "{source:?}");
+      assert_eq!(streamed, plan_json(&document), "{source:?}");
     }
     let reply = read_result(unsafe { vellora_plan_n(sources[1].as_ptr(), sources[1].len()) });
     assert_eq!(reply["ok"], true);
-    assert_eq!(reply["plan"], plan_json(PreservedMarkdown::new(sources[1]).document()));
+    assert_eq!(reply["plan"], plan_json(&vellora_md::parse(sources[1])));
   }
 
   #[test]
@@ -1403,9 +1310,8 @@ mod splice_tests {
   use super::*;
 
   fn splice(source: &str, edits: Value) -> Value {
-    let source = CString::new(source).unwrap();
     let edits = CString::new(edits.to_string()).unwrap();
-    read_result(unsafe { vellora_splice(source.as_ptr(), edits.as_ptr()) })
+    read_result(unsafe { vellora_splice_text_n(source.as_ptr(), source.len(), edits.as_ptr()) })
   }
 
   #[test]
@@ -1415,7 +1321,10 @@ mod splice_tests {
     assert_eq!(first["ok"], true);
     assert_eq!(first["content"], "new\n\nextra\n\ntail\n");
     assert_eq!(first, splice("old\n\ntail\n", edits));
-    assert_eq!(first["plan"]["blocks"].as_array().unwrap().len(), 3);
+    assert_eq!(
+      plan_json(&vellora_md::parse(first["content"].as_str().unwrap()))["blocks"].as_array().unwrap().len(),
+      3
+    );
     let second = splice(first["content"].as_str().unwrap(), json!([{"index":2,"markdown":"TAIL"}]));
     assert_eq!(second["content"], "new\n\nextra\n\nTAIL\n");
   }
@@ -1469,17 +1378,18 @@ mod session_splice_tests {
     assert_eq!(opened["ok"], true);
     let cpath = CString::new(opened["document"]["path"].as_str().unwrap()).unwrap();
     let draft = "source first\r\n\r\ninserted\r\n\r\nsource tail\n";
-    let result = splice_json_impl(draft, r#"[{"index":1,"markdown":"edited"}]"#, true);
+    let result = splice_json_impl(draft, r#"[{"index":1,"markdown":"edited"}]"#);
     let expected = "source first\r\n\r\nedited\r\n\r\nsource tail\n";
     assert_eq!(result["content"], expected);
-    let content = CString::new(expected).unwrap();
     let empty = CString::new("").unwrap();
-    let saved = read_result(unsafe { vellora_save(cpath.as_ptr(), content.as_ptr(), empty.as_ptr()) });
+    let saved = read_result(unsafe {
+      vellora_save_n(cpath.as_ptr(), expected.as_ptr(), expected.len(), empty.as_ptr())
+    });
     assert_eq!(saved["ok"], true, "{saved}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     let reopened = read_result(unsafe { vellora_open(cpath.as_ptr()) });
     assert_eq!(reopened["document"]["content"], expected);
-    assert_eq!(reopened["plan"], result["plan"]);
+    assert_eq!(reopened["plan"], plan_json(&vellora_md::parse(expected)));
     // U+0000 is document content: the length-delimited save must keep every byte after it.
     let with_nul = "before\0after\n\ntail\n";
     let saved = read_result(unsafe {
@@ -1544,35 +1454,6 @@ mod session_splice_tests {
       .join()
       .expect("deeply nested document must not overflow a 1 MiB stack");
     std::fs::remove_file(&path).unwrap();
-  }
-}
-
-#[cfg(test)]
-mod text_splice_tests {
-  use super::*;
-  #[test]
-  fn text_endpoint_matches_full_endpoint_without_plan() {
-    for source in ["", "one\r\n\r\ntwo\r\n", "<h2>raw</h2>\n"] {
-      for edits in [
-        "[]",
-        r#"[{"index":0,"markdown":"changed"}]"#,
-        r#"[{"index":0,"markdown":""}]"#,
-        r#"[{"index":99,"markdown":"x"}]"#,
-        r#"[{"index":0,"markdown":"x"},{"index":0,"markdown":"y"}]"#,
-        "{}",
-        r#"[{"index":-1,"markdown":2}]"#,
-      ] {
-        let source_c = std::ffi::CString::new(source).unwrap();
-        let edits_c = std::ffi::CString::new(edits).unwrap();
-        let pointer = unsafe { vellora_splice_text(source_c.as_ptr(), edits_c.as_ptr()) };
-        let text: Value =
-          serde_json::from_str(unsafe { std::ffi::CStr::from_ptr(pointer) }.to_str().unwrap()).unwrap();
-        unsafe { vellora_free(pointer) };
-        let mut full = splice_json_impl(source, edits, true);
-        full.as_object_mut().unwrap().remove("plan");
-        assert_eq!(text, full, "source={source:?} edits={edits}");
-      }
-    }
   }
 }
 
@@ -1713,9 +1594,6 @@ mod length_delimited_tests {
     let invalid = CString::new(vec![b'c', b'a', b'f', 0xe9]).unwrap();
     assert_eq!(unsafe { from_c(invalid.as_ptr()) }.unwrap_err()["code"], "INVALID_ARGUMENT");
     // Every bridge call answers with that error and does nothing.
-    let plan = read_result(unsafe { vellora_plan(invalid.as_ptr()) });
-    assert_eq!(plan["ok"], false, "{plan}");
-    assert_eq!(plan["code"], "INVALID_ARGUMENT");
     let opened = read_result(unsafe { vellora_open(invalid.as_ptr()) });
     assert_eq!(opened["code"], "INVALID_ARGUMENT", "{opened}");
   }

@@ -35,12 +35,6 @@ Language choose(const QStringList& uiLanguages, const QString& override) {
                                                                      : Language::English;
 }
 
-Language systemChoice() {
-  // On Windows this is the display language; on Linux it follows LANGUAGE,
-  // LC_ALL, LC_MESSAGES and LANG.
-  return choose(QLocale::system().uiLanguages(), qEnvironmentVariable("VELLORA_LANG"));
-}
-
 Language startupChoice(const QString& preference) {
   const QString forced = qEnvironmentVariable("VELLORA_LANG");
   const QString subtag = primarySubtag(forced);

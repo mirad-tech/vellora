@@ -1376,6 +1376,7 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   QObject::connect(dialog, &ModalDialog::finished, &loop, &QEventLoop::quit);
   setup(scrim, dialog, loop);
   loop.exec();
+  scrim->onDismiss = {};
   if (afterLoop) afterLoop();
   const int result = dialog->result();
   scrim->hide();
@@ -1422,6 +1423,7 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
     const std::function<QJsonObject(bool, const QString&)>& resolve,
     const std::function<bool()>& current) {
   QTimer stale;
+  int step = 0;  // choose, overwrite, reload (must outlive runModalSession)
   return runModalSession(
       parent, ui::tr("文件已被外部修改"), conflict.value("message").toString(),
       ui::tr("覆盖外部版本"), ui::tr("继续编辑"), true,
@@ -1440,7 +1442,6 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
         dialog->bodyTextLayout_->addWidget(feedback);
         QObject::disconnect(confirm, nullptr, dialog, nullptr);
         confirm->setDefault(false);
-        int step = 0; // choose, overwrite, reload
         const auto choose = [dialog, feedback, confirm, reload, cancel, &step, &conflict](int next) {
           step = next;
           feedback->clear(); feedback->hide();

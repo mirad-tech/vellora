@@ -3,7 +3,7 @@
 //! the first block.
 
 use vellora_md::parse::MAX_NESTING_DEPTH;
-use vellora_md::{parse, splice_markdown, to_markdown, Block, PreservedMarkdown};
+use vellora_md::{parse, splice_markdown, Block};
 
 /// Runs `f` on a thread with a 1 MiB stack, the Windows default for the Qt
 /// worker pool that opens documents.
@@ -39,22 +39,12 @@ fn deeply_nested_markdown_parses_on_a_one_megabyte_stack_and_keeps_its_bytes() {
       for segment in &document.segments {
         assert!(depth(&segment.block) <= MAX_NESTING_DEPTH);
       }
-      let mut preserved = PreservedMarkdown::new(&source);
-      assert_eq!(preserved.serialize(), source);
-      assert!(!preserved.is_dirty());
-      // Every recursive walk of the model stays within the stack.
-      let copy = preserved.document().clone();
-      assert!(copy.content_eq(preserved.document()));
-      let _ = (
-        copy.plain_text(),
-        to_markdown(&copy, "\n"),
-        vellora_md::model::block_digest(&copy.segments[0].block),
-      );
+      let copy = document.clone();
+      let _ = copy.plain_text();
       // Editing another block keeps the deep block's bytes.
-      if let Some(last) = preserved.document().segments.len().checked_sub(1).filter(|last| *last > 0) {
+      if let Some(last) = document.segments.len().checked_sub(1).filter(|last| *last > 0) {
         let written = splice_markdown(&source, &[(last, "TAIL".into())]).unwrap();
-        assert!(written.starts_with(&preserved.document().segments[0].source));
-        preserved.replace(&written);
+        assert!(written.starts_with(&document.segments[0].source));
       }
     }
   });
@@ -112,7 +102,6 @@ fn byte_order_mark_round_trips_through_parse_export_and_splice() {
     assert!(document.segments[0].source.starts_with('\u{feff}'), "{source:?}");
     let joined: String = document.segments.iter().map(|segment| segment.source.as_str()).collect();
     assert_eq!(joined, source);
-    assert_eq!(PreservedMarkdown::new(source).serialize(), source);
     assert_eq!(splice_markdown(source, &[]).unwrap(), source);
   }
   // Replacing, or removing, the first block keeps the file's BOM.
@@ -122,10 +111,6 @@ fn byte_order_mark_round_trips_through_parse_export_and_splice() {
     splice_markdown("\u{feff}# T\n\nx\n", &[(0, "\u{feff}# A".into())]).unwrap(),
     "\u{feff}# A\n\nx\n"
   );
-  // The AST exporter keeps it too.
-  let mut preserved = PreservedMarkdown::new("\u{feff}# T\n\nx\n");
-  vellora_md::insert_at_start(preserved.document_mut(), "New ");
-  assert_eq!(preserved.serialize(), "\u{feff}# New T\n\nx\n");
 }
 
 #[test]
