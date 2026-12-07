@@ -1,6 +1,6 @@
-//! Link inspection and external launch. Validation is pure; the launch side
-//! effect is injected so no link can be opened without the same gate the old
-//! command layer enforced.
+//! Link inspection: decides whether a link is a local Markdown file or a safe
+//! external URL. Nothing here opens anything; the Qt shell launches external
+//! links itself after this check.
 
 use std::path::Path;
 
@@ -81,25 +81,6 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
     }
     CommandResult::Err { code, message, .. } => CommandResult::failure(code, message),
   }
-}
-
-/// Scheme gate for an already-decided external link.
-pub fn validate_external_url(url: &str) -> Result<String, (String, String)> {
-  let trimmed = url.trim();
-  if trimmed.is_empty() {
-    return Err(("INVALID_ARGUMENT".into(), text("链接无效。", "Invalid link.").into()));
-  }
-
-  let parsed = match Url::parse(trimmed) {
-    Ok(u) => u,
-    Err(_) => return Err(("UNSUPPORTED_LINK".into(), text("链接无效。", "Invalid link.").into())),
-  };
-
-  if parsed.scheme() != "https" && parsed.scheme() != "http" {
-    return Err(("DANGEROUS_PROTOCOL".into(), text("已阻止不安全链接。", "Blocked an unsafe link.").into()));
-  }
-
-  Ok(parsed.to_string())
 }
 
 #[cfg(test)]
@@ -187,11 +168,12 @@ mod tests {
   }
 
   #[test]
-  fn external_url_validation_accepts_http_and_https_schemes_only() {
-    for bad in ["javascript:alert(1)", "ftp://example.com", "file:///c:/windows"] {
-      assert!(validate_external_url(bad).is_err(), "{bad}");
+  fn rejects_other_external_schemes() {
+    for href in ["ftp://example.com", "mailto:a@example.com"] {
+      match inspect_markdown_link(r"C:\notes\a.md", href) {
+        CommandResult::Err { code, .. } => assert_eq!(code, "UNSUPPORTED_LINK"),
+        other => panic!("expected unsupported for {href}: {other:?}"),
+      }
     }
-    assert!(validate_external_url("https://example.com/a?b=1").is_ok());
-    assert!(validate_external_url("http://example.com").is_ok());
   }
 }

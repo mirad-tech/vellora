@@ -68,7 +68,8 @@ pub fn is_english() -> bool {
 }
 
 /// Runs `f` with messages in `language` on the current thread only, then
-/// restores the previous choice, also when `f` panics.
+/// restores the previous choice, also when `f` panics. Tests only.
+#[cfg(test)]
 pub fn with_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
   struct Restore(Option<Language>);
   impl Drop for Restore {

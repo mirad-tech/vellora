@@ -215,16 +215,6 @@ impl Inline {
     }
   }
 
-  pub fn marks_mut(&mut self) -> &mut Marks {
-    match self {
-      Inline::Text { marks, .. }
-      | Inline::Code { marks, .. }
-      | Inline::HardBreak { marks }
-      | Inline::SoftBreak { marks }
-      | Inline::Image { marks, .. } => marks,
-    }
-  }
-
   pub fn plain(&self) -> String {
     match self {
       Inline::Text { text, .. } | Inline::Code { text, .. } => text.clone(),

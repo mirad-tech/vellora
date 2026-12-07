@@ -100,7 +100,6 @@ class DocumentView : public QAbstractScrollArea {
   /// touch keep their exact bytes.
   bool hasPendingEdits() const { return !pendingEdits().isEmpty(); }
   QVector<QPair<int, QString>> pendingEdits() const;
-  void clearPendingEdits() { dirtySegments_.clear(); }
   int scrollValue() const;
 
   QTextDocument* document() const { return document_; }

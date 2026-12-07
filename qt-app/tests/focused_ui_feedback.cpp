@@ -251,7 +251,7 @@ class FocusedUiFeedback : public QObject {
     QVERIFY(panel.width() - 1 - trackRight <= 2);
     QVERIFY(bar->mapTo(&panel, bar->rect().bottomRight()).y() <= panel.height() - 12);
     verifyInsetThumbAndDrag(bar);
-    test_helpers::verifyScrollBarHasNoArrows(bar);
+    VELLORA_TEST_STEP(test_helpers::verifyScrollBarHasNoArrows(bar));
     bar->setValue(bar->maximum()); QVERIFY(!panel.grab().isNull());
     panel.setFloating(false); QCoreApplication::processEvents();
     const int dockGap = panel.width() - 1 - bar->mapTo(&panel, bar->rect().bottomRight()).x();

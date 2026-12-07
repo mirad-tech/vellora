@@ -93,7 +93,7 @@ class ChromeUiRegressions : public QObject {
     QVERIFY(area->verticalScrollBar()->value()>0);
     auto* bar=area->verticalScrollBar();QCOMPARE(bar->width(),10);QCOMPARE(bar->sizeHint().width(),10);
     QCOMPARE(area->frameShape(),QFrame::NoFrame);
-    test_helpers::verifyScrollBarHasNoArrows(bar);
+    VELLORA_TEST_STEP(test_helpers::verifyScrollBarHasNoArrows(bar));
     QVERIFY(label->width()<=area->viewport()->width());
     for(auto* button:d.findChildren<QPushButton*>())QVERIFY(d.rect().contains(QRect(button->mapTo(&d,QPoint()),button->size())));
   }

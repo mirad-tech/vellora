@@ -46,7 +46,6 @@ class FileTreePanel : public QFrame {
   // folder. It never shows the panel.
   void revealFile(const QString& path);
   void setCurrentFile(const QString& path, bool dirty);
-  QString currentFile() const { return currentFile_; }
   bool isCurrentDirty() const { return currentDirty_; }
   bool isCurrentIndex(const QModelIndex& index) const;
   void applyTheme();

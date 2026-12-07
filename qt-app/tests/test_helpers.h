@@ -44,6 +44,14 @@
 #include "theme.h"
 #endif
 
+// Helpers below may fail a QVERIFY/QCOMPARE, which only returns from the helper.
+// Wrap such calls so the test function stops there too, as an inline check would.
+#define VELLORA_TEST_STEP(...)                     \
+  do {                                             \
+    __VA_ARGS__;                                   \
+    if (QTest::currentTestFailed()) return;        \
+  } while (0)
+
 namespace test_helpers {
 
 inline bool writeBytes(const QString& path, const QByteArray& data) {

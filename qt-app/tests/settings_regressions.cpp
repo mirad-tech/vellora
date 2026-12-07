@@ -653,7 +653,7 @@ class SettingsRegressions : public QObject {
 
   void topBarStaysVisibleWhileSettingsOpen() {
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true));
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -796,7 +796,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideNeverHidesWhileSearchIsOpen() {
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true));
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -826,7 +826,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideHidesWhileReadingAndRevealsWithoutMovingTheDocument() {
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     view->setFocus();
@@ -905,7 +905,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideBarNeverCoversTheDockedSidebar() {
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(1200, 760), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1200, 760), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     auto* side = w.findChild<SidePanel*>();
@@ -958,7 +958,7 @@ class SettingsRegressions : public QObject {
     // The first hide scrolls the document by the bar's height. Near the top,
     // or in a short document, that scroll would be cut short, so the bar waits.
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(1200, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1200, 700), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     view->setFocus();
@@ -1018,7 +1018,7 @@ class SettingsRegressions : public QObject {
     // Narrow windows float the sidebar over the document; it follows the
     // bar the same way, and the bar keeps hiding while it is open.
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     auto* toolbar = w.findChild<Toolbar*>();
     auto* side = w.findChild<SidePanel*>();
@@ -1052,7 +1052,7 @@ class SettingsRegressions : public QObject {
 
   void autoHideWaitsForUnsavedChangesAndComposition() {
     MainWindow w;
-    test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 700), false, 50, true));
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -1086,7 +1086,7 @@ class SettingsRegressions : public QObject {
   void textSizeScalesDocumentAndSourceAndKeepsThePlace() {
     MainWindow w;
     w.restoreWorkspace();
-    test_helpers::openWindowDoc(w, guide_, QSize(1100, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1100, 700), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     auto* source = w.findChild<SourceView*>();
     QCOMPARE(view->document()->defaultFont().pixelSize(), 16);
@@ -1121,7 +1121,7 @@ class SettingsRegressions : public QObject {
   void sizeAndWidthChangesAtTheTopStayAtTheTop() {
     MainWindow w;
     w.restoreWorkspace();
-    test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     QCOMPARE(view->verticalScrollBar()->value(), 0);
     Preferences prefs;
@@ -1139,7 +1139,7 @@ class SettingsRegressions : public QObject {
     const QString path = files_.filePath(QStringLiteral("edit-size.md"));
     write(path, "# Edit\n\nSome text.\n");
     MainWindow w;
-    test_helpers::openWindowDoc(w, path, QSize(900, 700), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, path, QSize(900, 700), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     view->setFocus();
     QTest::keyClicks(view, QStringLiteral("x"));
@@ -1165,7 +1165,7 @@ class SettingsRegressions : public QObject {
   void readingWidthChangesTheColumnAndKeepsThePlace() {
     MainWindow w;
     w.restoreWorkspace();
-    test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true);
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1400, 760), false, 50, true));
     auto* view = w.findChild<DocumentView*>();
     const qreal standard = view->document()->textWidth();
     QCOMPARE(qRound(standard), 800 - 2 * theme::documentPaddingInline());
@@ -1212,7 +1212,7 @@ class SettingsRegressions : public QObject {
       // Off (the default): nothing about the open file is stored.
       MainWindow w;
       w.restoreWorkspace();
-      test_helpers::openWindowDoc(w, path, {}, false, 50);
+      VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, path, {}, false, 50));
       w.close();
       QSettings settings;
       QVERIFY(!settings.contains(QStringLiteral("session/lastFile")));
@@ -1385,7 +1385,7 @@ class SettingsRegressions : public QObject {
                                  .arg(tag, mode == theme::Mode::Dark ? QStringLiteral("dark")
                                                                      : QStringLiteral("light"));
         MainWindow w;
-        test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true);
+        VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
         w.openSettings();
         SettingsPage* page = w.settingsPage();
         QVERIFY(page);

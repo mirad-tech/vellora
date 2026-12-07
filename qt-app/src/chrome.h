@@ -175,7 +175,6 @@ class Toolbar : public QWidget {
   // Tooltips name the current shortcuts (Settings > Shortcuts).
   void refreshShortcutHints();
   SegmentedControl* modeSwitch() const { return mode_; }
-  QToolButton* settingsButton() const { return settingsButton_; }
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

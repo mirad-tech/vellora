@@ -57,6 +57,7 @@ impl<T> CommandResult<T> {
     }
   }
 
+  #[cfg(test)]
   pub fn into_result(self) -> Result<T, CommandError> {
     match self {
       Self::Ok { data, .. } => Ok(data),
@@ -67,8 +68,8 @@ impl<T> CommandResult<T> {
   }
 }
 
-/// Borrowed view of an error arm. Kept separate so tests can assert on codes
-/// without cloning the whole result.
+/// An error arm as a `Result` error, for tests that assert on codes.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandError {
   pub code: String,
@@ -76,12 +77,14 @@ pub struct CommandError {
   pub conflict_token: Option<String>,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for CommandError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(f, "{}: {}", self.code, self.message)
   }
 }
 
+#[cfg(test)]
 impl std::error::Error for CommandError {}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

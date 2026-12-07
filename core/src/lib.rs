@@ -15,6 +15,6 @@ pub mod rename;
 pub mod session;
 pub mod types;
 
-pub use types::{
-  CommandError, CommandResult, DocumentPayload, EmptyPayload, LinkInspectData, MarkdownDocument,
-};
+#[cfg(test)]
+pub use types::CommandError;
+pub use types::{CommandResult, DocumentPayload, EmptyPayload, LinkInspectData, MarkdownDocument};
