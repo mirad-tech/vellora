@@ -1,8 +1,12 @@
 #include "chrome.h"
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QUrl>
+#include <memory>
 #include <algorithm>
 
 #include <QApplication>
@@ -1659,15 +1663,69 @@ std::function<bool(const QUrl&)>& urlOpener() {
 
 void setUrlOpenerForTesting(std::function<bool(const QUrl&)> opener) { urlOpener() = std::move(opener); }
 
-bool openUrlOrExplain(QWidget* parent, const QUrl& url) {
-  const bool opened = urlOpener() ? urlOpener()(url) : QDesktopServices::openUrl(url);
-  if (opened) return true;
+namespace {
+void explainUnopenedUrl(QWidget* parent, const QUrl& url) {
   const QString link = url.toString();
   const int answer = ModalDialog::ask(parent, ui::tr("无法打开链接"),
       ui::tr("系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：") +
           QStringLiteral("\n") + link,
       ui::tr("复制链接"), ui::tr("取消"));
   if (answer == 2 && QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(link);
+}
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+// On Linux, QDesktopServices::openUrl reports success as soon as xdg-open
+// starts, even when xdg-open then finds no browser and exits with an error,
+// so the copy offer never appeared (0.2.10). Run xdg-open here and judge by
+// its exit code instead. Some setups keep xdg-open running until the browser
+// closes; an error reported that late is not about opening and stays quiet.
+bool openWithXdgOpen(QWidget* parent, const QUrl& url) {
+  const QString program = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
+  if (program.isEmpty()) return false;
+  // No parent: a QProcess deleted at quit kills its child, and an xdg-open
+  // still waiting on the browser would take the browser with it.
+  auto* process = new QProcess;
+  process->setProgram(program);
+  process->setArguments({url.toString(QUrl::FullyEncoded)});
+  process->setStandardOutputFile(QProcess::nullDevice());
+  process->setStandardErrorFile(QProcess::nullDevice());
+  QPointer<QWidget> owner(parent);
+  auto started = std::make_shared<QElapsedTimer>();
+  auto reported = std::make_shared<bool>(false);
+  auto report = [owner, url, reported] {
+    if (*reported) return;
+    *reported = true;
+    QWidget* host = owner ? owner.data() : QApplication::activeWindow();
+    QTimer::singleShot(0, qApp, [host = QPointer<QWidget>(host), url] { explainUnopenedUrl(host, url); });
+  };
+  QObject::connect(process, &QProcess::finished, process,
+      [process, started, report](int code, QProcess::ExitStatus status) {
+        if ((status != QProcess::NormalExit || code != 0) && started->elapsed() < 15000) report();
+        process->deleteLater();
+      });
+  QObject::connect(process, &QProcess::errorOccurred, process, [process, report](QProcess::ProcessError error) {
+    if (error != QProcess::FailedToStart) return;
+    report();
+    process->deleteLater();
+  });
+  started->start();
+  process->start();
+  return true;
+}
+#endif
+}  // namespace
+
+bool openUrlOrExplain(QWidget* parent, const QUrl& url) {
+  if (!urlOpener()) {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // Inside a Flatpak or Snap sandbox the portal opens links; leave that to Qt.
+    if (qEnvironmentVariableIsEmpty("FLATPAK_ID") && qEnvironmentVariableIsEmpty("SNAP") && openWithXdgOpen(parent, url))
+      return true;
+#endif
+  }
+  const bool opened = urlOpener() ? urlOpener()(url) : QDesktopServices::openUrl(url);
+  if (opened) return true;
+  explainUnopenedUrl(parent, url);
   return false;
 }
 
