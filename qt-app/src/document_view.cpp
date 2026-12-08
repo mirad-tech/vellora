@@ -4993,6 +4993,30 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
   exitList = exitList || (delta < 0 && oldDepth == 0);
   cursor_.beginEditBlock();
   if (exitList) {
+    // The first item of an ordered list hands its number to the next item,
+    // so "1. one / 2. two" without "one" becomes "1. two", not "2. two".
+    if (format.boolProperty(ListOrderedProperty)) {
+      const auto listBlock = [this, &block](const QTextBlock& other) {
+        return other.isValid() && segmentOf(other) == segmentOf(block) && other.blockFormat().hasProperty(ListDepthProperty);
+      };
+      bool first = true;
+      for (auto before = block.previous(); listBlock(before); before = before.previous()) {
+        const int beforeDepth = before.blockFormat().intProperty(ListDepthProperty);
+        if (beforeDepth < oldDepth) break;
+        if (beforeDepth == oldDepth) { first = false; break; }
+      }
+      for (auto after = block.next(); first && listBlock(after); after = after.next()) {
+        auto afterFormat = after.blockFormat();
+        const int afterDepth = afterFormat.intProperty(ListDepthProperty);
+        if (afterDepth < oldDepth) break;
+        if (afterDepth > oldDepth) continue;
+        if (afterFormat.boolProperty(ListOrderedProperty)) {
+          afterFormat.setProperty(ListNumberProperty, format.intProperty(ListNumberProperty));
+          QTextCursor(after).setBlockFormat(afterFormat);
+        }
+        break;
+      }
+    }
     QTextCursor marker(block);
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment();
@@ -5055,15 +5079,17 @@ QString DocumentView::serializeFlatSegment(int segment) const {
     const auto format=block.blockFormat(); const int role=format.intProperty(RoleProperty);
     const int nodeId=format.intProperty(NodeProperty); const auto node=nodes.value(nodeId);
     const bool list=format.hasProperty(ListNumberProperty) || role==RoleListItem;
-    // Backspace on an emptied item's marker leaves an empty paragraph between
-    // two list items until the next Backspace joins the lines. Saved as is, it
-    // became a lone "&nbsp;" line that split the list; leave it out instead.
+    // Backspace on an emptied item's marker leaves an empty paragraph where the
+    // item was until the next Backspace joins the lines. Saved as is, it became
+    // a lone "&nbsp;" line: between two items it split the list, and for the
+    // first or last item it stayed above or below the list. Leave it out
+    // whenever an item of the same quote depth sits right beside it.
     if (role == RoleBody && !list && !format.hasProperty(ListDepthProperty) && block.text().isEmpty()) {
       const auto listNeighbour = [this, &block, segment](const QTextBlock& other) {
         return other.isValid() && segmentOf(other) == segment && other.blockFormat().intProperty(RoleProperty) == RoleListItem &&
                other.blockFormat().intProperty(QuoteDepthProperty) == block.blockFormat().intProperty(QuoteDepthProperty);
       };
-      if (listNeighbour(block.previous()) && listNeighbour(block.next())) continue;
+      if (listNeighbour(block.previous()) || listNeighbour(block.next())) continue;
     }
     QString text;
     if (node.value("type").toString()=="table") {
