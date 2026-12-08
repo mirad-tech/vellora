@@ -335,7 +335,8 @@ class NativeRegressions : public QObject {
     open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("three");QCOMPARE(edited(),QString("- one\n- two"));
     open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("one");QCOMPARE(edited(),QString("- two\n- three"));
     open("1. one\n2. two\n");clearItem("two");QCOMPARE(edited(),QString("1. one"));
-    open("1. one\n2. two\n");clearItem("one");QVERIFY(!edited().contains("nbsp"));QVERIFY(!edited().contains("\n"));QVERIFY(edited().endsWith(". two"));
+    open("1. one\n2. two\n");clearItem("one");QCOMPARE(edited(),QString("1. two"));
+    open("3. one\n4. two\n5. three\n");clearItem("one");QCOMPARE(edited(),QString("3. two\n4. three"));  // the list keeps its start number
     open("> - one\n> - two\n");clearItem("two");QVERIFY(!edited().contains("nbsp"));QVERIFY(edited().startsWith("> - one"));
     // Leaving the list with Enter and typing keeps the new paragraph; an empty line between two paragraphs is still kept.
     open("- one\n- two\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClicks(&view,"after");QCOMPARE(edited(),QString("- one\n- two\n\nafter"));

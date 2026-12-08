@@ -4993,6 +4993,30 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
   exitList = exitList || (delta < 0 && oldDepth == 0);
   cursor_.beginEditBlock();
   if (exitList) {
+    // The first item of an ordered list hands its number to the next item,
+    // so "1. one / 2. two" without "one" becomes "1. two", not "2. two".
+    if (format.boolProperty(ListOrderedProperty)) {
+      const auto listBlock = [this, &block](const QTextBlock& other) {
+        return other.isValid() && segmentOf(other) == segmentOf(block) && other.blockFormat().hasProperty(ListDepthProperty);
+      };
+      bool first = true;
+      for (auto before = block.previous(); listBlock(before); before = before.previous()) {
+        const int beforeDepth = before.blockFormat().intProperty(ListDepthProperty);
+        if (beforeDepth < oldDepth) break;
+        if (beforeDepth == oldDepth) { first = false; break; }
+      }
+      for (auto after = block.next(); first && listBlock(after); after = after.next()) {
+        auto afterFormat = after.blockFormat();
+        const int afterDepth = afterFormat.intProperty(ListDepthProperty);
+        if (afterDepth < oldDepth) break;
+        if (afterDepth > oldDepth) continue;
+        if (afterFormat.boolProperty(ListOrderedProperty)) {
+          afterFormat.setProperty(ListNumberProperty, format.intProperty(ListNumberProperty));
+          QTextCursor(after).setBlockFormat(afterFormat);
+        }
+        break;
+      }
+    }
     QTextCursor marker(block);
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment();
