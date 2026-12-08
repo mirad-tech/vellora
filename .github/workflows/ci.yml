@@ -1,14 +1,16 @@
 name: CI
 
 on:
-  # Markdown-only pushes to main don't start CI. Pull requests always start it
-  # so the required checks report, but a Markdown-only PR skips the real work
+  # Markdown-only and website-only (site/) pushes to main don't start CI. Pull requests always start it
+  # so the required checks report, but such a PR skips the real work
   # (the `changes` job below) and the skipped checks count as passed.
   push:
     branches:
       - main
     paths-ignore:
       - '**/*.md'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
   pull_request:
   workflow_dispatch:
 
@@ -39,11 +41,11 @@ jobs:
           fi
           files=$(git diff --name-only "$BASE...$HEAD")
           echo "$files"
-          if echo "$files" | grep -qv '\.md$'; then
+          if echo "$files" | grep -Ev '\.md$|^site/|^\.github/workflows/pages\.yml$' | grep -q .; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "Markdown-only change: build and test jobs are skipped."
+            echo "Markdown/site-only change: build and test jobs are skipped."
           fi
 
   rust:

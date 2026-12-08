@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vellora — Markdown 阅读与编辑器</title>
+<meta name="description" content="Vellora：开源的 Markdown 阅读与编辑器，支持 Windows、macOS 和 Linux。">
+<link rel="icon" href="assets/icon.png">
+<style>
+/* 配色与软件 qt-app/src/theme.h 一致（Claude 桌面端风格：暖灰底、低对比层级、细边框） */
+:root{
+  --bg:#f9f9f7; --surface:#fcfcfb; --raised:#ffffff;
+  --text:#0b0b0b; --muted:#52514e; --faint:#898781;
+  --primary:#0b0b0b; --primary-hover:#2c2c2a; --primary-fg:#fcfcfb;
+  --accent:#184f95; --link-line:#86b6ef; --code:#f3f3f0;
+  --border:rgba(11,11,11,.10); --border-strong:rgba(11,11,11,.20);
+  --hover:rgba(11,11,11,.05); --pressed:rgba(11,11,11,.09);
+  --shadow-sm:0 1px 2px 0 rgba(0,0,0,.05),0 2px 8px 0 rgba(0,0,0,.08);
+  --shadow-md:0 2px 4px 0 rgba(0,0,0,.05),0 6px 16px 0 rgba(0,0,0,.08);
+  --shadow-lg:0 4px 8px 0 rgba(0,0,0,.06),0 12px 28px -2px rgba(0,0,0,.08);
+  --ease:cubic-bezier(.16,1,.3,1); --ease-pill:cubic-bezier(.34,1.3,.64,1);
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --serif:ui-serif,Georgia,"Times New Roman","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",serif;
+  --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#181817; --surface:#1e1e1c; --raised:#262624;
+    --text:#ededeb; --muted:#a3a29e; --faint:#767570;
+    --primary:#ededeb; --primary-hover:#d8d8d4; --primary-fg:#181817;
+    --accent:#6cb0f5; --link-line:#3b6ea5; --code:#292926;
+    --border:rgba(240,240,236,.11); --border-strong:rgba(240,240,236,.22);
+    --hover:rgba(240,240,236,.07); --pressed:rgba(240,240,236,.12);
+    --shadow-sm:0 1px 2px 0 rgba(0,0,0,.4),0 2px 8px 0 rgba(0,0,0,.4);
+    --shadow-md:0 2px 4px 0 rgba(0,0,0,.4),0 6px 16px 0 rgba(0,0,0,.4);
+    --shadow-lg:0 4px 8px 0 rgba(0,0,0,.5),0 16px 36px -2px rgba(0,0,0,.4);
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+h1,h2,h3{text-wrap:balance;margin:0}
+p,li{text-wrap:pretty}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--surface),0 0 0 1.5px var(--accent);border-radius:8px}
+
+/* 顶栏：像软件的工具栏，48px，底部一条细线 */
+header{position:sticky;top:0;z-index:10;height:48px;background:color-mix(in srgb,var(--surface) 82%,transparent);
+  backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);box-shadow:0 1px 0 var(--border)}
+header .wrap{display:flex;align-items:center;height:48px;gap:6px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px;margin-right:auto}
+.brand img{width:22px;height:22px;border-radius:5px}
+.ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;border:0;background:transparent;
+  color:var(--muted);font:500 13px/1 var(--sans);cursor:pointer;transition:background .15s var(--ease),color .15s var(--ease)}
+.ghost:hover{background:var(--hover);color:var(--text)}
+.ghost:active{background:var(--pressed);transform:scale(.98)}
+.ghost svg{width:16px;height:16px}
+
+/* 分段控件：和软件里「文档 / 源码」切换一样 */
+.seg{position:relative;display:inline-flex;padding:3px;border-radius:10px;background:var(--hover);gap:0}
+.seg button{position:relative;z-index:1;height:28px;padding:0 14px;border:0;background:transparent;border-radius:7px;
+  font:400 13px/1 var(--sans);color:var(--muted);cursor:pointer;transition:color .2s var(--ease)}
+.seg button[aria-selected="true"]{color:var(--text);font-weight:500}
+.seg .thumb{position:absolute;z-index:0;top:3px;bottom:3px;left:3px;border-radius:7px;background:var(--raised);
+  box-shadow:0 0 0 .5px var(--border),0 1px 2px rgba(0,0,0,.08);transition:transform .24s var(--ease-pill),width .24s var(--ease-pill)}
+@media (prefers-color-scheme: dark){.seg .thumb{box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}}
+.seg.sm button{height:24px;padding:0 10px;font-size:12px}
+
+/* 首屏 */
+.hero{text-align:center;padding-top:76px}
+.hero .logo{width:64px;height:64px;border-radius:14px;box-shadow:var(--shadow-sm)}
+.hero h1{font-family:var(--serif);font-weight:400;font-size:46px;line-height:1.15;letter-spacing:-.01em;margin:22px 0 14px}
+.hero p{font-size:17px;color:var(--muted);max-width:560px;margin:0 auto}
+.cta{display:flex;gap:8px;justify-content:center;margin:28px 0 12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 18px;border-radius:8px;border:0;
+  font:500 14px/1 var(--sans);cursor:pointer;transition:background .15s var(--ease),transform .15s var(--ease)}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:var(--primary);color:var(--primary-fg)}
+.btn.primary:hover{background:var(--primary-hover)}
+.btn.soft{background:var(--hover);color:var(--text)}
+.btn.soft:hover{background:var(--pressed)}
+.btn svg{width:16px;height:16px}
+.meta{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+
+/* 截图：唯一带边框的「物体」 */
+.window{margin:44px auto 0;max-width:880px;border-radius:12px;overflow:hidden;background:var(--surface);
+  box-shadow:0 0 0 1px var(--border),var(--shadow-lg)}
+@media (prefers-color-scheme: dark){.window{box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),var(--shadow-lg)}}
+.window img,.window video{display:block;width:100%;height:auto;aspect-ratio:1120/720}
+.window .dark{display:none}
+@media (prefers-color-scheme: dark){.window .light{display:none}.window .dark{display:block}}
+html[lang="en"] .window .zh,html:not([lang="en"]) .window .en{display:none!important}
+.hero p.demo-hint{max-width:none;margin:14px auto 0;line-height:1.5;text-align:center;font-size:13px;color:var(--faint)}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:48px}
+.shots .window{margin:0;max-width:none}
+@media (max-width:720px){.shots{grid-template-columns:1fr}}
+.fade{height:120px;margin-top:-120px;position:relative;background:linear-gradient(to bottom,transparent,var(--bg));pointer-events:none}
+
+section{padding:88px 0 0}
+.eyebrow{font:500 12px/1 var(--sans);color:var(--faint);letter-spacing:.04em;text-align:center;margin-bottom:12px}
+h2{font-family:var(--serif);font-weight:400;font-size:32px;line-height:1.2;text-align:center}
+.sub{text-align:center;color:var(--muted);margin:10px auto 0;max-width:520px}
+
+/* 功能：无边框，靠留白和文字层级分组 */
+.features{display:grid;grid-template-columns:repeat(3,1fr);gap:40px 36px;margin-top:48px}
+.feature .ico{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;background:var(--hover);color:var(--text);margin-bottom:14px}
+.feature .ico svg{width:16px;height:16px}
+.feature h3{font-size:15px;font-weight:600;margin-bottom:4px}
+.feature p{margin:0;color:var(--muted);font-size:14px;line-height:1.55}
+kbd{font:600 11px/1 var(--mono);padding:2px 5px;border-radius:4px;background:var(--code);color:var(--muted);box-shadow:inset 0 -1px 0 var(--border)}
+
+/* 下载：一个面板 + 分段控件切平台 */
+.panel{max-width:620px;margin:40px auto 0;background:var(--raised);border-radius:16px;padding:28px;
+  box-shadow:0 0 0 1px var(--border),var(--shadow-sm)}
+@media (prefers-color-scheme: dark){.panel{box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),var(--shadow-sm)}}
+.panel .top{display:flex;justify-content:center;margin-bottom:24px}
+.os{display:none}
+.os.on{display:block;animation:rise .3s var(--ease)}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.os h3{font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
+.badge{font:500 11px/1 var(--sans);padding:4px 8px;border-radius:999px;background:color-mix(in srgb,#d97757 16%,transparent);color:#a84f32}
+@media (prefers-color-scheme: dark){.badge{color:#e8a184}}
+.os ul{list-style:none;padding:0;margin:14px 0 22px}
+.os li{display:flex;gap:10px;color:var(--muted);font-size:14px;padding:7px 0;box-shadow:0 1px 0 var(--border)}
+.os li:last-child{box-shadow:none}
+.os li svg{flex:none;width:16px;height:16px;margin-top:3px;color:var(--faint)}
+.os .row{display:flex;gap:8px;flex-wrap:wrap}
+.note{font-size:12px;color:var(--faint);text-align:center;max-width:560px;margin:18px auto 0}
+.note a,.link{color:var(--accent);background:linear-gradient(var(--link-line),var(--link-line)) 0 100%/100% 1px no-repeat}
+
+footer{margin-top:96px;box-shadow:0 -1px 0 var(--border);padding:22px 0;font-size:13px;color:var(--faint)}
+footer .wrap{display:flex;gap:6px 16px;flex-wrap:wrap;justify-content:space-between;align-items:center}
+footer nav{display:flex;gap:2px;margin-right:-10px}
+
+@media (max-width:760px){
+  .hero{padding-top:52px}
+  .hero h1{font-size:34px}
+  .hero p{font-size:16px}
+  h2{font-size:26px}
+  section{padding-top:64px}
+  .features{grid-template-columns:1fr 1fr;gap:28px 20px}
+  .panel{padding:22px 18px}
+  .hide-sm{display:none!important}
+}
+@media (max-width:440px){.features{grid-template-columns:1fr}}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="#"><img src="assets/icon.png" alt="">Vellora</a>
+  <a class="ghost hide-sm" href="#features" data-zh="功能" data-en="Features">功能</a>
+  <a class="ghost hide-sm" href="#download" data-zh="下载" data-en="Download">下载</a>
+  <a class="ghost" href="https://github.com/mirad-tech/vellora" aria-label="GitHub">
+    <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    <span class="hide-sm">GitHub</span>
+  </a>
+  <div class="seg sm" id="langseg" role="tablist" style="margin-left:6px">
+    <span class="thumb"></span>
+    <button role="tab" data-lang="zh">中文</button>
+    <button role="tab" data-lang="en">EN</button>
+  </div>
+</div></header>
+
+<main>
+<div class="hero wrap">
+  <img class="logo" src="assets/icon.png" alt="Vellora">
+  <h1 data-zh="安静地读，顺手地写" data-en="Read quietly. Write freely.">安静地读，顺手地写</h1>
+  <p data-zh="Vellora 是开源的 Markdown 阅读与编辑器。打开就是排版好的文档，点一下就能直接改正文。" data-en="Vellora is an open-source Markdown reader and editor. Documents open fully rendered, and you edit the text right where you read it.">Vellora 是开源的 Markdown 阅读与编辑器。打开就是排版好的文档，点一下就能直接改正文。</p>
+  <div class="cta">
+    <a class="btn primary" href="#download">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8m0 0L5 7m3 3 3-3M3 13h10"/></svg>
+      <span data-zh="免费下载" data-en="Download free">免费下载</span>
+    </a>
+    <a class="btn soft" href="https://github.com/mirad-tech/vellora" data-zh="查看源码" data-en="View source">查看源码</a>
+  </div>
+  <div class="meta"><span class="ver">0.2.13</span> · <span data-zh="Windows、Linux · macOS 预览版" data-en="Windows, Linux · macOS preview">Windows、Linux · macOS 预览版</span></div>
+  <div class="window">
+    <video id="hero-video" muted loop playsinline preload="auto" width="1120" height="720" aria-label="Vellora"></video>
+    <noscript><img src="assets/shot-light-zh.jpg" alt="Vellora" width="1120" height="720"></noscript>
+  </div>
+  <p class="demo-hint" data-zh="实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。" data-en="Vellora in action: add a task, switch to source, jump with the outline, search.">实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。</p>
+</div>
+</div>
+
+<section id="features"><div class="wrap">
+  <div class="eyebrow" data-zh="功能" data-en="FEATURES">功能</div>
+  <h2 data-zh="该有的都有，多余的没有" data-en="Everything you need, nothing you don't">该有的都有，多余的没有</h2>
+  <p class="sub" data-zh="默认不联网，设置与系统一致，打开就能用。" data-en="Offline by default, follows your system settings, ready the moment it opens.">默认不联网，设置与系统一致，打开就能用。</p>
+  <div class="features">
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h3l7-7-3-3-7 7z"/><path d="M8.5 4.5l3 3"/></svg></div>
+      <h3 data-zh="所见即所得" data-en="Edit in place">所见即所得</h3>
+      <p data-zh="在渲染好的文档里直接编辑，需要时一键切到源码模式。" data-en="Edit the rendered document directly, and switch to source mode when you need it.">在渲染好的文档里直接编辑，需要时一键切到源码模式。</p></div>
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2 4h4l1.5 1.5H14v7H2z"/></svg></div>
+      <h3 data-zh="文件树与大纲" data-en="Files and outline">文件树与大纲</h3>
+      <p data-zh="同一侧栏切换。新建、重命名、拖动移动、删除到回收站。" data-en="One sidebar, two views. Create, rename, drag to move, delete to trash.">同一侧栏切换。新建、重命名、拖动移动、删除到回收站。</p></div>
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></svg></div>
+      <h3 data-zh="搜索替换" data-en="Find and replace">搜索替换</h3>
+      <p data-zh="搜索替换、撤销重做，切换文件时可以先保存。" data-en="Find and replace, undo and redo, and save before switching files.">搜索替换、撤销重做，切换文件时可以先保存。</p></div>
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/></svg></div>
+      <h3 data-zh="完整的 Markdown" data-en="Full Markdown">完整的 Markdown</h3>
+      <p data-zh="标题、引用、列表、任务列表、表格、图片和代码块。" data-en="Headings, quotes, lists, task lists, tables, images and code blocks.">标题、引用、列表、任务列表、表格、图片和代码块。</p></div>
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4h10M8 4v9M4.5 7.5h7M4.5 10.5h7"/></svg></div>
+      <h3 data-zh="为中文而做" data-en="Made for Chinese">为中文而做</h3>
+      <p data-zh="中文输入顺畅，正文支持首行缩进，界面中英双语。" data-en="Smooth Chinese input, first-line indent for body text, bilingual interface.">中文输入顺畅，正文支持首行缩进，界面中英双语。</p></div>
+    <div class="feature"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></div>
+      <h3 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h3>
+      <p data-zh="主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。" data-en="Theme follows your system; adjust font size and reading width; the top bar can hide while you read.">主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。</p></div>
+  </div>
+</div></section>
+
+<section id="shots"><div class="wrap">
+  <div class="eyebrow" data-zh="截图" data-en="SCREENSHOTS">截图</div>
+  <h2 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h2>
+  <p class="sub" data-zh="跟随系统切换，也可以在设置里固定。" data-en="Follows your system, or pick one in Settings.">跟随系统切换，也可以在设置里固定。</p>
+  <div class="shots">
+    <div class="window"><img class="zh" src="assets/shot-light-zh.jpg" alt="浅色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-light-en.jpg" alt="Light" width="1120" height="720" loading="lazy"></div>
+    <div class="window"><img class="zh" src="assets/shot-dark-zh.jpg" alt="深色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-dark-en.jpg" alt="Dark" width="1120" height="720" loading="lazy"></div>
+  </div>
+</div></section>
+
+<section id="download"><div class="wrap">
+  <div class="eyebrow" data-zh="下载" data-en="DOWNLOAD">下载</div>
+  <h2 data-zh="下载 Vellora" data-en="Download Vellora">下载 Vellora</h2>
+  <p class="sub" data-zh="免费、开源。请只从官方发布页下载。" data-en="Free and open source. Download only from the official releases page.">免费、开源。请只从官方发布页下载。</p>
+  <div class="panel">
+    <div class="top">
+      <div class="seg" id="osseg" role="tablist">
+        <span class="thumb"></span>
+        <button role="tab" data-os="win">Windows</button>
+        <button role="tab" data-os="mac">macOS</button>
+        <button role="tab" data-os="linux">Linux</button>
+      </div>
+    </div>
+    <div class="os" data-os="win">
+      <h3>Windows <span class="meta ver">0.2.13</span></h3>
+      <ul>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="Windows 10 / 11 64 位" data-en="Windows 10 / 11, 64-bit">Windows 10 / 11 64 位</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="安装版可在设置里一键更新" data-en="The installer updates itself from Settings">安装版可在设置里一键更新</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="也有便携版，解压即用" data-en="Portable zip also available">也有便携版，解压即用</span></li>
+      </ul>
+      <div class="row">
+        <a class="btn primary" data-asset="^Vellora-Setup-.*\.exe$" href="https://github.com/mirad-tech/vellora/releases/download/v0.2.13/Vellora-Setup-0.2.13.exe" data-zh="下载安装版" data-en="Download installer">下载安装版</a>
+        <a class="btn soft" data-asset="-portable-x64\.zip$" href="https://github.com/mirad-tech/vellora/releases/download/v0.2.13/Vellora-0.2.13-portable-x64.zip" data-zh="便携版" data-en="Portable">便携版</a>
+      </div>
+    </div>
+    <div class="os" data-os="mac">
+      <h3>macOS <span class="badge" data-zh="预览版" data-en="Preview">预览版</span> <span class="meta ver">0.2.13</span></h3>
+      <ul>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="Apple 芯片与 Intel 通用" data-en="Apple silicon and Intel">Apple 芯片与 Intel 通用</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v6M8 12v.5"/></svg><span data-zh="尚未公证，第一次打开请右键选「打开」" data-en="Not notarized yet: right-click and choose Open the first time">尚未公证，第一次打开请右键选「打开」</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="有新版本时会打开下载页" data-en="New versions open the download page">有新版本时会打开下载页</span></li>
+      </ul>
+      <div class="row">
+        <a class="btn primary" data-asset="-macos\.dmg$" href="https://github.com/mirad-tech/vellora/releases/download/v0.2.13/Vellora-0.2.13-macos.dmg" data-zh="下载 .dmg" data-en="Download .dmg">下载 .dmg</a>
+      </div>
+    </div>
+    <div class="os" data-os="linux">
+      <h3>Linux <span class="meta ver">0.2.13</span></h3>
+      <ul>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="AppImage，下载后加执行权限即可运行" data-en="AppImage: make it executable and run">AppImage，下载后加执行权限即可运行</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="x86_64 需 glibc 2.35 以上（Ubuntu 22.04 起）" data-en="x86_64 needs glibc 2.35+ (Ubuntu 22.04+)">x86_64 需 glibc 2.35 以上（Ubuntu 22.04 起）</span></li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="ARM64 需 glibc 2.39 以上（Ubuntu 24.04 起）" data-en="ARM64 needs glibc 2.39+ (Ubuntu 24.04+)">ARM64 需 glibc 2.39 以上（Ubuntu 24.04 起）</span></li>
+      </ul>
+      <div class="row">
+        <a class="btn primary" data-asset="-x86_64\.AppImage$" href="https://github.com/mirad-tech/vellora/releases/download/v0.2.13/Vellora-0.2.13-x86_64.AppImage">x86_64</a>
+        <a class="btn soft" data-asset="-aarch64\.AppImage$" href="https://github.com/mirad-tech/vellora/releases/download/v0.2.13/Vellora-0.2.13-aarch64.AppImage">ARM64</a>
+      </div>
+    </div>
+  </div>
+  <p class="note"><span data-zh="安装包尚未数字签名，系统可能提示未知发布者。发布页附有 SHA256 校验值。" data-en="Builds are not code-signed yet, so your system may warn about an unknown publisher. SHA256 checksums are on the releases page.">安装包尚未数字签名，系统可能提示未知发布者。发布页附有 SHA256 校验值。</span> <a href="https://github.com/mirad-tech/vellora/releases" data-zh="所有版本" data-en="All releases">所有版本</a></p>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span data-zh="Vellora · 开源软件" data-en="Vellora · Open source">Vellora · 开源软件</span>
+  <nav>
+    <a class="ghost" href="https://github.com/mirad-tech/vellora">GitHub</a>
+    <a class="ghost" href="https://github.com/mirad-tech/vellora/releases" data-zh="更新日志" data-en="Changelog">更新日志</a>
+    <a class="ghost" href="https://github.com/mirad-tech/vellora/issues" data-zh="反馈问题" data-en="Feedback">反馈问题</a>
+  </nav>
+</div></footer>
+
+<script>
+(function(){
+  function segInit(seg, onPick){
+    var thumb=seg.querySelector('.thumb'), btns=[].slice.call(seg.querySelectorAll('button'));
+    function select(b, animate){
+      btns.forEach(function(x){x.setAttribute('aria-selected', x===b ? 'true':'false')});
+      if(!animate) thumb.style.transition='none';
+      thumb.style.width=b.offsetWidth+'px';
+      thumb.style.transform='translateX('+(b.offsetLeft-3)+'px)';
+      if(!animate){ thumb.offsetWidth; thumb.style.transition=''; }
+    }
+    btns.forEach(function(b){ b.addEventListener('click', function(){ select(b,true); onPick(b); }); });
+    return {select:select, btns:btns, relayout:function(){ var b=seg.querySelector('[aria-selected="true"]'); if(b) select(b,false); }};
+  }
+
+  // 语言
+  var langSeg=segInit(document.getElementById('langseg'), function(b){ applyLang(b.dataset.lang); });
+  function applyLang(l){
+    document.documentElement.lang = l==='en' ? 'en' : 'zh-CN';
+    document.querySelectorAll('[data-zh]').forEach(function(e){ e.textContent=e.getAttribute('data-'+l); });
+    document.title = l==='en' ? 'Vellora — Markdown reader and editor' : 'Vellora — Markdown 阅读与编辑器';
+    try{localStorage.setItem('lang',l)}catch(e){}
+    document.dispatchEvent(new CustomEvent('vellora:lang',{detail:l}));
+    requestAnimationFrame(function(){ osSeg.relayout(); langSeg.relayout(); });
+  }
+
+  // 平台
+  var osSeg=segInit(document.getElementById('osseg'), function(b){ showOS(b.dataset.os); });
+  function showOS(os){ document.querySelectorAll('.os').forEach(function(p){ p.classList.toggle('on', p.dataset.os===os); }); }
+
+  var q=new URLSearchParams(location.search), saved=null;
+  try{saved=localStorage.getItem('lang')}catch(e){}
+  var lang=q.get('lang')||saved||(/^zh/i.test(navigator.language)?'zh':'en');
+  var ua=navigator.userAgent;
+  var os=q.get('os')||(/Mac/.test(ua)?'mac':(/Linux|X11/.test(ua)&&!/Android/.test(ua))?'linux':'win');
+
+  langSeg.select(langSeg.btns.filter(function(b){return b.dataset.lang===lang})[0]||langSeg.btns[0], false);
+  osSeg.select(osSeg.btns.filter(function(b){return b.dataset.os===os})[0], false);
+  showOS(os); applyLang(lang);
+  addEventListener('resize', function(){ osSeg.relayout(); langSeg.relayout(); });
+  if(document.fonts) document.fonts.ready.then(function(){ osSeg.relayout(); langSeg.relayout(); });
+})();
+</script>
+<script>
+/* 首页短片：按界面语言和系统深浅色选择 */
+(function(){
+  var v=document.getElementById('hero-video'); if(!v) return;
+  var mq=matchMedia('(prefers-color-scheme: dark)');
+  var still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function pick(){
+    var l=document.documentElement.lang==='en'?'en':'zh', t=mq.matches?'dark':'light', k=t+'-'+l;
+    if(v.dataset.k===k) return; v.dataset.k=k;
+    v.poster='assets/poster-'+k+'.jpg'; v.src='assets/demo-'+k+'.mp4';
+    if(still){ v.controls=true; } else { var p=v.play(); if(p&&p.catch) p.catch(function(){ v.controls=true; }); }
+  }
+  document.addEventListener('vellora:lang',pick);
+  if(mq.addEventListener) mq.addEventListener('change',pick);
+  pick();
+})();
+</script>
+<script>
+/* Keep the version and download links on the newest release without a redeploy.
+   The links above point at the release that was current when the page was last
+   edited; if the API is unreachable they still work. */
+(function(){
+  fetch('https://api.github.com/repos/mirad-tech/vellora/releases/latest',{headers:{Accept:'application/vnd.github+json'}})
+    .then(function(r){ if(!r.ok) throw 0; return r.json(); })
+    .then(function(rel){
+      var v=(rel.tag_name||'').replace(/^v/,''); if(!v) return;
+      document.querySelectorAll('.ver').forEach(function(e){ e.textContent=v; });
+      document.querySelectorAll('a[data-asset]').forEach(function(a){
+        var re=new RegExp(a.getAttribute('data-asset'));
+        var hit=(rel.assets||[]).filter(function(x){ return re.test(x.name); })[0];
+        if(hit) a.href=hit.browser_download_url;
+      });
+    }).catch(function(){});
+})();
+</script>
+</body>
+</html>
