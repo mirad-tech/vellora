@@ -40,7 +40,7 @@ macx {
     QMAKE_INFO_PLIST = $$PWD/../installer/macos/Info.plist
     QMAKE_TARGET_BUNDLE_PREFIX = io.github.mirad-tech
 }
-VERSION = 0.2.12
+VERSION = 0.2.13
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"
