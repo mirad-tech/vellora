@@ -969,7 +969,7 @@ void OutlinePanel::applyTheme() {
 }
 
 void OutlinePanel::applyCurrentHeadingStyle() {
-  const QString activeBg = theme::rgbaCss(theme::hover());
+  const QString activeBg = theme::rgbaCss(theme::pressed());
   for (int i = 0; i < items_.size(); ++i) {
     items_.at(i)->setProperty("currentHeading", i == current_);
     items_.at(i)->setStyleSheet(QStringLiteral("padding-left: %1px; %2")

@@ -844,10 +844,13 @@ class FileTreeRegressions : public QObject {
     const qreal ratio = image.devicePixelRatio();
     const auto at = [&](int x, int y) { return image.pixelColor(qRound(x * ratio), qRound(y * ratio)); };
     const auto sameColour = [](const QColor& a, const QColor& b) {
-      return qAbs(a.red() - b.red()) <= 4 && qAbs(a.green() - b.green()) <= 4 && qAbs(a.blue() - b.blue()) <= 4;
+      return qAbs(a.red() - b.red()) <= 4 && qAbs(a.green() - b.green()) <= 4 && qAbs(a.blue() - b.blue()) <= 4 &&
+             qAbs(a.alpha() - b.alpha()) <= 4;
     };
     const int y = item.top() + 4;
-    const QColor strip = theme::selectionBg();
+    // The open row uses the same selected tint as the settings categories.
+    // The viewport is transparent over the sidebar, so the grab holds the tint itself.
+    const QColor strip = theme::pressed();
     for (const int x : {4, item.left() / 2, item.left() - 2, item.left() + 2, tree->viewport()->width() - 12}) {
       QVERIFY2(sameColour(at(x, y), strip), qPrintable(QStringLiteral("x=%1 %2").arg(x).arg(at(x, y).name())));
     }
@@ -858,15 +861,15 @@ class FileTreeRegressions : public QObject {
         QVERIFY2(!sameColour(at(x, yy), ring), qPrintable(QStringLiteral("ring at %1,%2").arg(x).arg(yy)));
       }
     }
-    // Another row under keyboard focus shows only the light tint, never the warm strip.
+    // Another row under keyboard focus shows only the lighter hover tint, never the selected strip.
     const QModelIndex other = panel(w)->indexForPath(dir + "/a.md");
     QVERIFY(other.isValid());
     tree->setCurrentIndex(other);
     QTest::qWait(30);
     const QImage after = tree->viewport()->grab().toImage();
     const QRect otherRect = tree->visualRect(other);
-    const QColor tint = after.pixelColor(qRound(4 * ratio), qRound((otherRect.top() + 4) * ratio));
-    QVERIFY2(!sameColour(tint, strip), qPrintable(tint.name()));
+    const QColor otherTint = after.pixelColor(qRound(4 * ratio), qRound((otherRect.top() + 4) * ratio));
+    QVERIFY2(!sameColour(otherTint, strip), qPrintable(otherTint.name()));
     QVERIFY(sameColour(after.pixelColor(qRound(4 * ratio), qRound(y * ratio)), strip));
   }
 
