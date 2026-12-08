@@ -5055,15 +5055,17 @@ QString DocumentView::serializeFlatSegment(int segment) const {
     const auto format=block.blockFormat(); const int role=format.intProperty(RoleProperty);
     const int nodeId=format.intProperty(NodeProperty); const auto node=nodes.value(nodeId);
     const bool list=format.hasProperty(ListNumberProperty) || role==RoleListItem;
-    // Backspace on an emptied item's marker leaves an empty paragraph between
-    // two list items until the next Backspace joins the lines. Saved as is, it
-    // became a lone "&nbsp;" line that split the list; leave it out instead.
+    // Backspace on an emptied item's marker leaves an empty paragraph where the
+    // item was until the next Backspace joins the lines. Saved as is, it became
+    // a lone "&nbsp;" line: between two items it split the list, and for the
+    // first or last item it stayed above or below the list. Leave it out
+    // whenever an item of the same quote depth sits right beside it.
     if (role == RoleBody && !list && !format.hasProperty(ListDepthProperty) && block.text().isEmpty()) {
       const auto listNeighbour = [this, &block, segment](const QTextBlock& other) {
         return other.isValid() && segmentOf(other) == segment && other.blockFormat().intProperty(RoleProperty) == RoleListItem &&
                other.blockFormat().intProperty(QuoteDepthProperty) == block.blockFormat().intProperty(QuoteDepthProperty);
       };
-      if (listNeighbour(block.previous()) && listNeighbour(block.next())) continue;
+      if (listNeighbour(block.previous()) || listNeighbour(block.next())) continue;
     }
     QString text;
     if (node.value("type").toString()=="table") {

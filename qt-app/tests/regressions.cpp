@@ -330,6 +330,16 @@ class NativeRegressions : public QObject {
     open("- one\n- two\n- three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("- one\n- three"));
     open("1. one\n2. two\n3. three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("1. one\n2. three"));
     open("- one\n- two\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(!edited().startsWith("- one\n- "));QVERIFY(edited().startsWith("- one"));  // the last item still leaves the list
+    // The first or last item, emptied the same way, leaves no "&nbsp;" line above or below the list either.
+    auto clearItem=[&](const QString& text){QVERIFY(view.revealText(text));QTest::keyClick(&view,Qt::Key_End);for(int i=0;i<=text.size();++i)QTest::keyClick(&view,Qt::Key_Backspace);};
+    open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("three");QCOMPARE(edited(),QString("- one\n- two"));
+    open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("one");QCOMPARE(edited(),QString("- two\n- three"));
+    open("1. one\n2. two\n");clearItem("two");QCOMPARE(edited(),QString("1. one"));
+    open("1. one\n2. two\n");clearItem("one");QVERIFY(!edited().contains("nbsp"));QVERIFY(!edited().contains("\n"));QVERIFY(edited().endsWith(". two"));
+    open("> - one\n> - two\n");clearItem("two");QVERIFY(!edited().contains("nbsp"));QVERIFY(edited().startsWith("> - one"));
+    // Leaving the list with Enter and typing keeps the new paragraph; an empty line between two paragraphs is still kept.
+    open("- one\n- two\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClicks(&view,"after");QCOMPARE(edited(),QString("- one\n- two\n\nafter"));
+    open("first\n\nsecond\n");QVERIFY(view.revealText("first"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Return);QVERIFY(edited().contains("&nbsp;"));
   }
   void authorizedImageBytesRevalidateOnRead() {
     const auto path=fixture("# Image\n");const QString imagePath=files_.filePath("checked.png");QImage image(24,24,QImage::Format_RGB32);image.fill(Qt::red);QVERIFY(image.save(imagePath));
