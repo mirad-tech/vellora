@@ -191,6 +191,14 @@ pub enum Inline {
   HardBreak {
     marks: Marks,
   },
+  /// `$...$` (inline) or `$$...$$` (display) math. `source` is the authored
+  /// spelling, delimiters included, so an unedited formula saves byte-identical.
+  Math {
+    tex: String,
+    display: bool,
+    source: String,
+    marks: Marks,
+  },
   SoftBreak {
     marks: Marks,
   },
@@ -211,6 +219,7 @@ impl Inline {
       | Inline::Code { marks, .. }
       | Inline::HardBreak { marks }
       | Inline::SoftBreak { marks }
+      | Inline::Math { marks, .. }
       | Inline::Image { marks, .. } => marks,
     }
   }
@@ -218,6 +227,7 @@ impl Inline {
   pub fn plain(&self) -> String {
     match self {
       Inline::Text { text, .. } | Inline::Code { text, .. } => text.clone(),
+      Inline::Math { tex, .. } => tex.clone(),
       Inline::HardBreak { .. } | Inline::SoftBreak { .. } => "\n".to_string(),
       Inline::Image { alt, .. } => alt.clone(),
     }
@@ -272,6 +282,7 @@ fn push_inlines(inlines: &[Inline], out: &mut String) {
   for inline in inlines {
     match inline {
       Inline::Text { text, .. } | Inline::Code { text, .. } => out.push_str(text),
+      Inline::Math { tex, .. } => out.push_str(tex),
       Inline::HardBreak { .. } | Inline::SoftBreak { .. } => out.push('\n'),
       Inline::Image { alt, .. } => out.push_str(alt),
     }

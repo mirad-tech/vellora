@@ -1,0 +1,14 @@
+# MicroTeX (vendored)
+
+LaTeX math renderer used for `$...$` and `$$...$$` in the document view.
+
+- Upstream: https://github.com/NanoMichael/MicroTeX, commit `0e3707f6dafebb121d98b53c64364d16fefe481d` (2024-08-06), MIT (`LICENSE`).
+- Only the library sources (`src/`, Qt backend), the TeX fonts (`res/fonts`) and their licenses (`licenses/`) are kept; samples, other backends, Greek/Cyrillic XML resources and build files are not.
+- `tinyxml2/`: TinyXML-2 10.0.0, zlib license, needed by MicroTeX's resource parsers.
+- `microtex.pro` builds it as a static library; `microtex.qrc` puts the fonts under `:/microtex` (linked by `qt-app/math.pri`).
+
+Local changes:
+
+1. `src/platform/qt/graphic_qt.cpp`: text is drawn as glyph outlines at a 256 px em and scaled back. Upstream draws ~1 pt fonts through a scaled painter, which FreeType fails to rasterize and which mis-sizes glyphs (points versus pixels).
+2. `src/platform/qt/graphic_qt.{h,cpp}`: `reset()` returns to the painter's transform at construction, not the identity, so drawing inside a scrolled view stays in place.
+3. `src/latex.cpp`: a Qt resource root (`:/...`) is used as is; the filesystem, `XDG_DATA_DIRS` and `HOME` are never searched for other resources.

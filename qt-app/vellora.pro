@@ -30,6 +30,7 @@ HEADERS += \
 
 # Rust core + markdown engine, linked as a static library.
 include($$PWD/bridge.pri)
+include($$PWD/math.pri)
 
 RC_ICONS = $$PWD/../installer/assets/vellora.ico
 # macOS: Vellora.app with its icon, version and the Markdown document types

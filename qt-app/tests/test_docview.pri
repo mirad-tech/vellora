@@ -2,6 +2,7 @@ include($$PWD/test_common.pri)
 DEFINES += VELLORA_TEST_HAS_DOCVIEW
 QT += svg network
 include($$PWD/../bridge.pri)
+include($$PWD/../math.pri)
 RESOURCES += $$PWD/../resources.qrc
 SOURCES += \
     $$PWD/../src/bridge.cpp \

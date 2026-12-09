@@ -9,7 +9,8 @@ pub fn heading_offsets(source: &str) -> Vec<(u8, usize)> {
   let body = source.strip_prefix('\u{feff}').unwrap_or(source);
   let base = source.len() - body.len();
   for (event, range) in
-    Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+    Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH)
+      .into_offset_iter()
   {
     match event {
       Event::Start(Tag::Heading { level, .. }) => result.push((level as u8, base + range.start)),

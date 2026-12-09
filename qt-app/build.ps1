@@ -65,6 +65,8 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
     if ($LASTEXITCODE -ne 0) { throw "Qt build failed: $LASTEXITCODE" }
   } finally { Pop-Location }
 }
+# The math renderer, built once and linked by the app and every suite.
+Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') (Join-Path $BuildRoot 'microtex')
 Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'app')
 $exe = Join-Path $BuildRoot 'app\vellora.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw "Missing built app: $exe" }

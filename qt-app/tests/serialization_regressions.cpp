@@ -105,6 +105,97 @@ class SerializationRegressions : public QObject {
     QCOMPARE(seen.value("R"), Qt::Alignment(Qt::AlignRight));
     QVERIFY(!(seen.value("a") & (Qt::AlignRight | Qt::AlignHCenter)));
   }
+
+  // ---- Math ($...$, $$...$$) ----
+  static int mathPosition(const DocumentView& view, int nth = 0) {
+    const QString text = view.document()->toPlainText();
+    int found = -1;
+    for (int i = 0; i <= nth; ++i) { found = text.indexOf(QChar::ObjectReplacementCharacter, found + 1); if (found < 0) return -1; }
+    return found;
+  }
+  void mathRoundTripsUntouchedAndEdited() {
+    const QString original = QStringLiteral("质能 $E = mc^2$ 与 $\\frac{1}{2}$ 结尾\n\n$$\n\\int_0^1 x\\,dx\n$$\n\nTail\n");
+    DocumentView view; load(view, original);
+    const auto blocks = test_helpers::planBlocks(original);
+    QCOMPARE(blocks.size(), 3);
+    QCOMPARE(mathPosition(view, 2) >= 0, true);
+    // An edit beside a formula keeps every formula's authored spelling.
+    QVERIFY(view.revealText("结尾")); insert(view, "!");
+    QCOMPARE(save(original, view), QStringLiteral("质能 $E = mc^2$ 与 $\\frac{1}{2}$ !\n\n$$\n\\int_0^1 x\\,dx\n$$\n\nTail\n"));
+    QTest::keyClick(&view, Qt::Key_Z, Qt::ControlModifier); QCOMPARE(save(original, view), original);
+    // Editing a formula writes the new TeX; undo restores the source.
+    QVERIFY(view.editMathAt(mathPosition(view, 0)));
+    QVERIFY(view.mathEditorOpen());
+    view.setMathEditorText(QStringLiteral("E=mc^3"));
+    view.commitMathEditor(true);
+    QVERIFY(!view.mathEditorOpen());
+    QCOMPARE(save(original, view), QStringLiteral("质能 $E=mc^3$ 与 $\\frac{1}{2}$ 结尾\n\n$$\n\\int_0^1 x\\,dx\n$$\n\nTail\n"));
+    QTest::keyClick(&view, Qt::Key_Z, Qt::ControlModifier); QCOMPARE(save(original, view), original);
+    // The display formula keeps its own lines when edited.
+    QVERIFY(view.editMathAt(mathPosition(view, 2)));
+    view.setMathEditorText(QStringLiteral("a\n- b"));
+    view.commitMathEditor(true);
+    QCOMPARE(save(original, view), QStringLiteral("质能 $E = mc^2$ 与 $\\frac{1}{2}$ 结尾\n\n$$\na\n- b\n$$\n\nTail\n"));
+    // Escape cancels; an emptied formula is removed.
+    QVERIFY(view.editMathAt(mathPosition(view, 0)));
+    view.setMathEditorText(QStringLiteral("zzz"));
+    view.commitMathEditor(false);
+    QVERIFY(!save(original, view).contains("zzz"));
+    QVERIFY(view.editMathAt(mathPosition(view, 1)));
+    view.setMathEditorText(QString());
+    view.commitMathEditor(true);
+    QVERIFY(save(original, view).startsWith(QStringLiteral("质能 $E = mc^2$ 与  结尾")));
+  }
+  void dollarsAreEscapedOnlyWhenTheyWouldPair() {
+    const QString original = QStringLiteral("seed\n\nTail\n");
+    {
+      DocumentView view; load(view, original); QVERIFY(view.revealText("seed")); insert(view, "$5 与 $10");
+      QVERIFY2(save(original, view).startsWith("$5 与 $10"), qPrintable(save(original, view)));
+    }
+    {
+      DocumentView view; load(view, original); QVERIFY(view.revealText("seed")); insert(view, "a$b$c");
+      const QString saved = save(original, view);
+      QVERIFY2(saved.startsWith("a\\$b\\$c"), qPrintable(saved));
+      QCOMPARE(paragraphText(test_helpers::planBlocks(saved).first().toObject()), QStringLiteral("a$b$c"));
+    }
+  }
+  void insertMathCommandMakesInlineAndDisplayFormulas() {
+    const QString original = QStringLiteral("x + y\n\nTail\n");
+    DocumentView view; load(view, original);
+    // A selection becomes an inline formula.
+    QVERIFY(view.revealText("x + y"));
+    QVERIFY(view.insertMath());
+    QVERIFY(!view.mathEditorOpen());
+    QCOMPARE(save(original, view), QStringLiteral("$x + y$\n\nTail\n"));
+    // An empty paragraph gets a display formula and its editor.
+    QVERIFY(view.revealText("Tail"));
+    QTest::keyClick(&view, Qt::Key_Home);
+    QTest::keyClick(&view, Qt::Key_Return);
+    QTest::keyClick(&view, Qt::Key_Up);
+    QVERIFY(view.insertMath());
+    QVERIFY(view.mathEditorOpen());
+    view.setMathEditorText(QStringLiteral("\\sqrt{2}"));
+    view.commitMathEditor(true);
+    const QString saved = save(original, view);
+    QVERIFY2(saved.contains(QStringLiteral("\n\n$$\n\\sqrt{2}\n$$\n\nTail\n")), qPrintable(saved));
+    // Inserting and cancelling leaves nothing behind.
+    QVERIFY(view.revealText("Tail")); QTest::keyClick(&view, Qt::Key_End);
+    QVERIFY(view.insertMath());
+    view.commitMathEditor(false);
+    QCOMPARE(save(original, view), saved);
+  }
+  void mathInTableCellsEscapesPipes() {
+    const QString original = QStringLiteral("| a | b |\n|---|---|\n| $\\lvert x \\rvert$ | $y$ |\n");
+    DocumentView view; load(view, original);
+    QVERIFY(view.editMathAt(mathPosition(view, 1)));
+    view.setMathEditorText(QStringLiteral("|y|"));
+    view.commitMathEditor(true);
+    const QString saved = save(original, view);
+    QVERIFY2(saved.contains(QStringLiteral("$\\|y\\|$")), qPrintable(saved));
+    QVERIFY2(saved.contains(QStringLiteral("$\\lvert x \\rvert$")), qPrintable(saved));
+    const auto blocks = test_helpers::planBlocks(saved);
+    QCOMPARE(blocks.first().toObject().value("type").toString(), QStringLiteral("table"));
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"
