@@ -145,7 +145,8 @@ class MainWindow : public QMainWindow {
   void pruneFreshFiles(const QString& path, const QString& extra = QString());
   void retargetSessionPath(const QString& sessionPath, const QString& newName = QString());
   bool isOperationBusy() const { return modalOpen_ || busy_ || opening_ || planning_; }
-  bool isBusy() const { return isOperationBusy() || compositionActive(); }
+  // Edit actions also wait for a queued open; the queue itself checks the rest.
+  bool isBusy() const { return isOperationBusy() || !pendingOpenPath_.isEmpty() || compositionActive(); }
   void focusActiveView();
   void afterConfirmedSwitch(std::function<void(quint64)> action);
   bool confirmSaveOrDiscard(const QString& message, const QString& saveLabel, const QString& discardLabel);

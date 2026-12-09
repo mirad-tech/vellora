@@ -522,6 +522,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceToggle_->setAccessibleName(ui::tr("展开替换"));
   replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
   prefixLayout->addWidget(replaceToggle_);
+  setTabOrder(replaceToggle_, query_);  // Tab reaches the toggle before the field
   searchIcon_ = new QLabel(prefix);
   prefixLayout->addWidget(searchIcon_);
   prefixLayout->addStretch(1);

@@ -156,7 +156,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   pendingOpenTimer_.setInterval(40);
   connect(&pendingOpenTimer_, &QTimer::timeout, this, [this] {
     if (pendingOpenPath_.isEmpty()) { pendingOpenTimer_.stop(); return; }
-    if (isBusy()) return;
+    if (isOperationBusy() || compositionActive()) return;
     const QString path = std::exchange(pendingOpenPath_, QString());
     const bool source = pendingOpenSource_;
     const bool offerSave = pendingOpenOfferSave_;

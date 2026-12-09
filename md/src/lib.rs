@@ -21,12 +21,10 @@ pub use model::{
 };
 pub use parse::parse;
 
+/// The first line break decides, so a file with mixed endings keeps them as they were.
 pub fn document_line_ending(source: &str) -> &'static str {
-  if source.contains("\r\n") {
-    "\r\n"
-  } else if source.contains('\r') && !source.contains('\n') {
-    "\r"
-  } else {
-    "\n"
+  match source.find('\n') {
+    Some(index) if index > 0 && source.as_bytes()[index - 1] == b'\r' => "\r\n",
+    _ => "\n",
   }
 }

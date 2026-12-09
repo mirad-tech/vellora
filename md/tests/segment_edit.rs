@@ -108,3 +108,9 @@ fn splice_keeps_a_tight_list_tight_when_no_blank_line_can_separate() {
   );
   {}
 }
+
+#[test]
+fn first_line_break_decides_the_line_ending() {
+  assert_eq!(vellora_md::document_line_ending("a\nb\r\nc"), "\n");
+  assert_eq!(vellora_md::document_line_ending("a\r\nb\nc"), "\r\n");
+}

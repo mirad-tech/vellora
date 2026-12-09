@@ -2991,7 +2991,8 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
   const bool isReturn = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
   const bool isTab = event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab;
 
-  if (isReturn && editable && (shift || (control && cursor_.blockFormat().intProperty(RoleProperty) != RoleCode))) {
+  // Ctrl+Return (with or without Shift) leaves a code block; elsewhere it and Shift+Return break the line.
+  if (isReturn && editable && (control ? cursor_.blockFormat().intProperty(RoleProperty) != RoleCode : shift)) {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return true;
     cursor_.beginEditBlock();
     if (removeSelectionForEdit(cursor_)) cursor_.insertText(QString(QChar::LineSeparator));
