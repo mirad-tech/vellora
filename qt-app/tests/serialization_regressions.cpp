@@ -1,5 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
+#include <QPainter>
+#include <QImage>
 #include "bridge.h"
 #include "document_view.h"
 #include "math_render.h"
@@ -244,6 +246,59 @@ class SerializationRegressions : public QObject {
                             "\\ce{Ca(OH)2}", "\\ce{N2 + 3H2 <=>[高温][催化剂] 2NH3}", "\\pu{9.8 m/s^2}", "\\ce{}"}) {
       const auto metrics = math_render::measure(QString::fromUtf8(tex), true, 20);
       QVERIFY2(metrics.ok, tex);
+    }
+  }
+  void mathRenderRewritesCommandsMicroTexLacks() {
+    const auto n = [](const char* tex) { return math_render::normalized(QString::fromUtf8(tex)); };
+    QCOMPARE(n("\\bm x"), QStringLiteral("\\boldsymbol x"));
+    QCOMPARE(n("a\\coloneqq b"), QStringLiteral("a\\mathrel{:=} b"));
+    QCOMPARE(n("\\xRightarrow[b]{a}"), QStringLiteral("\\mathrel{\\underset{b}{\\overset{a}{\\Longrightarrow}}}"));
+    QCOMPARE(n("\\begin{align*}a&=b\\end{align*}"), QStringLiteral("\\begin{align}a&=b\\end{align}"));
+    QCOMPARE(n("\\begin{pmatrix*}[r]a\\end{pmatrix*}"), QStringLiteral("\\begin{pmatrix}a\\end{pmatrix}"));
+    QCOMPARE(n("\\cancelto{0}{x}"), QStringLiteral("{\\cancel{x}}^{0}"));
+    QCOMPARE(n("\\braket{x|y}"), QStringLiteral("\\left\\langle x|y\\right\\rangle "));
+    QCOMPARE(n("a\\mkern18mu b"), QStringLiteral("a\\hspace{1em} b"));
+    QCOMPARE(n("\\verb|x^2|"), QStringLiteral("\\texttt{x^2}"));
+    QCOMPARE(n("\\pu{10 \\mu m}"), QStringLiteral("{10\\,\\mathrm{\\mu\\,m}}"));
+    // Unclosed groups and environments never reach the renderer.
+    QVERIFY(n("\\mathbb{ ").isEmpty());
+    QVERIFY(n("\\begin{matrix}a").isEmpty());
+    QVERIFY(!n("\\{a\\}").isEmpty());
+    QVERIFY(!n("a\\\\\\begin{matrix}b\\end{matrix}").isEmpty());
+  }
+
+  void mathRenderSurvivesMalformedInput() {
+    // Inputs that crashed the renderer, then random fragments of the kind a
+    // formula passes through while being typed. None may crash.
+    QStringList inputs{QStringLiteral("\\limits"), QStringLiteral("\\nolimits"), QStringLiteral("\\kern"),
+                       QStringLiteral("\\mathbb{ "), QStringLiteral("\\multicolumn{2}{c}{a}"),
+                       QStringLiteral("\\scriptstyle\\over"), QStringLiteral("\\displaystyle\\choose"),
+                       QStringLiteral("\\Bigg\\int"), QStringLiteral("\\genfrac\\sum{}{}{}{a}{b}"),
+                       QStringLiteral("\\begin{aligned}\\scriptstyle"), QStringLiteral("\\left( x"),
+                       QStringLiteral("\\ddot\\hline''"), QStringLiteral("\\mathop{\\choose}"),
+                       QStringLiteral("x\\above"), QStringLiteral("\\b\\hdotsfor{}\\]"),
+                       QStringLiteral("\\cr\\pu{\\beed}{}"),
+                       QStringLiteral("\\displaystyle a\\over\\color{red}")};
+    static const char* pool[] = {"\\kern ", " \\kern  ", "\\kern x", "\\hskip", "\\mkern", "\\limits", "\\nolimits", "' ", "''", "^", "_", "{", "}", "&", "\\\\", "\\left(", "\\right)", "\\middle", "", "\\frac", "\\sqrt", "[", "]", "\\over", "\\atop", "\\choose", "\\begin{matrix}", "\\end{matrix}", "\\begin{array}{c}", "\\end{array}", "\\begin{cases}", "\\end{cases}", "\\begin{aligned}", "\\end{aligned}", "x", "y", "2", "\\sum", "\\int", "\\text{", "\\mathrm{", "\\color{red}", "\\textcolor{red}{", "\\hat", "\\overbrace", "\\underbrace", "\\boxed{", "\\not", "\\big", "\\left.", "\\right.", "\\cancel{", "\\substack{", "\\overset{", "\\stackrel{", "\\xrightarrow", "\\xrightarrow[", "\\operatorname{", "\\mathop{", "\\binom{", "\\cfrac{", "\\rule{", "\\raisebox{", "\\char", "\\char\"", "\\hline", "\\phantom{", "\\sideset{", "\\prescript{", "\\tag{", "\\nonumber", "\\\\[2pt]", "\\displaystyle", "\\scriptstyle", "\\mathbb{", "\\mathcal{", "\\pmb{", "\\boldsymbol{", "\\dot", "\\ddot", "\\vec", "\\widehat{", "~", "#", "%", " ", " ", "\\,", "\\!", "\\quad", "\\dots", "\\cdots", "\\verb", "\\fbox{", "\\colorbox{red}{", "\\fcolorbox{red}{blue}{", "\\hspace{", "\\vspace{", "\\includegraphics{", "\\label{", "\\ref{", "\\newline", "\\cr", "\\multicolumn{2}{c}{", "\\cline{1-2}", "\\genfrac", "\\dfrac", "\\tfrac", "\\lim", "\\max", "\\to", "\\mapsto", "\\{", "\\}", "\\langle", "\\rangle", "\\", ""};
+    quint32 state = 7;
+    const auto next = [&state]() {
+      state ^= state << 13;
+      state ^= state >> 17;
+      state ^= state << 5;
+      return state;
+    };
+    for (int n = 0; n < 3000; ++n) {
+      QString tex;
+      const int parts = 1 + int(next() % 8);
+      for (int k = 0; k < parts; ++k) tex += QString::fromUtf8(pool[next() % (sizeof pool / sizeof *pool)]);
+      inputs << tex;
+    }
+    QImage image(64, 64, QImage::Format_ARGB32_Premultiplied);
+    for (const QString& tex : inputs) {
+      const auto metrics = math_render::measure(tex, true, 20);
+      if (!metrics.ok) continue;
+      QPainter painter(&image);
+      math_render::paint(&painter, QPointF(0, 0), tex, true, 20, Qt::black);
     }
   }
 };

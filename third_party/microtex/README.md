@@ -16,5 +16,13 @@ Local changes:
 5. `src/atom/atom_impl.cpp`: `\cancel` slants from bottom left to top right and `\bcancel` the other way, as in LaTeX (upstream had them flipped, since y grows downward).
 6. `src/platform/qt/graphic_qt.cpp`: lines (as in `\cancel`) are drawn at least one device pixel wide, so they do not fade out at text size.
 7. `src/platform/qt/graphic_qt.cpp`: text fonts (`\text{...}`) are sized in pixels, not points, so text matches the math around it.
+8. `src/core/macro_impl.h`: `\limits`, `\nolimits` and `\normal` with nothing before them no longer crash.
+9. `src/core/macro_impl.cpp`, `src/core/parser.cpp`: `\kern` with no length no longer crashes, and a length at the very end of a formula keeps its last character.
+10. `src/fonts/font_info.cpp`: a character with no extension is no longer treated as extensible, so a big operator used as a delimiter (`\Bigg\int`) no longer crashes.
+11. `src/core/macro_impl.h`: `\multicolumn` outside a table is an error, and a style switch followed by `\over` or `\hline` (`\scriptstyle\over`) no longer crashes.
+12. `src/atom/atom_basic.cpp`: scripts on an accent over nothing (`\ddot\hline''`) no longer crash.
+13. `src/core/macro_impl.h`: `\mathop`, `\mathrel` and the other type commands, and style switches, no longer crash when their group comes out empty (`\mathop{\over}`).
+14. `src/core/macro_impl.{h,cpp}`: `\above` and `\abovewithdelims` without a thickness are an error instead of recursing until the stack runs out.
+15. `src/atom/atom_basic.h`: an under/over construction with no base (`\b\hdotsfor{}\]`) no longer crashes.
 
-`\ce{...}` and `\pu{...}` (mhchem), `\color{...}` used as a switch, and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`.
+`\ce{...}` and `\pu{...}` (mhchem), `\color{...}` used as a switch, and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`. The same file rewrites commands MicroTeX lacks to ones it has (`\bm`, `\coloneqq`, `\xRightarrow` and the other extensible arrows, `align*` and the other starred environments, `dcases`, `rcases`, `\cancelto`, `\braket`, `\mkern`, `\verb`, `\unicode` and more), and turns away formulas with unclosed braces or environments, which MicroTeX could crash on.

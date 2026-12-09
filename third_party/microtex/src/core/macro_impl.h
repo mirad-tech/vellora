@@ -229,6 +229,8 @@ inline macro(binom) {
 inline macro(above) {
   auto num = tp.popFormulaAtom();
   auto[unit, value] = tp.getLength();
+  // Vellora: `x\above` with no thickness recursed until the stack ran out.
+  if (unit == UnitType::none) throw ex_parse("Command 'above' needs a rule thickness!");
   auto den = Formula(tp, tp.getOverArgument(), false)._root;
   if (num == nullptr || den == nullptr)
     throw ex_parse("Both numerator and denominator of a fraction can't be empty!");
@@ -418,7 +420,10 @@ inline macro(underline) {
 }
 
 inline sptr<Atom> _math_type(TeXParser& tp, Args& args, AtomType type) {
-  return sptrOf<TypedAtom>(type, type, Formula(tp, args[1], false)._root);
+  auto atom = Formula(tp, args[1], false)._root;
+  // Vellora: `\mathop{\over}` leaves no atom, and TypedAtom reads it.
+  if (atom == nullptr) atom = sptrOf<EmptyAtom>();
+  return sptrOf<TypedAtom>(type, type, atom);
 }
 
 inline macro(mathop) {
@@ -537,6 +542,8 @@ inline macro(matrixATATenv) {
 }
 
 inline macro(multicolumn) {
+  // Vellora: outside a table there is no ArrayFormula to add a column to.
+  if (!tp.isArrayMode()) throw ex_parse("Command 'multicolumn' only available in array mode!");
   int n = 0;
   valueof(args[1], n);
   const std::string x = wide2utf8(args[2]);
@@ -877,23 +884,32 @@ inline macro(biggr) { return _big(tp, args, 3, AtomType::closing); }
 
 inline macro(Biggr) { return _big(tp, args, 4, AtomType::closing); }
 
+// Vellora: the group a style switch applies to. A leading `{}` keeps
+// `\scriptstyle\over`, `\displaystyle\choose` and the like from reaching
+// a fraction with nothing before it, which crashed.
+inline sptr<Atom> styledGroup(TeXParser& tp) {
+  auto group = Formula(tp, L"{}" + tp.getOverArgument(), false)._root;
+  // A fraction whose parts fail leaves no group at all.
+  return group == nullptr ? sptrOf<EmptyAtom>() : group;
+}
+
 inline macro(displaystyle) {
-  auto g = Formula(tp, tp.getOverArgument(), false)._root;
+  auto g = styledGroup(tp);
   return sptrOf<StyleAtom>(TexStyle::display, g);
 }
 
 inline macro(scriptstyle) {
-  auto g = Formula(tp, tp.getOverArgument(), false)._root;
+  auto g = styledGroup(tp);
   return sptrOf<StyleAtom>(TexStyle::script, g);
 }
 
 inline macro(textstyle) {
-  auto g = Formula(tp, tp.getOverArgument(), false)._root;
+  auto g = styledGroup(tp);
   return sptrOf<StyleAtom>(TexStyle::text, g);
 }
 
 inline macro(scriptscriptstyle) {
-  auto g = Formula(tp, tp.getOverArgument(), false)._root;
+  auto g = styledGroup(tp);
   return sptrOf<StyleAtom>(TexStyle::scriptScript, g);
 }
 
@@ -1415,6 +1431,8 @@ inline macro(insertBreakMark) {
 
 inline sptr<Atom> _limits_type(TeXParser& tp, Args& args, LimitsType type) {
   auto atom = tp.popLastAtom();
+  // Vellora: `\limits` with nothing before it (`$\limits$`) dereferenced null.
+  if (atom == nullptr) return sptrOf<EmptyAtom>();
   auto copy = atom->clone();
   copy->_limitsType = type;
   return copy;

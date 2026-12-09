@@ -524,12 +524,13 @@ public:
     _overSmall = oversmall;
   }
 
+  // Vellora: the base can be missing (`\b\hdotsfor{}\]`).
   AtomType leftType() const override {
-    return _base->leftType();
+    return _base == nullptr ? AtomType::ordinary : _base->leftType();
   }
 
   AtomType rightType() const override {
-    return _base->rightType();
+    return _base == nullptr ? AtomType::ordinary : _base->rightType();
   }
 
   sptr<Box> createBox(Environment& env) override;

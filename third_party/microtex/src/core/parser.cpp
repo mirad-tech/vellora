@@ -637,10 +637,13 @@ pair<UnitType, float> TeXParser::getLength() {
     ch = _latex[_pos++];
   }
   const int end = _pos;
+  // Vellora: a length that runs to the end of the formula (`\kern1em`) kept
+  // all of its characters; only a delimiter is dropped.
+  const bool delimited = ch == ' ' || ch == ESCAPE;
   if (ch == '\\') _pos--;
   else skipWhiteSpace();
 
-  return SpaceAtom::getLength(_latex.substr(start, end - start - 1));
+  return SpaceAtom::getLength(_latex.substr(start, end - start - (delimited ? 1 : 0)));
 }
 
 bool TeXParser::replaceScript() {

@@ -20,7 +20,11 @@ const float* const FontInfo::getMetrics(wchar_t ch) const {
 }
 
 const int* const FontInfo::getExtension(wchar_t ch) const {
-  return _extensions.isEmpty() ? nullptr : _extensions((int)ch) + 1;
+  // Vellora: a character with no extension used to return `nullptr + 1`, which
+  // looked like an extension (`\Bigg\int`, `\genfrac\sum` crashed).
+  if (_extensions.isEmpty()) return nullptr;
+  const int* const item = _extensions((int)ch);
+  return item == nullptr ? nullptr : item + 1;
 }
 
 //sptr<CharFont> FontInfo::getNextLarger(wchar_t ch) const {

@@ -11,6 +11,8 @@ namespace tex {
 
 macro(kern) {
   auto[unit, value] = tp.getLength();
+  // Vellora: `\kern` at the end of a formula has no length (none unit) and crashed.
+  if (unit == UnitType::none) return sptrOf<EmptyAtom>();
   return sptrOf<SpaceAtom>(unit, value, 0.f, 0.f);
 }
 
@@ -120,6 +122,7 @@ sptr<Atom> _frac_with_delims(TeXParser& tp, Args& args, bool rule, bool hasLengt
   pair<UnitType, float> l;
   if (hasLength) l = tp.getLength();
   auto[unit, value] = l;
+  if (hasLength && unit == UnitType::none) throw ex_parse("Command needs a rule thickness!");
   auto den = Formula(tp, tp.getOverArgument(), false)._root;
 
   if (num == nullptr || den == nullptr)

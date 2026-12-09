@@ -1194,6 +1194,14 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Empty formula</translation>
     </message>
     <message>
+        <source>公式的花括号不配对</source>
+        <translation>Unbalanced braces in formula</translation>
+    </message>
+    <message>
+        <source>公式的 \begin 与 \end 不配对</source>
+        <translation>Unmatched \begin and \end in formula</translation>
+    </message>
+    <message>
         <source>公式太长</source>
         <translation>Formula too long</translation>
     </message>

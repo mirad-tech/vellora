@@ -476,7 +476,8 @@ sptr<Box> ScriptsAtom::createBox(Environment& env) {
   auto* acc = dynamic_cast<AccentedAtom*>(_base.get());
   auto* sym = dynamic_cast<SymbolAtom*>(_base.get());
   auto* cs = dynamic_cast<CharSymbol*>(_base.get());
-  if (acc != nullptr) {
+  // Vellora: an accent over nothing (`\ddot\hline''`) has no base box.
+  if (acc != nullptr && acc->_base != nullptr) {
     // special case: accent
     auto box = acc->_base->createBox(*(env.crampStyle()));
     shiftUp = box->_height - tf->getSupDrop(supStyle.getStyle());
