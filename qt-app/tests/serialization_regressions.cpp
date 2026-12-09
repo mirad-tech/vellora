@@ -260,6 +260,8 @@ class SerializationRegressions : public QObject {
     QCOMPARE(n("a\\mkern18mu b"), QStringLiteral("a\\hspace{1em} b"));
     QCOMPARE(n("\\verb|x^2|"), QStringLiteral("\\texttt{x^2}"));
     QCOMPARE(n("\\pu{10 \\mu m}"), QStringLiteral("{10\\,\\mathrm{\\mu\\,m}}"));
+    for (const char* tex : {"\\oiint_S \\vec E\\cdot d\\vec A", "\\oiiint_V", "A\\dashrightarrow B\\dashleftarrow C"})
+      QVERIFY2(math_render::measure(QString::fromUtf8(tex), true, 20).ok, tex);
     // Unclosed groups and environments never reach the renderer.
     QVERIFY(n("\\mathbb{ ").isEmpty());
     QVERIFY(n("\\begin{matrix}a").isEmpty());

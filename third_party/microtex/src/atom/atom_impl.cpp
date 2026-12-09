@@ -1,5 +1,7 @@
 #include "atom/atom_impl.h"
 
+#include <cmath>
+#include "utils/nums.h"
 #include <memory>
 
 using namespace std;
@@ -458,4 +460,58 @@ sptr<Box> CancelAtom::createBox(Environment& env) {
   hbox->add(sptr<Box>(new StrutBox(-box->_width, 0, 0, 0)));
   hbox->add(overlap);
   return sptr<Box>(hbox);
+}
+
+sptr<Box> OvalOverlayAtom::createBox(Environment& env) {
+  auto box = _base->createBox(env);
+  const float w = box->_width;
+  const float h = box->_height + box->_depth;
+  const float axis = env.getTeXFont()->getAxisHeight(env.getStyle());
+  // LineBox coordinates start at the top of the box and grow downward.
+  const float cx = w / 2, cy = box->_height - axis;
+  const float rx = w * 0.36f, ry = h * 0.12f;
+  vector<float> lines;
+  constexpr int segments = 48;
+  const float step = float(2 * PI / segments);
+  for (int i = 0; i < segments; ++i) {
+    const float a0 = step * i, a1 = step * (i + 1);
+    lines.insert(lines.end(), {cx + rx * std::cos(a0), cy + ry * std::sin(a0),
+                               cx + rx * std::cos(a1), cy + ry * std::sin(a1)});
+  }
+  const float rt = env.getTeXFont()->getDefaultRuleThickness(env.getStyle());
+  auto oval = sptrOf<LineBox>(lines, rt);
+  oval->_width = w;
+  oval->_height = box->_height;
+  oval->_depth = box->_depth;
+  auto hbox = new HBox(box);
+  hbox->add(sptr<Box>(new StrutBox(-w, 0, 0, 0)));
+  hbox->add(oval);
+  return sptr<Box>(hbox);
+}
+
+sptr<Box> DashArrowAtom::createBox(Environment& env) {
+  // Same size as \rightarrow, drawn as three dashes and a head.
+  auto ref = SymbolAtom::get("rightarrow")->createBox(env);
+  const float w = ref->_width;
+  const float axis = env.getTeXFont()->getAxisHeight(env.getStyle());
+  const float rt = env.getTeXFont()->getDefaultRuleThickness(env.getStyle());
+  const float y = ref->_height - axis;
+  const float head = (ref->_height + ref->_depth) * 0.42f;
+  const float pad = rt * 1.5f;
+  const float tip = w - pad, tail = pad;
+  const float dash = (tip - tail) / 4.6f, gap = dash * 0.3f;
+  vector<float> lines;
+  for (int i = 0; i < 3; ++i) {
+    const float x0 = tail + i * (dash + gap);
+    lines.insert(lines.end(), {x0, y, std::min(x0 + dash, tip), y});
+  }
+  lines.insert(lines.end(), {tip - head, y - head * 0.75f, tip, y, tip, y, tip - head, y + head * 0.75f});
+  if (_left) {
+    for (size_t i = 0; i < lines.size(); i += 2) lines[i] = w - lines[i];
+  }
+  auto arrow = sptrOf<LineBox>(lines, rt);
+  arrow->_width = w;
+  arrow->_height = ref->_height;
+  arrow->_depth = ref->_depth;
+  return arrow;
 }

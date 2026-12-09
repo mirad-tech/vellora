@@ -1146,6 +1146,34 @@ public:
   __decl_clone(CancelAtom)
 };
 
+/** Vellora: draws an oval over its base, for \oiint and \oiiint. */
+class OvalOverlayAtom : public Atom {
+private:
+  sptr<Atom> _base;
+
+public:
+  OvalOverlayAtom() = delete;
+
+  explicit OvalOverlayAtom(const sptr<Atom>& base) : _base(base) {}
+
+  sptr<Box> createBox(Environment& env) override;
+
+  __decl_clone(OvalOverlayAtom)
+};
+
+/** Vellora: a dashed arrow, for \dashrightarrow and \dashleftarrow. */
+class DashArrowAtom : public Atom {
+private:
+  bool _left;
+
+public:
+  explicit DashArrowAtom(bool left) : _left(left) { _type = AtomType::relation; }
+
+  sptr<Box> createBox(Environment& env) override;
+
+  __decl_clone(DashArrowAtom)
+};
+
 }  // namespace tex
 
 #endif  // ATOM_IMPL_H_INCLUDED

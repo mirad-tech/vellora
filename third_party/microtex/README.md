@@ -24,5 +24,6 @@ Local changes:
 13. `src/core/macro_impl.h`: `\mathop`, `\mathrel` and the other type commands, and style switches, no longer crash when their group comes out empty (`\mathop{\over}`).
 14. `src/core/macro_impl.{h,cpp}`: `\above` and `\abovewithdelims` without a thickness are an error instead of recursing until the stack runs out.
 15. `src/atom/atom_basic.h`: an under/over construction with no base (`\b\hdotsfor{}\]`) no longer crashes.
+16. `src/atom/atom_impl.{h,cpp}`, `src/core/macro_{def.cpp,impl.h}`: new `\oiint` and `\oiiint` (`\iint`/`\iiint` with an oval drawn over them, as the fonts have no such glyph) and `\dashrightarrow`, `\dasharrow`, `\dashleftarrow` (drawn dashes and head, the size of `\rightarrow`).
 
 `\ce{...}` and `\pu{...}` (mhchem), `\color{...}` used as a switch, and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`. The same file rewrites commands MicroTeX lacks to ones it has (`\bm`, `\coloneqq`, `\xRightarrow` and the other extensible arrows, `align*` and the other starred environments, `dcases`, `rcases`, `\cancelto`, `\braket`, `\mkern`, `\verb`, `\unicode` and more), and turns away formulas with unclosed braces or environments, which MicroTeX could crash on.

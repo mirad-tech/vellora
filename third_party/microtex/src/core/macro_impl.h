@@ -1392,6 +1392,25 @@ inline macro(iiiint) {
   return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator, sptr<Atom>(ra));
 }
 
+inline macro(oiint) {
+  // Vellora: \iint with an oval drawn over it.
+  return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator,
+                           sptrOf<OvalOverlayAtom>(macro_iint(tp, args)));
+}
+
+inline macro(oiiint) {
+  return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator,
+                           sptrOf<OvalOverlayAtom>(macro_iiint(tp, args)));
+}
+
+inline macro(dashrightarrow) {
+  return sptrOf<DashArrowAtom>(false);
+}
+
+inline macro(dashleftarrow) {
+  return sptrOf<DashArrowAtom>(true);
+}
+
 inline macro(idotsint) {
   auto* integral = new SymbolAtom(*(SymbolAtom::get("int")));
   integral->_limitsType = LimitsType::noLimits;
