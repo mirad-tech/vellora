@@ -227,6 +227,25 @@ class SerializationRegressions : public QObject {
     DocumentView view; load(view, original);
     QCOMPARE(save(original, view), original);
   }
+  void mathRenderTranslatesChemistry() {
+    const auto ce = [](const char* tex) { return math_render::normalized(QString::fromUtf8(tex)); };
+    QCOMPARE(ce("\\ce{H2O}"), QStringLiteral("{{\\mathrm{H}_{2}\\mathrm{O}}}"));
+    QCOMPARE(ce("\\ce{SO4^2-}"), QStringLiteral("{{\\mathrm{S}\\mathrm{O}_{4}^{2{-}}}}"));
+    QCOMPARE(ce("\\ce{NH4+}"), QStringLiteral("{{\\mathrm{N}\\mathrm{H}_{4}^{+}}}"));
+    QCOMPARE(ce("\\ce{2H2 + O2 -> 2H2O}"),
+             QStringLiteral("{{2\\,\\mathrm{H}_{2}} + {\\mathrm{O}_{2}} \\mathrel{\\longrightarrow} {2\\,\\mathrm{H}_{2}\\mathrm{O}}}"));
+    QCOMPARE(ce("\\ce{^{14}_{6}C}"), QStringLiteral("{{{}^{14}_{6}\\mathrm{C}}}"));
+    QCOMPARE(ce("\\ce{CaCO3 ->[\\Delta] CaO + CO2 ^}"),
+             QStringLiteral("{{\\mathrm{Ca}\\mathrm{C}\\mathrm{O}_{3}} \\mathrel{\\xrightarrow{{\\Delta}}} {\\mathrm{Ca}\\mathrm{O}} + "
+                            "{\\mathrm{C}\\mathrm{O}_{2}} \\uparrow}"));
+    QVERIFY(ce("\\ce{N2 + 3H2 <=>[高温][催化剂] 2NH3}").contains(QStringLiteral("\\text{高温}")));
+    QCOMPARE(ce("\\pu{123 kJ/mol}"), QStringLiteral("{123\\,\\mathrm{kJ/mol}}"));
+    for (const char* tex : {"\\ce{CuSO4*5H2O}", "\\ce{Ag+ (aq) + Cl- -> AgCl v}", "\\ce{CH3-CH=CH2}", "\\ce{HC#CH}",
+                            "\\ce{Ca(OH)2}", "\\ce{N2 + 3H2 <=>[高温][催化剂] 2NH3}", "\\pu{9.8 m/s^2}", "\\ce{}"}) {
+      const auto metrics = math_render::measure(QString::fromUtf8(tex), true, 20);
+      QVERIFY2(metrics.ok, tex);
+    }
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"

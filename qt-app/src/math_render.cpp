@@ -97,6 +97,292 @@ int matchingBrace(const QString& s, int open) {
   return -1;
 }
 
+
+// ---- \ce{...} and \pu{...} (mhchem), translated to plain TeX ----------------
+
+QString chemFormula(const QString& token);
+
+// `->[above][below]`: the optional texts after an arrow, each read as \ce.
+QString chemArrow(const QString& arrow, const QString& above, const QString& below) {
+  QString base;
+  if (arrow == QLatin1String("->")) base = QStringLiteral("\\longrightarrow");
+  else if (arrow == QLatin1String("<-")) base = QStringLiteral("\\longleftarrow");
+  else if (arrow == QLatin1String("<->")) base = QStringLiteral("\\longleftrightarrow");
+  else if (arrow == QLatin1String("<-->")) base = QStringLiteral("\\rightleftarrows");
+  else base = QStringLiteral("\\rightleftharpoons");  // <=>, <=>>, <<=>
+  if (above.isEmpty() && below.isEmpty()) return base;
+  if (arrow == QLatin1String("->") || arrow == QLatin1String("<-")) {
+    const QString name = arrow == QLatin1String("->") ? QStringLiteral("\\xrightarrow") : QStringLiteral("\\xleftarrow");
+    return name + (below.isEmpty() ? QString() : QLatin1Char('[') + below + QLatin1Char(']')) + QLatin1Char('{') + above +
+           QLatin1Char('}');
+  }
+  QString out = base;
+  if (!below.isEmpty()) out = QStringLiteral("\\underset{") + below + QStringLiteral("}{") + out + QLatin1Char('}');
+  if (!above.isEmpty()) out = QStringLiteral("\\overset{") + above + QStringLiteral("}{") + out + QLatin1Char('}');
+  return out;
+}
+
+QString chemText(const QString& text);
+
+// `[...]` after an arrow; `at` is on the `[`. Returns the text and moves `at` past `]`.
+QString bracketArgument(const QString& s, int& at) {
+  int depth = 0;
+  for (int i = at; i < s.size(); ++i) {
+    if (s.at(i) == QLatin1Char('[') || s.at(i) == QLatin1Char('{')) ++depth;
+    else if ((s.at(i) == QLatin1Char(']') || s.at(i) == QLatin1Char('}')) && --depth == 0) {
+      const QString inner = s.mid(at + 1, i - at - 1);
+      at = i + 1;
+      return inner;
+    }
+  }
+  const QString inner = s.mid(at + 1);
+  at = s.size();
+  return inner;
+}
+
+// A superscript or subscript body: `{...}` as is, else a charge (`2+`, `-`,
+// `3`) or one character.
+QString scriptBody(const QString& s, int& at) {
+  if (at >= s.size()) return QString();
+  if (s.at(at) == QLatin1Char('{')) {
+    const int close = matchingBrace(s, at);
+    const int end = close < 0 ? s.size() : close;
+    const QString inner = s.mid(at + 1, end - at - 1);
+    at = close < 0 ? s.size() : close + 1;
+    return inner;
+  }
+  int end = at;
+  while (end < s.size() && (s.at(end).isDigit() || s.at(end) == QLatin1Char('.'))) ++end;
+  if (end < s.size() && (s.at(end) == QLatin1Char('+') || s.at(end) == QLatin1Char('-'))) ++end;
+  if (end == at) ++end;
+  const QString body = s.mid(at, end - at);
+  at = end;
+  return body;
+}
+
+QString chargeTex(QString charge) {
+  charge.replace(QLatin1Char('-'), QStringLiteral("{-}"));
+  return charge;
+}
+
+// One species: `2H2O`, `SO4^2-`, `Fe^{3+}`, `^{14}_{6}C`, `(aq)`, `CuSO4*5H2O`,
+// `CH3-CH=CH2`.
+QString chemFormula(const QString& token) {
+  QString out;
+  int i = 0;
+  // A leading coefficient (`2`, `1/2`) stays upright before the formula.
+  int coef = 0;
+  while (coef < token.size() && (token.at(coef).isDigit() || token.at(coef) == QLatin1Char('/') ||
+                                 token.at(coef) == QLatin1Char('.')))
+    ++coef;
+  if (coef > 0 && coef < token.size() && (token.at(coef).isLetter() || token.at(coef) == QLatin1Char('(') ||
+                                          token.at(coef) == QLatin1Char('[') || token.at(coef) == QLatin1Char('\\'))) {
+    out += token.left(coef) + QStringLiteral("\\,");
+    i = coef;
+  } else if (coef == token.size()) {
+    return token;  // a bare number
+  }
+  bool hasBase = false;    // something a script can attach to
+  bool prescript = false;  // the last thing was `{}^{14}`, so `_{6}` joins it
+  while (i < token.size()) {
+    const QChar c = token.at(i);
+    if (c != QLatin1Char('^') && c != QLatin1Char('_')) prescript = false;
+    if (c == QLatin1Char('$')) {  // math passes through
+      const int close = token.indexOf(QLatin1Char('$'), i + 1);
+      const int end = close < 0 ? token.size() : close;
+      out += token.mid(i + 1, end - i - 1);
+      i = end + 1;
+      hasBase = true;
+    } else if (c == QLatin1Char('\\')) {
+      const int end = commandEnd(token, i);
+      out += token.mid(i, end - i);
+      i = end;
+      hasBase = true;
+    } else if (c.isUpper()) {
+      int end = i + 1;
+      while (end < token.size() && token.at(end).isLower()) ++end;
+      out += QStringLiteral("\\mathrm{") + token.mid(i, end - i) + QLatin1Char('}');
+      i = end;
+      hasBase = true;
+    } else if (c.isLetter() && c.unicode() > 0x7F) {  // words (`催化剂`) set as text
+      int end = i + 1;
+      while (end < token.size() && token.at(end).isLetter() && token.at(end).unicode() > 0x7F) ++end;
+      out += QStringLiteral("\\text{") + token.mid(i, end - i) + QLatin1Char('}');
+      i = end;
+      hasBase = true;
+    } else if (c.isLower()) {  // (aq), (s), a lone lowercase name
+      int end = i + 1;
+      while (end < token.size() && token.at(end).isLetter()) ++end;
+      out += QStringLiteral("\\mathrm{") + token.mid(i, end - i) + QLatin1Char('}');
+      i = end;
+      hasBase = true;
+    } else if (c.isDigit()) {
+      int end = i;
+      while (end < token.size() && token.at(end).isDigit()) ++end;
+      // A count after an atom (`H2`, `NH4+`); charges take `^` (`Fe^3+`).
+      if (hasBase) {
+        out += QStringLiteral("_{") + token.mid(i, end - i) + QLatin1Char('}');
+      } else {
+        out += token.mid(i, end - i);
+      }
+      i = end;
+    } else if (c == QLatin1Char('^') || c == QLatin1Char('_')) {
+      ++i;
+      const QString body = scriptBody(token, i);
+      if (!hasBase && !prescript) out += QStringLiteral("{}");  // an isotope's mass and atomic number
+      prescript = !hasBase;
+      out += c + QStringLiteral("{") + (c == QLatin1Char('^') ? chargeTex(body) : body) + QLatin1Char('}');
+    } else if (c == QLatin1Char('+') || c == QLatin1Char('-')) {
+      // A trailing sign is a charge; a dash between atoms is a bond.
+      const bool trailing = i + 1 == token.size() || token.at(i + 1) == QLatin1Char('(');
+      if (trailing || c == QLatin1Char('+')) {
+        int end = i;
+        while (end < token.size() && (token.at(end) == QLatin1Char('+') || token.at(end) == QLatin1Char('-'))) ++end;
+        out += QStringLiteral("^{") + chargeTex(token.mid(i, end - i)) + QLatin1Char('}');
+        i = end;
+      } else {
+        out += QStringLiteral("{-}");
+        ++i;
+      }
+    } else if (c == QLatin1Char('=')) {
+      out += QStringLiteral("{=}");
+      ++i;
+    } else if (c == QLatin1Char('#')) {
+      out += QStringLiteral("{\\equiv}");
+      ++i;
+    } else if (c == QLatin1Char('*') || c == QChar(0x00B7)) {
+      out += QStringLiteral("\\cdot ");
+      ++i;
+      hasBase = false;
+      // The coefficient of the hydrate (`*5H2O`) stays upright.
+      int end = i;
+      while (end < token.size() && token.at(end).isDigit()) ++end;
+      out += token.mid(i, end - i);
+      i = end;
+    } else {
+      out += c;
+      ++i;
+      hasBase = c == QLatin1Char(')') || c == QLatin1Char(']');
+    }
+  }
+  return out;
+}
+
+QString chemText(const QString& text) {
+  QString out;
+  const QString s = text.trimmed();
+  int i = 0;
+  const auto atSpace = [&](int at) { return at >= s.size() || s.at(at).isSpace(); };
+  const auto separate = [&]() {
+    if (!out.isEmpty() && !out.endsWith(QLatin1Char(' '))) out += QLatin1Char(' ');
+  };
+  while (i < s.size()) {
+    if (s.at(i).isSpace()) { ++i; continue; }
+    // Arrows, longest first.
+    static const char* arrows[] = {"<=>>", "<<=>", "<-->", "<=>", "<->", "->", "<-"};
+    bool matched = false;
+    for (const char* arrow : arrows) {
+      const QString a = QLatin1String(arrow);
+      if (!s.mid(i).startsWith(a)) continue;
+      int at = i + a.size();
+      QString above, below;
+      if (at < s.size() && s.at(at) == QLatin1Char('[')) above = chemText(bracketArgument(s, at));
+      if (at < s.size() && s.at(at) == QLatin1Char('[')) below = chemText(bracketArgument(s, at));
+      separate();
+      out += QStringLiteral("\\mathrel{") + chemArrow(a, above, below) + QStringLiteral("} ");
+      i = at;
+      matched = true;
+      break;
+    }
+    if (matched) continue;
+    const QChar c = s.at(i);
+    // A lone `+`, `=`, `^` (gas) or `v` (precipitate) between spaces.
+    if (atSpace(i + 1) && (i == 0 || s.at(i - 1).isSpace())) {
+      QString op;
+      if (c == QLatin1Char('+')) op = QStringLiteral("+");
+      else if (c == QLatin1Char('=')) op = QStringLiteral("=");
+      else if (c == QLatin1Char('^')) op = QStringLiteral("\\uparrow");
+      else if (c == QLatin1Char('v')) op = QStringLiteral("\\downarrow");
+      if (!op.isEmpty()) {
+        separate();
+        out += op + QLatin1Char(' ');
+        ++i;
+        continue;
+      }
+    }
+    // A species runs to the next space (braces and `$...$` kept whole).
+    int end = i, depth = 0;
+    bool math = false;
+    while (end < s.size()) {
+      const QChar d = s.at(end);
+      if (d == QLatin1Char('$')) math = !math;
+      else if (!math && d == QLatin1Char('{')) ++depth;
+      else if (!math && d == QLatin1Char('}')) --depth;
+      else if (!math && depth <= 0 && d.isSpace()) break;
+      if (!math && depth <= 0 && (s.mid(end).startsWith(QStringLiteral("->")) ||
+                                  s.mid(end).startsWith(QStringLiteral("<-")) ||
+                                  s.mid(end).startsWith(QStringLiteral("<=")) || s.mid(end).startsWith(QStringLiteral("<<"))) &&
+          end > i)
+        break;
+      ++end;
+    }
+    separate();
+    out += QLatin1Char('{') + chemFormula(s.mid(i, end - i)) + QLatin1Char('}');
+    i = end;
+  }
+  return out.trimmed();
+}
+
+// `\pu{123 kJ/mol}`: the number as is, the unit upright.
+QString physicalUnit(const QString& text) {
+  const QString s = text.trimmed();
+  int split = 0;
+  while (split < s.size() && !s.at(split).isLetter() && s.at(split) != QLatin1Char('%')) ++split;
+  QString number = s.left(split).trimmed();
+  number.replace(QLatin1Char('*'), QStringLiteral("\\times "));
+  QString unit = s.mid(split).trimmed();
+  if (unit.isEmpty()) return number;
+  QString upright;
+  for (int i = 0; i < unit.size(); ++i) {
+    const QChar c = unit.at(i);
+    if (c.isSpace() || c == QLatin1Char('*') || c == QChar(0x00B7)) upright += QStringLiteral("\\,");
+    else if (c == QLatin1Char('^')) {
+      ++i;
+      upright += QStringLiteral("^{") + chargeTex(scriptBody(unit, i)) + QLatin1Char('}');
+      --i;
+    } else if (c == QLatin1Char('%')) upright += QStringLiteral("\\%");
+    else upright += c;
+  }
+  return (number.isEmpty() ? QString() : number + QStringLiteral("\\,")) + QStringLiteral("\\mathrm{") + upright +
+         QLatin1Char('}');
+}
+
+// Replaces every `\ce{...}` and `\pu{...}` with its translation.
+QString rewriteChemistry(const QString& s) {
+  QString out;
+  int i = 0;
+  while (i < s.size()) {
+    if (s.at(i) != QLatin1Char('\\')) { out += s.at(i++); continue; }
+    const int nameEnd = commandEnd(s, i);
+    const QString name = s.mid(i, nameEnd - i);
+    if (name == QLatin1String("\\ce") || name == QLatin1String("\\pu")) {
+      int open = nameEnd;
+      while (open < s.size() && s.at(open).isSpace()) ++open;
+      const int close = open < s.size() && s.at(open) == QLatin1Char('{') ? matchingBrace(s, open) : -1;
+      if (close >= 0) {
+        const QString inner = s.mid(open + 1, close - open - 1);
+        out += QLatin1Char('{') + (name == QLatin1String("\\ce") ? chemText(inner) : physicalUnit(inner)) +
+               QLatin1Char('}');
+        i = close + 1;
+        continue;
+      }
+    }
+    out += name;
+    i = nameEnd;
+  }
+  return out;
+}
+
 // `\color{red} x + y` colors the rest of its group in LaTeX; MicroTeX only
 // honors it in array column specs. Rewrite it as `\textcolor{red}{x + y}`,
 // the group ending at its closing brace, `&`, `\\`, `\end`, `\right` or
@@ -237,7 +523,7 @@ QString normalized(const QString& source, QString* error) {
     }
   }
   if (deepest > kMaxDepth) return fail(ui::tr("公式嵌套太深"));
-  return rewriteColor(out);
+  return rewriteColor(rewriteChemistry(out));
 }
 
 static Entry& entryFor(const QString& source, bool display, qreal pixelSize) {

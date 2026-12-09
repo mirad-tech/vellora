@@ -15,5 +15,6 @@ Local changes:
 4. `src/core/macro_def.cpp`: `\pmb` is an alias of `\boldsymbol`.
 5. `src/atom/atom_impl.cpp`: `\cancel` slants from bottom left to top right and `\bcancel` the other way, as in LaTeX (upstream had them flipped, since y grows downward).
 6. `src/platform/qt/graphic_qt.cpp`: lines (as in `\cancel`) are drawn at least one device pixel wide, so they do not fade out at text size.
+7. `src/platform/qt/graphic_qt.cpp`: text fonts (`\text{...}`) are sized in pixels, not points, so text matches the math around it.
 
-`\color{...}` used as a switch and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`.
+`\ce{...}` and `\pu{...}` (mhchem), `\color{...}` used as a switch, and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`.

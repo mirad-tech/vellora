@@ -46,7 +46,10 @@ Font_qt::Font_qt(const string& family, int style, float size) {
 //  qInfo() << "new font" << QString::fromStdString(family) << style << size;
 
   _font.setFamily(QString::fromStdString(family));
-  _font.setPointSizeF(size);
+  // Vellora: sizes are TeX units laid out in pixels; a point size would draw
+  // `\text{...}` a third larger than its box on a 96 dpi screen.
+  if (size >= 1) _font.setPixelSize(qRound(size));
+  else _font.setPointSizeF(size);
 
   _font.setBold(style & BOLD);
   _font.setItalic(style & ITALIC);
@@ -111,7 +114,7 @@ QFont Font_qt::getQFont() const {
 }
 
 float Font_qt::getSize() const {
-  return _font.pointSizeF();
+  return _font.pixelSize() > 0 ? float(_font.pixelSize()) : float(_font.pointSizeF());
 }
 
 sptr<Font> Font_qt::deriveFont(int style) const {
@@ -315,7 +318,8 @@ void Graphics2D_qt::drawText(const std::wstring& t, float x, float y) {
   QFont font = _font->getQFont();
   // MicroTeX sizes are in painter units; render at a fixed 256px em and
   // scale back so the glyph em equals the requested size exactly.
-  const qreal factor = 256.0 / qMax<qreal>(0.01, font.pointSizeF());
+  const qreal size = font.pixelSize() > 0 ? qreal(font.pixelSize()) : font.pointSizeF();
+  const qreal factor = 256.0 / qMax<qreal>(0.01, size);
   font.setPixelSize(256);
   QPainterPath path;
   path.addText(QPointF(x * factor, y * factor), font, text);
