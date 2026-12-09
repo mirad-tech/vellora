@@ -180,7 +180,7 @@ class FileTreeView final : public QTreeView {
     if (dropTarget_.isValid() && dropTarget_ == row) {
       fill = theme::pressed();
     } else if (panel_->isCurrentIndex(row)) {
-      fill = theme::selectionBg();
+      fill = theme::pressed();
     } else {
       const bool keyboard = hasFocus() && currentIndex().siblingAtColumn(0) == row;
       const bool hovered = viewport()->underMouse() &&
