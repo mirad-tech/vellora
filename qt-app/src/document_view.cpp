@@ -2683,7 +2683,7 @@ void handOnFirstOrderedNumber(const QTextBlock& block) {
   if (!format.boolProperty(ListOrderedProperty) || !format.hasProperty(ListDepthProperty)) return;
   const int segment = segmentOfBlock(block);
   const auto listBlock = [&](const QTextBlock& other) {
-    return segment >= 0 && segmentOfBlock(other) == segment && other.blockFormat().hasProperty(ListDepthProperty);
+    return other.isValid() && segmentOfBlock(other) == segment && other.blockFormat().hasProperty(ListDepthProperty);
   };
   const int depth = format.intProperty(ListDepthProperty);
   for (auto before = block.previous(); listBlock(before); before = before.previous()) {
@@ -4046,7 +4046,7 @@ void DocumentView::deleteBackward() {
   normalizeBlockImage(cursor_);
   renumberOrderedList(cursor_.block());
   // A join across segments leaves the list in the block after the caret's.
-  renumberOrderedList(cursor_.block().next());
+  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
   cursor_.endEditBlock();
   finishCaretAction();
 }
@@ -4093,7 +4093,7 @@ void DocumentView::deleteForward() {
   cursor_.deleteChar();
   normalizeBlockImage(cursor_);
   renumberOrderedList(cursor_.block());
-  renumberOrderedList(cursor_.block().next());
+  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
   cursor_.endEditBlock();
   finishCaretAction();
 }
