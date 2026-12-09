@@ -14,6 +14,17 @@ class ReleasePolicy(unittest.TestCase):
         own=[p for p in lock['package'] if p['name'].startswith('vellora-')]
         self.assertEqual({p['name'] for p in own}, {'vellora-core','vellora-md','vellora-bridge'})
         self.assertTrue(all(p['version']=='0.2.13' for p in own))
+    def test_website_matches_release_version(self):
+        # The site deploys from main, so it must name the version being released.
+        v=tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version']
+        site=(R/'site/index.html').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'<meta name="vellora-version" content="([^"]*)"',site),[v])
+        links=re.findall(r'releases/download/v(\d+\.\d+\.\d+)/Vellora-(?:Setup-)?(\d+\.\d+\.\d+)',site)
+        self.assertTrue(links)
+        self.assertEqual({x for pair in links for x in pair},{v})
+        labels=re.findall(r'class="[^"]*\bver\b[^"]*">([^<]*)<',site)
+        self.assertTrue(labels)
+        self.assertEqual(set(labels),{v})
     def test_all_release_labels_agree(self):
         for f, needle in [('qt-app/vellora.pro','VERSION = 0.2.13'),('qt-app/src/main.cpp','setApplicationVersion(QStringLiteral("0.2.13"))'),('installer/package-qt.ps1',"$Version = '0.2.13'")]:
             self.assertIn(needle,(R/f).read_text(encoding='utf-8'))
