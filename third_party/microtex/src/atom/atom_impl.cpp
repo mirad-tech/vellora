@@ -463,7 +463,7 @@ sptr<Box> CancelAtom::createBox(Environment& env) {
 }
 
 sptr<Box> OvalOverlayAtom::createBox(Environment& env) {
-  auto box = _base->createBox(env);
+  auto box = _measure->createBox(env);
   const float w = box->_width;
   const float h = box->_height + box->_depth;
   const float axis = env.getTeXFont()->getAxisHeight(env.getStyle());
@@ -483,9 +483,9 @@ sptr<Box> OvalOverlayAtom::createBox(Environment& env) {
   oval->_width = w;
   oval->_height = box->_height;
   oval->_depth = box->_depth;
-  auto hbox = new HBox(box);
+  // Draw the oval, then step back: the kern takes no width.
+  auto hbox = new HBox(oval);
   hbox->add(sptr<Box>(new StrutBox(-w, 0, 0, 0)));
-  hbox->add(oval);
   return sptr<Box>(hbox);
 }
 

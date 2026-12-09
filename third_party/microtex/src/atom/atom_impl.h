@@ -1146,15 +1146,19 @@ public:
   __decl_clone(CancelAtom)
 };
 
-/** Vellora: draws an oval over its base, for \oiint and \oiiint. */
-class OvalOverlayAtom : public Atom {
+/**
+ * Vellora: the oval of \oiint and \oiiint. A zero-width kern placed before the integral signs
+ * that draws an oval over the width of the given atom (the plain \iint or \iiint), so that
+ * scripts still attach to the last sign and tuck in as they do for \iint.
+ */
+class OvalOverlayAtom : public SpaceAtom {
 private:
-  sptr<Atom> _base;
+  sptr<Atom> _measure;
 
 public:
   OvalOverlayAtom() = delete;
 
-  explicit OvalOverlayAtom(const sptr<Atom>& base) : _base(base) {}
+  explicit OvalOverlayAtom(const sptr<Atom>& measure) : _measure(measure) {}
 
   sptr<Box> createBox(Environment& env) override;
 

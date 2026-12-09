@@ -1392,15 +1392,27 @@ inline macro(iiiint) {
   return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator, sptr<Atom>(ra));
 }
 
+// Vellora: \iint and \iiint with an oval drawn over them. Built like \iint, so scripts attach
+// to the last sign; the oval is a zero-width kern in front that measures the plain integral.
+inline sptr<Atom> _closed_integral(int count, const sptr<Atom>& plain) {
+  auto* integral = new SymbolAtom(*(SymbolAtom::get("int")));
+  integral->_limitsType = LimitsType::noLimits;
+  sptr<Atom> i(integral);
+  auto* ra = new RowAtom(sptrOf<OvalOverlayAtom>(plain));
+  for (int k = 0; k < count; ++k) {
+    if (k > 0) ra->add(sptrOf<SpaceAtom>(UnitType::mu, -8.f, 0.f, 0.f));
+    ra->add(i);
+  }
+  ra->_lookAtLastAtom = true;
+  return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator, sptr<Atom>(ra));
+}
+
 inline macro(oiint) {
-  // Vellora: \iint with an oval drawn over it.
-  return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator,
-                           sptrOf<OvalOverlayAtom>(macro_iint(tp, args)));
+  return _closed_integral(2, macro_iint(tp, args));
 }
 
 inline macro(oiiint) {
-  return sptrOf<TypedAtom>(AtomType::bigOperator, AtomType::bigOperator,
-                           sptrOf<OvalOverlayAtom>(macro_iiint(tp, args)));
+  return _closed_integral(3, macro_iiint(tp, args));
 }
 
 inline macro(dashrightarrow) {
