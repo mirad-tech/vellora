@@ -1578,7 +1578,7 @@ struct DocumentView::BuildContext {
           const auto math = math_render::measure(run.value(QStringLiteral("tex")).toString(),
                                                  run.value(QStringLiteral("display")).toBool(),
                                                  mathPixelSize(bodyFormat()));
-          advance += math.ok ? math.width
+          advance += math.ok ? math_render::fullWidth(math)
                              : codeMetrics.horizontalAdvance(run.value(QStringLiteral("source")).toString()) + 12;
           continue;
         }
@@ -5270,7 +5270,8 @@ class MathPreview final : public QWidget {
                        tex_.trimmed().isEmpty() ? ui::tr("输入 LaTeX 公式") : metrics.error);
       return;
     }
-    const qreal scale = metrics.width > width() - 16 ? (width() - 16) / metrics.width : 1.0;
+    const qreal full = math_render::fullWidth(metrics);
+    const qreal scale = full > width() - 16 ? (width() - 16) / full : 1.0;
     painter.translate(8, 8);
     painter.scale(scale, scale);
     math_render::paint(&painter, QPointF(0, metrics.ascent), tex_, display_, pixelSize_, theme::text());
@@ -5308,11 +5309,14 @@ QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
     const QString text = mathMarkdown(format);
     return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
   }
-  const qreal scale = metrics.width > contentWidth() ? contentWidth() / metrics.width : 1.0;
-  if (display) return QSizeF(metrics.width * scale, (metrics.ascent + metrics.depth) * scale + 16);
+  const qreal full = math_render::fullWidth(metrics);
+  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  // A numbered display formula spans the line: body centered, tag at the right.
+  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
+                             (metrics.ascent + metrics.depth) * scale + 16);
   // AlignBaseline puts font.descent() below the baseline; a deeper formula
   // (a fraction) draws its last pixels into the line gap.
-  return QSizeF(metrics.width * scale, metrics.ascent * scale + font.descent());
+  return QSizeF(full * scale, metrics.ascent * scale + font.descent());
 }
 
 void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const {
@@ -5337,11 +5341,20 @@ void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const 
     painter->restore();
     return;
   }
-  const qreal scale = metrics.width > contentWidth() ? contentWidth() / metrics.width : 1.0;
+  const qreal full = math_render::fullWidth(metrics);
+  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
   painter->save();
   painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
   painter->scale(scale, scale);
-  math_render::paint(painter, QPointF(0, metrics.ascent), tex, display, size, color);
+  if (display && metrics.tagWidth > 0) {
+    // As in LaTeX: the body is centered unless that would crowd the tag.
+    const qreal span = rect.width() / scale;
+    const qreal tagX = span - metrics.tagWidth;
+    const qreal bodyX = qMax<qreal>(0, qMin((span - metrics.width) / 2, tagX - metrics.tagGap - metrics.width));
+    math_render::paint(painter, QPointF(bodyX, metrics.ascent), tex, display, size, color, tagX);
+  } else {
+    math_render::paint(painter, QPointF(0, metrics.ascent), tex, display, size, color);
+  }
   painter->restore();
 }
 

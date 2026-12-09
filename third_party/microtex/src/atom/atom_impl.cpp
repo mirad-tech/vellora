@@ -436,12 +436,15 @@ LongDivAtom::LongDivAtom(long divisor, long dividend)
 sptr<Box> CancelAtom::createBox(Environment& env) {
   auto box = _base->createBox(env);
   vector<float> lines;
+  // Vellora: y grows downward, so \cancel runs from the bottom left to the
+  // top right (as in LaTeX) and \bcancel from the top left.
+  const float h = box->_height + box->_depth;
   if (_cancelType == SLASH) {
-    lines = {0, 0, box->_width, box->_height + box->_depth};
+    lines = {0, h, box->_width, 0};
   } else if (_cancelType == BACKSLASH) {
-    lines = {box->_width, 0, 0, box->_height + box->_depth};
+    lines = {0, 0, box->_width, h};
   } else if (_cancelType == CROSS) {
-    lines = {0, 0, box->_width, box->_height + box->_depth, box->_width, 0, 0, box->_height + box->_depth};
+    lines = {0, h, box->_width, 0, 0, 0, box->_width, h};
   } else {
     return box;
   }

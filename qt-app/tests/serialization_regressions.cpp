@@ -2,6 +2,7 @@
 #include <QtTest>
 #include "bridge.h"
 #include "document_view.h"
+#include "math_render.h"
 #include "test_helpers.h"
 
 class SerializationRegressions : public QObject {
@@ -195,6 +196,36 @@ class SerializationRegressions : public QObject {
     QVERIFY2(saved.contains(QStringLiteral("$\\lvert x \\rvert$")), qPrintable(saved));
     const auto blocks = test_helpers::planBlocks(saved);
     QCOMPARE(blocks.first().toObject().value("type").toString(), QStringLiteral("table"));
+  }
+  void mathRenderHandlesTagColorBoldAndCancel() {
+    // `\color` as a switch colors the rest of its group, cell or line.
+    QCOMPARE(math_render::normalized(QStringLiteral("{\\color{red} x + y} = z")),
+             QStringLiteral("{\\textcolor{red}{ x + y}} = z"));
+    QCOMPARE(math_render::normalized(QStringLiteral("\\color{red} 1 & 2 \\\\ 3")),
+             QStringLiteral("\\textcolor{red}{ 1 }& 2 \\\\ 3"));
+    QCOMPARE(math_render::normalized(QStringLiteral(">{\\color{red}}c")), QStringLiteral(">{\\color{red}}c"));
+    QCOMPARE(math_render::normalized(QStringLiteral("\\colorbox{red}{x}")), QStringLiteral("\\colorbox{red}{x}"));
+    // A tag is drawn apart from the body; the body measures the same.
+    const auto plain = math_render::measure(QStringLiteral("E = mc^2"), true, 20);
+    const auto tagged = math_render::measure(QStringLiteral("E = mc^2 \\tag{1}"), true, 20);
+    QVERIFY(plain.ok && tagged.ok);
+    QCOMPARE(plain.tagWidth, 0.0);
+    QVERIFY(tagged.tagWidth > 0);
+    QCOMPARE(tagged.width, plain.width);
+    QVERIFY(math_render::fullWidth(tagged) > tagged.width + tagged.tagWidth);
+    const auto starred = math_render::measure(QStringLiteral("x \\tag*{A}"), true, 20);
+    QVERIFY(starred.ok && starred.tagWidth > 0 && starred.tagWidth < tagged.tagWidth * 2);
+    QCOMPARE(math_render::measure(QStringLiteral("a \\notag"), true, 20).width,
+             math_render::measure(QStringLiteral("a"), true, 20).width);
+    // `\pmb` and `\cancel` are commands, not unknown text (which renders wide).
+    QCOMPARE(math_render::measure(QStringLiteral("\\pmb{x}"), false, 20).width,
+             math_render::measure(QStringLiteral("\\boldsymbol{x}"), false, 20).width);
+    QCOMPARE(math_render::measure(QStringLiteral("\\cancel{x}"), false, 20).width,
+             math_render::measure(QStringLiteral("x"), false, 20).width);
+    // The Markdown is untouched.
+    const QString original = QStringLiteral("$$\n\\color{red} E = mc^2 \\tag{1}\n$$\n");
+    DocumentView view; load(view, original);
+    QCOMPARE(save(original, view), original);
   }
 };
 QTEST_MAIN(SerializationRegressions)

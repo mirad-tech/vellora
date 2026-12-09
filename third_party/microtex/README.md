@@ -12,3 +12,8 @@ Local changes:
 1. `src/platform/qt/graphic_qt.cpp`: text is drawn as glyph outlines at a 256 px em and scaled back. Upstream draws ~1 pt fonts through a scaled painter, which FreeType fails to rasterize and which mis-sizes glyphs (points versus pixels).
 2. `src/platform/qt/graphic_qt.{h,cpp}`: `reset()` returns to the painter's transform at construction, not the identity, so drawing inside a scrolled view stays in place.
 3. `src/latex.cpp`: a Qt resource root (`:/...`) is used as is; the filesystem, `XDG_DATA_DIRS` and `HOME` are never searched for other resources.
+4. `src/core/macro_def.cpp`: `\pmb` is an alias of `\boldsymbol`.
+5. `src/atom/atom_impl.cpp`: `\cancel` slants from bottom left to top right and `\bcancel` the other way, as in LaTeX (upstream had them flipped, since y grows downward).
+6. `src/platform/qt/graphic_qt.cpp`: lines (as in `\cancel`) are drawn at least one device pixel wide, so they do not fade out at text size.
+
+`\color{...}` used as a switch and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`.

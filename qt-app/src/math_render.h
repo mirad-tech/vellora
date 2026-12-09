@@ -16,6 +16,8 @@ struct Metrics {
   qreal width = 0;
   qreal ascent = 0;  // above the baseline
   qreal depth = 0;   // below the baseline
+  qreal tagWidth = 0;  // `\tag{...}`, drawn apart from the body; 0 when untagged
+  qreal tagGap = 0;    // least space between the body and its tag
   QString error;     // set when !ok: why the formula could not be drawn
 };
 
@@ -25,9 +27,16 @@ QString normalized(const QString& tex, QString* error = nullptr);
 
 Metrics measure(const QString& tex, bool display, qreal pixelSize);
 
-// `origin` is the left end of the baseline.
+// Body plus tag, as drawn when the tag directly follows the body.
+inline qreal fullWidth(const Metrics& metrics) {
+  return metrics.tagWidth > 0 ? metrics.width + metrics.tagGap + metrics.tagWidth : metrics.width;
+}
+
+// `origin` is the left end of the baseline. The tag, if any, is drawn with its
+// left edge at `tagX` (same coordinates as `origin`), or right after the body
+// when `tagX` is negative.
 void paint(QPainter* painter, const QPointF& origin, const QString& tex, bool display, qreal pixelSize,
-           const QColor& color);
+           const QColor& color, qreal tagX = -1);
 
 // Formulas larger than this are not drawn (an error is shown instead).
 constexpr qreal kMaxExtent = 4096;
