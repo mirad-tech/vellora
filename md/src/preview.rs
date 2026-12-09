@@ -186,6 +186,25 @@ impl Tree {
     }
   }
 }
+pub(crate) fn is_dangerous_html_tag(name: &str) -> bool {
+  matches!(
+    name,
+    "script"
+      | "style"
+      | "iframe"
+      | "object"
+      | "embed"
+      | "svg"
+      | "math"
+      | "template"
+      | "noscript"
+      | "textarea"
+      | "title"
+      | "xmp"
+      | "plaintext"
+  )
+}
+
 struct Sink(RefCell<Tree>);
 impl TokenSink for Sink {
   type Handle = ();
@@ -201,22 +220,7 @@ impl TokenSink for Sink {
     match token {
       Token::TagToken(tag) => {
         let name = tag.name.to_string();
-        let dangerous = matches!(
-          name.as_str(),
-          "script"
-            | "style"
-            | "iframe"
-            | "object"
-            | "embed"
-            | "svg"
-            | "math"
-            | "template"
-            | "noscript"
-            | "textarea"
-            | "title"
-            | "xmp"
-            | "plaintext"
-        );
+        let dangerous = is_dangerous_html_tag(&name);
         if !tree.suppressed.is_empty() {
           if tag.kind == TagKind::EndTag && tree.suppressed.last() == Some(&name) {
             tree.suppressed.pop();
@@ -312,7 +316,7 @@ impl TokenSink for Sink {
 // must not contain active non-HTTP protocols or protocol-relative targets.
 // Remote http(s) images are kept as image runs: the app shows their alt text
 // and fetches nothing unless the user turned on network images.
-fn safe_target(value: &str, image: bool) -> bool {
+fn safe_target(value: &str) -> bool {
   let value = value.trim();
   if value.is_empty()
     || value.chars().any(char::is_control)
@@ -322,7 +326,6 @@ fn safe_target(value: &str, image: bool) -> bool {
     return false;
   }
   if let Some((scheme, _)) = value.split_once(':') {
-    let _ = image;
     return scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
   }
   !value.starts_with('/')
@@ -364,14 +367,14 @@ fn inlines(nodes: &[Node], marks: &Marks) -> Vec<Inline> {
       }
       "code" => out.push(Inline::Code { text: node.text(), marks }),
       "a" => {
-        if safe_target(node.attr("href"), false) {
+        if safe_target(node.attr("href")) {
           marks.link =
             Some(Link { href: node.attr("href").to_string(), title: title(node), reference: None });
         }
         out.extend(inlines(&node.children, &marks));
       }
       "img" => {
-        if safe_target(node.attr("src"), true) {
+        if safe_target(node.attr("src")) {
           out.push(Inline::Image {
             src: node.attr("src").into(),
             alt: node.attr("alt").into(),
@@ -394,17 +397,6 @@ fn title(node: &Node) -> Option<String> {
     None
   } else {
     Some(node.attr("title").into())
-  }
-}
-fn flush(nodes: &mut Vec<&Node>, out: &mut Vec<Block>) {
-  let mut runs = Vec::new();
-  for node in nodes.drain(..) {
-    runs.extend(inlines(std::slice::from_ref(node), &Marks::default()));
-  }
-  if runs.iter().any(|run| {
-    !run.plain().trim().is_empty() || matches!(run, Inline::Image { .. } | Inline::HardBreak { .. })
-  }) {
-    out.push(Block::Paragraph(trim_runs(runs)));
   }
 }
 // HTML source indentation around a paragraph's content is not content: a
@@ -487,7 +479,8 @@ fn aligned_blocks(nodes: &[Node], inherited: Alignment) -> Vec<(Block, Alignment
         let language = code.and_then(|n| {
           n.attr("class").split_whitespace().find_map(|c| c.strip_prefix("language-").map(str::to_string))
         });
-        let text = node.text().strip_suffix('\n').unwrap_or(&node.text()).to_string();
+        let raw = node.text();
+        let text = raw.strip_suffix('\n').unwrap_or(&raw).to_string();
         push(Block::CodeBlock { language, text });
       }
       "hr" => push(Block::HorizontalRule),
@@ -499,9 +492,15 @@ fn aligned_blocks(nodes: &[Node], inherited: Alignment) -> Vec<(Block, Alignment
   out
 }
 fn flush_aligned(nodes: &mut Vec<&Node>, out: &mut Vec<(Block, Alignment)>, align: Alignment) {
-  let mut blocks = Vec::new();
-  flush(nodes, &mut blocks);
-  out.extend(blocks.into_iter().map(|block| (block, align)));
+  let mut runs = Vec::new();
+  for node in nodes.drain(..) {
+    runs.extend(inlines(std::slice::from_ref(node), &Marks::default()));
+  }
+  if runs.iter().any(|run| {
+    !run.plain().trim().is_empty() || matches!(run, Inline::Image { .. } | Inline::HardBreak { .. })
+  }) {
+    out.push((Block::Paragraph(trim_runs(runs)), align));
+  }
 }
 fn first_image(nodes: &[Node]) -> Option<&Node> {
   for node in nodes {
@@ -526,12 +525,12 @@ fn picture_sources<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
 }
 fn first_candidate(srcset: &str) -> Option<String> {
   let candidate = srcset.split(',').next()?.split_whitespace().next()?.trim();
-  (!candidate.is_empty() && safe_target(candidate, true)).then(|| candidate.to_string())
+  (!candidate.is_empty() && safe_target(candidate)).then(|| candidate.to_string())
 }
 fn collect_pictures(nodes: &[Node], out: &mut Vec<Picture>) {
   for node in nodes {
     if node.tag == "picture" {
-      if let Some(image) = first_image(&node.children).filter(|image| safe_target(image.attr("src"), true)) {
+      if let Some(image) = first_image(&node.children).filter(|image| safe_target(image.attr("src"))) {
         let mut sources = Vec::new();
         picture_sources(&node.children, &mut sources);
         let mut picture = Picture { src: image.attr("src").to_string(), dark: None, light: None };
@@ -552,75 +551,56 @@ fn collect_pictures(nodes: &[Node], out: &mut Vec<Picture>) {
     collect_pictures(&node.children, out);
   }
 }
-fn table(node: &Node) -> Block {
-  fn rows<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
-    for node in nodes {
-      if node.tag == "tr" {
-        out.push(node);
-      } else if matches!(node.tag.as_str(), "thead" | "tbody" | "tfoot") {
-        rows(&node.children, out);
-      }
+fn collect_table_rows<'a>(nodes: &'a [Node], out: &mut Vec<&'a Node>) {
+  for node in nodes {
+    if node.tag == "tr" {
+      out.push(node);
+    } else if matches!(node.tag.as_str(), "thead" | "tbody" | "tfoot") {
+      collect_table_rows(&node.children, out);
     }
   }
+}
+
+fn row_cells(row: &Node) -> impl Iterator<Item = &Node> {
+  row.children.iter().filter(|n| matches!(n.tag.as_str(), "th" | "td"))
+}
+
+fn table(node: &Node) -> Block {
   let mut source_rows = Vec::new();
-  rows(&node.children, &mut source_rows);
-  let mut values: Vec<Vec<Vec<Inline>>> = source_rows
-    .iter()
-    .map(|row| {
-      row
-        .children
-        .iter()
-        .filter(|n| matches!(n.tag.as_str(), "th" | "td"))
-        .map(|n| inlines(&n.children, &Marks::default()))
-        .collect()
-    })
-    .collect();
+  collect_table_rows(&node.children, &mut source_rows);
+  let mut values = Vec::with_capacity(source_rows.len());
+  let mut spans = Vec::with_capacity(source_rows.len());
+  let mut cell_headers = Vec::with_capacity(source_rows.len());
+  for row in &source_rows {
+    let (mut row_vals, mut row_spans, mut row_hdrs) = (Vec::new(), Vec::new(), Vec::new());
+    for cell in row_cells(row) {
+      row_vals.push(inlines(&cell.children, &Marks::default()));
+      row_spans.push((
+        cell.attr("colspan").parse::<usize>().unwrap_or(1).clamp(1, 1000),
+        cell_rowspan(cell, row, &node.children),
+      ));
+      row_hdrs.push(CellHeader {
+        header: cell.tag == "th",
+        scope: match cell.attr("scope").to_ascii_lowercase().as_str() {
+          "" | "auto" => HeaderScope::Auto,
+          "row" => HeaderScope::Row,
+          "col" => HeaderScope::Column,
+          "rowgroup" => HeaderScope::RowGroup,
+          "colgroup" => HeaderScope::ColumnGroup,
+          _ => HeaderScope::Unknown,
+        },
+      });
+    }
+    values.push(row_vals);
+    spans.push(row_spans);
+    cell_headers.push(row_hdrs);
+  }
   let header = if values.is_empty() { Vec::new() } else { values.remove(0) };
-  let spans = source_rows
-    .iter()
-    .map(|row| {
-      row
-        .children
-        .iter()
-        .filter(|n| matches!(n.tag.as_str(), "th" | "td"))
-        .map(|n| {
-          (
-            n.attr("colspan").parse::<usize>().unwrap_or(1).clamp(1, 1000),
-            cell_rowspan(n, row, &node.children),
-          )
-        })
-        .collect()
-    })
-    .collect();
   let header_is_body = source_rows.first().is_some_and(|row| !row.children.iter().any(|n| n.tag == "th"));
-  let cell_headers = source_rows
-    .iter()
-    .map(|row| {
-      row
-        .children
-        .iter()
-        .filter(|n| matches!(n.tag.as_str(), "th" | "td"))
-        .map(|cell| CellHeader {
-          header: cell.tag == "th",
-          scope: match cell.attr("scope").to_ascii_lowercase().as_str() {
-            "" | "auto" => HeaderScope::Auto,
-            "row" => HeaderScope::Row,
-            "col" => HeaderScope::Column,
-            "rowgroup" => HeaderScope::RowGroup,
-            "colgroup" => HeaderScope::ColumnGroup,
-            _ => HeaderScope::Unknown,
-          },
-        })
-        .collect()
-    })
-    .collect();
   let align = source_rows
     .first()
     .map(|row| {
-      row
-        .children
-        .iter()
-        .filter(|n| matches!(n.tag.as_str(), "td" | "th"))
+      row_cells(row)
         .map(|cell| match cell.attr("align").to_ascii_lowercase().as_str() {
           "left" => Alignment::Left,
           "center" => Alignment::Center,
@@ -654,17 +634,8 @@ fn cell_rowspan(cell: &Node, row: &Node, nodes: &[Node]) -> usize {
 fn bounded_layout(nodes: &[Node]) -> bool {
   for node in nodes {
     if node.tag == "table" {
-      fn collect<'a>(nodes: &'a [Node], rows: &mut Vec<&'a Node>) {
-        for node in nodes {
-          if node.tag == "tr" {
-            rows.push(node);
-          } else if matches!(node.tag.as_str(), "thead" | "tbody" | "tfoot") {
-            collect(&node.children, rows);
-          }
-        }
-      }
       let mut rows = Vec::new();
-      collect(&node.children, &mut rows);
+      collect_table_rows(&node.children, &mut rows);
       if rows.len() > 256 {
         return false;
       }

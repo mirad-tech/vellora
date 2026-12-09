@@ -15,7 +15,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFileSystemModel>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QItemSelectionModel>
@@ -27,7 +26,6 @@
 #include <QAction>
 #include <QPushButton>
 #include <QShowEvent>
-#include <QStyle>
 #include <QScrollBar>
 #include <QSortFilterProxyModel>
 #include <QStackedWidget>
@@ -64,10 +62,6 @@ Qt::CaseSensitivity pathCase() {
 #else
   return Qt::CaseSensitive;
 #endif
-}
-
-QIcon strokeGlyph(const QString& body, const QColor& colour) {
-  return chromeStrokeIcon(body, colour);
 }
 
 const char* const kFolderSvg = "<path d='M2.5 5.5a1 1 0 0 1 1-1h4l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z'/>";
@@ -245,34 +239,30 @@ class FileTreeView final : public QTreeView {
     drag->exec(Qt::MoveAction, Qt::MoveAction);
   }
 
+  static bool acceptMove(QDropEvent* event, bool allow = true) {
+    if (allow && event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) {
+      event->setDropAction(Qt::MoveAction);
+      event->accept();
+      return true;
+    }
+    event->ignore();
+    return false;
+  }
+
   void dragEnterEvent(QDragEnterEvent* event) override {
     // Files from other programs go on to the window, which opens them.
-    if (!event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) {
-      event->ignore();
-      return;
-    }
-    setState(DraggingState);
-    event->setDropAction(Qt::MoveAction);
-    event->accept();
+    if (acceptMove(event)) setState(DraggingState);
   }
 
   void dragMoveEvent(QDragMoveEvent* event) override {
-    if (!event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) {
-      event->ignore();
-      return;
-    }
+    if (!event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) { event->ignore(); return; }
     // Scrolls near the edges and opens a hovered folder. It refuses the drop
     // itself, as the model is read-only; the decision is made below.
     QTreeView::dragMoveEvent(event);
     const QString directory = directoryAt(event->position().toPoint());
     const bool allowed = panel_->canMoveInto(draggedPath(event->mimeData()), directory);
     setDropTarget(allowed ? panel_->indexForPath(directory) : QModelIndex());
-    if (allowed) {
-      event->setDropAction(Qt::MoveAction);
-      event->accept();
-    } else {
-      event->ignore();
-    }
+    acceptMove(event, allowed);
   }
 
   void dragLeaveEvent(QDragLeaveEvent* event) override {
@@ -284,18 +274,10 @@ class FileTreeView final : public QTreeView {
     stopAutoScroll();
     setState(NoState);
     setDropTarget(QModelIndex());
-    if (!event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) {
-      event->ignore();
-      return;
-    }
+    if (!event->mimeData()->hasFormat(FileTreePanel::moveMimeType())) { event->ignore(); return; }
     const QString path = draggedPath(event->mimeData());
     const QString directory = directoryAt(event->position().toPoint());
-    if (!panel_->canMoveInto(path, directory)) {
-      event->ignore();
-      return;
-    }
-    event->setDropAction(Qt::MoveAction);
-    event->accept();
+    if (!acceptMove(event, panel_->canMoveInto(path, directory))) return;
     // After the drag has ended: the move may ask a question first.
     QTimer::singleShot(0, panel_, [panel = panel_, path, directory] { panel->requestMove(path, directory); });
   }
@@ -392,21 +374,22 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(4);
 
-  header_ = new QWidget(this);
-  header_->setFixedHeight(32);
-  auto* headerLayout = new QHBoxLayout(header_);
+  auto* header = new QWidget(this);
+  header->setFixedHeight(32);
+  auto* headerLayout = new QHBoxLayout(header);
   headerLayout->setContentsMargins(8, 0, 12, 0);
   headerLayout->setSpacing(2);
-  titleLabel_ = new QLabel(ui::tr("文件"), header_);
+  titleLabel_ = new QLabel(ui::tr("文件"), header);
+  titleLabel_->setObjectName(QStringLiteral("fileTreeTitle"));
   titleLabel_->setTextFormat(Qt::PlainText);
   titleLabel_->setMinimumWidth(0);
   titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   headerLayout->addWidget(titleLabel_, 1);
-  newButton_ = headerButton(header_, ui::tr("新建 Markdown 文件"));
-  folderButton_ = headerButton(header_, ui::tr("打开文件夹"));
-  collapseButton_ = headerButton(header_, ui::tr("全部折叠"));
+  newButton_ = headerButton(header, ui::tr("新建 Markdown 文件"));
+  folderButton_ = headerButton(header, ui::tr("打开文件夹"));
+  collapseButton_ = headerButton(header, ui::tr("全部折叠"));
   for (auto* button : {newButton_, folderButton_, collapseButton_}) headerLayout->addWidget(button);
-  layout->addWidget(header_);
+  layout->addWidget(header);
 
   tree_ = new FileTreeView(this);
   tree_->setObjectName(QStringLiteral("fileTree"));
@@ -432,11 +415,13 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   emptyLayout->setContentsMargins(8, 8, 12, 8);
   emptyLayout->setSpacing(10);
   emptyLabel_ = new QLabel(ui::tr("还没有打开文件夹。"), empty_);
+  emptyLabel_->setObjectName(QStringLiteral("fileTreeEmptyLabel"));
   emptyLabel_->setWordWrap(true);
   emptyButton_ = new QPushButton(ui::tr("打开文件夹"), empty_);
   emptyButton_->setCursor(Qt::PointingHandCursor);
   emptyButton_->setFixedHeight(32);
   emptyHint_ = new QLabel(ui::tr("也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。"), empty_);
+  emptyHint_->setObjectName(QStringLiteral("fileTreeEmptyHint"));
   emptyHint_->setWordWrap(true);
   emptyLayout->addWidget(emptyLabel_);
   emptyLayout->addWidget(emptyButton_, 0, Qt::AlignLeft);
@@ -472,9 +457,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   connect(&renameTimer_, &QTimer::timeout, this, &FileTreePanel::tryBeginRename);
 
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &FileTreePanel::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &FileTreePanel::applyTheme);
   refreshHeader();
 }
 
@@ -487,43 +470,34 @@ FileTreePanel::~FileTreePanel() {
 
 void FileTreePanel::applyTheme() {
   const QString hover = theme::rgbaCss(theme::hover());
-  // The sidebar paints the column; the panel only lays out its rows.
-  const QString panel = QStringLiteral("#fileTreePanel { background: transparent; border: 0; }");
-  setStyleSheet(panel + QStringLiteral(
-      "QToolButton { border: 0; border-radius: 6px; background: transparent; color: %1; font-size: 16px; }"
-      "QToolButton:hover:enabled { background: %2; }"
-      "QToolButton:focus { outline: 0; }"
-      // Rows paint their own strip: the style must not add the selection
-      // colour under the indentation or a focus rectangle.
-      "QTreeView { background: transparent; border: 0; outline: 0; show-decoration-selected: 0;"
-      "  selection-background-color: transparent; }"
-      "QTreeView::item { border: 0; }"
-      "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"
-      "QScrollBar:vertical { width: 10px; background: transparent; margin: 0; border: 0; }"
-      "QScrollBar::handle:vertical { background: %3; margin: 0 1px 0 5px; border-radius: 2px; min-height: 32px; }"
-      "QScrollBar::handle:vertical:hover { background: %4; }"
-      "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: 0; background: transparent; }"
-      "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: 0; }"
-      "QLineEdit#fileTreeRenameEditor { border: 1px solid %5; border-radius: 6px; padding: 0 5px;"
-      "  background: %6; color: %7; font-size: 13px; selection-background-color: %8; selection-color: %7; }")
-      .arg(theme::muted().name(), hover, theme::rgbaCss(theme::scrollbarThumb()),
-           theme::rgbaCss(theme::scrollbarThumbHover()), theme::rgbaCss(theme::borderStrong()), theme::raised().name(),
-           theme::text().name(), theme::selectionBg().name()));
-  titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
-  emptyLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
-  emptyHint_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::faint().name()));
-  emptyButton_->setStyleSheet(QStringLiteral(
-      "QPushButton { border: 1px solid %1; border-radius: 8px; padding: 0 12px; background: transparent;"
-      "  color: %2; font-size: 13px; }"
-      "QPushButton:hover { background: %3; }"
-      "QPushButton:focus { outline: 0; }")
-      .arg(theme::rgbaCss(theme::borderStrong()), theme::text().name(), hover));
-  newButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
-  folderButton_->setIcon(strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
-  collapseButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted()));
-  glyphs_[kGlyphFolder] = strokeGlyph(QString::fromLatin1(kFolderSvg), theme::muted());
-  glyphs_[kGlyphFolderOpen] = strokeGlyph(QString::fromLatin1(kFolderOpenSvg), theme::muted());
-  glyphs_[kGlyphFile] = strokeGlyph(QString::fromLatin1(kFileSvg), theme::faint());
+  setStyleSheet(
+      QStringLiteral(
+          "#fileTreePanel { background: transparent; border: 0; }"
+          "QToolButton { border: 0; border-radius: 6px; background: transparent; color: %1; font-size: 16px; }"
+          "QToolButton:hover:enabled { background: %2; }"
+          "QToolButton:focus { outline: 0; }"
+          "QLabel#fileTreeTitle { color: %1; font-size: 12px; }"
+          "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
+          "QLabel#fileTreeEmptyHint { color: %7; font-size: 12px; }"
+          "#fileTreePanel QPushButton { border: 1px solid %3; border-radius: 8px; padding: 0 12px;"
+          "  background: transparent; color: %5; font-size: 13px; }"
+          "#fileTreePanel QPushButton:hover { background: %2; }"
+          "#fileTreePanel QPushButton:focus { outline: 0; }"
+          "QTreeView { background: transparent; border: 0; outline: 0; show-decoration-selected: 0;"
+          "  selection-background-color: transparent; }"
+          "QTreeView::item { border: 0; }"
+          "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"
+          "QLineEdit#fileTreeRenameEditor { border: 1px solid %3; border-radius: 6px; padding: 0 5px;"
+          "  background: %4; color: %5; font-size: 13px; selection-background-color: %6; selection-color: %5; }")
+          .arg(theme::muted().name(), hover, theme::rgbaCss(theme::borderStrong()), theme::raised().name(),
+               theme::text().name(), theme::selectionBg().name(), theme::faint().name()) +
+      theme::verticalScrollBarCss(true));
+  newButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
+  folderButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
+  collapseButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted()));
+  glyphs_[kGlyphFolder] = chromeStrokeIcon(QString::fromLatin1(kFolderSvg), theme::muted());
+  glyphs_[kGlyphFolderOpen] = chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted());
+  glyphs_[kGlyphFile] = chromeStrokeIcon(QString::fromLatin1(kFileSvg), theme::faint());
   tree_->viewport()->update();
   update();
 }
@@ -557,12 +531,27 @@ void FileTreePanel::refreshHeader() {
 
 // ---------------------------------------------------------------- model
 
+void FileTreePanel::replaceTreeModel(QAbstractItemModel* model) {
+  QItemSelectionModel* selection = tree_->selectionModel();
+  tree_->setModel(model);
+  delete selection;
+}
+
+void FileTreePanel::resolveRoot() {
+  // Read once here: never while painting or on every keystroke.
+  const QString resolved = rootPath_.isEmpty() ? QString() : normalizedPath(QFileInfo(rootPath_).canonicalFilePath());
+  rootResolved_ = samePath(resolved, rootPath_) ? QString() : resolved;
+}
+
+void FileTreePanel::requestDelete(const QString& path) {
+  cancelRename();
+  emit deleteRequested(path);
+}
+
 void FileTreePanel::releaseModel() {
   cancelRename();
   if (!model_) return;
-  QItemSelectionModel* selection = tree_->selectionModel();
-  tree_->setModel(nullptr);
-  delete selection;
+  replaceTreeModel(nullptr);
   // Deleting the model stops its file-info thread and closes every directory
   // watch before this returns.
   delete std::exchange(proxy_, nullptr);
@@ -583,9 +572,7 @@ void FileTreePanel::rebuildModel() {
   filter->root = rootPath_;
   filter->setSourceModel(model_);
   proxy_ = filter;
-  QItemSelectionModel* previous = tree_->selectionModel();
-  tree_->setModel(proxy_);
-  delete previous;
+  replaceTreeModel(proxy_);
   for (int column = 1; column < model_->columnCount(); ++column) tree_->setColumnHidden(column, true);
   const QModelIndex root = model_->setRootPath(rootPath_);
   model_->sort(0, Qt::AscendingOrder);
@@ -599,15 +586,9 @@ void FileTreePanel::rebuildModel() {
     }
     positionRenameEditor();
   });
-  connect(proxy_, &QAbstractItemModel::rowsInserted, this, [this] {
-    QTimer::singleShot(0, this, &FileTreePanel::positionRenameEditor);
-  });
-  connect(proxy_, &QAbstractItemModel::rowsRemoved, this, [this] {
-    QTimer::singleShot(0, this, &FileTreePanel::positionRenameEditor);
-  });
-  connect(proxy_, &QAbstractItemModel::layoutChanged, this, [this] {
-    QTimer::singleShot(0, this, &FileTreePanel::positionRenameEditor);
-  });
+  connect(proxy_, &QAbstractItemModel::rowsInserted, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
+  connect(proxy_, &QAbstractItemModel::rowsRemoved, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
+  connect(proxy_, &QAbstractItemModel::layoutChanged, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
   restoreExpanded();
   if (revealPending_.isEmpty() && isInside(currentFile_, rootPath_)) revealPending_ = currentFile_;
   applyReveal();
@@ -628,9 +609,7 @@ void FileTreePanel::setRootPath(const QString& path) {
   const QString root = expandedPath(path);
   if (root == rootPath_) return;
   rootPath_ = root;
-  // Read once here: never while painting or on every keystroke.
-  const QString resolved = root.isEmpty() ? QString() : normalizedPath(QFileInfo(root).canonicalFilePath());
-  rootResolved_ = samePath(resolved, root) ? QString() : resolved;
+  resolveRoot();
   expanded_.clear();
   pendingScroll_ = -1;
   revealPending_.clear();
@@ -647,9 +626,8 @@ void FileTreePanel::showEvent(QShowEvent* event) {
 void FileTreePanel::hideEvent(QHideEvent* event) {
   QFrame::hideEvent(event);
   // A minimised window keeps its listing; only a real hide releases it.
-  if (event->spontaneous() || (window() && window()->isMinimized()) || !model_) return;
-  pendingScroll_ = tree_->verticalScrollBar()->value();
-  releaseModel();
+  if (event->spontaneous() || (window() && window()->isMinimized())) return;
+  suspendWatching();
 }
 
 void FileTreePanel::suspendWatching() {
@@ -672,8 +650,7 @@ void FileTreePanel::resumeWatching(const QString& renamedFrom, const QString& re
     expanded_ = rebased;
     rootPath_ = rebase(rootPath_);
     currentFile_ = rebase(currentFile_);
-    const QString resolved = normalizedPath(QFileInfo(rootPath_).canonicalFilePath());
-    rootResolved_ = samePath(resolved, rootPath_) ? QString() : resolved;
+    resolveRoot();
   }
   if (isVisible() && !rootPath_.isEmpty()) rebuildModel();
   refreshHeader();
@@ -821,10 +798,7 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   QAction* chosen = menu.exec(tree_->viewport()->mapToGlobal(position));
   if (chosen == create) emit newFileRequested(targetDirectory(index));
   else if (chosen && chosen == rename) beginRename(path);
-  else if (chosen && chosen == remove) {
-    cancelRename();
-    emit deleteRequested(path);
-  }
+  else if (chosen && chosen == remove) requestDelete(path);
   else if (chosen == copy) QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(path));
 }
 
@@ -855,18 +829,18 @@ bool FileTreePanel::eventFilter(QObject* watched, QEvent* event) {
   }
   if (watched == tree_ && event->type() == QEvent::KeyPress) {
     const auto* key = static_cast<QKeyEvent*>(event);
+    const QModelIndex current = tree_->currentIndex();
     if ((key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
         (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
-      activate(tree_->currentIndex(), false);
+      activate(current, false);
       return true;
     }
-    if (shortcuts::matches(shortcuts::Action::Rename, key) && tree_->currentIndex().isValid()) {
-      beginRename(pathForIndex(tree_->currentIndex()));
+    if (current.isValid() && shortcuts::matches(shortcuts::Action::Rename, key)) {
+      beginRename(pathForIndex(current));
       return true;
     }
-    if (shortcuts::matches(shortcuts::Action::Delete, key) && tree_->currentIndex().isValid()) {
-      cancelRename();
-      emit deleteRequested(pathForIndex(tree_->currentIndex()));
+    if (current.isValid() && shortcuts::matches(shortcuts::Action::Delete, key)) {
+      requestDelete(pathForIndex(current));
       return true;
     }
   }
@@ -974,7 +948,7 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   auto* row = new QHBoxLayout(header);
   row->setContentsMargins(2, 0, 12, 0);
   row->setSpacing(2);
-  const auto makeTab = [header, row](const QString& text) {
+  const auto makeTab = [this, header, row](Tab kind, const QString& text) {
     auto* tab = new QToolButton(header);
     tab->setObjectName(QStringLiteral("sideTab"));
     tab->setText(text);
@@ -985,11 +959,16 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
     tab->setFixedHeight(26);
     tab->setCursor(Qt::PointingHandCursor);
     tab->setFocusPolicy(Qt::TabFocus);
+    connect(tab, &QToolButton::clicked, this, [this, kind] {
+      preferred_ = kind;
+      showTab(kind);
+      emit tabChosen(kind);
+    });
     row->addWidget(tab);
     return tab;
   };
-  filesTab_ = makeTab(ui::tr("文件"));
-  outlineTab_ = makeTab(ui::tr("大纲"));
+  filesTab_ = makeTab(Files, ui::tr("文件"));
+  outlineTab_ = makeTab(Outline, ui::tr("大纲"));
   row->addStretch(1);
   closeButton_ = headerButton(header, ui::tr("关闭侧边栏"), 26);
   closeButton_->setObjectName(QStringLiteral("sideClose"));
@@ -1004,22 +983,10 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   stack_->addWidget(outline_);
   layout->addWidget(stack_, 1);
 
-  connect(filesTab_, &QToolButton::clicked, this, [this] {
-    preferred_ = Files;
-    showTab(Files);
-    emit tabChosen(Files);
-  });
-  connect(outlineTab_, &QToolButton::clicked, this, [this] {
-    preferred_ = Outline;
-    showTab(Outline);
-    emit tabChosen(Outline);
-  });
   connect(closeButton_, &QToolButton::clicked, this, &SidePanel::closeRequested);
 
   applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &SidePanel::applyTheme);
-  }
+  theme::onColorSchemeChanged(this, &SidePanel::applyTheme);
   refreshTabs();
 }
 
@@ -1093,7 +1060,6 @@ void SidePanel::applyTheme() {
       "QToolButton#sideClose:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
            theme::disabled().name()));
-  closeButton_->setIcon(strokeGlyph(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
-  if (auto* effect = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) effect->setColor(theme::shadowColor());
+  closeButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
   update();
 }

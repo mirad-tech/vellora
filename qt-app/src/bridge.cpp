@@ -34,7 +34,6 @@ char* vellora_image_stat(const char* documentPath, const char* src);
 char* vellora_image(const char* documentPath, const char* src);
 char* vellora_inspect_link(const char* documentPath, const char* href);
 char* vellora_open_link(const char* documentPath, const char* href);
-char* vellora_open_external(const char* url);
 char* vellora_session_matches(const char* path);
 char* vellora_rename(const char* path, const char* newName);
 char* vellora_create_markdown(const char* directory, const char* name);
@@ -209,9 +208,7 @@ ImageReadResult::ImageReadResult(ImageReadResult&& other) noexcept
 
 ImageReadResult& ImageReadResult::operator=(ImageReadResult&& other) noexcept {
   if (this != &other) {
-    if (data != nullptr) {
-      vellora_free_bytes(data, static_cast<size_t>(size));
-    }
+    if (data != nullptr) vellora_free_bytes(data, static_cast<size_t>(size));
     status = std::move(other.status);
     data = std::exchange(other.data, nullptr);
     size = std::exchange(other.size, 0);
@@ -220,14 +217,10 @@ ImageReadResult& ImageReadResult::operator=(ImageReadResult&& other) noexcept {
 }
 
 ImageReadResult::~ImageReadResult() {
-  if (data != nullptr) {
-    vellora_free_bytes(data, static_cast<size_t>(size));
-  }
+  if (data != nullptr) vellora_free_bytes(data, static_cast<size_t>(size));
 }
 
-QJsonObject openDocument(const QString& path) {
-  return consume(vellora_open(utf8(path).constData()));
-}
+QJsonObject openDocument(const QString& path) { return consume(vellora_open(utf8(path).constData())); }
 
 QJsonObject planFor(const QString& markdown) {
   const QByteArray content = utf8(markdown);
@@ -236,17 +229,14 @@ QJsonObject planFor(const QString& markdown) {
 
 QJsonObject saveDocument(const QString& path, const QString& content, const QString& conflictToken) {
   const QByteArray text = utf8(content);
-  return consume(vellora_save_n(utf8(path).constData(), bytes(text), length(text),
-                                utf8(conflictToken).constData()));
+  return consume(vellora_save_n(utf8(path).constData(), bytes(text), length(text), utf8(conflictToken).constData()));
 }
 
 ImageReadResult readImage(const QString& documentPath, const QString& source) {
-  const QByteArray docBytes = utf8(documentPath);
-  const QByteArray srcBytes = utf8(source);
   uint8_t* rawData = nullptr;
   size_t rawLen = 0;
   ImageReadResult result;
-  result.status = consume(vellora_image_read(docBytes.constData(), srcBytes.constData(), &rawData, &rawLen));
+  result.status = consume(vellora_image_read(utf8(documentPath).constData(), utf8(source).constData(), &rawData, &rawLen));
   result.data = rawData;
   result.size = static_cast<qsizetype>(rawLen);
   return result;
@@ -255,21 +245,14 @@ ImageReadResult readImage(const QString& documentPath, const QString& source) {
 QJsonObject statImage(const QString& documentPath, const QString& source) {
   return consume(vellora_image_stat(utf8(documentPath).constData(), utf8(source).constData()));
 }
-
 QJsonObject resolveImage(const QString& documentPath, const QString& source) {
   return consume(vellora_image(utf8(documentPath).constData(), utf8(source).constData()));
 }
-
 QJsonObject inspectLink(const QString& documentPath, const QString& href) {
   return consume(vellora_inspect_link(utf8(documentPath).constData(), utf8(href).constData()));
 }
-
 QJsonObject openLink(const QString& documentPath, const QString& href) {
   return consume(vellora_open_link(utf8(documentPath).constData(), utf8(href).constData()));
-}
-
-QJsonObject openExternal(const QString& url) {
-  return consume(vellora_open_external(utf8(url).constData()));
 }
 
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits) {
@@ -278,50 +261,32 @@ QJsonObject spliceSegments(const QString& content, const QJsonArray& edits) {
   return consume(vellora_splice_text_n(bytes(draft), length(draft), payload.constData()));
 }
 
-QJsonObject sessionMatches(const QString& path) {
-  return consume(vellora_session_matches(utf8(path).constData()));
-}
-
+QJsonObject sessionMatches(const QString& path) { return consume(vellora_session_matches(utf8(path).constData())); }
 QJsonObject renameEntry(const QString& path, const QString& newName) {
   return consume(vellora_rename(utf8(path).constData(), utf8(newName).constData()));
 }
-
 QJsonObject createMarkdown(const QString& directory, const QString& name) {
   return consume(vellora_create_markdown(utf8(directory).constData(), utf8(name).constData()));
 }
-
 QJsonObject removeEmptyMarkdown(const QString& path) {
   return consume(vellora_remove_empty_markdown(utf8(path).constData()));
 }
-
 QJsonObject inspectMove(const QString& path, const QString& directory, const QString* draft) {
   const QByteArray text = draft != nullptr ? utf8(*draft) : QByteArray();
   return consume(vellora_inspect_move(utf8(path).constData(), utf8(directory).constData(), bytes(text),
                                       length(text), draft != nullptr ? 1 : 0));
 }
-
 QJsonObject moveEntry(const QString& path, const QString& directory) {
   return consume(vellora_move_entry(utf8(path).constData(), utf8(directory).constData()));
 }
-
-QJsonObject inspectDelete(const QString& path) {
-  return consume(vellora_inspect_delete(utf8(path).constData()));
-}
-
+QJsonObject inspectDelete(const QString& path) { return consume(vellora_inspect_delete(utf8(path).constData())); }
 QJsonObject deleteEntry(const QString& path, bool permanent) {
   return consume(vellora_delete_entry(utf8(path).constData(), permanent ? 1 : 0, &deleteOnDisk));
 }
-
 void setDiskDeleterForTesting(DiskDeleter deleter) { diskDeleter() = std::move(deleter); }
-
-QString version() {
-  const QJsonObject result = consume(vellora_version());
-  return result.value("version").toString();
-}
-
+QString version() { return consume(vellora_version()).value("version").toString(); }
 bool setLanguage(const QString& tag) {
-  const QByteArray value = utf8(tag);
-  return consume(vellora_set_language(value.constData())).value("ok").toBool();
+  return consume(vellora_set_language(utf8(tag).constData())).value("ok").toBool();
 }
 
 }  // namespace bridge

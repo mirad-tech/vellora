@@ -1,18 +1,11 @@
-QT += core gui widgets svg testlib network
-CONFIG += c++17 testcase console
-CONFIG -= debug_and_release app_bundle
-TEMPLATE = app
+include($$PWD/test_common.pri)
+QT += svg network
 TARGET = vellora-chrome-accessibility-regressions
-DEFINES += NOMINMAX WIN32_LEAN_AND_MEAN
-INCLUDEPATH += $$PWD/../src
-SOURCES += chrome_accessibility_regressions.cpp ../src/bridge.cpp ../src/chrome.cpp
-HEADERS += ../src/bridge.h ../src/chrome.h ../src/theme.h
 include($$PWD/../bridge.pri)
 RESOURCES += $$PWD/../resources.qrc
-
+SOURCES += chrome_accessibility_regressions.cpp $$PWD/../src/bridge.cpp $$PWD/../src/chrome.cpp
+HEADERS += $$PWD/../src/bridge.h $$PWD/../src/chrome.h $$PWD/../src/image_decode.h $$PWD/../src/theme.h
 win32-msvc* {
     QMAKE_LFLAGS += /MANIFESTINPUT:$$shell_quote($$shell_path($$PWD/../windows.manifest))
     PRE_TARGETDEPS += $$quote($$PWD/../windows.manifest)
 }
-
-HEADERS += $$PWD/../src/image_decode.h

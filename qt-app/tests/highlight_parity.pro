@@ -1,8 +1,4 @@
-QT += core gui widgets testlib
-CONFIG += c++17 testcase console
-CONFIG -= debug_and_release app_bundle
-TEMPLATE = app
+include($$PWD/test_common.pri)
 TARGET = vellora-highlight-parity
-INCLUDEPATH += $$PWD/../src
-SOURCES += highlight_parity.cpp ../src/code_highlight.cpp
-HEADERS += ../src/code_highlight.h ../src/theme.h
+SOURCES += highlight_parity.cpp $$PWD/../src/code_highlight.cpp
+HEADERS += $$PWD/../src/code_highlight.h $$PWD/../src/theme.h

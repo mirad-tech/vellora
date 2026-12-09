@@ -2,28 +2,29 @@
 //!
 //! * `parse` turns Markdown bytes into a neutral document model while retaining
 //!   the source bytes of every top-level block.
-//! * `export` serializes the model back to Markdown, touching only dirty blocks.
-//! * `PreservedMarkdown` owns the baseline's "return the original spelling when
-//!   the document is structurally unchanged" rule.
+//! * `edit::splice_markdown` splices edited block strings directly into the
+//!   original source so untouched blocks stay byte-identical.
 //!
 //! No HTML/CSS renderer is involved: parsing produces semantic blocks, and the
 //! native view consumes those blocks directly.
 
-pub mod document;
 pub mod edit;
-pub mod export;
 pub mod model;
 pub mod outline;
 pub mod parse;
 pub mod preview;
 
-pub use document::{document_line_ending, PreservedMarkdown};
-pub use edit::{
-  append_at_end, apply_edits, apply_edits_checked, insert_at_start, replace_segment, splice_markdown,
-};
-pub use export::{serialize_block, serialize_inlines, to_markdown};
+pub use edit::splice_markdown;
 pub use model::{
   Alignment, Block, Document, ImageAltSource, Inline, Link, List, Marks, Reference, ReferenceKind, Segment,
   Table,
 };
 pub use parse::parse;
+
+/// The first line break decides, so a file with mixed endings keeps them as they were.
+pub fn document_line_ending(source: &str) -> &'static str {
+  match source.find('\n') {
+    Some(index) if index > 0 && source.as_bytes()[index - 1] == b'\r' => "\r\n",
+    _ => "\n",
+  }
+}

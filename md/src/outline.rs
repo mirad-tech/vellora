@@ -68,22 +68,7 @@ impl HtmlOffsets {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-      let dangerous = matches!(
-        name.as_str(),
-        "script"
-          | "style"
-          | "iframe"
-          | "object"
-          | "embed"
-          | "svg"
-          | "math"
-          | "template"
-          | "noscript"
-          | "textarea"
-          | "title"
-          | "xmp"
-          | "plaintext"
-      );
+      let dangerous = crate::preview::is_dangerous_html_tag(&name);
       let self_closing = inner.trim_end().ends_with('/');
       if !self.suppressed.is_empty() {
         if closing && self.suppressed.last() == Some(&name) {
@@ -105,30 +90,11 @@ impl HtmlOffsets {
         }
         continue;
       }
-      let blocked = self.stack.iter().any(|tag| {
-        matches!(
-          tag.as_str(),
-          "script"
-            | "style"
-            | "iframe"
-            | "object"
-            | "svg"
-            | "math"
-            | "template"
-            | "noscript"
-            | "textarea"
-            | "title"
-            | "xmp"
-            | "plaintext"
-            | "pre"
-            | "code"
-            | "table"
-        )
-      });
+      let blocked = self.stack.iter().any(|tag| matches!(tag.as_str(), "pre" | "code" | "table"));
       if !blocked && name.len() == 2 && name.starts_with('h') && matches!(name.as_bytes()[1], b'1'..=b'6') {
         result.push((name.as_bytes()[1] - b'0', self.start));
       }
-      if !inner.trim_end().ends_with('/')
+      if !self_closing
         && !matches!(name.as_str(), "br" | "hr" | "img" | "input" | "meta" | "link" | "wbr" | "embed")
       {
         self.stack.push(name);

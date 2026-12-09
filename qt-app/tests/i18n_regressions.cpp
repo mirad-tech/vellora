@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
+#include "test_helpers.h"
 
 using ui_language::Language;
 
@@ -37,27 +38,12 @@ class I18nRegressions : public QObject {
       QStringLiteral("dialog-unsaved-quit"), QStringLiteral("dialog-delete-unsaved")};
 
   static void write(const QString& path, const QByteArray& bytes) {
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) qFatal("fixture folder");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
-      qFatal("fixture write");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
   }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer;
-    timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    QTest::qWait(50);
-  }
+  static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w, 50); }
   static SidePanel* side(MainWindow& w) { return w.findChild<SidePanel*>(); }
   static FileTreePanel* panel(MainWindow& w) { return w.findChild<FileTreePanel*>(); }
-  static QToolButton* named(QWidget* parent, const QString& name) {
-    for (auto* button : parent->findChildren<QToolButton*>()) {
-      if (button->accessibleName() == name) return button;
-    }
-    return nullptr;
-  }
+  static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
 
   void shot(QWidget* widget, const QString& name, QWidget* overlay = nullptr) {
     const QString folder = qEnvironmentVariable("VELLORA_I18N_SHOTS");
@@ -171,9 +157,7 @@ class I18nRegressions : public QObject {
   void initTestCase() {
     QVERIFY(files_.isValid());
     // The application's own font and style (main.cpp), so text is measured as shown.
-    QApplication::setFont(theme::uiFont(14));
-    QApplication::setStyle(new AppStyle);
-    QApplication::setPalette(theme::appPalette(QApplication::style()->standardPalette()));
+    test_helpers::installAppUiStyle();
     QApplication::setQuitOnLastWindowClosed(false);
     folder_ = files_.filePath(QStringLiteral("notes"));
     guide_ = folder_ + QStringLiteral("/guide.md");

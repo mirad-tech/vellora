@@ -2,28 +2,13 @@
 #include <QtTest>
 #include "bridge.h"
 #include "document_view.h"
+#include "test_helpers.h"
 
 class SerializationRegressions : public QObject {
   Q_OBJECT
-  static QString save(const QString& original, const DocumentView& view) {
-    QJsonArray edits;
-    for (const auto& edit : view.pendingEdits())
-      edits.append(QJsonObject{{"index", edit.first}, {"markdown", edit.second}});
-    const auto result = bridge::spliceSegments(original, edits);
-    if (!result.value("ok").toBool() || result.value("applied").toInt(-1) != edits.size()) return {};
-    return result.value("content").toString();
-  }
-  static void load(DocumentView& view, const QString& original) {
-    view.resize(820, 900);
-    view.setPlan(bridge::planFor(original).value("plan").toObject(), QString());
-    view.show(); view.setFocus();
-    QCoreApplication::processEvents();
-  }
-  static void insert(DocumentView& view, const QString& text) {
-    QInputMethodEvent event; event.setCommitString(text);
-    QApplication::sendEvent(&view, &event);
-    QCoreApplication::processEvents();
-  }
+  static QString save(const QString& original, const DocumentView& view) { return test_helpers::spliceDraft(view, original); }
+  static void load(DocumentView& view, const QString& original) { test_helpers::loadDocument(view, original); }
+  static void insert(DocumentView& view, const QString& text) { test_helpers::commitIme(&view, text, 0, 0, true); }
   static QString paragraphText(const QJsonObject& node) {
     QString text;
     for (const auto& run : node.value("runs").toArray()) text += run.toObject().value("text").toString();

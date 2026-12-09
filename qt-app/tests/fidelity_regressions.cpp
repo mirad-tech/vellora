@@ -4,26 +4,20 @@
 #include "bridge.h"
 #include "document_view.h"
 #include "theme.h"
+#include "test_helpers.h"
 
 class FidelityRegressions : public QObject {
   Q_OBJECT
-  static void load(DocumentView& v, const QString& source) {
-    v.resize(820,900); v.show(); v.setFocus();
-    v.setPlan(bridge::planFor(source).value("plan").toObject(),{});
-    v.setPreviewContext(source); QCoreApplication::processEvents(); v.relayout();
+  static void load(DocumentView& v, const QString& source) { test_helpers::loadDocument(v, source); v.relayout(); }
+  static QString save(DocumentView& v, const QString& source) { return test_helpers::spliceDraft(v, source); }
+  static void commit(DocumentView& v, const QString& text) { test_helpers::commitIme(&v, text, 0, 0, true); }
+  static bool appendAfter(DocumentView& v, const QString& text, const QString& addition = "!") {
+    if (!v.revealText(text)) return false;
+    QTest::keyClick(&v, Qt::Key_Right);
+    commit(v, addition);
+    return true;
   }
-  static QString save(DocumentView& v,const QString& source) {
-    QJsonArray edits; for(const auto& e:v.pendingEdits()) edits.append(QJsonObject{{"index",e.first},{"markdown",e.second}});
-    const auto result=bridge::spliceSegments(source,edits);
-    return result.value("ok").toBool()?result.value("content").toString():QString();
-  }
-  static void commit(DocumentView& v,const QString& text) {
-    QInputMethodEvent e; e.setCommitString(text); QApplication::sendEvent(&v,&e); QCoreApplication::processEvents();
-  }
-  static bool appendAfter(DocumentView& v,const QString& text,const QString& addition="!") {
-    if(!v.revealText(text))return false; QTest::keyClick(&v,Qt::Key_Right); commit(v,addition); return true;
-  }
-  static QJsonArray blocks(const QString& source) { return bridge::planFor(source).value("plan").toObject().value("blocks").toArray(); }
+  static QJsonArray blocks(const QString& source) { return test_helpers::planBlocks(source); }
   static QString visibleText(DocumentView& v) {
     QString out; for(auto b=v.document()->begin();b.isValid();b=b.next())if(b.isVisible())out+=b.text()+"\n";return out.replace(QChar::LineSeparator, QLatin1Char('\n'));
   }

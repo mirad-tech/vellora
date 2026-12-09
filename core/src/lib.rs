@@ -8,7 +8,6 @@
 pub mod file_access;
 pub mod i18n;
 pub mod image_access;
-pub mod launch_args;
 pub mod link_access;
 pub mod path_policy;
 pub mod reliable_save;
@@ -16,6 +15,6 @@ pub mod rename;
 pub mod session;
 pub mod types;
 
-pub use types::{
-  CommandError, CommandResult, DocumentPayload, EmptyPayload, ImagePayload, LinkInspectData, MarkdownDocument,
-};
+#[cfg(test)]
+pub use types::CommandError;
+pub use types::{CommandResult, DocumentPayload, EmptyPayload, LinkInspectData, MarkdownDocument};

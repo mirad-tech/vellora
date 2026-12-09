@@ -5,7 +5,7 @@
 //! be represented becomes `RawSource` covering its own line range, and source
 //! lines between blocks that produced no node are retained too.
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::model::{
   push_text, Alignment, Block, Document, ImageAltSource, Inline, Link, List, Marks, Reference, ReferenceKind,
@@ -108,9 +108,6 @@ pub fn parse(source: &str) -> Document {
     segments.push(Segment::new(block, source));
   }
 
-  if segments.is_empty() {
-    segments.push(Segment::synthetic(Block::Paragraph(Vec::new())));
-  }
   // A single synthetic empty paragraph must not claim source bytes.
   if segments.len() == 1 && segments[0].source.is_empty() {
     segments[0] = Segment::synthetic(Block::Paragraph(Vec::new()));
@@ -290,27 +287,9 @@ impl Builder {
         self.push_text(text);
         Some(())
       }
-      Event::Code(text) => {
-        let marks = self.current_marks();
-        self.ensure_inlines();
-        let inlines = self.current_inlines()?;
-        inlines.push(Inline::Code { text: text.to_string(), marks });
-        Some(())
-      }
-      Event::SoftBreak => {
-        let marks = self.current_marks();
-        self.ensure_inlines();
-        let inlines = self.current_inlines()?;
-        inlines.push(Inline::SoftBreak { marks });
-        Some(())
-      }
-      Event::HardBreak => {
-        let marks = self.current_marks();
-        self.ensure_inlines();
-        let inlines = self.current_inlines()?;
-        inlines.push(Inline::HardBreak { marks });
-        Some(())
-      }
+      Event::Code(text) => self.push_inline(|marks| Inline::Code { text: text.to_string(), marks }),
+      Event::SoftBreak => self.push_inline(|marks| Inline::SoftBreak { marks }),
+      Event::HardBreak => self.push_inline(|marks| Inline::HardBreak { marks }),
       Event::Rule => {
         match self.stack.last_mut() {
           Some(Frame::Root(blocks)) => blocks.push(Block::HorizontalRule),
@@ -323,11 +302,7 @@ impl Builder {
         if !is_line_break_tag(html) {
           return None;
         }
-        let marks = self.current_marks();
-        self.ensure_inlines();
-        let inlines = self.current_inlines()?;
-        inlines.push(Inline::HardBreak { marks });
-        Some(())
+        self.push_inline(|marks| Inline::HardBreak { marks })
       }
       Event::TaskListMarker(checked) => {
         let task = self.stack.iter_mut().rev().find_map(|frame| match frame {
@@ -360,7 +335,7 @@ impl Builder {
         // implicit paragraph that must close first, or End(Heading) finds the
         // paragraph on top of the stack and the heading has nowhere to go.
         self.close_implicit_paragraph();
-        self.stack.push(Frame::Heading { level: heading_level(*level), content: Vec::new() })
+        self.stack.push(Frame::Heading { level: *level as u8, content: Vec::new() })
       }
       Tag::BlockQuote(_) => {
         self.enter_container()?;
@@ -634,6 +609,13 @@ impl Builder {
     marks
   }
 
+  fn push_inline(&mut self, build: impl FnOnce(Marks) -> Inline) -> Option<()> {
+    let marks = self.current_marks();
+    self.ensure_inlines();
+    self.current_inlines()?.push(build(marks));
+    Some(())
+  }
+
   fn push_text(&mut self, text: &str) {
     match self.stack.last_mut() {
       Some(Frame::CodeBlock { text: body, .. }) => body.push_str(text),
@@ -725,20 +707,25 @@ fn bracket_text(source: &str) -> Option<(&str, usize)> {
   None
 }
 
-/// Only confirmed reference definitions and closed HTML comments are invisible.
-/// Unsupported HTML/unknown syntax must retain its accessible raw fallback.
-pub fn is_nonvisual_source(source: &str) -> bool {
+fn collect_html_only(source: &str) -> Option<String> {
   let source = source.strip_prefix(BOM).unwrap_or(source);
-  // Valid definitions (including duplicate labels) emit no events. Everything
-  // else must be a comment-only HTML block, not merely an empty sanitized view.
   let mut html = String::new();
   for event in Parser::new(source) {
     match event {
       Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
       Event::Html(value) | Event::InlineHtml(value) => html.push_str(&value),
-      _ => return false,
+      _ => return None,
     }
   }
+  Some(html)
+}
+
+/// Only confirmed reference definitions and closed HTML comments are invisible.
+/// Unsupported HTML/unknown syntax must retain its accessible raw fallback.
+pub fn is_nonvisual_source(source: &str) -> bool {
+  let Some(html) = collect_html_only(source) else {
+    return false;
+  };
   let mut rest = html.trim();
   while let Some(comment) = rest.strip_prefix("<!--") {
     let Some(end) = comment.find("-->") else {
@@ -767,15 +754,7 @@ const WRAPPER_TAGS: &[&str] = &[
 /// shows nothing by itself; the reader hides it and applies its alignment to
 /// the blocks it wraps. `None` for anything with text, images or other tags.
 pub fn wrapper_tags(source: &str) -> Option<Vec<WrapperTag>> {
-  let source = source.strip_prefix(BOM).unwrap_or(source);
-  let mut html = String::new();
-  for event in Parser::new(source) {
-    match event {
-      Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
-      Event::Html(value) | Event::InlineHtml(value) => html.push_str(&value),
-      _ => return None,
-    }
-  }
+  let html = collect_html_only(source)?;
   let mut rest = html.trim_start();
   let mut tags = Vec::new();
   while !rest.is_empty() {
@@ -855,17 +834,6 @@ fn attribute(attributes: &str, wanted: &str) -> Option<String> {
     }
   }
   None
-}
-
-fn heading_level(level: HeadingLevel) -> u8 {
-  match level {
-    HeadingLevel::H1 => 1,
-    HeadingLevel::H2 => 2,
-    HeadingLevel::H3 => 3,
-    HeadingLevel::H4 => 4,
-    HeadingLevel::H5 => 5,
-    HeadingLevel::H6 => 6,
-  }
 }
 
 fn convert_alignment(align: pulldown_cmark::Alignment) -> Alignment {

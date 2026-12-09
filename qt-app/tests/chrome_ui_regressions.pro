@@ -1,10 +1,7 @@
-QT += core gui widgets svg testlib
-CONFIG += c++17 testcase console
-CONFIG -= debug_and_release app_bundle
-TEMPLATE = app
+include($$PWD/test_common.pri)
+QT += svg
 TARGET = vellora-chrome-ui-regressions
-DEFINES += NOMINMAX WIN32_LEAN_AND_MEAN VELLORA_CHROME_UI_TEST_HOOKS
-INCLUDEPATH += $$PWD/../src
-SOURCES += chrome_ui_regressions.cpp ../src/chrome.cpp
-HEADERS += ../src/chrome.h ../src/theme.h
+DEFINES += VELLORA_CHROME_UI_TEST_HOOKS
+SOURCES += chrome_ui_regressions.cpp $$PWD/../src/chrome.cpp
+HEADERS += $$PWD/../src/chrome.h $$PWD/../src/theme.h
 win32: LIBS += -luser32

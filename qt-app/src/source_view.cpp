@@ -42,56 +42,35 @@ SourceView::SourceView(QWidget* parent) : QPlainTextEdit(parent) {
   setFrameShape(QFrame::NoFrame);
   setLineWrapMode(QPlainTextEdit::WidgetWidth);
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  // tab-size: 2 in the stylesheet; the tab stop follows the mono advance.
-  setTabStopDistance(QFontMetricsF(theme::monoFont(14)).horizontalAdvance(QLatin1Char(' ')) * 2);
-
-  // The legacy source view is a plain textarea plus a search-highlight layer:
-  // there is no syntax colouring. Keeping it plain is the 1:1 behaviour.
   document()->setDocumentMargin(0);
-  document()->setDefaultFont(theme::monoFont(14));
-  // The stylesheet sets family and size only; hinting comes from the widget
-  // font, so source text follows monoFont() like code in the document.
-  setFont(theme::monoFont(14));
-  applyTheme();
-  if (auto* hints = QGuiApplication::styleHints()) {
-    connect(hints, &QStyleHints::colorSchemeChanged, this, &SourceView::applyTheme);
-  }
+  applyTextSize();
+  theme::onColorSchemeChanged(this, &SourceView::applyTheme);
   connect(this, &QPlainTextEdit::selectionChanged, this, &SourceView::updateSelectionPalette);
   connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
     QTimer::singleShot(0, this, [this] { rebuildMargins(); });
   });
   connect(verticalScrollBar(), &QScrollBar::actionTriggered, this, [this] {
-    if (verticalScrollBar()->sliderPosition() == 0 && topInset_ != 32) {
-      topInset_ = 32;
-      rebuildMargins();
-    }
+    if (verticalScrollBar()->sliderPosition() == 0 && topInset_ != 32) restoreTopInset(32);
   });
-  rebuildMargins();
 }
 
 void SourceView::applyTheme() {
   setStyleSheet(QStringLiteral(
                     "QPlainTextEdit { background: %1; color: %2; border: 0;"
-                    "  font-family: %5;"
-                    "  font-size: %6px; }"
-                    "QScrollBar:vertical { width: 10px; background: transparent; margin: 0; border: 0; }"
-                    "QScrollBar::handle:vertical { background: %3; border-radius: 2px; margin: 0 1px 0 5px; min-height: 32px; }"
-                    "QScrollBar::handle:vertical:hover { background: %4; }"
-                    "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-                    "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
+                    "  font-family: %3; font-size: %4px; }")
                     .arg(theme::surface().name(), theme::text().name(),
-                         theme::rgbaCss(theme::scrollbarThumb()),
-                         theme::rgbaCss(theme::scrollbarThumbHover()), theme::cssFamilies(theme::monoFamilies()))
-                    .arg(theme::monoFont(14).pixelSize()));
+                         theme::cssFamilies(theme::monoFamilies()))
+                    .arg(theme::monoFont(14).pixelSize()) +
+                theme::verticalScrollBarCss(true));
   updateSelectionPalette();
   viewport()->update();
 }
 
 void SourceView::applyTextSize() {
-  // Settings > Text size: the same steps as the constructor, at the new size.
-  setTabStopDistance(QFontMetricsF(theme::monoFont(14)).horizontalAdvance(QLatin1Char(' ')) * 2);
-  document()->setDefaultFont(theme::monoFont(14));
-  setFont(theme::monoFont(14));
+  const QFont mono = theme::monoFont(14);
+  setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * 2);
+  document()->setDefaultFont(mono);
+  setFont(mono);
   applyTheme();
   rebuildMargins();
 }
@@ -144,15 +123,11 @@ void SourceView::updateSelectionPalette() {
       selected.document() == currentSearchMatch_.document() &&
       selected.selectionStart() == currentSearchMatch_.selectionStart() &&
       selected.selectionEnd() == currentSearchMatch_.selectionEnd();
-  QPalette colours = theme::selectionPalette(palette());
+  QPalette colours = theme::selectionPalette(
+      palette(), active ? theme::searchCurrentBg() : theme::selectionBg(),
+      active ? theme::searchCurrentText() : theme::selectionText());
   colours.setColor(QPalette::Text, theme::text());
   colours.setColor(QPalette::Base, theme::surface());
-  if (active) {
-    for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
-      colours.setColor(group, QPalette::Highlight, theme::searchCurrentBg());
-      colours.setColor(group, QPalette::HighlightedText, theme::searchCurrentText());
-    }
-  }
   if (colours != palette()) setPalette(colours);
 }
 
@@ -184,8 +159,7 @@ void SourceView::resizeEvent(QResizeEvent* event) {
 
 void SourceView::setMarkdown(const QString& text) {
   const QSignalBlocker blocker(this);
-  topInset_ = 32;
-  rebuildMargins();
+  restoreTopInset(32);
   setPlainText(text);
 
   document()->setModified(false);
@@ -198,8 +172,7 @@ void SourceView::restoreTopInset(int inset) {
 }
 
 void SourceView::revealOffset(int offset) {
-  topInset_ = 32;
-  rebuildMargins();
+  restoreTopInset(32);
   QTextCursor target(document());
   target.setPosition(qBound(0, offset, qMax(0, document()->characterCount() - 1)));
   setTextCursor(target);
@@ -217,22 +190,11 @@ void SourceView::revealOffset(int offset) {
     bar->setValue(before + lines);
     if (bar->value() == before) break;
   }
-  // The native scrollbar advances whole visual lines. Retain its native
-  // selection/IME/undo machinery and consume only the remaining top padding
-  // for the fractional-line part of the legacy 24px reading anchor. Nothing
-  // is inserted into the document. Explicit navigation to BOF restores the
-  // full CSS padding, just as scrolling the old outer viewport to zero does.
-  if (cursorRect().top() >= 0 && cursorRect().top() <= 24) {
-    topInset_ = 24 - cursorRect().top();
-    rebuildMargins();
-  }
+  if (cursorRect().top() >= 0 && cursorRect().top() <= 24) restoreTopInset(24 - cursorRect().top());
 }
 
 void SourceView::keyPressEvent(QKeyEvent* event) {
-  if (!composing_ && event->matches(QKeySequence::MoveToStartOfDocument)) {
-    topInset_ = 32;
-    rebuildMargins();
-  }
+  if (!composing_ && event->matches(QKeySequence::MoveToStartOfDocument)) restoreTopInset(32);
   QPlainTextEdit::keyPressEvent(event);
 }
 

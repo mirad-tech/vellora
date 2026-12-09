@@ -1,6 +1,6 @@
-//! Link inspection and external launch. Validation is pure; the launch side
-//! effect is injected so no link can be opened without the same gate the old
-//! command layer enforced.
+//! Link inspection: decides whether a link is a local Markdown file or a safe
+//! external URL. Nothing here opens anything; the Qt shell launches external
+//! links itself after this check.
 
 use std::path::Path;
 
@@ -9,11 +9,11 @@ use url::Url;
 use crate::file_access::{is_markdown_path, read_markdown_file};
 use crate::i18n::text;
 use crate::path_policy::resolve_document_relative_path;
-use crate::types::{CommandResult, EmptyPayload, LinkInspectData};
+use crate::types::{CommandResult, LinkInspectData};
 
 const DANGEROUS_PROTOCOLS: &[&str] = &["javascript:", "data:", "vbscript:", "file:"];
 
-fn protocol_of(value: &str) -> Option<String> {
+pub(crate) fn protocol_of(value: &str) -> Option<String> {
   let bytes = value.as_bytes();
   if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
     return None;
@@ -29,6 +29,16 @@ fn protocol_of(value: &str) -> Option<String> {
   None
 }
 
+fn unsupported_link() -> CommandResult<LinkInspectData> {
+  CommandResult::failure(
+    "UNSUPPORTED_LINK",
+    text(
+      "只能打开 Markdown 链接或安全外部链接。",
+      "Only Markdown links or safe external links can be opened.",
+    ),
+  )
+}
+
 pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResult<LinkInspectData> {
   if document_path.trim().is_empty() {
     return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
@@ -38,16 +48,13 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
   }
 
   let href = raw_href.trim();
-  let protocol = protocol_of(href);
-
-  if let Some(ref p) = protocol {
+  if let Some(p) = protocol_of(href) {
     if DANGEROUS_PROTOCOLS.contains(&p.as_str()) {
       return CommandResult::failure(
         "DANGEROUS_PROTOCOL",
         text("已阻止不安全链接。", "Blocked an unsafe link."),
       );
     }
-
     if p == "http:" || p == "https:" {
       return match Url::parse(href) {
         Ok(url) => CommandResult::success(LinkInspectData::External {
@@ -57,78 +64,22 @@ pub fn inspect_markdown_link(document_path: &str, raw_href: &str) -> CommandResu
         Err(_) => CommandResult::failure("UNSUPPORTED_LINK", text("链接无效。", "Invalid link.")),
       };
     }
-
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
+    return unsupported_link();
   }
 
   // The href is passed as authored: `resolve_document_relative_path` drops the
   // query and fragment and percent-decodes it exactly once.
-  let Some(local_path) = resolve_document_relative_path(Path::new(document_path), href) else {
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
+  let Some(local_path) =
+    resolve_document_relative_path(Path::new(document_path), href).filter(|p| is_markdown_path(p))
+  else {
+    return unsupported_link();
   };
-
-  if !is_markdown_path(&local_path) {
-    return CommandResult::failure(
-      "UNSUPPORTED_LINK",
-      text(
-        "只能打开 Markdown 链接或安全外部链接。",
-        "Only Markdown links or safe external links can be opened.",
-      ),
-    );
-  }
 
   match read_markdown_file(local_path.to_string_lossy().as_ref()) {
     CommandResult::Ok { data, .. } => {
       CommandResult::success(LinkInspectData::Markdown { action: "markdown".into(), document: data.document })
     }
     CommandResult::Err { code, message, .. } => CommandResult::failure(code, message),
-  }
-}
-
-/// Scheme gate for an already-decided external link.
-pub fn validate_external_url(url: &str) -> Result<String, (String, String)> {
-  let trimmed = url.trim();
-  if trimmed.is_empty() {
-    return Err(("INVALID_ARGUMENT".into(), text("链接无效。", "Invalid link.").into()));
-  }
-
-  let parsed = match Url::parse(trimmed) {
-    Ok(u) => u,
-    Err(_) => return Err(("UNSUPPORTED_LINK".into(), text("链接无效。", "Invalid link.").into())),
-  };
-
-  if parsed.scheme() != "https" && parsed.scheme() != "http" {
-    return Err(("DANGEROUS_PROTOCOL".into(), text("已阻止不安全链接。", "Blocked an unsafe link.").into()));
-  }
-
-  Ok(parsed.to_string())
-}
-
-/// Open a confirmed HTTP or HTTPS URL through the injected launcher.
-pub fn open_external_url(
-  url: &str,
-  launcher: impl Fn(&str) -> std::io::Result<()>,
-) -> CommandResult<EmptyPayload> {
-  match validate_external_url(url) {
-    Ok(safe) => match launcher(&safe) {
-      Ok(()) => CommandResult::success(EmptyPayload {}),
-      Err(_) => {
-        CommandResult::failure("OPEN_FAILED", text("无法打开外部链接。", "Can't open the external link."))
-      }
-    },
-    Err((code, message)) => CommandResult::failure(code, message),
   }
 }
 
@@ -217,43 +168,12 @@ mod tests {
   }
 
   #[test]
-  fn open_external_rejects_non_http() {
-    match open_external_url("javascript:alert(1)", |_| Ok(())) {
-      CommandResult::Err { code, .. } => {
-        assert!(code == "DANGEROUS_PROTOCOL" || code == "UNSUPPORTED_LINK" || code == "INVALID_ARGUMENT");
+  fn rejects_other_external_schemes() {
+    for href in ["ftp://example.com", "mailto:a@example.com"] {
+      match inspect_markdown_link(r"C:\notes\a.md", href) {
+        CommandResult::Err { code, .. } => assert_eq!(code, "UNSUPPORTED_LINK"),
+        other => panic!("expected unsupported for {href}: {other:?}"),
       }
-      _ => panic!("expected failure"),
-    }
-  }
-
-  #[test]
-  fn open_external_accepts_http_and_https_schemes_only() {
-    match validate_external_url("ftp://example.com") {
-      Err((code, _)) => assert_eq!(code, "DANGEROUS_PROTOCOL"),
-      Ok(url) => panic!("ftp must be rejected, got {url}"),
-    }
-    assert!(validate_external_url("https://example.com/a?b=1").is_ok());
-    assert!(validate_external_url("http://example.com").is_ok());
-  }
-
-  #[test]
-  fn launcher_is_not_called_for_rejected_links() {
-    use std::cell::Cell;
-    let called = Cell::new(false);
-    let result = open_external_url("file:///c:/windows", |_| {
-      called.set(true);
-      Ok(())
-    });
-    assert!(matches!(result, CommandResult::Err { .. }));
-    assert!(!called.get());
-  }
-
-  #[test]
-  fn launcher_failure_is_reported_as_open_failed() {
-    let result = open_external_url("https://example.com", |_| Err(std::io::Error::other("no browser")));
-    match result {
-      CommandResult::Err { code, .. } => assert_eq!(code, "OPEN_FAILED"),
-      other => panic!("unexpected: {other:?}"),
     }
   }
 }

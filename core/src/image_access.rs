@@ -1,15 +1,12 @@
-//! Local image resolution. The native view consumes decoded bytes directly;
-//! the data-URL shape is kept for parity tests with the frozen baseline.
+//! Local image resolution. The native view consumes decoded bytes directly.
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-
 use crate::i18n::text;
 use crate::path_policy::resolve_document_relative_path;
-use crate::types::{CommandResult, ImagePayload};
+use crate::types::CommandResult;
 
 pub const DEFAULT_MAX_MARKDOWN_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -40,20 +37,32 @@ fn mime_for_extension(ext: &str) -> Option<&'static str> {
   }
 }
 
-fn has_protocol(value: &str) -> bool {
-  let bytes = value.as_bytes();
-  if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-    return false;
+fn unsupported_image_source<T>() -> CommandResult<T> {
+  CommandResult::failure(
+    "UNSUPPORTED_IMAGE_SOURCE",
+    text(
+      "仅支持当前 Markdown 文件旁的相对路径图片。",
+      "Only images with a relative path next to this Markdown file are supported.",
+    ),
+  )
+}
+
+fn image_not_found<T>() -> CommandResult<T> {
+  CommandResult::failure(
+    "IMAGE_NOT_FOUND",
+    text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
+  )
+}
+
+fn image_io_error<T>(err: &std::io::Error) -> CommandResult<T> {
+  if err.kind() == std::io::ErrorKind::NotFound {
+    image_not_found()
+  } else {
+    CommandResult::failure(
+      "IMAGE_READ_FAILED",
+      text("无法读取图片，请检查权限或文件状态。", "Can't read the image. Check its permissions and status."),
+    )
   }
-  for (i, b) in bytes.iter().enumerate() {
-    if *b == b':' {
-      return i > 0;
-    }
-    if !(b.is_ascii_alphanumeric() || *b == b'+' || *b == b'.' || *b == b'-') {
-      return false;
-    }
-  }
-  false
 }
 
 struct OpenedLocalImage {
@@ -79,14 +88,8 @@ fn open_authorized_local_image<T>(
   let trimmed = raw_src.trim();
   let cleaned = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
 
-  if has_protocol(cleaned) || Path::new(cleaned).is_absolute() {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_IMAGE_SOURCE",
-      text(
-        "仅支持当前 Markdown 文件旁的相对路径图片。",
-        "Only images with a relative path next to this Markdown file are supported.",
-      ),
-    ));
+  if crate::link_access::protocol_of(cleaned).is_some() || Path::new(cleaned).is_absolute() {
+    return Err(unsupported_image_source());
   }
 
   let extension = Path::new(cleaned).extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -98,13 +101,7 @@ fn open_authorized_local_image<T>(
   };
 
   let Some(image_path) = resolve_document_relative_path(Path::new(document_path), cleaned) else {
-    return Err(CommandResult::failure(
-      "UNSUPPORTED_IMAGE_SOURCE",
-      text(
-        "仅支持当前 Markdown 文件旁的相对路径图片。",
-        "Only images with a relative path next to this Markdown file are supported.",
-      ),
-    ));
+    return Err(unsupported_image_source());
   };
 
   let file = match open_image_file(&image_path) {
@@ -118,30 +115,10 @@ fn open_authorized_local_image<T>(
   if !opened_image_matches(&file, &image_path) {
     return Err(CommandResult::failure("UNSUPPORTED_IMAGE_SOURCE", "Image path changed while opening."));
   }
-  let metadata = match file.metadata() {
-    Ok(m) => m,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return Err(CommandResult::failure(
-        "IMAGE_NOT_FOUND",
-        text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-      ));
-    }
-    Err(_) => {
-      return Err(CommandResult::failure(
-        "IMAGE_READ_FAILED",
-        text(
-          "无法读取图片，请检查权限或文件状态。",
-          "Can't read the image. Check its permissions and status.",
-        ),
-      ));
-    }
-  };
+  let metadata = file.metadata().map_err(|err| image_io_error(&err))?;
 
   if !metadata.is_file() {
-    return Err(CommandResult::failure(
-      "IMAGE_NOT_FOUND",
-      text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-    ));
+    return Err(image_not_found());
   }
 
   let limit = max_bytes.unwrap_or(DEFAULT_MAX_MARKDOWN_IMAGE_BYTES);
@@ -203,25 +180,9 @@ pub fn read_local_image(
   let modified_at = metadata_modified_token(&opened.metadata);
   let capacity = usize::try_from(opened.metadata.len()).unwrap_or(0);
   let mut bytes = Vec::with_capacity(capacity);
-  let read_result = opened.file.take(opened.limit.saturating_add(1)).read_to_end(&mut bytes);
-  match read_result {
-    Ok(_) => {}
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "IMAGE_NOT_FOUND",
-        text("图片不存在或已被移动。", "The image doesn't exist or has been moved."),
-      );
-    }
-    Err(_) => {
-      return CommandResult::failure(
-        "IMAGE_READ_FAILED",
-        text(
-          "无法读取图片，请检查权限或文件状态。",
-          "Can't read the image. Check its permissions and status.",
-        ),
-      );
-    }
-  };
+  if let Err(err) = opened.file.take(opened.limit.saturating_add(1)).read_to_end(&mut bytes) {
+    return image_io_error(&err);
+  }
 
   if bytes.len() as u64 > opened.limit {
     return CommandResult::failure("IMAGE_TOO_LARGE", "Image exceeds the size limit.");
@@ -304,23 +265,6 @@ fn open_image_file(path: &Path) -> std::io::Result<fs::File> {
   fs::File::open(path)
 }
 
-/// Data-URL form used by the frozen baseline and by parity tests.
-pub fn resolve_local_image(
-  document_path: &str,
-  raw_src: &str,
-  max_bytes: Option<u64>,
-) -> CommandResult<ImagePayload> {
-  match read_local_image(document_path, raw_src, max_bytes) {
-    CommandResult::Ok { data, .. } => CommandResult::success(ImagePayload {
-      src: format!("data:{};base64,{}", data.mime, BASE64.encode(&data.bytes)),
-      mime: data.mime.to_string(),
-    }),
-    CommandResult::Err { ok: _, code, message, conflict_token } => {
-      CommandResult::Err { ok: false, code, message, conflict_token }
-    }
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -335,13 +279,9 @@ mod tests {
     fs::write(&doc, "# d").unwrap();
     fs::write(&img, b"\x89PNG\r\n\x1a\nfake").unwrap();
 
-    match resolve_local_image(doc.to_str().unwrap(), "pic.png", None) {
-      CommandResult::Ok { data, .. } => {
-        assert!(data.src.starts_with("data:image/png;base64,"));
-        assert_eq!(data.mime, "image/png");
-      }
-      CommandResult::Err { code, message, .. } => panic!("{code}: {message}"),
-    }
+    let data = read_local_image(doc.to_str().unwrap(), "pic.png", None).into_result().unwrap();
+    assert_eq!(data.bytes, b"\x89PNG\r\n\x1a\nfake");
+    assert_eq!(data.mime, "image/png");
   }
 
   #[test]
@@ -353,10 +293,8 @@ mod tests {
       [("c++.png", "c++.png"), ("a+b.png", "a+b.png"), ("c%2B%2B.png", "c++.png"), ("C%23.png", "C#.png")]
     {
       fs::write(dir.path().join(file), b"\x89PNG\r\n\x1a\nfake").unwrap();
-      match resolve_local_image(doc.to_str().unwrap(), src, None) {
-        CommandResult::Ok { data, .. } => assert_eq!(data.mime, "image/png", "{src}"),
-        CommandResult::Err { code, message, .. } => panic!("{src}: {code}: {message}"),
-      }
+      let data = read_local_image(doc.to_str().unwrap(), src, None).into_result().unwrap();
+      assert_eq!(data.mime, "image/png", "{src}");
     }
   }
 
@@ -370,10 +308,10 @@ mod tests {
     let outside = dir.path().join("secret.png");
     fs::write(&outside, b"x").unwrap();
 
-    match resolve_local_image(doc.to_str().unwrap(), "../secret.png", None) {
-      CommandResult::Err { code, .. } => assert_eq!(code, "UNSUPPORTED_IMAGE_SOURCE"),
-      _ => panic!("expected failure"),
-    }
+    assert_eq!(
+      read_local_image(doc.to_str().unwrap(), "../secret.png", None).into_result().unwrap_err().code,
+      "UNSUPPORTED_IMAGE_SOURCE"
+    );
   }
 
   #[test]
@@ -385,10 +323,10 @@ mod tests {
     let mut f = fs::File::create(&img).unwrap();
     f.write_all(&[0u8; 64]).unwrap();
 
-    match resolve_local_image(doc.to_str().unwrap(), "big.png", Some(16)) {
-      CommandResult::Err { code, .. } => assert_eq!(code, "IMAGE_TOO_LARGE"),
-      _ => panic!("expected failure"),
-    }
+    assert_eq!(
+      read_local_image(doc.to_str().unwrap(), "big.png", Some(16)).into_result().unwrap_err().code,
+      "IMAGE_TOO_LARGE"
+    );
   }
 
   #[test]
@@ -396,10 +334,10 @@ mod tests {
     let dir = tempdir().unwrap();
     let doc = dir.path().join("doc.md");
     fs::write(&doc, "# d").unwrap();
-    match resolve_local_image(doc.to_str().unwrap(), "a.svg", None) {
-      CommandResult::Err { code, .. } => assert_eq!(code, "UNSUPPORTED_IMAGE_TYPE"),
-      _ => panic!("expected failure"),
-    }
+    assert_eq!(
+      read_local_image(doc.to_str().unwrap(), "a.svg", None).into_result().unwrap_err().code,
+      "UNSUPPORTED_IMAGE_TYPE"
+    );
   }
 
   #[test]

@@ -9,6 +9,7 @@
 #include "file_tree_panel.h"
 #include "main_window.h"
 #include "theme.h"
+#include "test_helpers.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -41,25 +42,13 @@ class FileTreeRegressions : public QObject {
     return QFileInfo(canonical).absolutePath();
   }
   static void write(const QString& path, const QByteArray& bytes) {
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) qFatal("fixture folder");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) qFatal("fixture write");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
   }
-  static QString readAll(const QString& path) {
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
-  }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer; timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    QCoreApplication::processEvents();
-  }
+  static QString readAll(const QString& path) { return test_helpers::readUtf8(path); }
+  static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static SidePanel* side(MainWindow& w) { return w.findChild<SidePanel*>(); }
   static FileTreePanel* panel(MainWindow& w) { return w.findChild<FileTreePanel*>(); }
-  static QToolButton* named(QWidget* parent, const QString& name) {
-    for (auto* button : parent->findChildren<QToolButton*>()) if (button->accessibleName() == name) return button;
-    return nullptr;
-  }
+  static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
   static void start(MainWindow& w) {
     // Docked: the sidebar floats below 1024 px, like the original outline.
     w.resize(1200, 700); w.show(); w.activateWindow(); QTest::qWait(20);
@@ -659,16 +648,10 @@ class FileTreeRegressions : public QObject {
   }
 
   void rememberedSidebarOpensOnlyWhereItDocks() {
-    QTemporaryDir settingsDir;
-    QVERIFY(settingsDir.isValid());
-    // Never the user's settings: an INI file private to this test.
-    const QSettings::Format format = QSettings::defaultFormat();
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-    const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
     {
       QSettings settings;
-      settings.clear();
       settings.setValue(QStringLiteral("sidebar/visible"), true);
       settings.sync();
     }

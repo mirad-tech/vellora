@@ -11,6 +11,7 @@
 #include "main_window.h"
 #include "single_instance.h"
 #include "source_view.h"
+#include "test_helpers.h"
 #ifdef Q_OS_UNIX
 #include <cstring>
 #include <sys/socket.h>
@@ -68,26 +69,17 @@ class ConflictRegressions : public QObject {
   Q_OBJECT
   QTemporaryDir files_;
   int sequence_ = 0;
-  static QPushButton* button(ModalDialog* dialog, const QString& text) {
-    for (auto* b : dialog->findChildren<QPushButton*>()) if (b->text() == text) return b;
-    return nullptr;
-  }
+  static QPushButton* button(ModalDialog* dialog, const QString& text) { return test_helpers::findButtonByText(dialog, text); }
   static ModalDialog* conflict(MainWindow& w) { return w.findChild<ModalDialog*>("conflictModal"); }
   QString fixture(const QByteArray& text = "# Title\n\nbody\n") {
-    const QString path = files_.filePath(QString::number(++sequence_)+".md");
-    QFile f(path); if (!f.open(QIODevice::WriteOnly) || f.write(text) != text.size()) qFatal("fixture write");
+    const QString path = files_.filePath(QString::number(++sequence_) + ".md");
+    if (!test_helpers::writeBytes(path, text)) qFatal("fixture write");
     return path;
   }
   static QJsonObject changed(const QString& token) {
     return {{"ok", false}, {"code", "FILE_CHANGED"}, {"message", "disk changed"}, {"conflictToken", token}};
   }
-  static void waitIdle(MainWindow& w) {
-    QElapsedTimer timer; timer.start();
-    while (w.isAsyncBusy() && timer.elapsed() < 10000) {
-      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    QCoreApplication::processEvents();
-  }
+  static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static void edit(MainWindow& w, bool source) {
     if (source) {
       w.showSourceMode(); waitIdle(w); auto* view=w.findChild<SourceView*>();
@@ -98,15 +90,12 @@ class ConflictRegressions : public QObject {
     }
   }
   static QString draft(MainWindow& w, bool source) {
-    if (source) return w.findChild<SourceView*>()->toPlainText();
-    QString text; w.splicePendingEdits(&text); return text;
+    return source ? w.findChild<SourceView*>()->toPlainText() : test_helpers::windowDraft(w);
   }
   static void save(MainWindow& w) { emit w.findChild<Toolbar*>()->saveRequested(); }
-  static QByteArray readBytes(const QString& path) {
-    QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
-  }
+  static QByteArray readBytes(const QString& path) { return test_helpers::readBytes(path); }
   static void writeBytes(const QString& path, const QByteArray& bytes) {
-    QFile f(path); if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) qFatal("fixture write");
+    if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
   }
   // Plain prompts (ModalDialog::ask), not the conflict modal: each is recorded
   // as "text [buttons]" and answered with the next label in prompts_, or Esc.
@@ -406,13 +395,8 @@ class ConflictRegressions : public QObject {
   }
   void ownSavesOfBomAndCrFilesAreNotExternalChanges() {
     QFETCH(QByteArray, bytes);
-    QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
-    // Never the user's settings: an INI file private to this test.
-    const QSettings::Format format = QSettings::defaultFormat();
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-    const auto restore = qScopeGuard([this, format] { stopPrompts(); QSettings::setDefaultFormat(format); });
-    { QSettings settings; settings.clear(); }
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
     const bool bom = bytes.startsWith("\xEF\xBB\xBF");
     const QString path = fixture(bytes);
     answerPrompts({QStringLiteral("保留当前内容")});
@@ -569,12 +553,8 @@ class ConflictRegressions : public QObject {
 #endif
 
   void autoSaveWaitsWhileTheFileIsMissing() {
-    QTemporaryDir settingsDir; QVERIFY(settingsDir.isValid());
-    const QSettings::Format format = QSettings::defaultFormat();
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-    const auto restore = qScopeGuard([this, format] { stopPrompts(); QSettings::setDefaultFormat(format); });
-    { QSettings settings; settings.clear(); }
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
     const QString path = fixture();
     answerPrompts({});
     MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();

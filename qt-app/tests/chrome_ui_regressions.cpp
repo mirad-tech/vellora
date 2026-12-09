@@ -1,12 +1,20 @@
 #include <QtWidgets>
 #include <QtTest>
 #include "chrome.h"
+#include "test_helpers.h"
 
 class ChromeUiRegressions : public QObject {
   Q_OBJECT
   static ModalDialog* visibleDialog(QWidget& host) {
     for (auto* d : host.findChildren<ModalDialog*>()) if (d->isVisible()) return d;
     return nullptr;
+  }
+  static QTimer* startWatchdog(QWidget& host) {
+    auto* watchdog = new QTimer(&host);
+    watchdog->setSingleShot(true);
+    connect(watchdog, &QTimer::timeout, &host, [&host] { if (auto* d = visibleDialog(host)) d->close(); });
+    watchdog->start(2000);
+    return watchdog;
   }
   static void clickInside(ModalDialog* dialog) {
     QTest::mouseClick(dialog, Qt::LeftButton, Qt::NoModifier, QPoint(20, dialog->height()/2));
@@ -19,24 +27,24 @@ class ChromeUiRegressions : public QObject {
   void cleanup() { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); }
   void normalCardClicksStayOpenBackdropCancels() {
     QWidget host;host.resize(820,900);host.show();bool checked=false;bool remained=false;
-    QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,&host,[&]{if(auto* d=visibleDialog(host))d->close();});watchdog.start(2000);
+    QTimer* watchdog=startWatchdog(host);
     QTimer::singleShot(30,&host,[&]{
       auto* d=visibleDialog(host);if(!d)return;QSignalSpy finished(d,&ModalDialog::finished);
       clickInside(d);remained=d->isVisible()&&finished.count()==0;checked=true;
       QTest::mouseClick(d->parentWidget(),Qt::LeftButton,Qt::NoModifier,QPoint(4,4));
     });
     QCOMPARE(ModalDialog::ask(&host,QStringLiteral("未保存更改"),QStringLiteral("当前文档有未保存更改。"),QStringLiteral("放弃更改"),QStringLiteral("继续编辑")),1);
-    QVERIFY(checked);QVERIFY(remained);QVERIFY(watchdog.isActive());
+    QVERIFY(checked);QVERIFY(remained);QVERIFY(watchdog->isActive());
   }
   void conflictCardAndBackdropStayOpen() {
     QWidget host;host.resize(820,900);host.show();bool checked=false,remained=false;int calls=0;
-    QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,&host,[&]{if(auto* d=visibleDialog(host))d->close();});watchdog.start(2000);
+    QTimer* watchdog=startWatchdog(host);
     QTimer::singleShot(30,&host,[&]{auto* d=visibleDialog(host);if(!d)return;QSignalSpy finished(d,&ModalDialog::finished);
       clickInside(d);QTest::mouseClick(d->parentWidget(),Qt::LeftButton,Qt::NoModifier,QPoint(4,4));
       remained=d->isVisible()&&finished.count()==0;checked=true;QTest::keyClick(d,Qt::Key_Escape);
     });
     ModalDialog::resolveConflict(&host,{{"message","Changed"},{"conflictToken","one"}},[&](bool,const QString&){++calls;return QJsonObject();},[]{return true;});
-    QVERIFY(checked);QVERIFY(remained);QCOMPARE(calls,0);QVERIFY(watchdog.isActive());
+    QVERIFY(checked);QVERIFY(remained);QCOMPARE(calls,0);QVERIFY(watchdog->isActive());
   }
   void shortMessagesHaveIdenticalFinalSize() {
     QWidget host;host.resize(820,900);host.show();QSize expected;
@@ -50,16 +58,16 @@ class ChromeUiRegressions : public QObject {
     QWidget host;host.resize(820,900);host.show();
     ModalDialog reference(&host,QStringLiteral("文件已被外部修改"),QStringLiteral("确认用当前草稿覆盖检测到的外部版本？"),QStringLiteral("确认覆盖"),QStringLiteral("继续编辑"),true);
     reference.fitToParent();const QSize expected=reference.size();bool checked=false,shrunk=false,resized=false;
-    QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,&host,[&]{if(auto* d=visibleDialog(host))d->close();});watchdog.start(2000);
+    QTimer* watchdog=startWatchdog(host);
     QTimer::singleShot(30,&host,[&]{auto* d=visibleDialog(host);if(!d)return;const int initial=d->height();
-      for(auto* b:d->findChildren<QPushButton*>())if(b->text()==QStringLiteral("覆盖外部版本")){b->click();break;}
+      if(auto* b=test_helpers::findButtonByText(d,QStringLiteral("覆盖外部版本")))b->click();
       shrunk=d->height()<initial&&d->size()==expected;
       // Force wrapping even when the runner has no CJK fallback font.
       host.resize(200,900);QCoreApplication::processEvents();const int narrow=d->height();
       host.resize(820,900);QCoreApplication::processEvents();resized=d->size()==expected&&d->height()<narrow;checked=true;d->close();
     });
     ModalDialog::resolveConflict(&host,{{"message",QStringLiteral("文件内容已被外部修改。\n继续前请选择处理方式。")},{"conflictToken","one"}},[](bool,const QString&){return QJsonObject();},[]{return true;});
-    QVERIFY(checked);QVERIFY(shrunk);QVERIFY(resized);QVERIFY(watchdog.isActive());
+    QVERIFY(checked);QVERIFY(shrunk);QVERIFY(resized);QVERIFY(watchdog->isActive());
   }
   void titleAndBodyRemeasureAfterShorteningAndWidening() {
     QWidget host;host.resize(320,900);host.show();
@@ -85,16 +93,13 @@ class ChromeUiRegressions : public QObject {
     QVERIFY(area->verticalScrollBar()->value()>0);
     auto* bar=area->verticalScrollBar();QCOMPARE(bar->width(),10);QCOMPARE(bar->sizeHint().width(),10);
     QCOMPARE(area->frameShape(),QFrame::NoFrame);
-    QStyleOptionSlider option;option.initFrom(bar);option.orientation=Qt::Vertical;
-    option.minimum=bar->minimum();option.maximum=bar->maximum();option.pageStep=bar->pageStep();
-    QCOMPARE(bar->style()->subControlRect(QStyle::CC_ScrollBar,&option,QStyle::SC_ScrollBarAddLine,bar).height(),0);
-    QCOMPARE(bar->style()->subControlRect(QStyle::CC_ScrollBar,&option,QStyle::SC_ScrollBarSubLine,bar).height(),0);
+    VELLORA_TEST_STEP(test_helpers::verifyScrollBarHasNoArrows(bar));
     QVERIFY(label->width()<=area->viewport()->width());
     for(auto* button:d.findChildren<QPushButton*>())QVERIFY(d.rect().contains(QRect(button->mapTo(&d,QPoint()),button->size())));
   }
   void longConflictFailureUsesSameScrollableBody() {
     QWidget host;host.resize(400,300);host.show();bool checked=false,scrolls=false;int stage=0;
-    QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,&host,[&]{if(auto* d=visibleDialog(host))d->close();});watchdog.start(2000);
+    QTimer* watchdog=startWatchdog(host);
     QTimer poll;connect(&poll,&QTimer::timeout,&host,[&]{auto* d=visibleDialog(host);if(!d||d->property("conflictBusy").toBool())return;
       QPushButton* action=nullptr;for(auto* b:d->findChildren<QPushButton*>())if(b->property("primary").toBool())action=b;
       if(stage<2){++stage;action->click();return;}
@@ -102,7 +107,7 @@ class ChromeUiRegressions : public QObject {
       auto* area=d->findChild<QScrollArea*>("modalBodyScroll");scrolls=area->verticalScrollBar()->maximum()>0&&host.rect().contains(d->geometry())&&error->height()>=error->heightForWidth(error->width());checked=true;d->close();
     });poll.start(10);
     ModalDialog::resolveConflict(&host,{{"message","Changed"},{"conflictToken","one"}},[](bool,const QString&){return QJsonObject{{"ok",false},{"code","SAVE_FAILED"},{"message",QStringLiteral("保存失败，草稿和备份已保留。\n").repeated(80)}};},[]{return true;});
-    QVERIFY(checked);QVERIFY(scrolls);QVERIFY(watchdog.isActive());
+    QVERIFY(checked);QVERIFY(scrolls);QVERIFY(watchdog->isActive());
   }
   void longBodyScrollsFromButtonFocusWithoutChangingDecisions() {
     QWidget host;host.resize(400,300);host.show();host.activateWindow();

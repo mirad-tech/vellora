@@ -15,7 +15,10 @@
 #include <QFrame>
 #include <QUrl>
 
+#include <functional>
+
 #include "app_settings.h"
+#include "shortcuts.h"
 
 class QAction;
 class QLabel;
@@ -151,21 +154,41 @@ class SettingsPage : public QWidget {
   QWidget* buildPage(Category category, QVBoxLayout** layoutOut, QWidget* headerAction = nullptr);
   // A titled group of rows on one card; rows are added with addRow().
   QWidget* section(QWidget* parent, QVBoxLayout* layout, const QString& title);
-  QLabel* hint(QWidget* parent, const QString& text);
   QWidget* addRow(QWidget* card, const QString& label, const QString& description, QWidget* control,
                   QLabel** descriptionOut = nullptr, bool indented = false);
+  SelectBox* addSelectRow(QWidget* card, const QString& label, const QString& description,
+                          const QStringList& options, const char* objectName,
+                          std::function<void(int)> onChange, QLabel** descriptionOut = nullptr,
+                          bool indented = false);
+  template <typename Enum>
+  SelectBox* addEnumRow(QWidget* card, const QString& label, const QString& description,
+                        const QStringList& options, const char* objectName,
+                        Enum app_settings::Preferences::*field,
+                        std::function<void()> afterChange = {}, QLabel** descriptionOut = nullptr) {
+    return addSelectRow(
+        card, label, description, options, objectName,
+        [this, field, fn = std::move(afterChange)](int index) {
+          preferences_.*field = static_cast<Enum>(index);
+          if (fn) fn();
+        },
+        descriptionOut);
+  }
+  ToggleSwitch* addToggleRow(QWidget* card, const QString& label, const QString& description,
+                             const char* objectName, bool app_settings::Preferences::*field,
+                             std::function<void()> afterChange = {}, QLabel** descriptionOut = nullptr);
   void buildAppearance();
   void buildEditing();
   void buildInterface();
   void buildShortcuts();
   void buildUpdates();
   void buildAbout();
+  void syncReleaseButton();
   void refreshEditingDescriptions();
   void refreshShortcuts();
   void filterShortcuts();
   // A new combination for `row`'s action, after the conflict checks.
   void assignShortcut(ShortcutRow* row, const QString& combination);
-  void setShortcut(const QString& id, const QString& combination);
+  void setShortcut(shortcuts::Action action, const QString& combination);
   void refreshPreview();
   QList<QWidget*> focusChain() const;
   static QString categoryName(Category category);
@@ -179,9 +202,7 @@ class SettingsPage : public QWidget {
 
   QWidget* nav_ = nullptr;
   QToolButton* backButton_ = nullptr;
-  QLabel* title_ = nullptr;
   QListWidget* list_ = nullptr;
-  QPushButton* resetButton_ = nullptr;
   QWidget* contentPane_ = nullptr;
   QWidget* contentHeader_ = nullptr;
   QToolButton* listBackButton_ = nullptr;
@@ -207,7 +228,6 @@ class SettingsPage : public QWidget {
   QLabel* trashHint_ = nullptr;
   QLabel* defaultViewHint_ = nullptr;
   QAction* searchAction_ = nullptr;
-  QWidget* fixedSection_ = nullptr;
   QWidget* navSpacer_ = nullptr;
   QList<ThemeTile*> themeTiles_;
   QLabel* preview_ = nullptr;
@@ -217,7 +237,6 @@ class SettingsPage : public QWidget {
   QList<ShortcutRow*> shortcutRows_;
   QList<QPair<QWidget*, QList<ShortcutRow*>>> shortcutSections_;
   QLabel* shortcutsEmpty_ = nullptr;
-  QLabel* versionFooter_ = nullptr;
   QWidget* updateDot_ = nullptr;
   ToggleSwitch* startupCheck_ = nullptr;
   QPushButton* checkButton_ = nullptr;
@@ -242,9 +261,4 @@ class UpdateNotice : public QFrame {
  signals:
   void dismissed();
   void updateRequested();
-
- private:
-  QLabel* text_ = nullptr;
-  QPushButton* open_ = nullptr;
-  QPushButton* close_ = nullptr;
 };

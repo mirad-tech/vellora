@@ -14,18 +14,15 @@
 #include <QWheelEvent>
 #include "document_view.h"
 #include "bridge.h"
+#include "test_helpers.h"
 
 class FeedbackDocumentRegressions : public QObject {
   Q_OBJECT
   static void load(DocumentView& view, const QString& source) {
-    view.resize(820,700); view.show();
-    view.setPlan(bridge::planFor(source).value("plan").toObject(),QString());
-    view.setPreviewContext(source); QApplication::processEvents(); view.relayout();
+    test_helpers::loadDocument(view, source, {}, QSize(820, 700), true, false);
+    view.relayout();
   }
-  static QString draft(DocumentView& view,const QString& source) {
-    QJsonArray edits; for(const auto& edit:view.pendingEdits()) edits.append(QJsonObject{{"index",edit.first},{"markdown",edit.second}});
-    return bridge::spliceSegments(source,edits).value("content").toString();
-  }
+  static QString draft(DocumentView& view, const QString& source) { return test_helpers::spliceDraft(view, source); }
  private slots:
   void adjacentFencesAndRawPreKeepSpacingAndFullPadding() {
     const QString source="```javascript\nconst sample = 1;\n  next();\n```\n\n```\nindented\n  keep spaces\n```\n\n<pre><code>RAW_COPY\n  中文 &amp; emoji 🧭</code></pre>\n\nTail\n";

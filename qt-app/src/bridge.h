@@ -46,7 +46,6 @@ QJsonObject statImage(const QString& documentPath, const QString& source);
 QJsonObject resolveImage(const QString& documentPath, const QString& source);
 QJsonObject inspectLink(const QString& documentPath, const QString& href);
 QJsonObject openLink(const QString& documentPath, const QString& href);
-QJsonObject openExternal(const QString& url);
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits);
 QJsonObject sessionMatches(const QString& path);
 // Renames a Markdown file or folder in place and moves the session with it.

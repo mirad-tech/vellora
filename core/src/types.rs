@@ -57,6 +57,7 @@ impl<T> CommandResult<T> {
     }
   }
 
+  #[cfg(test)]
   pub fn into_result(self) -> Result<T, CommandError> {
     match self {
       Self::Ok { data, .. } => Ok(data),
@@ -65,21 +66,10 @@ impl<T> CommandResult<T> {
       }
     }
   }
-
-  pub fn as_err(&self) -> Option<CommandError> {
-    match self {
-      Self::Ok { .. } => None,
-      Self::Err { ok: _, code, message, conflict_token } => Some(CommandError {
-        code: code.clone(),
-        message: message.clone(),
-        conflict_token: conflict_token.clone(),
-      }),
-    }
-  }
 }
 
-/// Borrowed view of an error arm. Kept separate so tests can assert on codes
-/// without cloning the whole result.
+/// An error arm as a `Result` error, for tests that assert on codes.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandError {
   pub code: String,
@@ -87,24 +77,19 @@ pub struct CommandError {
   pub conflict_token: Option<String>,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for CommandError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(f, "{}: {}", self.code, self.message)
   }
 }
 
+#[cfg(test)]
 impl std::error::Error for CommandError {}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DocumentPayload {
   pub document: MarkdownDocument,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImagePayload {
-  pub src: String,
-  pub mime: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -118,6 +103,7 @@ pub enum LinkInspectData {
 pub struct EmptyPayload {}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntryPayload {
   /// The new entry as the caller named its folder, links included, so the file
   /// tree finds it under the folder it shows.
@@ -191,7 +177,7 @@ mod tests {
   #[test]
   fn conflict_message_follows_the_language_and_keeps_its_code() {
     use crate::i18n::{with_language, Language};
-    let message = |result: CommandResult<DocumentPayload>| result.as_err().unwrap();
+    let message = |result: CommandResult<DocumentPayload>| result.into_result().unwrap_err();
     let chinese = message(CommandResult::file_changed("t".into()));
     assert_eq!(chinese.message, "文件已被其他程序修改，请选择保留草稿、重新加载或确认覆盖。");
     let english = with_language(Language::English, || message(CommandResult::file_changed("t".into())));

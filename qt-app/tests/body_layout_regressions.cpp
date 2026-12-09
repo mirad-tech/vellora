@@ -4,22 +4,16 @@
 #include "bridge.h"
 #include "document_view.h"
 #include "theme.h"
+#include "test_helpers.h"
 
 class BodyLayoutRegressions : public QObject {
   Q_OBJECT
   static void load(DocumentView& view, const QString& source, int width = 820) {
-    view.resize(width, 900); view.show();
-    view.setPlan(bridge::planFor(source).value("plan").toObject(), {});
-    view.setPreviewContext(source); QCoreApplication::processEvents(); view.relayout();
+    test_helpers::loadDocument(view, source, {}, QSize(width, 900), true, false);
+    view.relayout();
   }
-  static QString draft(DocumentView& view, const QString& source) {
-    QJsonArray edits;
-    for (const auto& edit : view.pendingEdits()) edits.append(QJsonObject{{"index", edit.first}, {"markdown", edit.second}});
-    return bridge::spliceSegments(source, edits).value("content").toString();
-  }
-  static QByteArray bytes(const QString& path) {
-    QFile file(path); if (!file.open(QIODevice::ReadOnly)) return {}; return file.readAll();
-  }
+  static QString draft(DocumentView& view, const QString& source) { return test_helpers::spliceDraft(view, source); }
+  static QByteArray bytes(const QString& path) { return test_helpers::readBytes(path); }
   static void reportLines(const QTextBlock& block, const QString& name) {
     auto* layout = block.layout();
     qInfo().noquote() << name << "textLength=" << block.text().size() << "lines=" << layout->lineCount()

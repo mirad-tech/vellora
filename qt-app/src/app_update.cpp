@@ -120,27 +120,24 @@ void Downloader::start(const update_check::Asset& asset, const QString& target) 
                     QStringLiteral("Vellora/%1").arg(QCoreApplication::applicationVersion()));
   QNetworkReply* reply = network_->get(request);
   reply_ = reply;
-  connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-    const QByteArray chunk = reply->readAll();
+  auto appendChunk = [this](const QByteArray& chunk, const QString& overflowErr, const QString& writeErr) {
+    if (chunk.isEmpty()) return true;
     written_ += chunk.size();
-    if (written_ > asset_.size) { fail(ui::tr("下载的文件大小不对，已停止。")); return; }
-    if (file_->write(chunk) != chunk.size()) { fail(ui::tr("磁盘空间不足或无法写入。")); return; }
+    if (written_ > asset_.size) { fail(overflowErr); return false; }
+    if (file_->write(chunk) != chunk.size()) { fail(writeErr); return false; }
     hash_->addData(chunk);
+    return true;
+  };
+  connect(reply, &QNetworkReply::readyRead, this, [this, reply, appendChunk] {
+    appendChunk(reply->readAll(), ui::tr("下载的文件大小不对，已停止。"), ui::tr("磁盘空间不足或无法写入。"));
   });
   connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64) {
     emit progress(asset_.size > 0 ? int(qBound<qint64>(qint64(0), received * 100 / asset_.size, qint64(100))) : 0);
   });
-  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, appendChunk] {
     if (reply_ != reply) return;
-    const QByteArray rest = reply->readAll();
-    if (!rest.isEmpty()) {
-      written_ += rest.size();
-      if (written_ > asset_.size || file_->write(rest) != rest.size()) {
-        fail(ui::tr("下载失败，请稍后重试。"));
-        return;
-      }
-      hash_->addData(rest);
-    }
+    const QString writeErr = ui::tr("下载失败，请稍后重试。");
+    if (!appendChunk(reply->readAll(), writeErr, writeErr)) return;
     const bool networkOk = reply->error() == QNetworkReply::NoError;
     reply->deleteLater();
     reply_.clear();

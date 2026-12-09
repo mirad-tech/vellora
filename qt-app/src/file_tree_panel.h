@@ -7,7 +7,6 @@
 #include <QFrame>
 #include <QPersistentModelIndex>
 #include <QIcon>
-#include <QPixmap>
 #include <QSet>
 #include <QTimer>
 
@@ -47,7 +46,6 @@ class FileTreePanel : public QFrame {
   // folder. It never shows the panel.
   void revealFile(const QString& path);
   void setCurrentFile(const QString& path, bool dirty);
-  QString currentFile() const { return currentFile_; }
   bool isCurrentDirty() const { return currentDirty_; }
   bool isCurrentIndex(const QModelIndex& index) const;
   void applyTheme();
@@ -103,6 +101,9 @@ class FileTreePanel : public QFrame {
  private:
   void rebuildModel();
   void releaseModel();
+  void replaceTreeModel(QAbstractItemModel* model);
+  void resolveRoot();
+  void requestDelete(const QString& path);
   void restoreExpanded();
   void expandAncestors(const QString& path);
   void applyReveal();
@@ -122,7 +123,6 @@ class FileTreePanel : public QFrame {
   QFileSystemModel* model_ = nullptr;
   QSortFilterProxyModel* proxy_ = nullptr;
   QTreeView* tree_ = nullptr;
-  QWidget* header_ = nullptr;
   QLabel* titleLabel_ = nullptr;
   QToolButton* newButton_ = nullptr;
   QToolButton* folderButton_ = nullptr;

@@ -18,8 +18,6 @@ bool isChineseTag(const QString& tag);
 // The rule: the first (preferred) system UI language decides. `override` is the
 // VELLORA_LANG value; "zh" or "en" (any case, any region) wins over the system.
 Language choose(const QStringList& uiLanguages, const QString& override = QString());
-// Reads the system's preferred UI languages and VELLORA_LANG.
-Language systemChoice();
 // The language to start in: VELLORA_LANG, then the Settings choice
 // (`preference` is "zh", "en", or empty to follow the system), then the system.
 Language startupChoice(const QString& preference);
