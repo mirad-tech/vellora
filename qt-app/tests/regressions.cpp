@@ -329,6 +329,11 @@ class NativeRegressions : public QObject {
     open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("one");QCOMPARE(edited(),QString("- two\n- three"));
     open("1. one\n2. two\n");clearItem("two");QCOMPARE(edited(),QString("1. one"));
     open("1. one\n2. two\n");clearItem("one");QCOMPARE(edited(),QString("1. two"));
+    // The screen renumbers too, without reopening: also when the marker went with a selected line and the emptied item joins the heading above.
+    auto shown=[&](){QStringList lines;for(auto b=view.document()->begin();b.isValid();b=b.next())if(b.text().contains("two")||b.text().contains("three"))lines<<b.text();return lines.join("\n");};
+    QCOMPARE(shown(),QString("1. two"));
+    open("# T\n\n1. one\n2. two\n3. three\n");QVERIFY(view.revealText("one"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Home,Qt::ShiftModifier);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("1. two\n2. three"));QCOMPARE(shown(),QString("1. two\n2. three"));QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(shown(),QString("2. two\n3. three"));QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(edited(),QString());
+    open("# T\n\n1. one\n2. two\n3. three\n");QVERIFY(view.revealText("one"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Home,Qt::ShiftModifier);QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(view.revealText("T"));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Delete);QCOMPARE(edited(),QString("1. two\n2. three"));QCOMPARE(shown(),QString("1. two\n2. three"));
     open("3. one\n4. two\n5. three\n");clearItem("one");QCOMPARE(edited(),QString("3. two\n4. three"));  // the list keeps its start number
     open("> - one\n> - two\n");clearItem("two");QVERIFY(!edited().contains("nbsp"));QVERIFY(edited().startsWith("> - one"));
     // Leaving the list with Enter and typing keeps the new paragraph; an empty line between two paragraphs is still kept.

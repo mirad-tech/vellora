@@ -2671,6 +2671,39 @@ void renumberOrderedList(const QTextBlock& anchor) {
   }
 }
 
+// The first item of an ordered list hands its number to the next item at its
+// level when it leaves the list, so "1. one / 2. two" without "one" becomes
+// "1. two", not "2. two".
+void handOnFirstOrderedNumber(const QTextBlock& block) {
+  const auto segmentOfBlock = [](const QTextBlock& other) {
+    return other.isValid() && other.blockFormat().hasProperty(SegmentProperty)
+               ? other.blockFormat().intProperty(SegmentProperty) : -1;
+  };
+  const auto format = block.blockFormat();
+  if (!format.boolProperty(ListOrderedProperty) || !format.hasProperty(ListDepthProperty)) return;
+  const int segment = segmentOfBlock(block);
+  const auto listBlock = [&](const QTextBlock& other) {
+    return other.isValid() && segmentOfBlock(other) == segment && other.blockFormat().hasProperty(ListDepthProperty);
+  };
+  const int depth = format.intProperty(ListDepthProperty);
+  for (auto before = block.previous(); listBlock(before); before = before.previous()) {
+    const int beforeDepth = before.blockFormat().intProperty(ListDepthProperty);
+    if (beforeDepth < depth) break;
+    if (beforeDepth == depth) return;
+  }
+  for (auto after = block.next(); listBlock(after); after = after.next()) {
+    auto afterFormat = after.blockFormat();
+    const int afterDepth = afterFormat.intProperty(ListDepthProperty);
+    if (afterDepth < depth) return;
+    if (afterDepth > depth) continue;
+    if (afterFormat.boolProperty(ListOrderedProperty)) {
+      afterFormat.setProperty(ListNumberProperty, format.intProperty(ListNumberProperty));
+      QTextCursor(after).setBlockFormat(afterFormat);
+    }
+    return;
+  }
+}
+
 void removeLeadingListMarker(const QTextBlock& block) {
   QTextCursor marker(block);
   for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -4003,11 +4036,17 @@ void DocumentView::deleteBackward() {
     } else if (keepsVerbatimText(previous) || keepsVerbatimText(block)) {
       cursor_.setPosition(previousEnd);  // step into the neighbour instead of merging
     } else {
+      // An emptied item whose marker went with a selection joins the line
+      // above. Leaving the list that way renumbers it the same as Backspace
+      // on the marker does.
+      if (segmentOf(previous) != segmentOf(block)) handOnFirstOrderedNumber(block);
       cursor_.deletePreviousChar();
     }
   }
   normalizeBlockImage(cursor_);
   renumberOrderedList(cursor_.block());
+  // A join across segments leaves the list in the block after the caret's.
+  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
   cursor_.endEditBlock();
   finishCaretAction();
 }
@@ -4050,9 +4089,11 @@ void DocumentView::deleteForward() {
     moveCursor(QTextCursor::NextCharacter, QTextCursor::MoveAnchor); return;
   }
   cursor_.beginEditBlock();
+  if (atBlockEnd && segmentOf(block.next()) != segmentOf(block)) handOnFirstOrderedNumber(block.next());
   cursor_.deleteChar();
   normalizeBlockImage(cursor_);
   renumberOrderedList(cursor_.block());
+  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
   cursor_.endEditBlock();
   finishCaretAction();
 }
@@ -4714,30 +4755,7 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
   exitList = exitList || (delta < 0 && oldDepth == 0);
   cursor_.beginEditBlock();
   if (exitList) {
-    // The first item of an ordered list hands its number to the next item,
-    // so "1. one / 2. two" without "one" becomes "1. two", not "2. two".
-    if (format.boolProperty(ListOrderedProperty)) {
-      const auto listBlock = [this, &block](const QTextBlock& other) {
-        return other.isValid() && segmentOf(other) == segmentOf(block) && other.blockFormat().hasProperty(ListDepthProperty);
-      };
-      bool first = true;
-      for (auto before = block.previous(); listBlock(before); before = before.previous()) {
-        const int beforeDepth = before.blockFormat().intProperty(ListDepthProperty);
-        if (beforeDepth < oldDepth) break;
-        if (beforeDepth == oldDepth) { first = false; break; }
-      }
-      for (auto after = block.next(); first && listBlock(after); after = after.next()) {
-        auto afterFormat = after.blockFormat();
-        const int afterDepth = afterFormat.intProperty(ListDepthProperty);
-        if (afterDepth < oldDepth) break;
-        if (afterDepth > oldDepth) continue;
-        if (afterFormat.boolProperty(ListOrderedProperty)) {
-          afterFormat.setProperty(ListNumberProperty, format.intProperty(ListNumberProperty));
-          QTextCursor(after).setBlockFormat(afterFormat);
-        }
-        break;
-      }
-    }
+    handOnFirstOrderedNumber(block);
     removeLeadingListMarker(block);
     format.setProperty(RoleProperty, RoleBody);
     for (int prop : {ListDepthProperty, ListNumberProperty, ListOrderedProperty, NewListItemProperty,
