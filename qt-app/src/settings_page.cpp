@@ -1052,10 +1052,14 @@ class WidthPreview final : public QWidget {
     if (scale <= 0) return;
     const qreal column = columnWidth_ * scale;
     const qreal left = (width() - column) / 2;
-    // The window edges, then the text column the document uses.
+    // The window edges, then the text column the document uses. At Wide the
+    // column fills the whole preview, so clip it to the rounded corners.
+    QPainterPath frame;
+    frame.addRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    painter.setClipPath(frame);
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::hover());
-    painter.drawRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    painter.drawRect(rect());
     painter.setBrush(theme::bg());
     painter.drawRect(QRectF(left, 0, column, height()));
     painter.setPen(theme::text());
