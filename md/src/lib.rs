@@ -9,6 +9,7 @@
 //! blocks, and the native view consumes those blocks directly. `html` writes
 //! HTML only for the "Export as HTML" command.
 
+pub mod anchor;
 pub mod edit;
 pub mod html;
 pub mod model;

@@ -10,6 +10,10 @@ description = "Vellora native Markdown document model with byte-preserving round
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }
 html5ever = "=0.38.0"
 unicase = "2"
+# Heading anchors (`anchor`): NFKC and general categories. Already in the
+# workspace through `url`.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 serde_json.workspace = true
