@@ -2,7 +2,9 @@
 
 [中文](README.md) | English
 
-A Markdown reader and editor for Windows and Linux.
+A Markdown reader and editor for Windows and Linux, with a preview build for macOS.
+
+[Website](https://mirad-tech.github.io/vellora/)
 
 ## Features
 
@@ -11,14 +13,15 @@ A Markdown reader and editor for Windows and Linux.
 - Find and replace, undo and redo, and saving; when switching files you can choose "Save and Switch".
 - Headings, block quotes, ordered and unordered lists, task lists, tables, images, and code blocks.
 - Chinese input methods and first-line indent for Chinese paragraphs.
-- Settings (gear in the top bar, or `Ctrl+,`): theme (system, light, dark), text size, reading width, showing network images, auto-hiding the top bar while reading, interface language, reopening the last file at startup, and checking for updates. The defaults follow the system and never go online.
+- Auto-save (on by default): saves after a pause in typing or when you leave the window; you can turn it off or change the pause in Settings.
+- Settings (gear in the top bar, or `Ctrl+,`), grouped into Appearance, Editing, Interface, Shortcuts, Updates and About: theme (system, light, dark), text size, reading width, auto-save, showing network images, auto-hiding the top bar while reading, reopening the last file at startup, interface language, and checking for updates. Every shortcut can be changed, and Reset All Settings puts everything back. The defaults follow the system and never go online.
 - In-app updates: the installed version and the AppImage download the new release in Settings → Updates, verify its SHA-256 and finish updating on restart; the portable version opens the release page.
 - By default the interface language follows the system: Simplified Chinese when the display language is Chinese (Simplified or Traditional), English otherwise; you can change it in Settings. The installer picks Chinese or English from the Windows display language.
 - A portable version: unzip and run, with settings kept in the program folder.
 
 ## Download and install
 
-The Windows version is for **Windows 10 / 11 x64 (64-bit)**; for Linux, see [Linux version](#linux-version). Most users only need the installer; no developer tools or building required.
+The Windows version is for **Windows 10 / 11 x64 (64-bit)**; for Linux, see [Linux version](#linux-version); for Mac, see [macOS version](#macos-version-preview). Most users only need the installer; no developer tools or building required.
 
 [Open the latest release](https://github.com/mirad-tech/vellora/releases/latest)
 
@@ -26,7 +29,7 @@ The Windows version is for **Windows 10 / 11 x64 (64-bit)**; for Linux, see [Lin
 
 1. Open the **latest release** page linked above.
 2. Find **Assets** near the bottom of the page and expand it if it is collapsed.
-3. Click **`Vellora-Setup-<version>.exe`** (for example `Vellora-Setup-0.1.8.exe`) and wait for the download to finish.
+3. Click **`Vellora-Setup-<version>.exe`** (for example `Vellora-Setup-0.3.0.exe`) and wait for the download to finish.
 4. Do not pick `Source code (zip)` or `Source code (tar.gz)`: those are source code, not an installable program.
 
 ### 2. Install Vellora
@@ -90,6 +93,16 @@ To verify, run `sha256sum Vellora-*.AppImage` and compare the output with the re
 
 Updating: from 0.2.1 on, the AppImage carries update information and each release includes `.zsync` files, so [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) and similar tools can update it to the latest release, downloading only what changed.
 
+### macOS version (preview)
+
+`Vellora-<version>-macos.dmg` runs on both Apple silicon and Intel Macs. It is still a **preview**: it has only been tested automatically on GitHub's hosted Macs and is not notarized by Apple.
+
+1. Open the dmg and drag Vellora into the Applications folder.
+2. The first time, **right-click Vellora in Applications → Open**, then click Open in the dialog.
+3. If macOS still blocks it, go to System Settings → Privacy & Security and click Open Anyway near the bottom.
+
+On a Mac, Check for Updates only opens the release page; download new versions by hand. To verify the download, run `shasum -a 256 Vellora-*-macos.dmg` and compare the output with the release page's checksum section.
+
 ## Building
 
 The interface uses Qt Widgets; Markdown and file handling are in Rust, linked through a static bridge.
@@ -130,6 +143,22 @@ Build an AppImage (downloads linuxdeploy and its Qt plugin automatically; no FUS
 ```
 
 An AppImage only runs on distributions whose glibc is at least as new as the build machine's. CI builds with Qt 6.12.1, x86_64 on Ubuntu 22.04 and aarch64 on Ubuntu 24.04, and uploads both AppImages as build artifacts.
+
+The Flatpak manifest lives in `packaging/flatpak/`; see its [README](packaging/flatpak/README.md) for how to build it.
+
+### macOS
+
+You need the Xcode command line tools, Rust (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`) and Qt 6.12.1 for macOS (with qtimageformats). Build and test:
+
+```sh
+QMAKE=~/Qt/6.12.1/macos/bin/qmake ./qt-app/build.sh --test
+```
+
+Package a dmg for both Apple silicon and Intel (bundles Qt with macdeployqt, ad-hoc signed, not notarized):
+
+```sh
+QMAKE=~/Qt/6.12.1/macos/bin/qmake ./installer/macos/package-dmg.sh   # output in target/dmg/
+```
 
 ## License
 
