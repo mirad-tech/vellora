@@ -461,7 +461,7 @@ class FileTreeRegressions : public QObject {
     QTest::keyClick(&w, Qt::Key_Backslash, Qt::ControlModifier);
     QVERIFY(!side(w)->isVisible());
 
-    QTest::keyClick(&w, Qt::Key_E, Qt::ControlModifier | Qt::ShiftModifier);
+    QTest::keyClick(&w, Qt::Key_R, Qt::ControlModifier | Qt::ShiftModifier);
     QVERIFY(side(w)->isVisible());
     QCOMPARE(side(w)->currentTab(), SidePanel::Files);
   }
