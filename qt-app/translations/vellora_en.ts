@@ -834,8 +834,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Sidebar files</translation>
     </message>
     <message>
-        <source>保存、打开方式和文件操作。</source>
-        <translation>Saving, opening and file operations.</translation>
+        <source>保存、打开方式、文件操作和导出。</source>
+        <translation>Saving, opening, file operations and export.</translation>
     </message>
     <message>
         <source>保留当前内容</source>
@@ -1224,6 +1224,94 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>公式有误</source>
         <translation>Invalid formula</translation>
+    </message>
+    <message>
+        <source>导出</source>
+        <translation>Export</translation>
+    </message>
+    <message>
+        <source>导出为 HTML 或 PDF</source>
+        <translation>Export as HTML or PDF</translation>
+    </message>
+    <message>
+        <source>导出为 HTML…</source>
+        <translation>Export as HTML…</translation>
+    </message>
+    <message>
+        <source>导出为 PDF…</source>
+        <translation>Export as PDF…</translation>
+    </message>
+    <message>
+        <source>导出为 HTML</source>
+        <translation>Export as HTML</translation>
+    </message>
+    <message>
+        <source>导出为 PDF</source>
+        <translation>Export as PDF</translation>
+    </message>
+    <message>
+        <source>HTML 文件 (*.html *.htm)</source>
+        <translation>HTML Files (*.html *.htm)</translation>
+    </message>
+    <message>
+        <source>PDF 文件 (*.pdf)</source>
+        <translation>PDF Files (*.pdf)</translation>
+    </message>
+    <message>
+        <source>PDF 纸张</source>
+        <translation>PDF paper size</translation>
+    </message>
+    <message>
+        <source>PDF 页边距</source>
+        <translation>PDF margins</translation>
+    </message>
+    <message>
+        <source>窄（%1 毫米）</source>
+        <translation>Narrow (%1 mm)</translation>
+    </message>
+    <message>
+        <source>标准（%1 毫米）</source>
+        <translation>Standard (%1 mm)</translation>
+    </message>
+    <message>
+        <source>宽（%1 毫米）</source>
+        <translation>Wide (%1 mm)</translation>
+    </message>
+    <message>
+        <source>HTML 内嵌本地图片</source>
+        <translation>Embed local images in HTML</translation>
+    </message>
+    <message>
+        <source>关闭时只写图片的相对路径，HTML 文件需和图片放在一起。</source>
+        <translation>When off, only the images' relative paths are written; keep the HTML file next to the images.</translation>
+    </message>
+    <message>
+        <source>正在导出 HTML… %1%</source>
+        <translation>Exporting HTML… %1%</translation>
+    </message>
+    <message>
+        <source>正在导出 PDF… %1%</source>
+        <translation>Exporting PDF… %1%</translation>
+    </message>
+    <message>
+        <source>已导出到 %1</source>
+        <translation>Exported to %1</translation>
+    </message>
+    <message>
+        <source>正在导出，请等当前导出完成。</source>
+        <translation>An export is in progress. Wait for it to finish.</translation>
+    </message>
+    <message>
+        <source>导出失败。</source>
+        <translation>Export failed.</translation>
+    </message>
+    <message>
+        <source>导出失败，没有生成文件：%1</source>
+        <translation>Export failed and no file was written: %1</translation>
+    </message>
+    <message>
+        <source>无法写入“%1”：%2</source>
+        <translation>Can't write “%1”: %2</translation>
     </message>
 </context>
 </TS>

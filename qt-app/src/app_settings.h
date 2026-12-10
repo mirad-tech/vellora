@@ -61,11 +61,16 @@ enum class AutoSave { Off, AfterPause, OnLeave };
 enum class ExternalChange { Ask, Reload };
 // The view a document opens in.
 enum class DefaultView { Document, Source, Remember };
+// Export as PDF: paper size and page margins.
+enum class ExportPaper { A4, Letter };
+enum class ExportMargin { Narrow, Standard, Wide };
 
 // Scale applied to document and source text for `size`.
 qreal textScale(TextSize size);
 // Widest reading column, in pixels, for `width`.
 int readingWidthPixels(ReadingWidth width);
+// Page margin of an exported PDF, in millimetres.
+qreal exportMarginMillimeters(ExportMargin margin);
 
 struct Preferences {
   ThemeChoice theme = ThemeChoice::System;
@@ -86,6 +91,11 @@ struct Preferences {
   bool moveToTrash = true;
   // Shortcut changes only: action id -> combination ("" = none). See shortcuts.h.
   QMap<QString, QString> shortcuts;
+  // Export defaults. Off: an exported HTML file links its local images by
+  // relative path instead of carrying them.
+  ExportPaper exportPaper = ExportPaper::A4;
+  ExportMargin exportMargin = ExportMargin::Standard;
+  bool exportEmbedImages = true;
 
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
@@ -94,7 +104,8 @@ struct Preferences {
            showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
            defaultView == other.defaultView && moveToTrash == other.moveToTrash &&
-           shortcuts == other.shortcuts;
+           shortcuts == other.shortcuts && exportPaper == other.exportPaper &&
+           exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages;
   }
   bool operator!=(const Preferences& other) const { return !(*this == other); }
 };

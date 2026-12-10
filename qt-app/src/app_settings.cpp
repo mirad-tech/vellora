@@ -127,6 +127,9 @@ const QString kDefaultViewKey = QStringLiteral("editing/defaultView");
 const QString kMoveToTrashKey = QStringLiteral("editing/moveToTrash");
 const QString kLastViewKey = QStringLiteral("session/lastView");
 const QString kShortcutsGroup = QStringLiteral("shortcuts");
+const QString kExportPaperKey = QStringLiteral("export/paper");
+const QString kExportMarginKey = QStringLiteral("export/margin");
+const QString kExportEmbedImagesKey = QStringLiteral("export/embedImages");
 
 }  // namespace
 
@@ -147,6 +150,15 @@ int readingWidthPixels(ReadingWidth width) {
     case ReadingWidth::Standard: break;
   }
   return 800;
+}
+
+qreal exportMarginMillimeters(ExportMargin margin) {
+  switch (margin) {
+    case ExportMargin::Narrow: return 12.7;
+    case ExportMargin::Wide: return 25.4;
+    case ExportMargin::Standard: break;
+  }
+  return 20;
 }
 
 Preferences loadPreferences(const QSettings& settings) {
@@ -179,6 +191,11 @@ Preferences loadPreferences(const QSettings& settings) {
   if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
   else if (view == QStringLiteral("last")) preferences.defaultView = DefaultView::Remember;
   preferences.moveToTrash = settings.value(kMoveToTrashKey, true).toBool();
+  if (settings.value(kExportPaperKey).toString() == QStringLiteral("letter")) preferences.exportPaper = ExportPaper::Letter;
+  const QString margin = settings.value(kExportMarginKey).toString();
+  if (margin == QStringLiteral("narrow")) preferences.exportMargin = ExportMargin::Narrow;
+  else if (margin == QStringLiteral("wide")) preferences.exportMargin = ExportMargin::Wide;
+  preferences.exportEmbedImages = settings.value(kExportEmbedImagesKey, true).toBool();
   // QSettings groups are not const; read the flat keys under "shortcuts/".
   const QString prefix = kShortcutsGroup + QLatin1Char('/');
   for (const QString& key : settings.allKeys()) {
@@ -217,6 +234,10 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
         preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));
   store(kMoveToTrashKey, preferences.moveToTrash == defaults.moveToTrash, false);
+  store(kExportPaperKey, preferences.exportPaper == defaults.exportPaper, QStringLiteral("letter"));
+  store(kExportMarginKey, preferences.exportMargin == defaults.exportMargin,
+        preferences.exportMargin == ExportMargin::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
+  store(kExportEmbedImagesKey, preferences.exportEmbedImages == defaults.exportEmbedImages, false);
   settings.remove(kShortcutsGroup);
   for (auto it = preferences.shortcuts.constBegin(); it != preferences.shortcuts.constEnd(); ++it)
     settings.setValue(kShortcutsGroup + QLatin1Char('/') + it.key(), it.value());

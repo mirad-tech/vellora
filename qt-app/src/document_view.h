@@ -9,6 +9,7 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QAbstractTextDocumentLayout>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QHash>
@@ -116,6 +117,27 @@ class DocumentView : public QAbstractScrollArea {
   void setMathEditorText(const QString& tex);
   void commitMathEditor(bool apply = true);
 
+  // Export as PDF prints through a hidden view: setExportWidth() before
+  // setPlan() lays the document out that many pixels wide, wraps code
+  // instead of scrolling it and decodes images at print resolution. The rest
+  // is the reading view's own layout and painting.
+  void setExportWidth(qreal width);
+  qreal exportHeight() const;
+  // Spans [top, bottom) a page break must not cut: every text line (with its
+  // formulas and images), every table row, a heading with the line after it.
+  QVector<QPair<qreal, qreal>> exportKeepTogether() const;
+  struct ExportHeading {
+    int level = 1;
+    QString text;
+    qreal y = 0;
+  };
+  // Names each heading `anchorFor(text)` so "#id" links reach it, encodes
+  // link targets for the PDF and returns the headings for its bookmarks.
+  QVector<ExportHeading> prepareExport(const std::function<QString(const QString&)>& anchorFor);
+  // Paints `region` of the document (document coordinates; the caller
+  // translates) without caret, selection, search hits or scroll controls.
+  void paintExport(QPainter* painter, const QRectF& region);
+
  signals:
   void linkActivated(const QString& href);
   void openRequested();
@@ -123,6 +145,8 @@ class DocumentView : public QAbstractScrollArea {
   void rawPreviewFocusEntered();
   void contentEdited();
   void viewportChanged();
+  // The context menu's Export as HTML (0) or PDF (1).
+  void exportRequested(int format);
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.
@@ -248,7 +272,16 @@ class DocumentView : public QAbstractScrollArea {
   void scrollToHeadingPosition(int position);
   QPropertyAnimation* headingScroll_ = nullptr;
   void applySearchHighlight(const QString& query);
-  void paintDecorations(QPainter& painter);
+  void paintDecorations(QPainter& painter, const QRectF& clip);
+  // List bullets are painted shapes; their marker glyphs are hidden.
+  struct VisibleBullet {
+    QPointF centre;
+    bool nested = false;
+    QColor colour;
+  };
+  QVector<VisibleBullet> hideBulletMarkers(QAbstractTextDocumentLayout::PaintContext& context) const;
+  static void paintBullets(QPainter& painter, const QVector<VisibleBullet>& bullets);
+  qreal exportWidth_ = 0;
   void paintCaret(QPainter& painter);
 
   int segmentOf(const QTextBlock& block) const;
