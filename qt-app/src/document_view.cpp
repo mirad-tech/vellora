@@ -5049,8 +5049,11 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   const int position = document_->documentLayout()->hitTest(hitDocumentPoint(event->pos()), Qt::FuzzyHit);
   if (position >= 0 && !cursor_.hasSelection()) cursor_.setPosition(position);
   QMenu menu(this);
+  menu.setObjectName(QStringLiteral("documentMenu"));
+  menu.setStyleSheet(theme::menuCss());
   auto command = [&](const QString& label, int key, bool enabled) {
     QAction* action = menu.addAction(label); action->setEnabled(enabled);
+    action->setShortcut(QKeySequence(Qt::ControlModifier | Qt::Key(key)));
     connect(action, &QAction::triggered, this, [this, key] {
       QKeyEvent press(QEvent::KeyPress, key, Qt::ControlModifier); keyPressEvent(&press);
     });
