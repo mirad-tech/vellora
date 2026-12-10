@@ -104,6 +104,18 @@ class DocumentView : public QAbstractScrollArea {
 
   QTextDocument* document() const { return document_; }
 
+  // Math (`$...$`, `$$...$$`). insertMath() is the Ctrl+Shift+M command: it
+  // turns a selection into a formula, or inserts one (a display formula in an
+  // empty paragraph) and opens its editor. editMathAt() opens the editor of the
+  // formula at a document position; commitMathEditor() applies it.
+  static QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
+                                    const QString& source, const QJsonObject& run = {});
+  bool insertMath();
+  bool editMathAt(int position);
+  bool mathEditorOpen() const { return mathEditor_ != nullptr; }
+  void setMathEditorText(const QString& tex);
+  void commitMathEditor(bool apply = true);
+
  signals:
   void linkActivated(const QString& href);
   void openRequested();
@@ -132,6 +144,7 @@ class DocumentView : public QAbstractScrollArea {
   bool focusNextPrevChild(bool next) override;
   void leaveEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   struct CodeBox {
@@ -184,6 +197,17 @@ class DocumentView : public QAbstractScrollArea {
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();
   int contentLeft() const;
+  QSizeF mathObjectSize(const QTextFormat& format) const;
+  void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const;
+  QTextFragment singleMathFragment(const QTextBlock& block) const;
+  int mathObjectAt(const QPoint& viewportPosition) const;
+  QRectF mathObjectViewportRect(int position) const;
+  void placeMathEditor();
+  QPointer<QWidget> mathEditor_;
+  class QPlainTextEdit* mathEditorText_ = nullptr;
+  class MathPreview* mathEditorPreview_ = nullptr;
+  int mathEditorPosition_ = -1;
+  bool mathEditorInserted_ = false;
   QPointF toDocument(const QPoint& viewportPosition) const;
   QPointF hitDocumentPoint(const QPoint& viewportPosition) const;
   struct HorizontalRegion {

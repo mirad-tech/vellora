@@ -54,6 +54,7 @@ pub fn parse(source: &str) -> Document {
   options.insert(Options::ENABLE_TABLES);
   options.insert(Options::ENABLE_STRIKETHROUGH);
   options.insert(Options::ENABLE_TASKLISTS);
+  options.insert(Options::ENABLE_MATH);
 
   let events: Vec<(Event, std::ops::Range<usize>)> =
     Parser::new_ext(&body, options).into_offset_iter().collect();
@@ -227,8 +228,22 @@ struct Builder {
 fn convert_block(events: &[(Event, std::ops::Range<usize>)], source: &str) -> Option<Block> {
   let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], depth: 0, lost: false };
   for (event, range) in events {
-    builder.handle(event)?;
     let authored = &source[range.clone()];
+    match event {
+      Event::InlineMath(tex) | Event::DisplayMath(tex)
+        if !matches!(builder.stack.last(), Some(Frame::ImageAlt { .. })) =>
+      {
+        let display = matches!(event, Event::DisplayMath(_));
+        builder.push_inline(|marks| Inline::Math {
+          tex: tex.to_string(),
+          display,
+          source: authored.to_string(),
+          marks,
+        })?;
+        continue;
+      }
+      _ => builder.handle(event)?,
+    }
     match event {
       Event::Start(Tag::Link { link_type, id, .. }) => {
         if let Some(Frame::LinkMark(link)) = builder.stack.last_mut() {
@@ -269,9 +284,12 @@ impl Builder {
     // text beneath emphasis/link frames, code spans and nested images as text.
     if let Some(Frame::ImageAlt { text, nested_images, .. }) = self.stack.last_mut() {
       match event {
-        Event::Text(value) | Event::Code(value) | Event::InlineHtml(value) | Event::Html(value) => {
-          text.push_str(value)
-        }
+        Event::Text(value)
+        | Event::Code(value)
+        | Event::InlineHtml(value)
+        | Event::Html(value)
+        | Event::InlineMath(value)
+        | Event::DisplayMath(value) => text.push_str(value),
         Event::SoftBreak | Event::HardBreak => text.push(' '),
         Event::Start(Tag::Image { .. }) => *nested_images += 1,
         Event::End(TagEnd::Image) if *nested_images > 0 => *nested_images -= 1,

@@ -26,7 +26,7 @@ namespace shortcuts {
 enum class Action {
   Open, Save, Settings, ToggleMode, ToggleSidebar, RevealFile,
   Find, Replace,
-  Bold, Italic, InlineCode, Strike, Quote, CodeBlock, OrderedList, BulletList,
+  Bold, Italic, InlineCode, Strike, Math, Quote, CodeBlock, OrderedList, BulletList,
   Paragraph, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
   Rename, Delete,
   Count
@@ -63,6 +63,7 @@ inline const ActionSpec& spec(Action action) {
       {"italic", Group::Format, [] { return ui::tr("斜体"); }, ctrl | Qt::Key_I},
       {"inlineCode", Group::Format, [] { return ui::tr("行内代码"); }, ctrl | Qt::Key_E},
       {"strike", Group::Format, [] { return ui::tr("删除线"); }, (ctrl | shift) | Qt::Key_X, (ctrl | shift) | Qt::Key_S},
+      {"math", Group::Format, [] { return ui::tr("公式"); }, (ctrl | shift) | Qt::Key_M},
       {"quote", Group::Format, [] { return ui::tr("引用"); }, (ctrl | shift) | Qt::Key_B},
       {"codeBlock", Group::Format, [] { return ui::tr("代码块"); }, (ctrl | alt) | Qt::Key_C},
       {"orderedList", Group::Format, [] { return ui::tr("有序列表"); }, (ctrl | shift) | Qt::Key_7},

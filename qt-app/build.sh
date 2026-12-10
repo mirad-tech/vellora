@@ -99,6 +99,8 @@ build_qt_project() {
   )
 }
 
+# The math renderer, built once and linked by the app and every suite.
+build_qt_project "$native/third_party/microtex/microtex.pro" "$build_root/microtex"
 build_qt_project "$project/vellora.pro" "$build_root/app"
 if [[ "$macos" == 1 ]]; then exe="$build_root/app/Vellora.app/Contents/MacOS/Vellora"
 else exe="$build_root/app/vellora"; fi

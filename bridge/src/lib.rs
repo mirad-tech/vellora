@@ -162,6 +162,11 @@ fn runs_json(inlines: &[Inline]) -> Value {
         insert_marks(&mut run, marks);
         runs.push(run);
       }
+      Inline::Math { tex, display, source, marks } => {
+        let mut run = json!({ "kind": "math", "tex": tex, "display": display, "source": source });
+        insert_marks(&mut run, marks);
+        runs.push(run);
+      }
       Inline::HardBreak { marks } | Inline::SoftBreak { marks } => {
         let mut run = json!({
           "kind": if matches!(inline, Inline::HardBreak { .. }) { "hardBreak" } else { "softBreak" },

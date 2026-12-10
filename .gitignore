@@ -9,7 +9,7 @@ installer/out/
 *.log
 
 # Qt SDK (installed into the project for reproducibility, never committed)
-qt/
+/qt/
 
 # Qt build artifacts
 qt-app/Makefile

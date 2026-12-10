@@ -2,6 +2,7 @@
 #include "image_decode.h"
 #include "remote_images.h"
 #include "document_accessibility.h"
+#include "math_render.h"
 
 #include <cmath>
 #include <QAbstractTextDocumentLayout>
@@ -31,6 +32,10 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
+#include <QFrame>
+#include <QFocusEvent>
 #include <QPalette>
 #include <QScrollBar>
 #include <QStyleHints>
@@ -168,6 +173,13 @@ constexpr int RemoteImageProperty = QTextFormat::UserProperty + 44;
 constexpr int RawPreviewObjectType = QTextFormat::UserObject + 1;
 constexpr int SafeInlineImageObjectType = QTextFormat::UserObject + 2;
 constexpr int BlockImageObjectType = QTextFormat::UserObject + 3;
+// `$...$` / `$$...$$`: one object character drawn by math_render. The TeX is
+// the formula's content; the source is its authored Markdown, kept so an
+// untouched formula saves byte-identical. Editing a formula clears the source.
+constexpr int MathObjectType = QTextFormat::UserObject + 4;
+constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
+constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
+constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
@@ -219,18 +231,95 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
   }
 };
 
-QString escapedText(const QString& text) {
+// A `$` in edited text is written as kPendingDollar first; resolveDollars()
+// then escapes only those that could pair into `$...$` math, so ordinary
+// prices ("$5 and $10") stay as written.
+constexpr QChar kPendingDollar(0xE0FF);
+
+QString escapedText(const QString& text, bool pendingDollars = false) {
   QString out;
   for (QChar c : text) {
+    if (c == QLatin1Char('$') && pendingDollars) { out += kPendingDollar; continue; }
     if (c == '&') out += QStringLiteral("&amp;");
     else if (c == '<') out += QStringLiteral("&lt;");
     else if (c == '>') out += QStringLiteral("&gt;");
     else {
-      if (QStringLiteral("\\`*_[]~").contains(c)) out += QLatin1Char('\\');
+      if (QStringLiteral("\\`*_[]~$").contains(c)) out += QLatin1Char('\\');
       out += c;
     }
   }
   return out;
+}
+
+bool isMathFormat(const QTextFormat& format) {
+  return format.objectType() == MathObjectType || format.hasProperty(MathTexProperty);
+}
+
+// A formula's Markdown. The authored spelling is reused while it is intact and
+// fits on one line; a table cell always gets `$tex$`, whose pipes the table
+// writer escapes itself.
+QString mathMarkdown(const QTextFormat& format, bool inTable = false) {
+  const QString source = format.stringProperty(MathSourceProperty);
+  if (!inTable && !source.isEmpty() && !source.contains(QLatin1Char('\n')) && !source.contains(QLatin1Char('\r')))
+    return source;
+  QString tex = format.stringProperty(MathTexProperty).trimmed();
+  tex.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+  tex.replace(QLatin1Char('\r'), QLatin1Char(' '));
+  tex.replace(QLatin1Char('\n'), QLatin1Char(' '));
+  const QString fence = format.boolProperty(MathDisplayProperty) ? QStringLiteral("$$") : QStringLiteral("$");
+  return fence + tex + fence;
+}
+
+// A paragraph that is one display formula keeps its own lines: `$$`, the TeX,
+// `$$`, never the paragraph line escaping (a TeX line may start with `-`).
+QString displayMathMarkdown(const QTextFormat& format) {
+  const QString source = format.stringProperty(MathSourceProperty);
+  if (!source.isEmpty()) return source;
+  return QStringLiteral("$$\n") + format.stringProperty(MathTexProperty).trimmed() + QStringLiteral("\n$$");
+}
+
+// The format text typed next to a formula gets: its marks, not the formula.
+QTextCharFormat plainAfterMath(QTextCharFormat format) {
+  format.clearProperty(QTextFormat::ObjectType);
+  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty}) format.clearProperty(property);
+  format.setVerticalAlignment(QTextCharFormat::AlignNormal);
+  return format;
+}
+
+// A formula can be taller than a fixed line: let its line grow instead of
+// drawing over the line above (as inline images do).
+void letLineFitMath(QTextCursor cursor) {
+  auto block = cursor.blockFormat();
+  if (block.lineHeightType() != QTextBlockFormat::FixedHeight) return;
+  block.setLineHeight(block.lineHeight(), QTextBlockFormat::MinimumHeight);
+  cursor.setBlockFormat(block);
+}
+
+qreal mathPixelSize(const QTextFormat& format) {
+  const QFont font = format.toCharFormat().font();
+  const qreal pixels = font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * 96.0 / 72.0;
+  return qRound(qMax<qreal>(8, pixels) * 1.1 * 4) / 4.0;
+}
+
+// Mirrors pulldown-cmark: `$` opens math before a non-space character and
+// closes it after one. Next to a formula every such `$` is escaped.
+QString resolveDollars(QString text, bool besideMath) {
+  QVector<int> pending;
+  for (int i = 0; i < text.size(); ++i) if (text.at(i) == kPendingDollar) pending.append(i);
+  if (pending.isEmpty()) return text;
+  const auto opener = [&](int i) { return i + 1 < text.size() && !text.at(i + 1).isSpace(); };
+  const auto closer = [&](int i) { return i > 0 && !text.at(i - 1).isSpace(); };
+  QVector<bool> escape(pending.size(), false);
+  for (int k = 0; k < pending.size(); ++k) {
+    const int at = pending.at(k);
+    bool pairs = besideMath && (opener(at) || closer(at));
+    for (int j = k + 1; !pairs && j < pending.size(); ++j) pairs = opener(at) && closer(pending.at(j));
+    for (int j = 0; !pairs && j < k; ++j) pairs = closer(at) && opener(pending.at(j));
+    escape[k] = pairs;
+  }
+  for (int k = pending.size() - 1; k >= 0; --k)
+    text.replace(pending.at(k), 1, escape.at(k) ? QStringLiteral("\\$") : QStringLiteral("$"));
+  return text;
 }
 
 QString paragraphMarkdown(QString text) {
@@ -305,6 +394,8 @@ QByteArray referenceFingerprint(const QString& text, const QTextCharFormat& form
     for (int property : {ImageSourceProperty, ImageAltProperty, ImageTitleProperty, ImageAltSourceProperty, ImageAltOriginalProperty})
       atom.append(format.stringProperty(property));
     atom.append(QJsonObject::fromVariantMap(format.property(ImageReferenceProperty).toMap()));
+    atom.append(format.stringProperty(MathTexProperty));
+    atom.append(format.boolProperty(MathDisplayProperty));
     result += QJsonDocument(atom).toJson(QJsonDocument::Compact);
   }
   return result;
@@ -595,6 +686,12 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   auto* blockImage=new RawPreviewObject(this);
   blockImage->measure=inlineImage->measure;
   document_->documentLayout()->registerHandler(BlockImageObjectType,blockImage);
+  auto* mathObject = new RawPreviewObject(this);
+  mathObject->measure = [this](const QTextFormat& format) { return mathObjectSize(format); };
+  mathObject->paint = [this](QPainter* painter, const QRectF& rect, const QTextFormat& format) {
+    paintMathObject(painter, rect, format);
+  };
+  document_->documentLayout()->registerHandler(MathObjectType, mathObject);
   document_->setDocumentMargin(0);
   document_->setDefaultFont(theme::bodyFont(kBody));
   highlighter_ = new DocumentThemeHighlighter(document_);
@@ -655,7 +752,7 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   });
 
   connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-    viewport()->update(); layoutRawSurfaces(); emit viewportChanged();
+    viewport()->update(); layoutRawSurfaces(); placeMathEditor(); emit viewportChanged();
   });
 }
 
@@ -746,6 +843,7 @@ void DocumentView::clearRawSurfaces() {
 }
 
 void DocumentView::setEmptyState() {
+  if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   stopHeadingScroll();
   resetCodeCopyFeedback();
   // Closing a document is a lifecycle boundary, not an editing operation.
@@ -765,6 +863,7 @@ void DocumentView::setEmptyState() {
 }
 
 void DocumentView::setErrorState(const QString& message) {
+  if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   setEmptyState();errorMessage_=message;setAccessibleName(ui::tr("重新选择"));setAccessibleDescription(ui::tr("打开失败。")+message);viewport()->update();
 }
 
@@ -778,6 +877,7 @@ void DocumentView::setDocumentPath(const QString& documentPath) {
 
 void DocumentView::setReadOnly(bool readOnly) {
   if (readOnly_ == readOnly) return;
+  if (readOnly && mathEditor_) commitMathEditor(true);
   readOnly_ = readOnly;
   typingContinuation_ = false;
   viewport()->update();
@@ -785,6 +885,7 @@ void DocumentView::setReadOnly(bool readOnly) {
 }
 
 void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
+  if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   clearPreeditLayout(); preedit_.clear();
   stopHeadingScroll();
   resetCodeCopyFeedback();
@@ -1165,6 +1266,19 @@ struct DocumentView::BuildContext {
     into.insertText(run.value(QStringLiteral("text")).toString(), code);
   }
 
+  void insertMathRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base) {
+    // A tall formula must not rise over the line above a fixed-height line.
+    auto block = into.blockFormat();
+    if (block.lineHeightType() == QTextBlockFormat::FixedHeight) {
+      block.setLineHeight(block.lineHeight(), QTextBlockFormat::MinimumHeight);
+      into.setBlockFormat(block);
+    }
+    into.insertText(QString(QChar::ObjectReplacementCharacter),
+                    DocumentView::mathFormat(base, run.value(QStringLiteral("tex")).toString(),
+                                             run.value(QStringLiteral("display")).toBool(),
+                                             run.value(QStringLiteral("source")).toString(), run));
+  }
+
   void insertInlineTextRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base) {
     QTextCharFormat format = base;
     applyRunMarks(format, run);
@@ -1184,6 +1298,8 @@ struct DocumentView::BuildContext {
         insertInlineImageRun(into, run, base);
       } else if (kind == QStringLiteral("code")) {
         insertInlineCodeRun(into, run, base);
+      } else if (kind == QStringLiteral("math")) {
+        insertMathRun(into, run, base);
       } else {
         insertInlineTextRun(into, run, base);
       }
@@ -1228,8 +1344,13 @@ struct DocumentView::BuildContext {
 
     QTextBlockFormat format = bodyBlock();
     format.setTopMargin(firstContent ? 0 : 16);
+    const bool displayMath = runs.size() == 1 &&
+        runs.first().toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("math") &&
+        runs.first().toObject().value(QStringLiteral("display")).toBool();
     if (currentAlignment) {
       format.setAlignment(currentAlignment);
+    } else if (displayMath) {
+      format.setAlignment(Qt::AlignHCenter);
     } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0) {
       format.setTextIndent(chineseFirstLineIndent(runText(runs)));
     }
@@ -1453,6 +1574,14 @@ struct DocumentView::BuildContext {
       for (const QJsonValue& value : runs) {
         const QJsonObject run = value.toObject();
         const QString runString = run.value(QStringLiteral("text")).toString();
+        if (run.value(QStringLiteral("kind")).toString() == QStringLiteral("math")) {
+          const auto math = math_render::measure(run.value(QStringLiteral("tex")).toString(),
+                                                 run.value(QStringLiteral("display")).toBool(),
+                                                 mathPixelSize(bodyFormat()));
+          advance += math.ok ? math_render::fullWidth(math)
+                             : codeMetrics.horizontalAdvance(run.value(QStringLiteral("source")).toString()) + 12;
+          continue;
+        }
         advance += run.value(QStringLiteral("kind")).toString() == QStringLiteral("code")
                        ? codeMetrics.horizontalAdvance(runString) + kInlineCodePadX * 2
                        : text.horizontalAdvance(runString);
@@ -2451,8 +2580,18 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     }
   }
 
+  if (mathEditor_) commitMathEditor(true);
   const int position = document_->documentLayout()->hitTest(hitDocumentPoint(event->pos()), Qt::FuzzyHit);
   if (position < 0) return;
+  if (event->modifiers() == Qt::NoModifier && !readOnly_) {
+    const int math = mathObjectAt(event->pos());
+    if (math >= 0 && blockEditable(document_->findBlock(math))) {
+      cursor_.setPosition(math + 1);
+      dragging_ = false;
+      editMathAt(math);
+      return;
+    }
+  }
   const QTextBlock taskBlock = document_->findBlock(position);
   if (event->modifiers() == Qt::NoModifier && blockEditable(taskBlock) &&
       taskBlock.blockFormat().hasProperty(TaskCheckedProperty)) {
@@ -2614,7 +2753,8 @@ namespace {
 bool blockContainsInlineImage(const QTextBlock& block) {
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto character = it.fragment().charFormat();
-    if (character.objectType() == SafeInlineImageObjectType || character.isImageFormat()) {
+    if (character.objectType() == SafeInlineImageObjectType || character.isImageFormat() ||
+        character.objectType() == MathObjectType) {
       return true;
     }
   }
@@ -2894,6 +3034,10 @@ bool DocumentView::applyBlockStructureAction(int rawAction) {
 bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   if (readOnly_ || !editable) return false;
   using shortcuts::Action;
+  if (shortcuts::matches(Action::Math, event)) {
+    insertMath();
+    return true;
+  }
   const Action mark = shortcuts::matchAny(event, {Action::Bold, Action::Italic, Action::InlineCode, Action::Strike});
   if (mark == Action::Count) return false;
 
@@ -3315,6 +3459,7 @@ bool DocumentView::blockEditable(const QTextBlock& block) const {
 // ---------------------------------------------------------------------------
 QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
   QString out;
+  bool besideMath = false;
   QVector<QPair<QString,QTextCharFormat>> runs;
   auto sameMarks=[](const QTextCharFormat& a,const QTextCharFormat& b) {
     for(int property:{InlineCodeProperty,MarkBoldProperty,MarkItalicProperty,MarkStrikeProperty,SoftBreakProperty,ListMarkerProperty})
@@ -3326,7 +3471,8 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     const auto fragment=iterator.fragment();
     if(!fragment.isValid())continue;
     const auto format=fragment.charFormat();
-    if(!runs.isEmpty() && !format.hasProperty(ImageSourceProperty) && !runs.last().second.hasProperty(ImageSourceProperty) && sameMarks(format,runs.last().second))
+    if(!runs.isEmpty() && !format.hasProperty(ImageSourceProperty) && !runs.last().second.hasProperty(ImageSourceProperty) &&
+       !isMathFormat(format) && !isMathFormat(runs.last().second) && sameMarks(format,runs.last().second))
       runs.last().first+=fragment.text();
     else runs.append({fragment.text(),format});
   }
@@ -3353,7 +3499,20 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     const bool italic = format.boolProperty(MarkItalicProperty);
     const bool strike = format.boolProperty(MarkStrikeProperty);
     const QString href = format.anchorHref();
-    if (format.hasProperty(ImageSourceProperty)) {
+    if (isMathFormat(format)) {
+      // Identical adjacent formulas may share one fragment: one per object.
+      // Text typed with the formula's format (a line break after it) is text.
+      const QString markdown = mathMarkdown(format, block.blockFormat().hasProperty(TableRowProperty));
+      besideMath = true;
+      QString spelled;
+      for (QChar character : text) {
+        if (character == QChar::ObjectReplacementCharacter) spelled += markdown;
+        else if (character == QChar::LineSeparator) spelled += QStringLiteral("  \n");
+        else if (character == QChar::ParagraphSeparator) spelled += QLatin1Char('\n');
+        else spelled += escapedText(QString(character), true);
+      }
+      text = spelled;
+    } else if (format.hasProperty(ImageSourceProperty)) {
       const QString alt = format.hasProperty(ImageAltSourceProperty) &&
           format.stringProperty(ImageAltProperty) == format.stringProperty(ImageAltOriginalProperty)
           ? format.stringProperty(ImageAltSourceProperty) : escapedText(format.stringProperty(ImageAltProperty));
@@ -3365,7 +3524,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
       // QTextDocument may merge adjacent identical image atoms into one format
       // fragment. Serialize every object, not just every fragment, and retain
       // any ordinary text rather than silently treating it as image metadata.
-      text = escapedText(text);
+      text = escapedText(text, true);
       text.replace(QString(QChar::ObjectReplacementCharacter), imageMarkdown);
     } else if (code) {
       const QString fence = minFence(text, QLatin1Char('`'), 1);
@@ -3373,7 +3532,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
                        (text.startsWith(' ') && text.endsWith(' ') && !text.trimmed().isEmpty());
       text = fence + (pad ? " " : "") + text + (pad ? " " : "") + fence;
     } else {
-      text = escapedText(text);
+      text = escapedText(text, true);
       text.replace(QChar::LineSeparator, format.boolProperty(SoftBreakProperty) ?
                    QStringLiteral("\n") : QStringLiteral("  \n"));
       text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
@@ -3395,7 +3554,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     }
   }
   flushReference();
-  return out;
+  return resolveDollars(out, besideMath);
 }
 
 QString DocumentView::serializeNode(const QJsonObject& node) const {
@@ -3581,6 +3740,7 @@ void DocumentView::replaceRange(QTextCursor& range, const QString& text) {
                    ImageReferenceProperty, ImageAltSourceProperty, ImageAltOriginalProperty}) {
     format.clearProperty(prop);
   }
+  if (isMathFormat(format)) format = plainAfterMath(format);
   range.insertText(text, format);
 }
 
@@ -3638,8 +3798,12 @@ QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
   } else if (role == RoleRule) {
     out = QStringLiteral("---");
   } else {
+    const QTextFragment only = singleMathFragment(block);
     const QString text = inlineMarkdown(block);
-    if (role == RoleHeading)
+    if (only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) && role == RoleBody &&
+        !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty))
+      out = displayMathMarkdown(only.charFormat());
+    else if (role == RoleHeading)
       out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
     else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))
       out = paragraphMarkdown(text);
@@ -3991,6 +4155,7 @@ void DocumentView::insertTyped(const QString& text) {
     }
   }
   if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
+  if (isMathFormat(format)) format = plainAfterMath(format);
   QString normalized = text;
   normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
@@ -5077,4 +5242,345 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
     }
   }
   updateScrollRange();layoutRawSurfaces();viewport()->update();
+}
+
+// ---------------------------------------------------------------------------
+// Math: `$...$` and `$$...$$` as one object character drawn by math_render.
+
+class MathPreview final : public QWidget {
+ public:
+  explicit MathPreview(QWidget* parent) : QWidget(parent) {}
+  void setFormula(const QString& tex, bool display, qreal pixelSize) {
+    tex_ = tex; display_ = display; pixelSize_ = pixelSize;
+    const auto metrics = math_render::measure(tex_, display_, pixelSize_);
+    const qreal height = metrics.ok ? metrics.ascent + metrics.depth : QFontMetricsF(theme::bodyFont(13)).height();
+    setFixedHeight(qMin(240, qCeil(height) + 16));
+    update();
+  }
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setClipRect(rect());
+    const auto metrics = math_render::measure(tex_, display_, pixelSize_);
+    if (!metrics.ok) {
+      painter.setFont(theme::bodyFont(13));
+      painter.setPen(tex_.trimmed().isEmpty() ? theme::muted() : theme::danger());
+      painter.drawText(rect().adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
+                       tex_.trimmed().isEmpty() ? ui::tr("输入 LaTeX 公式") : metrics.error);
+      return;
+    }
+    const qreal full = math_render::fullWidth(metrics);
+    const qreal scale = full > width() - 16 ? (width() - 16) / full : 1.0;
+    painter.translate(8, 8);
+    painter.scale(scale, scale);
+    math_render::paint(&painter, QPointF(0, metrics.ascent), tex_, display_, pixelSize_, theme::text());
+  }
+ private:
+  QString tex_;
+  bool display_ = false;
+  qreal pixelSize_ = 17.5;
+};
+
+QTextCharFormat DocumentView::mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
+                                         const QString& source, const QJsonObject& run) {
+  QTextCharFormat format = plainAfterMath(base);
+  for (int property : {int(InlineCodeProperty), int(ImageSourceProperty), int(ImageAltProperty), int(ImageTitleProperty),
+                       int(ImageAltSourceProperty), int(ImageAltOriginalProperty), int(ImageReferenceProperty),
+                       int(ListMarkerProperty)})
+    format.clearProperty(property);
+  if (!run.isEmpty()) applyRunMarks(format, run);
+  format.setObjectType(MathObjectType);
+  format.setVerticalAlignment(QTextCharFormat::AlignBaseline);
+  format.setProperty(MathTexProperty, tex);
+  format.setProperty(MathDisplayProperty, display);
+  if (!source.isEmpty()) format.setProperty(MathSourceProperty, source);
+  return format;
+}
+
+QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
+  const QString tex = format.stringProperty(MathTexProperty);
+  const bool display = format.boolProperty(MathDisplayProperty);
+  const qreal size = mathPixelSize(format);
+  const QFontMetricsF font(format.toCharFormat().font());
+  const auto metrics = math_render::measure(tex, display, size);
+  if (!metrics.ok) {
+    const QFontMetricsF label(theme::monoFont(kCode));
+    const QString text = mathMarkdown(format);
+    return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
+  }
+  const qreal full = math_render::fullWidth(metrics);
+  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  // A numbered display formula spans the line: body centered, tag at the right.
+  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
+                             (metrics.ascent + metrics.depth) * scale + 16);
+  // AlignBaseline puts font.descent() below the baseline; a deeper formula
+  // (a fraction) draws its last pixels into the line gap.
+  return QSizeF(full * scale, metrics.ascent * scale + font.descent());
+}
+
+void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const {
+  const QString tex = format.stringProperty(MathTexProperty);
+  const bool display = format.boolProperty(MathDisplayProperty);
+  const qreal size = mathPixelSize(format);
+  const auto metrics = math_render::measure(tex, display, size);
+  const QColor color = format.hasProperty(QTextFormat::ForegroundBrush)
+      ? format.toCharFormat().foreground().color() : theme::text();
+  if (!metrics.ok) {
+    // Unrenderable TeX stays visible as its Markdown, marked as an error.
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setPen(Qt::NoPen);
+    const bool blank = tex.trimmed().isEmpty();
+    painter->setBrush(blank ? theme::codeBg() : theme::dangerBg());
+    painter->drawRoundedRect(rect.adjusted(0, 1, 0, -1), kRadiusContent, kRadiusContent);
+    painter->setFont(theme::monoFont(kCode));
+    painter->setPen(blank ? theme::muted() : theme::danger());
+    painter->drawText(rect.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
+                      mathMarkdown(format));
+    painter->restore();
+    return;
+  }
+  const qreal full = math_render::fullWidth(metrics);
+  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  painter->save();
+  painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
+  painter->scale(scale, scale);
+  if (display && metrics.tagWidth > 0) {
+    // As in LaTeX: the body is centered unless that would crowd the tag.
+    const qreal span = rect.width() / scale;
+    const qreal tagX = span - metrics.tagWidth;
+    const qreal bodyX = qMax<qreal>(0, qMin((span - metrics.width) / 2, tagX - metrics.tagGap - metrics.width));
+    math_render::paint(painter, QPointF(bodyX, metrics.ascent), tex, display, size, color, tagX);
+  } else {
+    math_render::paint(painter, QPointF(0, metrics.ascent), tex, display, size, color);
+  }
+  painter->restore();
+}
+
+QTextFragment DocumentView::singleMathFragment(const QTextBlock& block) const {
+  QTextFragment found;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const QTextFragment fragment = it.fragment();
+    if (!fragment.isValid() || fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
+    if (found.isValid() || !isMathFormat(fragment.charFormat()) ||
+        fragment.text() != QString(QChar::ObjectReplacementCharacter))
+      return {};
+    found = fragment;
+  }
+  return found;
+}
+
+QRectF DocumentView::mathObjectViewportRect(int position) const {
+  const QTextBlock block = document_->findBlock(position);
+  if (!block.isValid() || !block.layout()) return {};
+  QTextCursor probe(document_);
+  probe.setPosition(position);
+  probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  const QTextCharFormat format = probe.charFormat();
+  if (!isMathFormat(format) || probe.selectedText() != QString(QChar::ObjectReplacementCharacter)) return {};
+  const int local = position - block.position();
+  const QTextLine line = block.layout()->lineForTextPosition(local);
+  if (!line.isValid()) return {};
+  const QRectF bounds = document_->documentLayout()->blockBoundingRect(block);
+  const QSizeF size = mathObjectSize(format);
+  const qreal left = bounds.left() + line.cursorToX(local) - horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
+  const qreal top = bounds.top() + line.y() + line.ascent() - (size.height() - QFontMetricsF(format.font()).descent());
+  return QRectF(left + contentLeft(), top + topPadding() - verticalScrollBar()->value(), size.width(), size.height());
+}
+
+int DocumentView::mathObjectAt(const QPoint& viewportPosition) const {
+  const int position = document_->documentLayout()->hitTest(hitDocumentPoint(viewportPosition), Qt::FuzzyHit);
+  if (position < 0) return -1;
+  for (int candidate : {position, position - 1}) {
+    if (candidate < 0) continue;
+    const QRectF rect = mathObjectViewportRect(candidate);
+    if (!rect.isEmpty() && rect.adjusted(-2, -2, 2, 2).contains(viewportPosition)) return candidate;
+  }
+  return -1;
+}
+
+bool DocumentView::insertMath() {
+  if (readOnly_ || empty_ || isComposing() || mathEditor_) return false;
+  const QTextBlock block = cursor_.block();
+  if (!blockEditable(block)) return false;
+  const int role = block.blockFormat().intProperty(RoleProperty);
+  if (role == RoleCode || role == RoleRule || role == RoleImage) return false;
+  if (cursor_.hasSelection()) {
+    if (document_->findBlock(cursor_.selectionStart()) != document_->findBlock(cursor_.selectionEnd())) return false;
+    QString selected = cursor_.selectedText();
+    if (selected.contains(QChar::ObjectReplacementCharacter) || selected.contains(QChar::LineSeparator)) return false;
+    if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return false;
+    const QTextCharFormat base = cursor_.charFormat();
+    cursor_.beginEditBlock();
+    letLineFitMath(cursor_);
+    cursor_.insertText(QString(QChar::ObjectReplacementCharacter), mathFormat(base, selected.trimmed(), false, {}));
+    cursor_.endEditBlock();
+    finishCaretAction();
+    return true;
+  }
+  const QTextBlockFormat blockFormat = block.blockFormat();
+  const bool display = role == RoleBody && block.text().isEmpty() && !blockFormat.hasProperty(ListDepthProperty) &&
+      !blockFormat.hasProperty(TableRowProperty) && blockFormat.intProperty(QuoteDepthProperty) == 0;
+  const int position = cursor_.position();
+  cursor_.beginEditBlock();
+  letLineFitMath(cursor_);
+  if (display) {
+    QTextBlockFormat centered = blockFormat;
+    centered.setAlignment(Qt::AlignHCenter);
+    centered.setTextIndent(0);
+    cursor_.setBlockFormat(centered);
+  }
+  QTextCharFormat base = cursor_.charFormat();
+  if (isMathFormat(base)) base = plainAfterMath(base);
+  cursor_.insertText(QString(QChar::ObjectReplacementCharacter), mathFormat(base, QString(), display, {}));
+  cursor_.endEditBlock();
+  mathEditorInserted_ = true;
+  finishCaretAction();
+  editMathAt(position);
+  return true;
+}
+
+bool DocumentView::editMathAt(int position) {
+  if (readOnly_ || empty_) return false;
+  if (mathEditor_) commitMathEditor(true);
+  const QTextBlock block = document_->findBlock(position);
+  if (!blockEditable(block)) { mathEditorInserted_ = false; return false; }
+  QTextCursor probe(document_);
+  probe.setPosition(position);
+  probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  const QTextCharFormat format = probe.charFormat();
+  if (!isMathFormat(format) || probe.selectedText() != QString(QChar::ObjectReplacementCharacter)) {
+    mathEditorInserted_ = false;
+    return false;
+  }
+  const bool display = format.boolProperty(MathDisplayProperty);
+  auto* frame = new QFrame(viewport());
+  frame->setObjectName(QStringLiteral("MathEditor"));
+  frame->setStyleSheet(QStringLiteral("#MathEditor{background:%1;border:1px solid %2;border-radius:8px;}"
+                                      "QPlainTextEdit{background:transparent;border:none;color:%3;}")
+                           .arg(theme::surface().name(QColor::HexArgb), theme::border().name(QColor::HexArgb),
+                                theme::text().name(QColor::HexArgb)));
+  auto* layout = new QVBoxLayout(frame);
+  layout->setContentsMargins(6, 6, 6, 6);
+  layout->setSpacing(4);
+  auto* text = new QPlainTextEdit(frame);
+  text->setFont(theme::monoFont(kCode));
+  text->setTabChangesFocus(true);
+  text->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+  text->setPlainText(format.stringProperty(MathTexProperty));
+  text->setPlaceholderText(display ? ui::tr("输入 LaTeX 公式，Ctrl+Enter 完成") : ui::tr("输入 LaTeX 公式，Enter 完成"));
+  text->setAccessibleName(ui::tr("公式"));
+  auto* preview = new MathPreview(frame);
+  layout->addWidget(text);
+  layout->addWidget(preview);
+  mathEditor_ = frame;
+  mathEditorText_ = text;
+  mathEditorPreview_ = preview;
+  mathEditorPosition_ = position;
+  const qreal pixelSize = mathPixelSize(format);
+  const auto refresh = [this, display, pixelSize] {
+    if (!mathEditorText_ || !mathEditorPreview_) return;
+    mathEditorPreview_->setFormula(mathEditorText_->toPlainText(), display, pixelSize);
+    const QFontMetricsF metrics(mathEditorText_->font());
+    const int lines = qBound(1, mathEditorText_->document()->blockCount(), 6);
+    mathEditorText_->setFixedHeight(qCeil(metrics.lineSpacing() * lines) + 10);
+    placeMathEditor();
+  };
+  connect(text, &QPlainTextEdit::textChanged, frame, refresh);
+  text->installEventFilter(this);
+  refresh();
+  frame->show();
+  text->setFocus(Qt::OtherFocusReason);
+  text->moveCursor(QTextCursor::End);
+  return true;
+}
+
+void DocumentView::placeMathEditor() {
+  if (!mathEditor_) return;
+  const QRectF anchor = mathObjectViewportRect(mathEditorPosition_);
+  const int width = qBound(260, qMax(qCeil(anchor.width()) + 24, 360), qMax(260, viewport()->width() - 16));
+  mathEditor_->setFixedWidth(width);
+  mathEditor_->adjustSize();
+  const QSize size = mathEditor_->size();
+  int left = anchor.isEmpty() ? contentLeft() : qRound(anchor.left());
+  left = qBound(8, left, qMax(8, viewport()->width() - size.width() - 8));
+  int top = anchor.isEmpty() ? 8 : qRound(anchor.bottom()) + 6;
+  if (!anchor.isEmpty() && top + size.height() > viewport()->height() - 8 && anchor.top() - size.height() - 6 >= 8)
+    top = qRound(anchor.top()) - size.height() - 6;
+  mathEditor_->move(left, top);
+  mathEditor_->raise();
+}
+
+void DocumentView::setMathEditorText(const QString& tex) {
+  if (mathEditorText_) mathEditorText_->setPlainText(tex);
+}
+
+void DocumentView::commitMathEditor(bool apply) {
+  if (!mathEditor_) return;
+  const QString tex = mathEditorText_ ? mathEditorText_->toPlainText() : QString();
+  const int position = mathEditorPosition_;
+  const bool inserted = mathEditorInserted_;
+  QWidget* editor = mathEditor_;
+  mathEditor_ = nullptr; mathEditorText_ = nullptr; mathEditorPreview_ = nullptr;
+  mathEditorPosition_ = -1; mathEditorInserted_ = false;
+  editor->hide();
+  editor->deleteLater();
+  QTextCursor target(document_);
+  if (position >= 0 && position < document_->characterCount() - 1) {
+    target.setPosition(position);
+    target.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  }
+  if (target.hasSelection() && isMathFormat(target.charFormat()) &&
+      target.selectedText() == QString(QChar::ObjectReplacementCharacter)) {
+    const QTextCharFormat format = target.charFormat();
+    const bool remove = tex.trimmed().isEmpty() && (apply || inserted);
+    if (remove) {
+      // An empty formula is no formula. Inserting one and cancelling undoes it.
+      if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
+      target.removeSelectedText();
+      target.endEditBlock();
+      cursor_.setPosition(position);
+    } else if (apply && tex != format.stringProperty(MathTexProperty)) {
+      QTextCharFormat changed = format;
+      changed.setProperty(MathTexProperty, tex);
+      changed.clearProperty(MathSourceProperty);
+      if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
+      letLineFitMath(target);
+      target.setCharFormat(changed);
+      target.endEditBlock();
+      cursor_.setPosition(position + 1);
+    } else {
+      cursor_.setPosition(position + 1);
+    }
+  }
+  setFocus(Qt::OtherFocusReason);
+  finishCaretAction();
+  viewport()->update();
+}
+
+bool DocumentView::eventFilter(QObject* watched, QEvent* event) {
+  if (mathEditorText_ && watched == mathEditorText_) {
+    if (event->type() == QEvent::KeyPress) {
+      auto* key = static_cast<QKeyEvent*>(event);
+      const bool display = mathEditorPosition_ >= 0 && [&] {
+        QTextCursor probe(document_); probe.setPosition(mathEditorPosition_);
+        probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        return probe.charFormat().boolProperty(MathDisplayProperty);
+      }();
+      if (key->key() == Qt::Key_Escape) { commitMathEditor(false); return true; }
+      if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+          ((key->modifiers() & Qt::ControlModifier) || (!display && !(key->modifiers() & Qt::ShiftModifier)))) {
+        commitMathEditor(true);
+        return true;
+      }
+    } else if (event->type() == QEvent::FocusOut) {
+      auto* focus = static_cast<QFocusEvent*>(event);
+      if (focus->reason() != Qt::PopupFocusReason && focus->reason() != Qt::ActiveWindowFocusReason)
+        QTimer::singleShot(0, this, [this] {
+          if (mathEditor_ && !mathEditor_->isAncestorOf(QApplication::focusWidget())) commitMathEditor(true);
+        });
+    }
+  }
+  return QAbstractScrollArea::eventFilter(watched, event);
 }

@@ -1173,5 +1173,57 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>复制链接</source>
         <translation>Copy Link</translation>
     </message>
+    <message>
+        <source>公式</source>
+        <translation>Math</translation>
+    </message>
+    <message>
+        <source>输入 LaTeX 公式</source>
+        <translation>Type a LaTeX formula</translation>
+    </message>
+    <message>
+        <source>输入 LaTeX 公式，Ctrl+Enter 完成</source>
+        <translation>LaTeX formula; Ctrl+Enter to finish</translation>
+    </message>
+    <message>
+        <source>输入 LaTeX 公式，Enter 完成</source>
+        <translation>LaTeX formula; Enter to finish</translation>
+    </message>
+    <message>
+        <source>公式为空</source>
+        <translation>Empty formula</translation>
+    </message>
+    <message>
+        <source>公式的花括号不配对</source>
+        <translation>Unbalanced braces in formula</translation>
+    </message>
+    <message>
+        <source>公式的 \begin 与 \end 不配对</source>
+        <translation>Unmatched \begin and \end in formula</translation>
+    </message>
+    <message>
+        <source>公式太长</source>
+        <translation>Formula too long</translation>
+    </message>
+    <message>
+        <source>公式里不支持自定义命令</source>
+        <translation>Custom commands aren't supported</translation>
+    </message>
+    <message>
+        <source>公式嵌套太深</source>
+        <translation>Formula nested too deeply</translation>
+    </message>
+    <message>
+        <source>公式渲染器不可用</source>
+        <translation>Math renderer unavailable</translation>
+    </message>
+    <message>
+        <source>公式太大</source>
+        <translation>Formula too large</translation>
+    </message>
+    <message>
+        <source>公式有误</source>
+        <translation>Invalid formula</translation>
+    </message>
 </context>
 </TS>
