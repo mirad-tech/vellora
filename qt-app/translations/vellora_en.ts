@@ -1310,6 +1310,14 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Export failed and no file was written: %1</translation>
     </message>
     <message>
+        <source>导出的文件扩展名必须是 %1。</source>
+        <translation>The exported file's name must end in %1.</translation>
+    </message>
+    <message>
+        <source>不能导出到正在编辑的文档本身，请换一个文件名。</source>
+        <translation>Can't export over the document you're editing. Choose another file name.</translation>
+    </message>
+    <message>
         <source>无法写入“%1”：%2</source>
         <translation>Can't write “%1”: %2</translation>
     </message>

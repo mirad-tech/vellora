@@ -131,9 +131,17 @@ class DocumentView : public QAbstractScrollArea {
     QString text;
     qreal y = 0;
   };
-  // Names each heading `anchorFor(text)` so "#id" links reach it, encodes
-  // link targets for the PDF and returns the headings for its bookmarks.
-  QVector<ExportHeading> prepareExport(const std::function<QString(const QString&)>& anchorFor);
+  // The outline's id and text of a heading (the plan's outline entries).
+  struct ExportAnchor {
+    QString id;
+    QString text;
+  };
+  // Names each heading (an HTML block's too) with the anchor `anchorFor` gives
+  // for its plan segment, in order, so "#id" links reach it; keeps the links
+  // `linkAllowed` accepts, encoded for the PDF, and turns the rest into plain
+  // text. Returns the headings, titled with the outline's text, by position.
+  QVector<ExportHeading> prepareExport(const std::function<ExportAnchor(int segment)>& anchorFor,
+                                       const std::function<bool(const QString&)>& linkAllowed);
   // Paints `region` of the document (document coordinates; the caller
   // translates) without caret, selection, search hits or scroll controls.
   void paintExport(QPainter* painter, const QRectF& region);

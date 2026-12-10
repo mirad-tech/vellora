@@ -17,7 +17,6 @@ HEADERS += \
     $$PWD/../src/app_update.h \
     $$PWD/../src/chrome.h \
     $$PWD/../src/export.h \
-    $$PWD/../src/heading_anchor.h \
     $$PWD/../src/file_tree_panel.h \
     $$PWD/../src/main_window.h \
     $$PWD/../src/settings_page.h \

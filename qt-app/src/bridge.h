@@ -42,6 +42,8 @@ QJsonObject openDocument(const QString& path);
 QJsonObject planFor(const QString& markdown);
 // Export as HTML: {ok, title, parts}; see vellora_export_html_n in bridge/src/lib.rs.
 QJsonObject exportHtml(const QString& markdown);
+// Export as PDF: {ok, frontMatter, plan}; see vellora_export_plan_n.
+QJsonObject exportPlan(const QString& markdown);
 QJsonObject saveDocument(const QString& path, const QString& content, const QString& conflictToken);
 ImageReadResult readImage(const QString& documentPath, const QString& source);
 QJsonObject statImage(const QString& documentPath, const QString& source);

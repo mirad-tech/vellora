@@ -100,8 +100,9 @@ struct Bookmark {
 QByteArray withBookmarks(const QByteArray& pdf, const QVector<Bookmark>& bookmarks);
 
 // Copied or searched text gets the ideographs the document holds, not the
-// Kangxi radicals some Chinese fonts share glyphs with (an incremental update
-// with corrected /ToUnicode maps). Returns `pdf` unchanged when none apply.
+// Kangxi radicals some Chinese fonts share glyphs with, and the letters of a
+// ligature ("fi"), not U+FB00-FB06 (an incremental update with corrected
+// /ToUnicode maps). Returns `pdf` unchanged when none apply.
 QByteArray withUnifiedIdeographs(const QByteArray& pdf);
 
 }  // namespace exporting

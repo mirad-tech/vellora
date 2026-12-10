@@ -27,7 +27,6 @@
 #include "bridge.h"
 #include "code_highlight.h"
 #include "document_view.h"
-#include "heading_anchor.h"
 #include "math_render.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -275,22 +274,24 @@ QString mathSvg(const QString& tex, bool display) {
   return compactSvg(tag + svg.mid(tagEnd));
 }
 
-// YAML front matter is the file's metadata, not its text: the HTML leaves it
-// out (the engine's metadata blocks) and so does the PDF. Same rule: "---" on
-// the first line, not followed by a blank line, closed by "---" or "...".
-QString withoutFrontMatter(const QString& markdown) {
-  const qsizetype bom = markdown.startsWith(QChar(0xFEFF)) ? 1 : 0;
-  const qsizetype firstEnd = markdown.indexOf(QLatin1Char('\n'), bom);
-  if (firstEnd < 0 || QStringView(markdown).mid(bom, firstEnd - bom).trimmed() != u"---") return markdown;
-  for (qsizetype at = firstEnd + 1; at < markdown.size();) {
-    qsizetype end = markdown.indexOf(QLatin1Char('\n'), at);
-    if (end < 0) end = markdown.size();
-    const QStringView line = QStringView(markdown).mid(at, end - at).trimmed();
-    if (at == firstEnd + 1 && line.isEmpty()) return markdown;
-    if (line == u"---" || line == u"...") return markdown.mid(qMin(end + 1, markdown.size()));
-    at = end + 1;
+// A link the PDF may carry: http, https, mailto or a "#" heading in the file.
+// The HTML export's rule (md/src/html.rs safe_link) without relative paths,
+// which a PDF cannot follow: no javascript:, file: or other schemes.
+bool pdfLinkAllowed(const QString& href) {
+  QString cleaned;
+  cleaned.reserve(href.size());
+  bool leading = true;
+  for (const QChar ch : href) {
+    if (leading && ch.unicode() <= 0x20) continue;
+    leading = false;
+    if (ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r')) cleaned += ch;
   }
-  return markdown;
+  if (cleaned.startsWith(QLatin1Char('#'))) return true;
+  static const QRegularExpression scheme(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
+  const QRegularExpressionMatch match = scheme.match(cleaned);
+  if (!match.hasMatch()) return false;
+  const QString name = match.captured(1).toLower();
+  return name == QStringLiteral("http") || name == QStringLiteral("https") || name == QStringLiteral("mailto");
 }
 
 bool isRemoteOrInline(const QString& src) {
@@ -303,6 +304,26 @@ QString imageHtml(const QString& src, const QString& alt, const QString& title) 
   QString out = QStringLiteral("<img src=\"%1\" alt=\"%2\"").arg(escaped(src), escaped(alt));
   if (!title.isEmpty()) out += QStringLiteral(" title=\"%1\"").arg(escaped(title));
   return out + QStringLiteral(" />");
+}
+
+// Why the export may not write `target` (empty when it may): it must carry
+// the format's extension, and it must not be the open document itself, which
+// the export would replace.
+QString targetRefusal(Format format, const QString& documentPath, const QString& target) {
+  const QString suffix = QFileInfo(target).suffix().toLower();
+  const bool pdf = format == Format::Pdf;
+  if (pdf ? suffix != QStringLiteral("pdf") : suffix != QStringLiteral("html") && suffix != QStringLiteral("htm"))
+    return ui::tr("导出的文件扩展名必须是 %1。").arg(pdf ? QStringLiteral(".pdf") : QStringLiteral(".html / .htm"));
+  const QString source = QFileInfo(documentPath).canonicalFilePath();
+  const QString existing = QFileInfo(target).canonicalFilePath();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+  const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+  if (!source.isEmpty() && source.compare(existing, sensitivity) == 0)
+    return ui::tr("不能导出到正在编辑的文档本身，请换一个文件名。");
+  return {};
 }
 
 }  // namespace
@@ -348,7 +369,9 @@ struct Job::Pdf {
   int page = 0;
   int pages = 0;   // once written
   qreal used = 0;  // of the current page
-  heading_anchor::Names anchors;
+  // The outline's anchors by plan segment, handed out in order.
+  QHash<int, QVector<DocumentView::ExportAnchor>> anchors;
+  QHash<int, int> anchorsUsed;
   QVector<Bookmark> bookmarks;
 };
 
@@ -405,8 +428,17 @@ void Job::start() {
   if (running_) return;
   running_ = true;
   setPercent(0);
+  const QString refusal = targetRefusal(format_, documentPath_, target_);
+  if (!refusal.isEmpty()) {
+    // From the event loop, as openTarget() reports.
+    QTimer::singleShot(0, this, [this, refusal] { fail(refusal); });
+    return;
+  }
   if (!openTarget()) return;
-  const QString markdown = format_ == Format::Pdf ? withoutFrontMatter(markdown_) : markdown_;
+  // Both engines leave out a YAML header by one rule (md/src/parse.rs
+  // yaml_header_end_line): the HTML export itself, the PDF by its plan's
+  // frontMatter flag.
+  const QString markdown = markdown_;
   auto* watcher = new QFutureWatcher<QJsonObject>(this);
   connect(watcher, &QFutureWatcherBase::finished, this, [this] { schedule(); });
   if (format_ == Format::Html) {
@@ -416,7 +448,7 @@ void Job::start() {
   } else {
     pdf_ = std::make_unique<Pdf>();
     pdf_->parse = watcher;
-    watcher->setFuture(QtConcurrent::run([markdown] { return bridge::planFor(markdown); }));
+    watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportPlan(markdown); }));
   }
 }
 
@@ -550,6 +582,11 @@ bool Job::stepHtml() {
   QString page;
   page.reserve(h.body.size() + 8192);
   page += QStringLiteral("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
+  // Nothing in the file runs or is fetched but images: the body is cleaned
+  // already (md/src/html.rs), and this holds should anything slip through.
+  page += QStringLiteral(
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self' data: https: http: file:;"
+      " style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n");
   page += QStringLiteral("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
   page += QStringLiteral("<meta name=\"generator\" content=\"Vellora\">\n");
   page += QStringLiteral("<title>%1</title>\n<style>\n").arg(escaped(h.title));
@@ -606,7 +643,18 @@ bool Job::stepPdf() {
       fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
       return false;
     }
-    p.blocks = reply.value(QStringLiteral("plan")).toObject().value(QStringLiteral("blocks")).toArray();
+    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
+    p.blocks = plan.value(QStringLiteral("blocks")).toArray();
+    // The YAML header is the plan's first segment.
+    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
+      while (!p.blocks.isEmpty() && p.blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
+        p.blocks.removeFirst();
+    }
+    for (const QJsonValue& value : plan.value(QStringLiteral("outline")).toArray()) {
+      const QJsonObject heading = value.toObject();
+      p.anchors[heading.value(QStringLiteral("segment")).toInt(-1)].append(
+          {heading.value(QStringLiteral("id")).toString(), heading.value(QStringLiteral("text")).toString()});
+    }
     qsizetype from = 0, chars = 0;
     for (qsizetype index = 0; index < p.blocks.size(); ++index) {
       chars += p.blocks.at(index).toObject().value(QStringLiteral("source")).toString().size();
@@ -653,7 +701,13 @@ bool Job::stepPdf() {
     view.setExportWidth(p.width);
     view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
     const QVector<DocumentView::ExportHeading> headings =
-        view.prepareExport([&p](const QString& text) { return p.anchors.next(text); });
+        view.prepareExport(
+            [&p](int segment) {
+              const QVector<DocumentView::ExportAnchor> list = p.anchors.value(segment);
+              int& used = p.anchorsUsed[segment];
+              return used < list.size() ? list.at(used++) : DocumentView::ExportAnchor{};
+            },
+            pdfLinkAllowed);
     const QVector<QPair<qreal, qreal>> spans = view.exportKeepTogether();
     const qreal total = view.exportHeight();
     // The space a block would have above it had the slices been one document.
@@ -747,9 +801,22 @@ QByteArray objectBody(const QByteArray& pdf, qint64 offset) {
 // engine maps each glyph back to the lowest code point that uses it, so text
 // copied from or searched in the PDF would get the radicals. The ideograph is
 // what the document holds: its compatibility decomposition.
+//
+// Fonts that ligate (Noto Sans and DejaVu on Linux) draw "fi", "ff", "ffi"
+// ... as one glyph, which the engine maps to U+FB00-FB06: copied text would
+// read "\uFB01le" and a search for "file" would miss it. Those map back to
+// their letters (several code points for one glyph, as ToUnicode allows).
+bool isLatinLigature(uint code) { return code >= 0xFB00 && code <= 0xFB06; }
+
 QByteArray unifiedUnicode(const QByteArray& hex) {
   bool ok = false;
   const uint code = hex.toUInt(&ok, 16);
+  if (ok && hex.size() == 4 && isLatinLigature(code)) {
+    QByteArray letters;
+    for (const QChar ch : QString(QChar(char16_t(code))).normalized(QString::NormalizationForm_KC))
+      letters += QByteArray::number(ch.unicode(), 16).toUpper().rightJustified(4, '0');
+    return letters.isEmpty() ? hex : letters;
+  }
   if (!ok || hex.size() != 4 || code < 0x2E80 || code > 0x2FDF) return hex;
   // The CJK Radicals Supplement has no decomposition: the ideographs fonts
   // draw these simplified-form radicals with.
@@ -811,15 +878,16 @@ QByteArray unifiedCMap(const QByteArray& cmap, bool* changed) {
         result = line.left(second) + mapAll(rest);
       } else {
         // <start> <end> <first>: consecutive code points; spelled out when
-        // any of them is a radical.
+        // any of them is a radical or a ligature.
         const QList<QByteArray> parts = t.split(' ');
         bool ok1 = false, ok2 = false, ok3 = false;
         const uint from = parts.value(0).mid(1, parts.value(0).size() - 2).toUInt(&ok1, 16);
         const uint to = parts.value(1).mid(1, parts.value(1).size() - 2).toUInt(&ok2, 16);
         const QByteArray firstHex = parts.value(2).mid(1, parts.value(2).size() - 2);
         const uint first = firstHex.toUInt(&ok3, 16);
-        if (ok1 && ok2 && ok3 && firstHex.size() == 4 && to >= from && first <= 0x2FDF &&
-            first + (to - from) >= 0x2E80) {
+        const auto touches = [&](uint low, uint high) { return first <= high && first + (to - from) >= low; };
+        if (ok1 && ok2 && ok3 && firstHex.size() == 4 && to >= from &&
+            (touches(0x2E80, 0x2FDF) || touches(0xFB00, 0xFB06))) {
           QByteArray array = "[";
           for (uint i = 0; i <= to - from; ++i)
             array += '<' + QByteArray::number(first + i, 16).toUpper().rightJustified(4, '0') + "> ";

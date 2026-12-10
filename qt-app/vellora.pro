@@ -107,4 +107,4 @@ HEADERS += $$PWD/src/app_update.h
 # Nothing of it is created before the user exports.
 QT += printsupport
 SOURCES += $$PWD/src/export.cpp
-HEADERS += $$PWD/src/export.h $$PWD/src/heading_anchor.h
+HEADERS += $$PWD/src/export.h

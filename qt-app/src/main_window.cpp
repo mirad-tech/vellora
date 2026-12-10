@@ -40,7 +40,6 @@
 #include "document_view.h"
 #include "export.h"
 #include "file_tree_panel.h"
-#include "heading_anchor.h"
 #include "heap_trim.h"
 #include "settings_page.h"
 #include "source_view.h"
@@ -1125,15 +1124,15 @@ void MainWindow::refreshOutline(const QJsonObject& plan) {
   outlineSynced_ = true;
   headings_ = QJsonArray();
   sourceHeadingPositions_.clear();
-  heading_anchor::Names ids;
   // The parser supplies normalized-LF UTF-16 source offsets. Visible text is
   // not a valid source locator: duplicates, inline marks and HTML all differ.
+  // It also names each heading's anchor (md/src/anchor.rs), the id "#id"
+  // links and the exported HTML and PDF use.
   for (const auto& value : plan.value("outline").toArray()) {
     const QJsonObject heading = value.toObject();
-    const QString text = heading.value("text").toString();
-    const QString unique = ids.next(text);
     headings_.append(QJsonObject{{"level", heading.value("level").toInt(1)},
-                                 {"text", text}, {"id", unique}});
+                                 {"text", heading.value("text").toString()},
+                                 {"id", heading.value("id").toString()}});
     sourceHeadingPositions_.append(qMax(0, heading.value("sourceOffset").toInt()));
   }
   outline_->setHeadings(headings_);

@@ -5630,7 +5630,8 @@ QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
 }
 
 QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
-    const std::function<QString(const QString&)>& anchorFor) {
+    const std::function<ExportAnchor(int segment)>& anchorFor,
+    const std::function<bool(const QString&)>& linkAllowed) {
   QVector<ExportHeading> headings;
   if (empty_) return headings;
   const bool suppressed = std::exchange(suppressEdits_, true);
@@ -5641,6 +5642,7 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
   };
   QVector<Change> changes;
   auto* layout = document_->documentLayout();
+  QSet<int> previews;
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const QTextFragment fragment = it.fragment();
@@ -5648,6 +5650,13 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       QTextCharFormat format = fragment.charFormat();
       const QString href = format.anchorHref();
       if (href.isEmpty()) continue;
+      if (!linkAllowed(href)) {
+        // Not a link the PDF may carry (a script, a local file): its text stays.
+        format.setAnchor(false);
+        format.setAnchorHref(QString());
+        changes.append({fragment.position(), fragment.length(), format});
+        continue;
+      }
       // The PDF writer takes a link as Latin-1: percent-encode it. A "#id"
       // link names the heading anchor itself, which may be any text.
       const QString target = href.startsWith(QLatin1Char('#'))
@@ -5657,16 +5666,42 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       format.setAnchorHref(target);
       changes.append({fragment.position(), fragment.length(), format});
     }
-    if (!block.isVisible() || block.blockFormat().intProperty(RoleProperty) != RoleHeading) continue;
-    QString text = block.text();
-    text.remove(QChar::ObjectReplacementCharacter);
-    text = text.simplified();
+    const QTextBlockFormat blockFormat = block.blockFormat();
+    // An HTML block's preview: its headings are the outline's entries for the
+    // block's segment.
+    if (blockFormat.hasProperty(RawPreviewOwnerProperty)) {
+      const int owner = blockFormat.intProperty(RawPreviewOwnerProperty);
+      const RawSurface surface = rawSurfaces_.value(owner);
+      if (surface.preview && !surface.source && !previews.contains(owner)) {
+        previews.insert(owner);
+        // The placeholder follows the hidden source block, which has the segment.
+        const int segment = segmentOf(block) >= 0 ? segmentOf(block) : segmentOf(block.previous());
+        const qreal top = layout->blockBoundingRect(block).top();
+        for (ExportHeading heading :
+             surface.preview->prepareExport([&anchorFor, segment](int) { return anchorFor(segment); }, linkAllowed)) {
+          heading.y += top;
+          headings.append(heading);
+        }
+      }
+    }
+    if (blockFormat.intProperty(RoleProperty) != RoleHeading) continue;
+    // Every heading takes its outline entry, so the ones after it keep theirs.
+    const ExportAnchor anchor = anchorFor(segmentOf(block));
+    if (!block.isVisible()) continue;
+    QString text = anchor.text.simplified();
+    if (text.isEmpty()) {
+      text = block.text();
+      text.remove(QChar::ObjectReplacementCharacter);
+      text = text.simplified();
+    }
     if (text.isEmpty()) continue;
     const int first = block.text().indexOf(QRegularExpression(QStringLiteral("[^\\x{FFFC}\\s]")));
-    QTextCharFormat anchor;
-    anchor.setAnchorNames({anchorFor(text)});
-    changes.append({block.position() + qMax(0, first), -1, anchor});
-    headings.append({qBound(1, block.blockFormat().intProperty(HeadingLevelProperty), 6), text,
+    if (!anchor.id.isEmpty() && first >= 0) {
+      QTextCharFormat name;
+      name.setAnchorNames({anchor.id});
+      changes.append({block.position() + first, -1, name});
+    }
+    headings.append({qBound(1, blockFormat.intProperty(HeadingLevelProperty), 6), text,
                      layout->blockBoundingRect(block).top()});
   }
   for (const Change& change : changes) {
@@ -5678,6 +5713,8 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
   }
   suppressEdits_ = suppressed;
   if (!changes.isEmpty()) rebuildDecorations();
+  std::stable_sort(headings.begin(), headings.end(),
+                   [](const ExportHeading& a, const ExportHeading& b) { return a.y < b.y; });
   return headings;
 }
 
