@@ -1298,6 +1298,10 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Exported to %1</translation>
     </message>
     <message>
+        <source>已导出到 %1，但有 %2 张图片未能导出（如 C:/ 绝对路径、不安全来源或找不到文件）</source>
+        <translation>Exported to %1, but %2 images were left out (such as C:/ absolute paths, unsafe sources or missing files)</translation>
+    </message>
+    <message>
         <source>正在导出，请等当前导出完成。</source>
         <translation>An export is in progress. Wait for it to finish.</translation>
     </message>

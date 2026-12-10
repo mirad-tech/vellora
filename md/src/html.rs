@@ -40,6 +40,11 @@ pub struct HtmlExport {
   /// Plain text of the first heading, if any.
   pub title: Option<String>,
   pub parts: Vec<Part>,
+  /// Images whose source was left out as unsafe or unsupported (a scheme
+  /// other than http, https or `data:image/`, which includes a Windows drive
+  /// path such as `C:/a.png`): Markdown images and raw HTML image attributes.
+  /// The app tells the user how many did not make it into the file.
+  pub blocked_images: usize,
 }
 
 impl HtmlExport {
@@ -130,6 +135,7 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
   let mut links: Vec<bool> = Vec::new();
   // Consecutive lines of an HTML block, cleaned as one piece.
   let mut html_block = String::new();
+  let mut blocked_images = 0;
   let mut parser = Parser::new_ext(&body, options());
 
   let marker =
@@ -137,11 +143,15 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
 
   while let Some(event) = parser.next() {
     if !html_block.is_empty() && !matches!(event, Event::Html(_)) {
-      events.push(Event::Html(clean_html(&std::mem::take(&mut html_block), Some(&mut ids)).into()));
+      events.push(Event::Html(
+        clean_html(&std::mem::take(&mut html_block), Some(&mut ids), &mut blocked_images).into(),
+      ));
     }
     match event {
       Event::Html(raw) => html_block.push_str(&raw),
-      Event::InlineHtml(raw) => events.push(Event::InlineHtml(clean_html(&raw, None).into())),
+      Event::InlineHtml(raw) => {
+        events.push(Event::InlineHtml(clean_html(&raw, None, &mut blocked_images).into()))
+      }
       Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
         let keep = safe_link(&dest_url);
         links.push(keep);
@@ -215,7 +225,12 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
           text.push_str(&alt);
         }
         events.push(Event::InlineHtml(marker(&specials)));
-        let src = if safe_image_source(&dest_url) { dest_url.to_string() } else { String::new() };
+        let src = if safe_image_source(&dest_url) {
+          dest_url.to_string()
+        } else {
+          blocked_images += 1;
+          String::new()
+        };
         specials.push(Part::Image { src, alt, title: image_title.to_string() });
       }
       Event::InlineMath(_) | Event::DisplayMath(_) => {
@@ -244,12 +259,12 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
   }
 
   if !html_block.is_empty() {
-    events.push(Event::Html(clean_html(&html_block, Some(&mut ids)).into()));
+    events.push(Event::Html(clean_html(&html_block, Some(&mut ids), &mut blocked_images).into()));
   }
 
   let mut html = String::with_capacity(body.len() + body.len() / 2);
   pulldown_cmark::html::push_html(&mut html, events.into_iter());
-  HtmlExport { title, parts: split_parts(&html, specials) }
+  HtmlExport { title, parts: split_parts(&html, specials), blocked_images }
 }
 
 /// Hands out heading ids in document order: the outline's when it has one
@@ -360,6 +375,11 @@ fn blocked_tag(name: &str) -> bool {
     || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Attributes that name an image to load.
+fn is_image_source_attribute(name: &str) -> bool {
+  matches!(name, "src" | "srcset" | "poster" | "lowsrc" | "dynsrc" | "background")
+}
+
 /// Whether an attribute survives: no event handlers, no inline documents, and
 /// only safe targets in the attributes that name one.
 fn keep_attribute(name: &str, value: &str) -> bool {
@@ -371,7 +391,7 @@ fn keep_attribute(name: &str, value: &str) -> bool {
     return false;
   }
   match name {
-    "src" | "poster" | "lowsrc" | "dynsrc" | "background" => safe_image_source(value),
+    _ if is_image_source_attribute(name) && name != "srcset" => safe_image_source(value),
     "srcset" => {
       value.split(',').all(|candidate| candidate.split_whitespace().next().is_none_or(safe_image_source))
     }
@@ -386,8 +406,9 @@ fn keep_attribute(name: &str, value: &str) -> bool {
 /// handlers and unsafe targets are dropped, comments that could close early
 /// are left out. Everything is written back from the tokens a browser would
 /// read, so the browser reads the same tags. With `ids`, an HTML block's
-/// `<h1>`...`<h6>` without an `id` gets the one the outline gives it.
-fn clean_html(raw: &str, ids: Option<&mut HeadingIds>) -> String {
+/// `<h1>`...`<h6>` without an `id` gets the one the outline gives it. Each tag
+/// that loses an image source attribute adds one to `blocked_images`.
+fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usize) -> String {
   use html5ever::tokenizer::states::RawKind;
   use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
@@ -406,6 +427,7 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>) -> String {
     out: RefCell<String>,
     ids: RefCell<Option<&'s mut HeadingIds<'o>>>,
     heading: RefCell<Option<Heading>>,
+    blocked_images: std::cell::Cell<usize>,
   }
   impl TokenSink for Cleaner<'_, '_> {
     type Handle = ();
@@ -460,9 +482,11 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>) -> String {
           out.push_str(name);
           let at = out.len();
           let mut named = false;
+          let mut blocked = false;
           for attr in &tag.attrs {
             let key: &str = &attr.name.local;
             if !keep_attribute(key, &attr.value) {
+              blocked |= is_image_source_attribute(key);
               continue;
             }
             named |= key == "id";
@@ -471,6 +495,9 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>) -> String {
             out.push_str("=\"");
             escape_html(&mut out, &attr.value);
             out.push('"');
+          }
+          if blocked {
+            self.blocked_images.set(self.blocked_images.get() + 1);
           }
           out.push_str(if tag.self_closing { " />" } else { ">" });
           if heading.is_none() && !tag.self_closing && matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
@@ -506,12 +533,14 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>) -> String {
     out: RefCell::new(String::with_capacity(raw.len() + 16)),
     ids: RefCell::new(ids),
     heading: RefCell::new(None),
+    blocked_images: std::cell::Cell::new(0),
   };
   let tokenizer = Tokenizer::new(cleaner, TokenizerOpts::default());
   let input = BufferQueue::default();
   input.push_back(raw.into());
   let _ = tokenizer.feed(&input);
   tokenizer.end();
+  *blocked_images += tokenizer.sink.blocked_images.get();
   tokenizer.sink.out.into_inner()
 }
 
@@ -584,6 +613,19 @@ mod tests {
     assert!(safe_image_source("data:image/png;base64,AA=="));
     assert!(!safe_image_source("data:text/html,x"));
     assert!(!safe_image_source("javascript:x"));
+    assert!(!safe_image_source("C:/pics/a.png"));
+  }
+
+  #[test]
+  fn blocked_images_are_counted() {
+    let doc = export(concat!(
+      "![ok](a.png) ![web](https://e.com/b.png) ![drive](C:/pics/c.png) ![bad](javascript:x)\n\n",
+      "<img src=\"C:\\pics\\d.png\" alt=\"d\">\n\n",
+      "<p><img src=\"e.png\"> <img srcset=\"file:///f.png 2x\"></p>\n\n",
+      "段落里 <img src=\"vbscript:x\"> 一张\n",
+    ));
+    assert_eq!(doc.blocked_images, 5, "{:?}", doc);
+    assert_eq!(export("![a](a.png)\n\n<img src=\"b.png\">\n").blocked_images, 0);
   }
 
   #[test]

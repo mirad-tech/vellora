@@ -603,6 +603,8 @@ fn export_html_json(export: &vellora_md::html::HtmlExport) -> String {
   use vellora_md::html::Part;
   let mut out = String::from("{\"ok\":true,\"title\":");
   out.push_str(&json!(export.title).to_string());
+  out.push_str(",\"blockedImages\":");
+  out.push_str(&export.blocked_images.to_string());
   out.push_str(",\"parts\":[");
   for (index, part) in export.parts.iter().enumerate() {
     if index > 0 {
@@ -1171,7 +1173,10 @@ mod tests {
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["code"], "INVALID_ARGUMENT");
     let reply = read_result(unsafe { vellora_export_html_n(std::ptr::null(), 0) });
-    assert_eq!(reply, json!({ "ok": true, "title": null, "parts": [] }));
+    assert_eq!(reply, json!({ "ok": true, "title": null, "blockedImages": 0, "parts": [] }));
+    let text = "![d](C:/p.png) <img src=\"javascript:x\">\n";
+    let reply = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    assert_eq!(reply["blockedImages"], 2);
   }
 
   #[test]

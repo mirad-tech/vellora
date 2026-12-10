@@ -504,6 +504,7 @@ bool Job::stepHtml() {
     }
     h.parts = reply.value(QStringLiteral("parts")).toArray();
     h.title = reply.value(QStringLiteral("title")).toString();
+    skippedImages_ = reply.value(QStringLiteral("blockedImages")).toInt();
     if (h.title.trimmed().isEmpty()) h.title = QFileInfo(documentPath_).completeBaseName();
     h.targetDir = QFileInfo(target_).absolutePath();
     h.documentDir = QFileInfo(documentPath_).absolutePath();
@@ -561,6 +562,8 @@ bool Job::stepHtml() {
             }
             written = QStringLiteral("data:%1;base64,").arg(mime) + QString::fromLatin1(image.rawView().toBase64());
             embedded = true;
+          } else {
+            ++skippedImages_;  // missing, unreadable, or a source the app does not open
           }
         }
         // A path relative to the document, written relative to the HTML file.

@@ -1569,6 +1569,34 @@ class NativeRegressions : public QObject {
     QCOMPARE(pdf.count("/Title <FEFF"), 8);
   }
 
+  void exportHtmlCountsImagesItLeavesOut() {
+    const QString dir = files_.filePath(QStringLiteral("export-skipped"));
+    QVERIFY(QDir().mkpath(dir));
+    QImage picture(2, 2, QImage::Format_RGB32);
+    picture.fill(Qt::blue);
+    QVERIFY(picture.save(dir + "/ok.png"));
+    const QString path = dir + "/doc.md";
+    // A drive path and a bad scheme are dropped by the cleaner, a missing file
+    // cannot be embedded, a raw HTML drive path loses its src; ok.png and the
+    // network image are fine.
+    const QByteArray markdown = QByteArrayLiteral(
+        "![ok](ok.png) ![web](https://example.com/a.png) ![drive](C:/pics/a.png)\n\n"
+        "![bad](javascript:x) ![gone](missing.png)\n\n<img src=\"C:\\pics\\b.png\">\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job embedded(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/embedded.html", {});
+    QCOMPARE(runExport(&embedded), QString());
+    QCOMPARE(embedded.skippedImages(), 4);
+    // Linked, not embedded: a missing file is not read, so it is not counted.
+    exporting::Options linked;
+    linked.embedImages = false;
+    exporting::Job plain(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/linked.html", linked);
+    QCOMPARE(runExport(&plain), QString());
+    QCOMPARE(plain.skippedImages(), 3);
+    exporting::Job clean(exporting::Format::Html, QStringLiteral("![ok](ok.png)\n"), path, dir + "/clean.html", {});
+    QCOMPARE(runExport(&clean), QString());
+    QCOMPARE(clean.skippedImages(), 0);
+  }
+
   void exportRefusesItsOwnDocumentAndOtherExtensions() {
     const QString dir = files_.filePath(QStringLiteral("export-self"));
     QVERIFY(QDir().mkpath(dir));

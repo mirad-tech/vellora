@@ -52,6 +52,9 @@ class Job : public QObject {
   bool isRunning() const { return running_; }
   // PDF: pages written so far.
   int pageCount() const;
+  // HTML: images left out of the file, as unsafe or unsupported sources (such
+  // as a C:/ path) or, with embedding on, local images that could not be read.
+  int skippedImages() const { return skippedImages_; }
 
  signals:
   void progressChanged(int percent);
@@ -77,6 +80,7 @@ class Job : public QObject {
   QString target_;
   Options options_;
   int percent_ = 0;
+  int skippedImages_ = 0;
   bool running_ = false;
   bool scheduled_ = false;
   std::unique_ptr<Html> html_;

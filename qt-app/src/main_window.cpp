@@ -1047,13 +1047,19 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
     job->deleteLater();
     if (exportJob_ == job) exportJob_ = nullptr;
     const quint64 notice = ++exportNotice_;
-    exportStatus_ = ok ? ui::tr("已导出到 %1").arg(QFileInfo(job->target()).fileName()) : QString();
+    const int skipped = ok ? job->skippedImages() : 0;
+    exportStatus_ = !ok ? QString()
+        : skipped > 0 ? ui::tr("已导出到 %1，但有 %2 张图片未能导出（如 C:/ 绝对路径、不安全来源或找不到文件）")
+                            .arg(QFileInfo(job->target()).fileName())
+                            .arg(skipped)
+                      : ui::tr("已导出到 %1").arg(QFileInfo(job->target()).fileName());
     refreshIdentity();
     if (!ok) {
       showError(error);
       return;
     }
-    QTimer::singleShot(4000, this, [this, notice] {
+    // A warning stays up longer than the plain confirmation.
+    QTimer::singleShot(skipped > 0 ? 12000 : 4000, this, [this, notice] {
       if (notice != exportNotice_ || exportJob_) return;
       exportStatus_.clear();
       refreshIdentity();
