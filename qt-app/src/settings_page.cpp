@@ -555,19 +555,28 @@ class SettingRow final : public QWidget {
 };
 
 // Rows on a card are separated by hairlines: every row but the first visible
-// one draws its top border.
+// one draws its top border. The first and last rows also learn their edge, so
+// a hover fill follows the card's rounded corners instead of poking past them.
 void updateRowDividers(QWidget* card) {
-  bool first = true;
+  QList<QWidget*> rows;
   for (QObject* child : card->children()) {
     auto* widget = qobject_cast<QWidget*>(child);
     if (!widget || !widget->property("cardRow").toBool()) continue;
     if (widget->isHidden()) continue;
-    const bool divided = !first;
-    if (widget->property("divided").toBool() != divided) {
+    rows << widget;
+  }
+  for (int i = 0; i < rows.size(); ++i) {
+    QWidget* widget = rows.at(i);
+    const bool divided = i > 0;
+    const QString edge = rows.size() == 1 ? QStringLiteral("only")
+                         : i == 0         ? QStringLiteral("first")
+                         : i == rows.size() - 1 ? QStringLiteral("last")
+                                                : QString();
+    if (widget->property("divided").toBool() != divided || widget->property("edge").toString() != edge) {
       widget->setProperty("divided", divided);
+      widget->setProperty("edge", edge);
       repolish(widget);
     }
-    first = false;
   }
 }
 
@@ -1043,10 +1052,14 @@ class WidthPreview final : public QWidget {
     if (scale <= 0) return;
     const qreal column = columnWidth_ * scale;
     const qreal left = (width() - column) / 2;
-    // The window edges, then the text column the document uses.
+    // The window edges, then the text column the document uses. At Wide the
+    // column fills the whole preview, so clip it to the rounded corners.
+    QPainterPath frame;
+    frame.addRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    painter.setClipPath(frame);
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::hover());
-    painter.drawRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    painter.drawRect(rect());
     painter.setBrush(theme::bg());
     painter.drawRect(QRectF(left, 0, column, height()));
     painter.setPen(theme::text());
@@ -1912,6 +1925,11 @@ void SettingsPage::applyTheme() {
           "  padding: 0 16px; font-size: 14px; height: 48px; }"
           "QPushButton[cardLink=\"true\"][divided=\"true\"] { border-top: 1px solid %2; }"
           "QPushButton[cardLink=\"true\"]:hover { background: %5; }"
+          // The card is 12px round with a 1px border, so its inside corner is 11px.
+          "QPushButton[cardLink=\"true\"][edge=\"first\"], QPushButton[cardLink=\"true\"][edge=\"only\"]"
+          "  { border-top-left-radius: 11px; border-top-right-radius: 11px; }"
+          "QPushButton[cardLink=\"true\"][edge=\"last\"], QPushButton[cardLink=\"true\"][edge=\"only\"]"
+          "  { border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }"
           "QLineEdit#shortcutFilter { background: %12; border: 1px solid %2; border-radius: 14px; padding: 0 10px 0 4px;"
           "  color: %3; font-size: 13px; }"
           "QLineEdit#shortcutFilter:focus { border-color: %13; }")

@@ -1,6 +1,9 @@
 #include "source_view.h"
 
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QFontMetricsF>
+#include <QMenu>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QInputMethodEvent>
@@ -15,6 +18,7 @@
 #include <QtMath>
 
 #include "theme.h"
+#include "ui_text.h"
 
 namespace {
 // QPlainTextDocumentLayout ignores QTextBlockFormat::lineHeight. Keep the
@@ -191,6 +195,31 @@ void SourceView::revealOffset(int offset) {
     if (bar->value() == before) break;
   }
   if (cursorRect().top() >= 0 && cursorRect().top() <= 24) restoreTopInset(24 - cursorRect().top());
+}
+
+// The same menu as the reading view (labels, shortcuts and theme), not Qt's
+// standard one, which follows the system language and style.
+void SourceView::contextMenuEvent(QContextMenuEvent* event) {
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("sourceMenu"));
+  menu.setStyleSheet(theme::menuCss());
+  const bool editing = !isReadOnly() && !composing_;
+  const bool selection = textCursor().hasSelection();
+  auto command = [&](const QString& label, const QKeySequence& keys, bool enabled, auto slot) {
+    QAction* action = menu.addAction(label);
+    action->setShortcut(keys);
+    action->setEnabled(enabled);
+    connect(action, &QAction::triggered, this, slot);
+  };
+  command(ui::tr("撤销"), QKeySequence::Undo, editing && document()->isUndoAvailable(), &QPlainTextEdit::undo);
+  command(ui::tr("重做"), QKeySequence::Redo, editing && document()->isRedoAvailable(),
+          &QPlainTextEdit::redo);
+  menu.addSeparator();
+  command(ui::tr("剪切"), QKeySequence::Cut, editing && selection, &QPlainTextEdit::cut);
+  command(ui::tr("复制"), QKeySequence::Copy, selection, &QPlainTextEdit::copy);
+  command(ui::tr("粘贴"), QKeySequence::Paste, editing && canPaste(), &QPlainTextEdit::paste);
+  command(ui::tr("全选"), QKeySequence::SelectAll, !document()->isEmpty(), &QPlainTextEdit::selectAll);
+  menu.exec(event->globalPos());
 }
 
 void SourceView::keyPressEvent(QKeyEvent* event) {

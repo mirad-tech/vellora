@@ -120,6 +120,19 @@ inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)
 inline QColor shadowColor() { return pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 120)); }
 inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 48), QColor(0, 0, 0, 160)); }
 
+// Every pop-up menu in the app (document, source, file tree, export): a raised
+// card with the hover row, separators and disabled rows in theme colours.
+inline QString menuCss() {
+  return QStringLiteral(
+             "QMenu { background: %1; border: 1px solid %2; border-radius: 8px; padding: 4px; color: %3; font-size: 13px; }"
+             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; background: transparent; }"
+             "QMenu::item:selected { background: %4; }"
+             "QMenu::item:disabled { color: %5; }"
+             "QMenu::item:disabled:selected { background: transparent; }"
+             "QMenu::separator { height: 1px; background: %2; margin: 4px 8px; }")
+      .arg(raised().name(), rgbaCss(border()), text().name(), rgbaCss(hover()), disabled().name());
+}
+
 inline QString verticalScrollBarCss(bool zeroBorder = false) {
   const QString borderDecl = zeroBorder ? QStringLiteral(" border: 0;") : QString();
   return QStringLiteral(

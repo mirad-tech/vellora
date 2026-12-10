@@ -5049,20 +5049,30 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   const int position = document_->documentLayout()->hitTest(hitDocumentPoint(event->pos()), Qt::FuzzyHit);
   if (position >= 0 && !cursor_.hasSelection()) cursor_.setPosition(position);
   QMenu menu(this);
-  auto command = [&](const QString& label, int key, bool enabled) {
+  menu.setObjectName(QStringLiteral("documentMenu"));
+  menu.setStyleSheet(theme::menuCss());
+  // Each item replays the platform's own key for it, so Redo sends
+  // Ctrl+Shift+Z on Linux and Cmd+Shift+Z on macOS rather than Ctrl+Y,
+  // which only Windows binds to Redo.
+  auto command = [&](const QString& label, QKeySequence::StandardKey standard, bool enabled) {
+    const QKeySequence keys(standard);
     QAction* action = menu.addAction(label); action->setEnabled(enabled);
-    connect(action, &QAction::triggered, this, [this, key] {
-      QKeyEvent press(QEvent::KeyPress, key, Qt::ControlModifier); keyPressEvent(&press);
+    action->setShortcut(keys);
+    if (keys.isEmpty()) return;
+    const QKeyCombination combination = keys[0];
+    connect(action, &QAction::triggered, this, [this, combination] {
+      QKeyEvent press(QEvent::KeyPress, combination.key(), combination.keyboardModifiers());
+      keyPressEvent(&press);
     });
   };
   const bool editing = !readOnly_ && !isComposing();
-  command(ui::tr("撤销"), Qt::Key_Z, editing && document_->isUndoAvailable());
-  command(ui::tr("重做"), Qt::Key_Y, editing && document_->isRedoAvailable());
+  command(ui::tr("撤销"), QKeySequence::Undo, editing && document_->isUndoAvailable());
+  command(ui::tr("重做"), QKeySequence::Redo, editing && document_->isRedoAvailable());
   menu.addSeparator();
-  command(ui::tr("剪切"), Qt::Key_X, editing && cursor_.hasSelection());
-  command(ui::tr("复制"), Qt::Key_C, cursor_.hasSelection());
-  command(ui::tr("粘贴"), Qt::Key_V, editing && !QApplication::clipboard()->text().isEmpty());
-  command(ui::tr("全选"), Qt::Key_A, true);
+  command(ui::tr("剪切"), QKeySequence::Cut, editing && cursor_.hasSelection());
+  command(ui::tr("复制"), QKeySequence::Copy, cursor_.hasSelection());
+  command(ui::tr("粘贴"), QKeySequence::Paste, editing && !QApplication::clipboard()->text().isEmpty());
+  command(ui::tr("全选"), QKeySequence::SelectAll, true);
   const QString href = linkAtCursor(cursor_);
   if (!href.isEmpty()) {
     menu.addSeparator();

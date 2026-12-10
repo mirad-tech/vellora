@@ -32,6 +32,7 @@ class SourceView : public QPlainTextEdit {
   void resizeEvent(QResizeEvent* event) override;
   void inputMethodEvent(QInputMethodEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
+  void contextMenuEvent(QContextMenuEvent* event) override;
 
  private:
   void rebuildMargins();
