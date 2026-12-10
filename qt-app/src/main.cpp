@@ -92,9 +92,11 @@ int main(int argc, char** argv) {
   });
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   // Matches vellora.desktop, so Wayland compositors and docks group the window
-  // with its launcher, and prefers the installed theme icon.
-  QGuiApplication::setDesktopFileName(QStringLiteral("vellora"));
-  app.setWindowIcon(QIcon::fromTheme(QStringLiteral("vellora"), QIcon(QStringLiteral(":/vellora/icon.ico"))));
+  // with its launcher, and prefers the installed theme icon. Inside Flatpak the
+  // desktop file and icon are named after the app id instead.
+  const QString desktopId = qEnvironmentVariable("FLATPAK_ID", QStringLiteral("vellora"));
+  QGuiApplication::setDesktopFileName(desktopId);
+  app.setWindowIcon(QIcon::fromTheme(desktopId, QIcon(QStringLiteral(":/vellora/icon.ico"))));
 #else
   app.setWindowIcon(QIcon(QStringLiteral(":/vellora/icon.ico")));
 #endif
