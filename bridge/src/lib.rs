@@ -532,6 +532,52 @@ pub unsafe extern "C" fn vellora_plan_n(content: *const u8, content_len: usize) 
   })
 }
 
+/// Length-delimited HTML export of a whole document (Export as HTML):
+/// `{ok, title, parts}`. `title` is the first heading's text or null; `parts`
+/// is the body in order, each one of `{html}`, `{math, display}`,
+/// `{code, language}` or `{image, alt, title}` (see `vellora_md::html::Part`).
+/// The shell draws formulas, colours code and embeds images itself.
+///
+/// # Safety
+///
+/// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_export_html_n(content: *const u8, content_len: usize) -> *mut c_char {
+  let text = catch_unwind(AssertUnwindSafe(|| {
+    let content = match unsafe { from_c_len(content, content_len) } {
+      Ok(content) => content,
+      Err(error) => return error.to_string(),
+    };
+    export_html_json(&vellora_md::html::export(&content))
+  }))
+  .unwrap_or_else(|_| error_json("PANIC", "native bridge failed").to_string());
+  str_to_c(text)
+}
+
+/// Writes the reply one part at a time, like [`write_plan`]: a large document
+/// has tens of thousands of parts and a `Value` tree of them costs far more
+/// than their text.
+fn export_html_json(export: &vellora_md::html::HtmlExport) -> String {
+  use vellora_md::html::Part;
+  let mut out = String::from("{\"ok\":true,\"title\":");
+  out.push_str(&json!(export.title).to_string());
+  out.push_str(",\"parts\":[");
+  for (index, part) in export.parts.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let value = match part {
+      Part::Html(html) => json!({ "html": html }),
+      Part::Math { tex, display } => json!({ "math": tex, "display": display }),
+      Part::Code { text, language } => json!({ "code": text, "language": language }),
+      Part::Image { src, alt, title } => json!({ "image": src, "alt": alt, "title": title }),
+    };
+    out.push_str(&value.to_string());
+  }
+  out.push_str("]}");
+  out
+}
+
 /// Saves through the session; `token` may be empty for a first attempt.
 /// Every byte of `content` is written, including U+0000; invalid UTF-8 is rejected
 /// with `INVALID_ARGUMENT` instead of being replaced.
@@ -1066,6 +1112,25 @@ mod tests {
   }
 
   use super::*;
+
+  #[test]
+  fn html_export_reply_lists_parts_in_order() {
+    let text = "---\ntitle: x\n---\n# 标题\n\n$a$ ![p](p.png)\n\n```js\nlet a;\n```\n";
+    let reply = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["title"], "标题");
+    let parts = reply["parts"].as_array().unwrap();
+    assert_eq!(parts[0]["html"], "<h1 id=\"heading-标题\">标题</h1>\n<p>");
+    assert_eq!(parts[1], json!({ "math": "a", "display": false }));
+    assert_eq!(parts[3], json!({ "image": "p.png", "alt": "p", "title": "" }));
+    assert_eq!(parts[5], json!({ "code": "let a;\n", "language": "js" }));
+    let invalid = [0xffu8, 0xfe];
+    let reply = read_result(unsafe { vellora_export_html_n(invalid.as_ptr(), invalid.len()) });
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["code"], "INVALID_ARGUMENT");
+    let reply = read_result(unsafe { vellora_export_html_n(std::ptr::null(), 0) });
+    assert_eq!(reply, json!({ "ok": true, "title": null, "parts": [] }));
+  }
 
   #[test]
   fn wrapper_only_html_is_hidden_and_aligns_the_blocks_it_wraps() {
