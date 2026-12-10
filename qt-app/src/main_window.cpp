@@ -983,12 +983,7 @@ void MainWindow::showExportMenu() {
   if (documentPath_.isEmpty() || modalOpen_) return;
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("exportMenu"));
-  menu.setStyleSheet(QStringLiteral(
-      "QMenu { background: %1; border: 1px solid %2; border-radius: 8px; padding: 4px; color: %3; font-size: 13px; }"
-      "QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; }"
-      "QMenu::item:selected { background: %4; }")
-      .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
-           theme::rgbaCss(theme::hover())));
+  menu.setStyleSheet(theme::menuCss());
   QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
   QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
   // Under the top bar's right-hand buttons, where Save is.

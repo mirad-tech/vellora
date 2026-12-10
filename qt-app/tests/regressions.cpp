@@ -1764,6 +1764,39 @@ class NativeRegressions : public QObject {
     QVERIFY2(longest < 750, qPrintable(QStringLiteral("event loop blocked for %1 ms").arg(longest)));
   }
 
+  void rightClickMenusShareTheAppMenuStyle() {
+    const QString path = fixture("# Title\n\nBody\n");
+    MainWindow w; show(w, path);
+    auto* document = w.findChild<DocumentView*>();
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(document && source);
+    for (QWidget* view : {static_cast<QWidget*>(document), static_cast<QWidget*>(source)}) {
+      QStringList seen;
+      QString style;
+      QTimer::singleShot(200, this, [&] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+          seen << menu->objectName();
+          style = menu->styleSheet();
+          for (QAction* action : menu->actions())
+            if (!action->isSeparator()) seen << action->text() + QLatin1Char('|') + action->shortcut().toString();
+          menu->close();
+        }
+      });
+      const QPoint at(40, 40);
+      // A mouse right-click reaches a scroll area through its viewport.
+      auto* area = qobject_cast<QAbstractScrollArea*>(view);
+      QWidget* target = area ? area->viewport() : view;
+      QContextMenuEvent event(QContextMenuEvent::Mouse, at, target->mapToGlobal(at));
+      QApplication::sendEvent(target, &event);
+      QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
+      QCOMPARE(seen.value(0), view == document ? QStringLiteral("documentMenu") : QStringLiteral("sourceMenu"));
+      QCOMPARE(style, theme::menuCss());
+      // Same Chinese labels with their shortcuts in both views, not Qt's own menu.
+      QVERIFY2(seen.contains(ui::tr("复制") + QStringLiteral("|Ctrl+C")), qPrintable(seen.join(", ")));
+      QVERIFY2(seen.contains(ui::tr("全选") + QStringLiteral("|Ctrl+A")), qPrintable(seen.join(", ")));
+    }
+  }
+
   void exportShortcutOpensTheExportMenu() {
     const QString path = fixture("# Title\n\nBody\n");
     MainWindow w; show(w, path);

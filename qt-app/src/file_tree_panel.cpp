@@ -777,13 +777,7 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   const QString path = index.isValid() ? pathForIndex(index) : rootPath_;
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("fileTreeMenu"));
-  menu.setStyleSheet(QStringLiteral(
-      "QMenu { background: %1; border: 1px solid %2; border-radius: 8px; padding: 4px; color: %3; font-size: 13px; }"
-      "QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; }"
-      "QMenu::item:selected { background: %4; }"
-      "QMenu::separator { height: 1px; background: %2; margin: 4px 8px; }")
-      .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
-           theme::rgbaCss(theme::hover())));
+  menu.setStyleSheet(theme::menuCss());
   QAction* create = menu.addAction(ui::tr("新建 Markdown 文件"));
   QAction* rename = nullptr;
   QAction* remove = nullptr;
