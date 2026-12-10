@@ -2,7 +2,9 @@
 
 中文 | [English](README.en.md)
 
-Markdown 阅读与编辑器，支持 Windows 和 Linux。
+Markdown 阅读与编辑器，支持 Windows 和 Linux，另有 macOS 预览版。
+
+[官网](https://mirad-tech.github.io/vellora/)
 
 ## 功能
 
@@ -11,14 +13,15 @@ Markdown 阅读与编辑器，支持 Windows 和 Linux。
 - 搜索替换、撤销重做和文件保存；切换文件时可选择“保存并切换”。
 - 支持标题、引用、有序与无序列表、任务列表、表格、图片和代码块。
 - 支持中文输入、中文正文首行缩进。
-- 设置页（顶部栏齿轮或 `Ctrl+,`）：主题（跟随系统、浅色、深色）、字号、阅读宽度、显示网络图片、阅读时自动隐藏顶部栏、界面语言、启动时打开上次的文件、检查更新。默认与系统一致，不联网。
+- 自动保存（默认开）：输入停顿后或离开窗口时保存，可在设置里改为关闭或调整停顿时长。
+- 设置页（顶部栏齿轮或 `Ctrl+,`），按外观、编辑、界面、快捷键、更新、关于分类：主题（跟随系统、浅色、深色）、字号、阅读宽度、自动保存、显示网络图片、阅读时自动隐藏顶部栏、启动时打开上次的文件、界面语言、检查更新；快捷键可逐个修改，也可一键恢复所有默认设置。默认与系统一致，不联网。
 - 应用内更新：安装版和 AppImage 可在「设置 → 更新」里下载新版本，校验 SHA256 后重新启动即完成更新；便携版打开发布页下载。
 - 界面语言默认跟随系统：系统界面语言是中文（简体或繁体）时显示简体中文界面，其他语言显示英文界面；也可在设置里改。安装程序按 Windows 显示语言选择中文或英文。
 - 提供便携版：解压即用，设置保存在程序文件夹中。
 
 ## 下载与安装
 
-Windows 版适用于 **Windows 10 / 11 x64（64 位）**，Linux 版见下方 [Linux](#linux-版)。普通用户下载安装包即可，无需安装开发工具或自行编译。
+Windows 版适用于 **Windows 10 / 11 x64（64 位）**，Linux 版见下方 [Linux](#linux-版)，Mac 版见 [macOS](#macos-版预览)。普通用户下载安装包即可，无需安装开发工具或自行编译。
 
 [打开最新版本发布页](https://github.com/mirad-tech/vellora/releases/latest)
 
@@ -26,7 +29,7 @@ Windows 版适用于 **Windows 10 / 11 x64（64 位）**，Linux 版见下方 [L
 
 1. 打开上方的 **最新版本发布页**。
 2. 在页面下方找到 **Assets（资源）**，如果已折叠，点击展开。
-3. 点击 **`Vellora-Setup-版本号.exe`**（例如 `Vellora-Setup-0.1.8.exe`），等待下载完成。
+3. 点击 **`Vellora-Setup-版本号.exe`**（例如 `Vellora-Setup-0.3.0.exe`），等待下载完成。
 4. 不要选择 `Source code (zip)` 或 `Source code (tar.gz)`：它们是源码，不是可直接安装的软件。
 
 ### 2. 安装 Vellora
@@ -90,6 +93,16 @@ chmod +x Vellora-*-x86_64.AppImage
 
 更新：从 0.2.1 起，AppImage 内含更新信息，发布页同时提供 `.zsync` 文件，可用 [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) 等工具升级到最新版本，只下载有变化的部分。
 
+### macOS 版（预览）
+
+`Vellora-版本号-macos.dmg` 同时支持 Apple 芯片和 Intel 芯片的 Mac。目前仍是**预览版**：只在 GitHub 云端 Mac 上做过自动测试，未经 Apple 公证。
+
+1. 双击打开 dmg，把 Vellora 拖进「应用程序」文件夹。
+2. 第一次打开时，在「应用程序」里**右键点 Vellora → 打开**，再在提示框里点「打开」。
+3. 如果系统仍然阻止，到「系统设置 → 隐私与安全性」底部点「仍要打开」。
+
+应用内「检查更新」在 Mac 上只会打开发布页，需要手动下载新版。校验方法：运行 `shasum -a 256 Vellora-*-macos.dmg`，与发布页「下载校验」中的值比较。
+
 ## 构建
 
 界面使用 Qt Widgets，Markdown 与文件处理使用 Rust，通过静态桥接连接。
@@ -130,6 +143,22 @@ sudo update-desktop-database; sudo update-mime-database /usr/local/share/mime
 ```
 
 AppImage 只能在 glibc 不低于构建机的发行版上运行；CI 用 Qt 6.12.1 构建，x86_64 在 Ubuntu 22.04 上、aarch64 在 Ubuntu 24.04 上，并上传两个 AppImage 作为构建产物。
+
+Flatpak 清单在 `packaging/flatpak/`，构建方法见该目录的 [README](packaging/flatpak/README.md)。
+
+### macOS
+
+需要 Xcode 命令行工具、Rust（`rustup target add aarch64-apple-darwin x86_64-apple-darwin`）和 Qt 6.12.1 macOS 版（含 qtimageformats）。构建并测试：
+
+```sh
+QMAKE=~/Qt/6.12.1/macos/bin/qmake ./qt-app/build.sh --test
+```
+
+打包同时支持两种芯片的 dmg（自动用 macdeployqt 打入 Qt，临时签名，不公证）：
+
+```sh
+QMAKE=~/Qt/6.12.1/macos/bin/qmake ./installer/macos/package-dmg.sh   # 产物在 target/dmg/
+```
 
 ## 许可证
 

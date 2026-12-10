@@ -1,0 +1,49 @@
+# Flatpak manifest for Vellora. Builds the Rust bridge, MicroTeX and the Qt
+# shell from this checkout with the KDE runtime; crates come from
+# cargo-sources.json, so the build runs offline.
+#
+#   flatpak-builder --user --install --force-clean --install-deps-from=flathub \
+#     build-dir packaging/flatpak/io.github.mirad_tech.Vellora.yml
+#
+# Regenerate cargo-sources.json whenever Cargo.lock changes:
+#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+# (flatpak-builder-tools/cargo/flatpak-cargo-generator.py)
+app-id: io.github.mirad_tech.Vellora
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: vellora
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Network images (off by default) and the update check (off by default).
+  - --share=network
+  # The file tree opens folders, renames, moves and sends files to the trash.
+  - --filesystem=home
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/vellora/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: vellora
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --locked
+      - PREFIX=/app bash qt-app/build.sh --build-root target/qt-release --cargo-target-dir target --jobs "$FLATPAK_BUILDER_N_JOBS"
+      - make -C target/qt-release/app install
+      - install -Dm644 installer/linux/io.github.mirad_tech.Vellora.metainfo.xml /app/share/metainfo/io.github.mirad_tech.Vellora.metainfo.xml
+      - mv /app/share/applications/vellora.desktop /app/share/applications/io.github.mirad_tech.Vellora.desktop
+      - desktop-file-edit --set-icon=io.github.mirad_tech.Vellora --set-key=StartupWMClass --set-value=io.github.mirad_tech.Vellora /app/share/applications/io.github.mirad_tech.Vellora.desktop
+      - for d in /app/share/icons/hicolor/*/apps; do mv "$d/vellora.png" "$d/io.github.mirad_tech.Vellora.png"; done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
+      - cargo-sources.json

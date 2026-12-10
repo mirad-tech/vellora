@@ -1019,8 +1019,8 @@ class NativeRegressions : public QObject {
     QVERIFY(state.contains("maxEventLoopPauseMs"));
     const qint64 launchMaxPauseMs=state.value("maxEventLoopPauseMs").toInteger(-1);
     qInfo().noquote()<<QString("LARGE_FIXTURE_EVENT_LOOP launch_max_pause_ms=%1").arg(launchMaxPauseMs);
-    // Hosted runners vary: Windows measured about 1750ms one day and
-    // 2480-2510ms the next, and macOS has reached 2790ms. One limit for all.
+    // Hosted runners vary by a few hundred ms between days (Windows ~1750-2510ms,
+    // macOS/Linux 2574-2727ms); one limit for every platform.
     const qint64 launchPauseLimitMs=3000;
     QVERIFY2(launchMaxPauseMs>=0 && launchMaxPauseMs<=launchPauseLimitMs,
              qPrintable(QString("Launch open event-loop pause %1ms exceeded %2ms limit").arg(launchMaxPauseMs).arg(launchPauseLimitMs)));
