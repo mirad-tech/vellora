@@ -103,8 +103,7 @@ HEADERS += $$PWD/src/remote_images.h
 SOURCES += $$PWD/src/app_update.cpp
 HEADERS += $$PWD/src/app_update.h
 
-# Export as HTML and PDF (QPdfWriter, page layouts and the print module).
+# Export as HTML and PDF (QPdfWriter and page layouts from Qt GUI).
 # Nothing of it is created before the user exports.
-QT += printsupport
 SOURCES += $$PWD/src/export.cpp
 HEADERS += $$PWD/src/export.h
