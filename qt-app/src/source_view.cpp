@@ -212,7 +212,7 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
     connect(action, &QAction::triggered, this, slot);
   };
   command(ui::tr("撤销"), QKeySequence::Undo, editing && document()->isUndoAvailable(), &QPlainTextEdit::undo);
-  command(ui::tr("重做"), QKeySequence(Qt::ControlModifier | Qt::Key_Y), editing && document()->isRedoAvailable(),
+  command(ui::tr("重做"), QKeySequence::Redo, editing && document()->isRedoAvailable(),
           &QPlainTextEdit::redo);
   menu.addSeparator();
   command(ui::tr("剪切"), QKeySequence::Cut, editing && selection, &QPlainTextEdit::cut);

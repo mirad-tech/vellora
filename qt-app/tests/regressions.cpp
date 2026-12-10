@@ -1359,6 +1359,39 @@ class NativeRegressions : public QObject {
       QVERIFY2(seen.contains(ui::tr("全选") + QStringLiteral("|Ctrl+A")), qPrintable(seen.join(", ")));
     }
   }
+
+  void readingMenuUndoAndRedoWork() {
+    const auto path = fixture("# Heading\n\nBody\n"); MainWindow w; show(w, path);
+    QVERIFY(documentAppend(w, "Body", "X"));
+    auto* document = doc(w);
+    // Opens the reading view's menu and clicks the item with this label.
+    QKeySequence redoKeys;
+    auto pick = [&](const QString& label) {
+      bool clicked = false;
+      QTimer::singleShot(200, this, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (QAction* action : menu->actions()) {
+          if (action->text() != label) continue;
+          // The platform's own key: Ctrl+Y on Windows, Shift+Ctrl+Z elsewhere.
+          if (label == ui::tr("重做")) redoKeys = action->shortcut();
+          if (action->isEnabled()) { action->trigger(); clicked = true; }
+        }
+        menu->close();
+      });
+      const QPoint at(40, 40);
+      auto* area = qobject_cast<QAbstractScrollArea*>(document);
+      QWidget* target = area ? area->viewport() : static_cast<QWidget*>(document);
+      QContextMenuEvent event(QContextMenuEvent::Mouse, at, target->mapToGlobal(at));
+      QApplication::sendEvent(target, &event);
+      return clicked;
+    };
+    QVERIFY(pick(ui::tr("撤销")));
+    QVERIFY(!document->document()->toPlainText().contains("BodyX"));
+    QVERIFY(pick(ui::tr("重做")));
+    QCOMPARE(redoKeys, QKeySequence(QKeySequence::Redo));
+    QVERIFY(document->document()->toPlainText().contains("BodyX"));
+  }
 };
 QTEST_MAIN(NativeRegressions)
 #include "regressions.moc"
