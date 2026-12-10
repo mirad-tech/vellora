@@ -1,0 +1,61 @@
+name: Flatpak
+
+# Builds the Flatpak bundle from packaging/flatpak and checks the AppStream
+# metadata. Not a required check; runs when the packaging or the Linux desktop
+# files change, or by hand.
+on:
+  pull_request:
+    paths:
+      - 'packaging/flatpak/**'
+      - 'installer/linux/**'
+      - 'Cargo.lock'
+      - '.github/workflows/flatpak.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    name: Flatpak (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Validate metadata
+        run: |
+          appstreamcli validate --no-net installer/linux/io.github.mirad_tech.Vellora.metainfo.xml
+          desktop-file-validate installer/linux/vellora.desktop
+
+      - name: Check cargo-sources.json matches Cargo.lock
+        run: |
+          curl -fsSLo /tmp/gen.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          pip install --quiet aiohttp tomlkit
+          python3 /tmp/gen.py Cargo.lock -o /tmp/cargo-sources.json
+          diff -q /tmp/cargo-sources.json packaging/flatpak/cargo-sources.json
+
+      - name: Build
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --repo=repo --force-clean build-dir packaging/flatpak/io.github.mirad_tech.Vellora.yml
+          flatpak build-bundle repo Vellora.flatpak io.github.mirad_tech.Vellora \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Smoke test
+        run: |
+          flatpak --user install -y --noninteractive --bundle Vellora.flatpak
+          flatpak info --user io.github.mirad_tech.Vellora
+          ls build-dir/files/share/applications build-dir/files/share/metainfo build-dir/files/share/icons/hicolor/256x256/apps
+          flatpak run --user --command=sh io.github.mirad_tech.Vellora -c 'QT_QPA_PLATFORM=offscreen timeout 10 vellora; test $? = 124'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vellora-flatpak-x86_64
+          path: Vellora.flatpak

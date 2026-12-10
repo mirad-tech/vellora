@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centers and Flathub. -->
+<component type="desktop-application">
+  <id>io.github.mirad_tech.Vellora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Vellora</name>
+  <summary>Read and edit Markdown documents</summary>
+  <summary xml:lang="zh-CN">阅读和编辑 Markdown 文档</summary>
+  <developer id="io.github.mirad_tech">
+    <name>Vellora Contributors</name>
+  </developer>
+  <description>
+    <p>Vellora is a native Markdown reader and editor built with Qt and Rust. Read rendered Markdown and edit it in place, or switch to source mode.</p>
+    <p xml:lang="zh-CN">Vellora 是用 Qt 和 Rust 写的原生 Markdown 阅读与编辑器。在渲染后的文档里直接编辑，也可切换到源码模式。</p>
+    <ul>
+      <li>Headings, quotes, lists, task lists, tables, images and highlighted code blocks</li>
+      <li xml:lang="zh-CN">标题、引用、列表、任务列表、表格、图片和带高亮的代码块</li>
+      <li>A sidebar with the file tree and the document outline</li>
+      <li xml:lang="zh-CN">文件树与文档大纲侧栏</li>
+      <li>Find and replace, undo and redo, and auto-save</li>
+      <li xml:lang="zh-CN">查找替换、撤销重做与自动保存</li>
+      <li>Light and dark themes, adjustable text size and reading width</li>
+      <li xml:lang="zh-CN">浅色与深色主题，可调字号与阅读宽度</li>
+      <li>Chinese input methods and first-line indent for Chinese paragraphs</li>
+      <li xml:lang="zh-CN">中文输入法与中文段落首行缩进</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.mirad_tech.Vellora.desktop</launchable>
+  <url type="homepage">https://mirad-tech.github.io/vellora/</url>
+  <url type="bugtracker">https://github.com/mirad-tech/vellora/issues</url>
+  <url type="vcs-browser">https://github.com/mirad-tech/vellora</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Reading a document in the light theme</caption>
+      <image>https://mirad-tech.github.io/vellora/assets/shot-light-en.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>The dark theme</caption>
+      <image>https://mirad-tech.github.io/vellora/assets/shot-dark-en.jpg</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <keywords>
+    <keyword>markdown</keyword>
+    <keyword>editor</keyword>
+    <keyword>notes</keyword>
+  </keywords>
+  <provides>
+    <binary>vellora</binary>
+    <mediatype>text/markdown</mediatype>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-12-09">
+      <url type="details">https://github.com/mirad-tech/vellora/releases/tag/v0.3.0</url>
+    </release>
+    <release version="0.2.13" date="2026-12-08"/>
+    <release version="0.2.12" date="2026-12-07"/>
+  </releases>
+</component>
