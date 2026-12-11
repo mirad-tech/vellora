@@ -168,6 +168,13 @@ inline void paintMenuItems(QPainter& painter, QMenu* menu) {
     } else if (action->isShortcutVisibleInContextMenu() && !action->shortcut().isEmpty()) {
       keys = action->shortcut().toString(QKeySequence::NativeText);
     }
+    // Qt's Chinese catalogue writes mnemonics as a trailing "(&U)"; with the
+    // underline hidden that would read "撤消(U)", so drop the whole marker.
+    if (const qsizetype open = label.lastIndexOf(QStringLiteral("(&")); open > 0 && label.endsWith(u')') &&
+        label.size() - open == 4) {
+      label.truncate(open);
+      label = label.trimmed();
+    }
     const int flags = Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextHideMnemonic;
     const QRect text = item.adjusted(kMenuItemInset, 0, -kMenuItemInset, 0);
     painter.setPen(enabled ? theme::text() : theme::disabled());

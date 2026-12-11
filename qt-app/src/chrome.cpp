@@ -678,17 +678,22 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   navRow_->setObjectName("navigationRow");
   navRow_->setAttribute(Qt::WA_StyledBackground, true);
   auto* navLayout = new QHBoxLayout(navRow_);
+  // The arrows sit in the same columns as the chevron and the magnifier above
+  // (24px wide, 4px apart), and the count starts where the typed text starts
+  // (the field's own 2px text margin included), with or without replace.
   navLayout->setContentsMargins(8, 2, 12, 2);
   navLayout->setSpacing(4);
 
   auto* previous = previous_ = smallButton(navRow_);
   previous->setAccessibleName(ui::tr("上一个匹配项"));
   previous->setToolTip(ui::tr("上一个匹配项"));
+  previous->setFixedWidth(24);
   navLayout->addWidget(previous);
 
   auto* next = next_ = smallButton(navRow_);
   next->setAccessibleName(ui::tr("下一个匹配项"));
   next->setToolTip(ui::tr("下一个匹配项"));
+  next->setFixedWidth(24);
   navLayout->addWidget(next);
 
   navLayout->addStretch(1);
@@ -697,6 +702,13 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceOne_->setText(ui::tr("替换"));
   replaceAll_ = new QToolButton(navRow_);
   replaceAll_->setText(ui::tr("全部替换"));
+  // A short hairline keeps the text actions apart from the count beside them.
+  auto* replaceRule = new QFrame(navRow_);
+  replaceRule->setObjectName(QStringLiteral("replaceActionRule"));
+  replaceRule->setFixedSize(1, 16);
+  replaceRule->hide();
+  navLayout->addWidget(replaceRule);
+  navLayout->addSpacing(2);
   for (QToolButton* button : {replaceOne_, replaceAll_}) {
     button->setCursor(Qt::PointingHandCursor);
     button->setFixedHeight(28);
@@ -705,15 +717,20 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   }
 
   counter_ = new QLabel(navRow_);
-  counter_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   counter_->setMinimumWidth(48);
+  counter_->setContentsMargins(6, 0, 0, 0);
+  counter_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   navLayout->insertWidget(2, counter_);
   outer->addWidget(navRow_);
-  feedback_ = new QLabel(this);
-  feedback_->setWordWrap(true);
+  // The replace result ("已替换 2 处") sits in the action row, ahead of the
+  // hairline, rather than on a line of its own.
+  feedback_ = new QLabel(navRow_);
   feedback_->setTextFormat(Qt::PlainText);
+  feedback_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  feedback_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   feedback_->hide();
-  outer->addWidget(feedback_);
+  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule")))
+    navLayout->insertWidget(navLayout->indexOf(rule), feedback_, 100);
 
   replaceRow_->hide();
   navRow_->hide();
@@ -823,19 +840,22 @@ void SearchPanel::applyTheme() {
   previous_->setIcon(chromeStrokeIcon("<path d='M6 6l2-2 2 2M8 4v8'/>", QColor(), 16));
   next_->setIcon(chromeStrokeIcon("<path d='m6 10 2 2 2-2M8 12V4'/>", QColor(), 16));
 
+  // Quiet text actions: no fill until hovered, like the icon buttons beside them.
   const QString actionCss = QStringLiteral(
-      "QToolButton { border: 0px solid %1; border-radius: 8px;"
-      "  padding: 0 8px; color: %2; background: %3; font-size: 12px; }"
-      "QToolButton:hover:enabled { background: %4; }"
+      "QToolButton { border: 0; border-radius: %1px;"
+      "  padding: 0 8px; color: %2; background: transparent; font-size: 13px; }"
+      "QToolButton:hover:enabled { background: %3; color: %4; }"
       "QToolButton:disabled { color: %5; }"
       "QToolButton:focus { outline: 0; }")
-      .arg(borderCss, theme::text().name(), theme::rgbaCss(theme::secondaryFill()),
-           theme::rgbaCss(theme::secondaryFillHover()), theme::disabled().name());
+      .arg(theme::radiusRow())
+      .arg(theme::muted().name(), hoverCss, theme::text().name(), theme::disabled().name());
   replaceOne_->setStyleSheet(actionCss);
   replaceAll_->setStyleSheet(actionCss);
+  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule")))
+    rule->setStyleSheet(QStringLiteral("background: %1; border: 0;").arg(borderCss));
 
   counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
-  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 12px 8px;").arg(theme::muted().name()));
+  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px;").arg(theme::muted().name()));
   update();
 }
 
@@ -893,6 +913,7 @@ QString SearchPanel::replacement() const { return replacement_->text(); }
 
 void SearchPanel::setFeedback(const QString& text) {
   feedback_->setText(text);
+  feedback_->setToolTip(text);
   feedback_->setVisible(!text.isEmpty());
   adjustSize();
 }
@@ -915,13 +936,11 @@ void SearchPanel::setReplaceVisible(bool visible) {
   replaceMode_ = visible;
   replaceToggle_->setAccessibleName(visible ? ui::tr("收起替换") : ui::tr("展开替换"));
   replaceToggle_->setToolTip(replaceToggle_->accessibleName());
-  auto* navLayout = qobject_cast<QHBoxLayout*>(navRow_->layout());
-  navLayout->removeWidget(counter_);
-  navLayout->insertWidget(visible ? 2 : navLayout->count(), counter_);
   setNavigationVisible(hasNavigation());
   animateRow(replaceRow_, replacementAnimation_, visible, 40);
   replaceOne_->setVisible(visible);
   replaceAll_->setVisible(visible);
+  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule"))) rule->setVisible(visible);
   updateReplaceToggleIcon();
   adjustSize();
 }
