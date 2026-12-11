@@ -32,6 +32,9 @@ class QHBoxLayout;
 class SearchPanel;
 class SourceView;
 class Toolbar;
+namespace exporting {
+class Job;
+}
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -84,6 +87,14 @@ class MainWindow : public QMainWindow {
   void autoHideToolbarNow();
   void revealToolbar();
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
+  // Export as HTML (0) or PDF (1): asks where, the document's folder and
+  // name offered, then exports. Ctrl+Shift+E offers both.
+  void exportDocument(int format);
+  // Exports the open document, unsaved edits included, to `target` without
+  // asking. Progress shows in the top bar; a failure is reported. Null when
+  // nothing is open or an export is already running.
+  exporting::Job* exportTo(int format, const QString& target);
+  exporting::Job* exportJob() const;
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::function<QJsonObject(const QString&, const QString&, const QString&)> conflictSaveHook;
   std::function<QJsonObject(const QString&)> conflictReloadHook;
@@ -203,6 +214,7 @@ class MainWindow : public QMainWindow {
   void positionSearchPanel();
   void avoidSearchPanel();
   void showError(const QString& message);
+  void showExportMenu();
   void showOpenError(const QString& message);
   void openLink(const QString& href);
   QString currentMarkdown() const;
@@ -335,5 +347,8 @@ class MainWindow : public QMainWindow {
   QTimer compositionTimer_;
   QTimer pendingOpenTimer_;
   QVector<std::function<void()>> compositionActions_;
+  QPointer<exporting::Job> exportJob_;
+  QString exportStatus_;
+  quint64 exportNotice_ = 0;
   QJsonArray headings_;
 };

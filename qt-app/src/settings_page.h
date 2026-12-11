@@ -1,5 +1,6 @@
 // Settings: appearance (theme, text size, reading width), editing (auto-save,
-// files changed elsewhere, default view, deleting to the recycle bin),
+// files changed elsewhere, default view, deleting to the recycle bin, export
+// defaults),
 // interface (network images, top bar auto-hide, last file, UI language),
 // customisable shortcuts, the update check and About.
 // An in-window page that takes the place of the document area below the top
@@ -225,6 +226,9 @@ class SettingsPage : public QWidget {
   SelectBox* externalChange_ = nullptr;
   SelectBox* defaultView_ = nullptr;
   ToggleSwitch* moveToTrash_ = nullptr;
+  SelectBox* exportPaper_ = nullptr;
+  SelectBox* exportMargin_ = nullptr;
+  ToggleSwitch* exportEmbedImages_ = nullptr;
   QLabel* trashHint_ = nullptr;
   QLabel* defaultViewHint_ = nullptr;
   QAction* searchAction_ = nullptr;

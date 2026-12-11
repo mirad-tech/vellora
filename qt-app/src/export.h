@@ -1,0 +1,112 @@
+// Export as HTML and Export as PDF (Ctrl+Shift+E, the document's context menu).
+//
+// HTML: the Rust engine writes the body (md/src/html.rs); this side styles it
+// from the current theme, colours code as the reading view does, draws formulas
+// as inline SVG and embeds local images. One self-contained file.
+//
+// PDF: the reading view's own layout and painting (DocumentView, light theme)
+// on A4 or Letter pages through QPdfWriter, with bookmarks for the headings.
+//
+// Nothing here is created before the user exports. A Job parses on a worker
+// thread and does the rest in short steps on the event loop, so the window
+// stays responsive for any size. The target is written through a temporary
+// file that replaces it only once complete: a failure or a cancel leaves no
+// partial file behind.
+#pragma once
+
+#include <QByteArray>
+#include <QObject>
+#include <QString>
+#include <QVector>
+
+#include <memory>
+
+namespace exporting {
+
+enum class Format { Html = 0, Pdf = 1 };
+enum class Paper { A4 = 0, Letter = 1 };
+
+struct Options {
+  Paper paper = Paper::A4;
+  qreal marginMillimeters = 20;
+  // HTML: local images as data: URIs. Off: their paths, relative to the HTML file.
+  bool embedImages = true;
+};
+
+// "notes.html" / "notes.pdf" beside "notes.md".
+QString defaultTarget(const QString& documentPath, Format format);
+
+class Job : public QObject {
+  Q_OBJECT
+ public:
+  Job(Format format, const QString& markdown, const QString& documentPath, const QString& target,
+      const Options& options, QObject* parent = nullptr);
+  ~Job() override;
+
+  void start();
+  // Stops and removes the temporary file; finished() is not emitted.
+  void cancel();
+  Format format() const { return format_; }
+  QString target() const { return target_; }
+  int percent() const { return percent_; }
+  bool isRunning() const { return running_; }
+  // PDF: pages written so far.
+  int pageCount() const;
+  // HTML: images left out of the file, as unsafe or unsupported sources (such
+  // as a C:/ path) or, with embedding on, local images that could not be read.
+  int skippedImages() const { return skippedImages_; }
+
+ signals:
+  void progressChanged(int percent);
+  // `error` is a sentence for the user; empty on success.
+  void finished(bool ok, const QString& error);
+
+ private:
+  struct Html;
+  struct Pdf;
+  void schedule();
+  void step();
+  bool stepHtml();
+  bool stepPdf();
+  void fail(const QString& message);
+  void succeed();
+  void setPercent(int percent);
+  bool openTarget();
+  bool commitTarget(const QByteArray& bytes);
+
+  Format format_;
+  QString markdown_;
+  QString documentPath_;
+  QString target_;
+  Options options_;
+  int percent_ = 0;
+  int skippedImages_ = 0;
+  bool running_ = false;
+  bool scheduled_ = false;
+  std::unique_ptr<Html> html_;
+  std::unique_ptr<Pdf> pdf_;
+  struct Target;
+  std::unique_ptr<Target> file_;
+};
+
+// A PDF bookmark: `top` is the y of the heading in PDF points from the page's
+// bottom edge; `page` counts from 0.
+struct Bookmark {
+  int level = 1;
+  QString title;
+  int page = 0;
+  qreal top = 0;
+};
+
+// Adds the bookmarks to a PDF written by QPdfWriter as an incremental update
+// (an outline and a new catalog that points to it). Returns `pdf` unchanged
+// when there are none or the file is not laid out as expected.
+QByteArray withBookmarks(const QByteArray& pdf, const QVector<Bookmark>& bookmarks);
+
+// Copied or searched text gets the ideographs the document holds, not the
+// Kangxi radicals some Chinese fonts share glyphs with, and the letters of a
+// ligature ("fi"), not U+FB00-FB06 (an incremental update with corrected
+// /ToUnicode maps). Returns `pdf` unchanged when none apply.
+QByteArray withUnifiedIdeographs(const QByteArray& pdf);
+
+}  // namespace exporting

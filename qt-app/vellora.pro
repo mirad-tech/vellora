@@ -102,3 +102,8 @@ HEADERS += $$PWD/src/remote_images.h
 # In-app update (download, verify, install on restart).
 SOURCES += $$PWD/src/app_update.cpp
 HEADERS += $$PWD/src/app_update.h
+
+# Export as HTML and PDF (QPdfWriter and page layouts from Qt GUI).
+# Nothing of it is created before the user exports.
+SOURCES += $$PWD/src/export.cpp
+HEADERS += $$PWD/src/export.h

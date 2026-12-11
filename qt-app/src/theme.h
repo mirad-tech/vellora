@@ -33,8 +33,24 @@ inline Mode mode() {
   return value == 1 ? Mode::Light : value == 2 ? Mode::Dark : Mode::System;
 }
 
+// While a LightScope lives, isDark() is false whatever the theme: a PDF
+// export lays out and paints its pages in the light theme without touching the
+// user's choice. Only for synchronous work: nothing repaints meanwhile.
+inline int& forcedLightDepth() {
+  static int depth = 0;
+  return depth;
+}
+
+class LightScope {
+ public:
+  LightScope() { ++forcedLightDepth(); }
+  ~LightScope() { --forcedLightDepth(); }
+  LightScope(const LightScope&) = delete;
+  LightScope& operator=(const LightScope&) = delete;
+};
+
 inline bool isDark() {
-  if (QGuiApplication::instance() == nullptr) return false;
+  if (QGuiApplication::instance() == nullptr || forcedLightDepth() > 0) return false;
 #ifdef VELLORA_THEME_TEST_HOOKS
   const QVariant override = QGuiApplication::instance()->property("velloraTestDark");
   if (override.isValid()) return override.toBool();

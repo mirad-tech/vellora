@@ -1,0 +1,1074 @@
+#include "export.h"
+
+#include <QBuffer>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QHash>
+#include <QImageReader>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSvgGenerator>
+#include <QTimer>
+#include <QUrl>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QtMath>
+
+#include <algorithm>
+
+#include "bridge.h"
+#include "code_highlight.h"
+#include "document_view.h"
+#include "math_render.h"
+#include "theme.h"
+#include "ui_text.h"
+
+namespace exporting {
+namespace {
+
+// Work done per event-loop turn before control goes back to the window.
+constexpr qint64 kStepMilliseconds = 12;
+// PDF: the reading view lays out one slice of the document at a time.
+constexpr qsizetype kChunkSourceChars = 24 * 1024;
+constexpr int kChunkBlocks = 160;
+
+QString css(const QColor& colour) { return theme::rgbaCss(colour); }
+
+QString px(qreal value) { return QString::number(value, 'f', 2) + QStringLiteral("px"); }
+
+QString em(qreal value) { return QString::number(value, 'f', 4) + QStringLiteral("em"); }
+
+// The reading view's typography and colours as a style sheet, from the theme
+// in use. Local font names only: nothing is fetched.
+QString styleSheet() {
+  const QFont body = theme::bodyFont(16);
+  const QFont mono = theme::monoFont(14);
+  const qreal bodyPx = body.pixelSize();
+  const qreal codePx = mono.pixelSize();
+  const int column = theme::documentMaxWidth();
+  const int pad = theme::documentPaddingInline();
+  QString s;
+  s += QStringLiteral(":root { color-scheme: %1; }\n").arg(theme::isDark() ? QStringLiteral("dark") : QStringLiteral("light"));
+  s += QStringLiteral("html { background: %1; }\n").arg(css(theme::surface()));
+  s += QStringLiteral(
+           "body { margin: 0; background: %1; color: %2; font-family: %3, sans-serif; font-size: %4;"
+           " line-height: %5; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: break-word; }\n")
+           .arg(css(theme::surface()), css(theme::text()), theme::cssFamilies(theme::uiFamilies()), px(bodyPx),
+                px(theme::scaled(28)));
+  s += QStringLiteral("main { box-sizing: border-box; max-width: %1px; margin: 0 auto; padding: 32px %2px 80px; }\n")
+           .arg(column)
+           .arg(pad);
+  s += QStringLiteral("@media (max-width: 760px) { main { padding: 24px 20px 64px; } }\n");
+  s += QStringLiteral("main > :first-child { margin-top: 0; }\n");
+  s += QStringLiteral("p, ul, ol, blockquote, table, pre, hr, .footnote-definition { margin: 16px 0 0; }\n");
+  const int sizes[] = {30, 24, 20, 18, 16, 16};
+  for (int level = 1; level <= 6; ++level) {
+    s += QStringLiteral("h%1 { font-size: %2; font-weight: 600; line-height: 1.35; margin: %3 0 0; }\n")
+             .arg(level)
+             .arg(px(theme::bodyFont(sizes[level - 1]).pixelSize()))
+             .arg(level <= 2 ? QStringLiteral("32px") : QStringLiteral("24px"));
+  }
+  s += QStringLiteral("a { color: %1; text-decoration: underline; text-decoration-color: %2; text-underline-offset: 2px; }\n")
+           .arg(css(theme::accent()), css(theme::linkUnderline()));
+  s += QStringLiteral("strong { font-weight: 600; }\n");
+  s += QStringLiteral(
+           "code { font-family: %1, monospace; font-size: %2; background: %3; border-radius: 4px; padding: 0.1em 0.35em; }\n")
+           .arg(theme::cssFamilies(theme::monoFamilies()), px(codePx), css(theme::codeBg()));
+  s += QStringLiteral(
+           "pre { background: %1; color: %2; border-radius: 12px; padding: 16px; overflow-x: auto; line-height: %3;"
+           " tab-size: 4; }\n")
+           .arg(css(theme::codeBg()), css(theme::text()), px(theme::scaled(25.6)));
+  s += QStringLiteral("pre code { background: none; padding: 0; border-radius: 0; font-size: %1; }\n").arg(px(codePx));
+  s += QStringLiteral("blockquote { padding: 0 0 0 16px; border-left: 2px solid %1; color: %2; }\n")
+           .arg(css(theme::borderStrong()), css(theme::muted()));
+  s += QStringLiteral("blockquote > :first-child { margin-top: 0; }\n");
+  s += QStringLiteral("ul, ol { padding-left: 1.6em; }\nli + li, li > ul, li > ol { margin-top: 4px; }\n");
+  s += QStringLiteral("li:has(> input[type=checkbox]) { list-style: none; }\n");
+  s += QStringLiteral("li > input[type=checkbox] { margin: 0 0.5em 0 -1.4em; vertical-align: -0.1em; accent-color: %1; }\n")
+           .arg(css(theme::text()));
+  s += QStringLiteral("hr { border: 0; border-top: 1px solid %1; margin: 24px 0; }\n").arg(css(theme::border()));
+  s += QStringLiteral("img { max-width: 100%; border-radius: 6px; vertical-align: middle; }\n");
+  s += QStringLiteral(
+           "table { border-collapse: separate; border-spacing: 0; border: 1px solid %1; border-radius: 12px;"
+           " display: block; width: max-content; max-width: 100%; overflow-x: auto; }\n")
+           .arg(css(theme::border()));
+  s += QStringLiteral("th, td { padding: 7px 12px; border-right: 1px solid %1; border-bottom: 1px solid %1; }\n")
+           .arg(css(theme::border()));
+  s += QStringLiteral("th:last-child, td:last-child { border-right: 0; }\ntr:last-child > td { border-bottom: 0; }\n");
+  s += QStringLiteral("thead th { background: %1; font-weight: 600; }\n").arg(css(theme::bg()));
+  s += QStringLiteral(".footnote-definition { color: %1; font-size: 0.9em; }\n").arg(css(theme::muted()));
+  s += QStringLiteral(".footnote-definition > p { display: inline; }\n");
+  s += QStringLiteral(".footnote-definition-label { margin-right: 0.5em; }\n");
+  s += QStringLiteral(".math-display { display: block; margin: 8px 0; text-align: center; overflow-x: auto; }\n");
+  s += QStringLiteral("svg.math { overflow: visible; }\n");
+  s += QStringLiteral("@media print { html, body { background: none; } main { max-width: none; padding: 0; } }\n");
+  return s;
+}
+
+QString escaped(const QString& text) { return text.toHtmlEscaped(); }
+
+// Code coloured with the reading view's lexers and the theme's colours.
+QString highlightedCode(const QString& text, const QString& language) {
+  const QList<QTextLayout::FormatRange> ranges = codehighlight::ranges(text, language);
+  if (ranges.isEmpty()) return escaped(text);
+  // Later ranges win, as QSyntaxHighlighter::setFormat applies them.
+  QVector<int> owner(text.size(), -1);
+  for (int index = 0; index < ranges.size(); ++index) {
+    const auto& range = ranges.at(index);
+    for (int at = qMax(0, range.start); at < qMin<qsizetype>(text.size(), range.start + range.length); ++at)
+      owner[at] = index;
+  }
+  QString out;
+  out.reserve(text.size() * 2);
+  for (qsizetype start = 0; start < text.size();) {
+    qsizetype end = start + 1;
+    while (end < text.size() && owner.at(end) == owner.at(start)) ++end;
+    const QString piece = escaped(text.mid(start, end - start));
+    if (owner.at(start) < 0) {
+      out += piece;
+    } else {
+      const QTextCharFormat& format = ranges.at(owner.at(start)).format;
+      QStringList style;
+      if (format.hasProperty(QTextFormat::ForegroundBrush))
+        style << QStringLiteral("color: %1").arg(css(format.foreground().color()));
+      if (format.hasProperty(QTextFormat::FontWeight) && format.fontWeight() >= QFont::DemiBold)
+        style << QStringLiteral("font-weight: 600");
+      if (format.fontItalic()) style << QStringLiteral("font-style: italic");
+      out += style.isEmpty() ? piece
+                             : QStringLiteral("<span style=\"%1\">%2</span>").arg(style.join(QStringLiteral("; ")), piece);
+    }
+    start = end;
+  }
+  return out;
+}
+
+// QSvgGenerator writes every state change as a group, most of them empty, and
+// glyph outlines with six significant digits. Drops what draws nothing and
+// rounds path data to a tenth of a font unit (far below a pixel at any zoom):
+// a formula shrinks to about half, which matters for documents with thousands.
+QString compactSvg(const QString& svg) {
+  static const QRegularExpression desc(QStringLiteral("<desc>[^<]*</desc>\\s*"));
+  static const QRegularExpression emptyDefs(QStringLiteral("<defs>\\s*</defs>\\s*"));
+  static const QRegularExpression emptyGroup(QStringLiteral("<g\\b[^>]*>\\s*</g>\\s*"));
+  static const QRegularExpression noEffect(QStringLiteral(" vector-effect=\"none\""));
+  static const QRegularExpression tinyProfile(QStringLiteral(" xmlns:xlink=\"[^\"]*\"| version=\"1.2\" baseProfile=\"tiny\""));
+  static const QRegularExpression gaps(QStringLiteral(">\\s+<"));
+  static const QRegularExpression pathData(QStringLiteral(" d=\"([^\"]*)\""));
+  static const QRegularExpression number(QStringLiteral("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?"));
+  QString s = svg;
+  s.remove(desc);
+  s.remove(emptyDefs);
+  for (int pass = 0; pass < 4; ++pass) {
+    const qsizetype before = s.size();
+    s.remove(emptyGroup);
+    if (s.size() == before) break;
+  }
+  s.remove(noEffect);
+  s.remove(tinyProfile);
+  s.replace(gaps, QStringLiteral("><"));
+  QString out;
+  out.reserve(s.size());
+  qsizetype last = 0;
+  for (auto it = pathData.globalMatch(s); it.hasNext();) {
+    const QRegularExpressionMatch match = it.next();
+    out += QStringView(s).mid(last, match.capturedStart(1) - last);
+    const QString data = match.captured(1);
+    qsizetype at = 0;
+    for (auto n = number.globalMatch(data); n.hasNext();) {
+      const QRegularExpressionMatch value = n.next();
+      out += QStringView(data).mid(at, value.capturedStart() - at);
+      const qreal rounded = qRound64(value.captured().toDouble() * 10) / 10.0;
+      out += QString::number(rounded == 0 ? 0.0 : rounded, 'g', 12);
+      at = value.capturedEnd();
+    }
+    out += QStringView(data).mid(at);
+    last = match.capturedEnd(1);
+  }
+  out += QStringView(s).mid(last);
+  return out;
+}
+
+// Every glyph of a formula is drawn as its own group: a transform and the
+// glyph's outline in font units. The outline is the same wherever the glyph
+// appears, so the page keeps each outline once (a hidden <defs> at its end)
+// and formulas place it with <use>: a document with thousands of formulas
+// stays a few times the size of its text instead of hundreds of megabytes.
+struct GlyphTable {
+  QHash<QString, int> ids;
+  QString defs;
+};
+
+QString shareGlyphs(const QString& svg, GlyphTable& table) {
+  static const QRegularExpression glyph(QStringLiteral(
+      "<g fill=\"([^\"]*)\" fill-opacity=\"1\" stroke=\"none\" transform=\"(matrix\\([^)]*\\))\"\\s*"
+      "font-family=\"[^\"]*\" font-size=\"[^\"]*\" font-weight=\"[^\"]*\" font-style=\"[^\"]*\"\\s*>"
+      "<path fill-rule=\"([a-z]+)\" d=\"([^\"]*)\"/></g>"));
+  QString out;
+  out.reserve(svg.size() / 4);
+  qsizetype last = 0;
+  for (auto it = glyph.globalMatch(svg); it.hasNext();) {
+    const QRegularExpressionMatch match = it.next();
+    out += QStringView(svg).mid(last, match.capturedStart() - last);
+    // The fill rule depends on the platform's font engine (FreeType: evenodd).
+    const QString rule = match.captured(3);
+    const QString outline = match.captured(4);
+    const QString key = rule + QLatin1Char(' ') + outline;
+    int id = table.ids.value(key, -1);
+    if (id < 0) {
+      id = int(table.ids.size());
+      table.ids.insert(key, id);
+      table.defs += QStringLiteral("<path id=\"vg%1\" fill-rule=\"%2\" d=\"%3\"/>").arg(id).arg(rule, outline);
+    }
+    out += QStringLiteral("<use href=\"#vg%1\" fill=\"%2\" transform=\"%3\"/>")
+               .arg(id)
+               .arg(match.captured(1), match.captured(2));
+    last = match.capturedEnd();
+  }
+  out += QStringView(svg).mid(last);
+  return out;
+}
+
+// A formula as inline SVG sized in em, so it follows the text around it (a
+// heading's formula is a heading's size) and sits on the text's baseline.
+// Empty when it cannot be drawn.
+QString mathSvg(const QString& tex, bool display) {
+  const qreal bodyPx = theme::bodyFont(16).pixelSize();
+  // The reading view's formula size (DocumentView mathPixelSize).
+  const qreal size = qRound(qMax<qreal>(8, bodyPx) * 1.1 * 4) / 4.0;
+  const math_render::Metrics metrics = math_render::measure(tex, display, size);
+  if (!metrics.ok) return {};
+  const qreal width = qMax<qreal>(1, math_render::fullWidth(metrics));
+  const qreal height = qMax<qreal>(1, metrics.ascent + metrics.depth);
+  QBuffer buffer;
+  buffer.open(QIODevice::WriteOnly);
+  QSvgGenerator generator;
+  generator.setOutputDevice(&buffer);
+  generator.setSize(QSize(qCeil(width), qCeil(height)));
+  generator.setViewBox(QRectF(0, 0, width, height));
+  generator.setTitle(tex);
+  {
+    QPainter painter(&generator);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    math_render::paint(&painter, QPointF(0, metrics.ascent), tex, display, size, theme::text());
+  }
+  QString svg = QString::fromUtf8(buffer.data());
+  const qsizetype open = svg.indexOf(QStringLiteral("<svg"));
+  if (open < 0) return {};
+  svg.remove(0, open);
+  const qsizetype tagEnd = svg.indexOf(QLatin1Char('>'));
+  if (tagEnd < 0) return {};
+  // The generator's own size attributes are in millimetres: size it in em.
+  QString tag = svg.left(tagEnd);
+  static const QRegularExpression sizes(QStringLiteral("\\s(width|height)=\"[^\"]*\""));
+  tag.remove(sizes);
+  tag += QStringLiteral(" class=\"math\" role=\"img\" aria-label=\"%1\" width=\"%2\" height=\"%3\" style=\"vertical-align: %4\"")
+             .arg(escaped(tex), em(width / bodyPx), em(height / bodyPx), em(-metrics.depth / bodyPx));
+  return compactSvg(tag + svg.mid(tagEnd));
+}
+
+// A link the PDF may carry: http, https, mailto or a "#" heading in the file.
+// The HTML export's rule (md/src/html.rs safe_link) without relative paths,
+// which a PDF cannot follow: no javascript:, file: or other schemes.
+bool pdfLinkAllowed(const QString& href) {
+  QString cleaned;
+  cleaned.reserve(href.size());
+  bool leading = true;
+  for (const QChar ch : href) {
+    if (leading && ch.unicode() <= 0x20) continue;
+    leading = false;
+    if (ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r')) cleaned += ch;
+  }
+  if (cleaned.startsWith(QLatin1Char('#'))) return true;
+  static const QRegularExpression scheme(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
+  const QRegularExpressionMatch match = scheme.match(cleaned);
+  if (!match.hasMatch()) return false;
+  const QString name = match.captured(1).toLower();
+  return name == QStringLiteral("http") || name == QStringLiteral("https") || name == QStringLiteral("mailto");
+}
+
+bool isRemoteOrInline(const QString& src) {
+  static const QRegularExpression scheme(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*:"));
+  // "C:/x.png" is a Windows path, not a scheme.
+  return scheme.match(src).hasMatch() && !QRegularExpression(QStringLiteral("^[A-Za-z]:[\\\\/]")).match(src).hasMatch();
+}
+
+QString imageHtml(const QString& src, const QString& alt, const QString& title) {
+  QString out = QStringLiteral("<img src=\"%1\" alt=\"%2\"").arg(escaped(src), escaped(alt));
+  if (!title.isEmpty()) out += QStringLiteral(" title=\"%1\"").arg(escaped(title));
+  return out + QStringLiteral(" />");
+}
+
+// Why the export may not write `target` (empty when it may): it must carry
+// the format's extension, and it must not be the open document itself, which
+// the export would replace.
+QString targetRefusal(Format format, const QString& documentPath, const QString& target) {
+  const QString suffix = QFileInfo(target).suffix().toLower();
+  const bool pdf = format == Format::Pdf;
+  if (pdf ? suffix != QStringLiteral("pdf") : suffix != QStringLiteral("html") && suffix != QStringLiteral("htm"))
+    return ui::tr("导出的文件扩展名必须是 %1。").arg(pdf ? QStringLiteral(".pdf") : QStringLiteral(".html / .htm"));
+  const QString source = QFileInfo(documentPath).canonicalFilePath();
+  const QString existing = QFileInfo(target).canonicalFilePath();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+  const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+  if (!source.isEmpty() && source.compare(existing, sensitivity) == 0)
+    return ui::tr("不能导出到正在编辑的文档本身，请换一个文件名。");
+  return {};
+}
+
+}  // namespace
+
+QString defaultTarget(const QString& documentPath, Format format) {
+  const QFileInfo info(documentPath);
+  const QString name = (info.completeBaseName().isEmpty() ? QStringLiteral("document") : info.completeBaseName()) +
+                       (format == Format::Pdf ? QStringLiteral(".pdf") : QStringLiteral(".html"));
+  return info.dir().filePath(name);
+}
+
+// ---------------------------------------------------------------- Job
+
+struct Job::Target {
+  QSaveFile file;
+};
+
+struct Job::Html {
+  QFutureWatcher<QJsonObject>* parse = nullptr;
+  bool parsed = false;
+  QJsonArray parts;
+  QString title;
+  qsizetype next = 0;
+  QString body;
+  QString targetDir;
+  QString documentDir;
+  GlyphTable glyphs;
+  QHash<QString, QString> formulas;  // the same formula drawn once
+};
+
+struct Job::Pdf {
+  QFutureWatcher<QJsonObject>* parse = nullptr;
+  bool parsed = false;
+  QJsonArray blocks;
+  QVector<QPair<qsizetype, qsizetype>> chunks;  // [from, to) block indexes
+  int nextChunk = 0;
+  QBuffer buffer;
+  std::unique_ptr<QPdfWriter> writer;
+  std::unique_ptr<QPainter> painter;
+  QPageLayout layout;
+  qreal width = 0;   // page content box, device pixels (96 dpi)
+  qreal height = 0;
+  int page = 0;
+  int pages = 0;   // once written
+  qreal used = 0;  // of the current page
+  // The outline's anchors by plan segment, handed out in order.
+  QHash<int, QVector<DocumentView::ExportAnchor>> anchors;
+  QHash<int, int> anchorsUsed;
+  QVector<Bookmark> bookmarks;
+};
+
+Job::Job(Format format, const QString& markdown, const QString& documentPath, const QString& target,
+         const Options& options, QObject* parent)
+    : QObject(parent),
+      format_(format),
+      markdown_(markdown),
+      documentPath_(documentPath),
+      target_(target),
+      options_(options) {}
+
+Job::~Job() { cancel(); }
+
+int Job::pageCount() const {
+  if (!pdf_) return 0;
+  return pdf_->writer ? pdf_->page + 1 : pdf_->pages;
+}
+
+void Job::setPercent(int percent) {
+  percent = qBound(0, percent, 100);
+  if (percent == percent_) return;
+  percent_ = percent;
+  emit progressChanged(percent_);
+}
+
+bool Job::openTarget() {
+  file_ = std::make_unique<Target>();
+  file_->file.setFileName(target_);
+  if (file_->file.open(QIODevice::WriteOnly)) return true;
+  // Reported from the event loop, never from inside start(): the caller
+  // connects to finished() after it has the job.
+  const QString message =
+      ui::tr("无法写入“%1”：%2").arg(QDir::toNativeSeparators(target_), file_->file.errorString());
+  file_.reset();
+  QTimer::singleShot(0, this, [this, message] { fail(message); });
+  return false;
+}
+
+bool Job::commitTarget(const QByteArray& bytes) {
+  if (!file_) return false;
+  QSaveFile& file = file_->file;
+  if (file.write(bytes) != bytes.size() || !file.commit()) {
+    const QString reason = file.errorString();
+    file_.reset();
+    fail(ui::tr("导出失败，没有生成文件：%1").arg(reason));
+    return false;
+  }
+  file_.reset();
+  return true;
+}
+
+void Job::start() {
+  if (running_) return;
+  running_ = true;
+  setPercent(0);
+  const QString refusal = targetRefusal(format_, documentPath_, target_);
+  if (!refusal.isEmpty()) {
+    // From the event loop, as openTarget() reports.
+    QTimer::singleShot(0, this, [this, refusal] { fail(refusal); });
+    return;
+  }
+  if (!openTarget()) return;
+  // Both engines leave out a YAML header by one rule (md/src/parse.rs
+  // yaml_header_end_line): the HTML export itself, the PDF by its plan's
+  // frontMatter flag.
+  const QString markdown = markdown_;
+  auto* watcher = new QFutureWatcher<QJsonObject>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this, [this] { schedule(); });
+  if (format_ == Format::Html) {
+    html_ = std::make_unique<Html>();
+    html_->parse = watcher;
+    watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportHtml(markdown); }));
+  } else {
+    pdf_ = std::make_unique<Pdf>();
+    pdf_->parse = watcher;
+    watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportPlan(markdown); }));
+  }
+}
+
+void Job::cancel() {
+  running_ = false;
+  if (pdf_ && pdf_->painter && pdf_->painter->isActive()) pdf_->painter->end();
+  if (pdf_ && pdf_->parse) pdf_->parse->disconnect(this);
+  if (html_ && html_->parse) html_->parse->disconnect(this);
+  // An uncommitted QSaveFile removes its temporary file.
+  file_.reset();
+}
+
+void Job::schedule() {
+  if (!running_ || scheduled_) return;
+  scheduled_ = true;
+  QTimer::singleShot(0, this, [this] {
+    scheduled_ = false;
+    step();
+  });
+}
+
+void Job::step() {
+  if (!running_) return;
+  const bool more = format_ == Format::Html ? stepHtml() : stepPdf();
+  if (more && running_) schedule();
+}
+
+void Job::fail(const QString& message) {
+  if (!running_) return;
+  cancel();
+  emit finished(false, message);
+}
+
+void Job::succeed() {
+  running_ = false;
+  setPercent(100);
+  emit finished(true, QString());
+}
+
+// ---------------------------------------------------------------- HTML
+
+bool Job::stepHtml() {
+  Html& h = *html_;
+  if (!h.parsed) {
+    if (!h.parse->isFinished()) return false;  // the watcher schedules the next step
+    const QJsonObject reply = h.parse->future().takeResult();
+    h.parse->deleteLater();
+    h.parse = nullptr;
+    h.parsed = true;
+    if (!reply.value(QStringLiteral("ok")).toBool()) {
+      fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
+      return false;
+    }
+    h.parts = reply.value(QStringLiteral("parts")).toArray();
+    h.title = reply.value(QStringLiteral("title")).toString();
+    skippedImages_ = reply.value(QStringLiteral("blockedImages")).toInt();
+    if (h.title.trimmed().isEmpty()) h.title = QFileInfo(documentPath_).completeBaseName();
+    h.targetDir = QFileInfo(target_).absolutePath();
+    h.documentDir = QFileInfo(documentPath_).absolutePath();
+    h.body.reserve(markdown_.size() * 2);
+    setPercent(5);
+    return true;
+  }
+
+  QElapsedTimer clock;
+  clock.start();
+  while (h.next < h.parts.size() && clock.elapsed() < kStepMilliseconds) {
+    const QJsonObject part = h.parts.at(h.next++).toObject();
+    if (part.contains(QStringLiteral("html"))) {
+      h.body += part.value(QStringLiteral("html")).toString();
+    } else if (part.contains(QStringLiteral("code"))) {
+      const QString language = part.value(QStringLiteral("language")).toString();
+      h.body += QStringLiteral("<pre><code");
+      if (!language.isEmpty()) h.body += QStringLiteral(" class=\"language-%1\"").arg(escaped(language));
+      h.body += QLatin1Char('>') + highlightedCode(part.value(QStringLiteral("code")).toString(), language) +
+                QStringLiteral("</code></pre>");
+    } else if (part.contains(QStringLiteral("math"))) {
+      const QString tex = part.value(QStringLiteral("math")).toString();
+      const bool display = part.value(QStringLiteral("display")).toBool();
+      const QString key = (display ? QLatin1Char('D') : QLatin1Char('I')) + tex;
+      auto cached = h.formulas.constFind(key);
+      if (cached == h.formulas.constEnd()) {
+        const QString drawn = mathSvg(tex, display);
+        cached = h.formulas.insert(key, drawn.isEmpty() ? drawn : shareGlyphs(drawn, h.glyphs));
+      }
+      const QString svg = cached.value();
+      const QString fence = display ? QStringLiteral("$$") : QStringLiteral("$");
+      // A formula that cannot be drawn stays as it was written.
+      h.body += svg.isEmpty()
+          ? QStringLiteral("<span class=\"math-source\">%1</span>").arg(escaped(fence + tex + fence))
+          : QStringLiteral("<span class=\"%1\">%2</span>")
+                .arg(display ? QStringLiteral("math-display") : QStringLiteral("math-inline"), svg);
+    } else if (part.contains(QStringLiteral("image"))) {
+      const QString src = part.value(QStringLiteral("image")).toString();
+      const QString alt = part.value(QStringLiteral("alt")).toString();
+      const QString title = part.value(QStringLiteral("title")).toString();
+      QString written = src;
+      if (!src.isEmpty() && !isRemoteOrInline(src) && !src.startsWith(QLatin1Char('#'))) {
+        bool embedded = false;
+        if (options_.embedImages) {
+          const bridge::ImageReadResult image = bridge::readImage(documentPath_, src);
+          if (image.ok() && image.size > 0) {
+            QString mime = image.status.value(QStringLiteral("mime")).toString();
+            if (mime.isEmpty()) {
+              QBuffer probe;
+              probe.setData(image.rawView());
+              probe.open(QIODevice::ReadOnly);
+              const QByteArray format = QImageReader::imageFormat(&probe);
+              mime = format.isEmpty() ? QStringLiteral("application/octet-stream")
+                                      : QStringLiteral("image/") + QString::fromLatin1(format);
+            }
+            written = QStringLiteral("data:%1;base64,").arg(mime) + QString::fromLatin1(image.rawView().toBase64());
+            embedded = true;
+          } else {
+            ++skippedImages_;  // missing, unreadable, or a source the app does not open
+          }
+        }
+        // A path relative to the document, written relative to the HTML file.
+        if (!embedded && QDir::cleanPath(h.targetDir) != QDir::cleanPath(h.documentDir)) {
+          const QJsonObject resolved = bridge::resolveImage(documentPath_, src);
+          const QString absolute = resolved.value(QStringLiteral("ok")).toBool()
+              ? resolved.value(QStringLiteral("path")).toString()
+              : QDir(h.documentDir).absoluteFilePath(QUrl::fromPercentEncoding(src.toUtf8()));
+          written = QString::fromUtf8(
+              QUrl::toPercentEncoding(QDir::fromNativeSeparators(QDir(h.targetDir).relativeFilePath(absolute)), "/"));
+        }
+      }
+      h.body += imageHtml(written, alt, title);
+    }
+  }
+  setPercent(5 + int(90.0 * h.next / qMax<qsizetype>(1, h.parts.size())));
+  if (h.next < h.parts.size()) return true;
+
+  QString page;
+  page.reserve(h.body.size() + 8192);
+  page += QStringLiteral("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
+  // Nothing in the file runs or is fetched but images: the body is cleaned
+  // already (md/src/html.rs), and this holds should anything slip through.
+  page += QStringLiteral(
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self' data: https: http: file:;"
+      " style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n");
+  page += QStringLiteral("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+  page += QStringLiteral("<meta name=\"generator\" content=\"Vellora\">\n");
+  page += QStringLiteral("<title>%1</title>\n<style>\n").arg(escaped(h.title));
+  page += styleSheet();
+  page += QStringLiteral("</style>\n</head>\n<body>\n<main>\n");
+  page += h.body;
+  if (!page.endsWith(QLatin1Char('\n'))) page += QLatin1Char('\n');
+  page += QStringLiteral("</main>\n");
+  if (!h.glyphs.defs.isEmpty()) {
+    page += QStringLiteral(
+                "<svg class=\"math-glyphs\" width=\"0\" height=\"0\" style=\"position: absolute\" aria-hidden=\"true\">"
+                "<defs>%1</defs></svg>\n")
+                .arg(h.glyphs.defs);
+  }
+  page += QStringLiteral("</body>\n</html>\n");
+  h.body.clear();
+  if (commitTarget(page.toUtf8())) succeed();
+  return false;
+}
+
+// ---------------------------------------------------------------- PDF
+
+namespace {
+
+// Where to end a page that may run from `from` to `limit`: not inside any
+// span that fits on a page. `spans` is sorted by top.
+qreal pageEnd(const QVector<QPair<qreal, qreal>>& spans, qreal from, qreal limit, qreal pageHeight) {
+  qreal end = limit;
+  for (bool moved = true; moved;) {
+    moved = false;
+    auto it = std::lower_bound(spans.cbegin(), spans.cend(), QPair<qreal, qreal>(from + 0.5, -1e300));
+    for (; it != spans.cend() && it->first < end; ++it) {
+      if (it->second > end + 0.01 && it->second - it->first <= pageHeight) {
+        end = it->first;
+        moved = true;
+        break;
+      }
+    }
+  }
+  return end;
+}
+
+}  // namespace
+
+bool Job::stepPdf() {
+  Pdf& p = *pdf_;
+  if (!p.parsed) {
+    if (!p.parse->isFinished()) return false;
+    const QJsonObject reply = p.parse->future().takeResult();
+    p.parse->deleteLater();
+    p.parse = nullptr;
+    p.parsed = true;
+    if (!reply.value(QStringLiteral("ok")).toBool()) {
+      fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
+      return false;
+    }
+    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
+    p.blocks = plan.value(QStringLiteral("blocks")).toArray();
+    // The YAML header is the plan's first segment.
+    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
+      while (!p.blocks.isEmpty() && p.blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
+        p.blocks.removeFirst();
+    }
+    for (const QJsonValue& value : plan.value(QStringLiteral("outline")).toArray()) {
+      const QJsonObject heading = value.toObject();
+      p.anchors[heading.value(QStringLiteral("segment")).toInt(-1)].append(
+          {heading.value(QStringLiteral("id")).toString(), heading.value(QStringLiteral("text")).toString()});
+    }
+    qsizetype from = 0, chars = 0;
+    for (qsizetype index = 0; index < p.blocks.size(); ++index) {
+      chars += p.blocks.at(index).toObject().value(QStringLiteral("source")).toString().size();
+      if (chars >= kChunkSourceChars || index + 1 - from >= kChunkBlocks || index + 1 == p.blocks.size()) {
+        p.chunks.append({from, index + 1});
+        from = index + 1;
+        chars = 0;
+      }
+    }
+
+    p.layout = QPageLayout(QPageSize(options_.paper == Paper::Letter ? QPageSize::Letter : QPageSize::A4),
+                           QPageLayout::Portrait,
+                           QMarginsF(options_.marginMillimeters, options_.marginMillimeters,
+                                     options_.marginMillimeters, options_.marginMillimeters),
+                           QPageLayout::Millimeter);
+    p.layout.setMode(QPageLayout::StandardMode);
+    p.buffer.open(QIODevice::WriteOnly);
+    p.writer = std::make_unique<QPdfWriter>(&p.buffer);
+    p.writer->setResolution(96);
+    p.writer->setPageLayout(p.layout);
+    p.writer->setCreator(QStringLiteral("Vellora"));
+    p.writer->setTitle(QFileInfo(documentPath_).completeBaseName());
+    p.painter = std::make_unique<QPainter>();
+    if (!p.painter->begin(p.writer.get())) {
+      fail(ui::tr("导出失败。"));
+      return false;
+    }
+    p.width = p.writer->width();
+    p.height = p.writer->height();
+    setPercent(5);
+    return true;
+  }
+
+  QElapsedTimer clock;
+  clock.start();
+  while (p.nextChunk < p.chunks.size() && clock.elapsed() < kStepMilliseconds) {
+    const auto [from, to] = p.chunks.at(p.nextChunk++);
+    QJsonArray slice;
+    for (qsizetype index = from; index < to; ++index) slice.append(p.blocks.at(index));
+    // Laid out and painted in the light theme, as on paper.
+    theme::LightScope light;
+    DocumentView view;
+    view.setAttribute(Qt::WA_DontShowOnScreen, true);
+    view.setExportWidth(p.width);
+    view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
+    const QVector<DocumentView::ExportHeading> headings =
+        view.prepareExport(
+            [&p](int segment) {
+              const QVector<DocumentView::ExportAnchor> list = p.anchors.value(segment);
+              int& used = p.anchorsUsed[segment];
+              return used < list.size() ? list.at(used++) : DocumentView::ExportAnchor{};
+            },
+            pdfLinkAllowed);
+    const QVector<QPair<qreal, qreal>> spans = view.exportKeepTogether();
+    const qreal total = view.exportHeight();
+    // The space a block would have above it had the slices been one document.
+    if (p.used > 0) p.used += 16;
+    int heading = 0;
+    for (qreal y = 0; y < total - 0.5;) {
+      const qreal space = p.height - p.used;
+      qreal end = y + space >= total ? total : pageEnd(spans, y, y + space, p.height);
+      if (end <= y + 0.5) {
+        if (p.used > 0) {
+          p.writer->newPage();
+          ++p.page;
+          p.used = 0;
+          continue;
+        }
+        end = qMin(total, y + p.height);  // taller than a page: cut it
+      }
+      p.painter->save();
+      p.painter->translate(0, p.used - y);
+      view.paintExport(p.painter.get(), QRectF(0, y, p.width, end - y));
+      p.painter->restore();
+      const QRectF paint = p.layout.paintRect(QPageLayout::Point);
+      const qreal pageHeight = p.layout.fullRect(QPageLayout::Point).height();
+      for (; heading < headings.size() && headings.at(heading).y < end; ++heading) {
+        const auto& h = headings.at(heading);
+        const qreal onPage = p.used + qMax<qreal>(0, h.y - y);
+        p.bookmarks.append({h.level, h.text, p.page, pageHeight - (paint.top() + onPage * 72.0 / 96.0)});
+      }
+      p.used += end - y;
+      y = end;
+      if (y < total - 0.5) {
+        p.writer->newPage();
+        ++p.page;
+        p.used = 0;
+      }
+    }
+  }
+  setPercent(5 + int(90.0 * p.nextChunk / qMax<qsizetype>(1, p.chunks.size())));
+  if (p.nextChunk < p.chunks.size()) return true;
+
+  p.painter->end();
+  p.pages = p.page + 1;
+  p.writer.reset();
+  p.buffer.close();
+  const QByteArray pdf = withUnifiedIdeographs(withBookmarks(p.buffer.data(), p.bookmarks));
+  p.buffer.setData(QByteArray());
+  if (commitTarget(pdf)) succeed();
+  return false;
+}
+
+// ---------------------------------------------------------------- Bookmarks
+
+namespace {
+
+QByteArray pdfText(const QString& text) {
+  QByteArray hex("<FEFF");
+  for (const QChar ch : text) hex += QByteArray::number(ch.unicode(), 16).rightJustified(4, '0').toUpper();
+  return hex + '>';
+}
+
+// Offsets of objects from the classic cross-reference table QPdfWriter writes.
+bool readXref(const QByteArray& pdf, qsizetype at, QVector<qint64>& offsets) {
+  if (!pdf.mid(at, 4).startsWith("xref")) return false;
+  qsizetype line = pdf.indexOf('\n', at) + 1;
+  while (line > 0 && line < pdf.size()) {
+    const qsizetype end = pdf.indexOf('\n', line);
+    if (end < 0) return false;
+    const QList<QByteArray> header = pdf.mid(line, end - line).trimmed().split(' ');
+    if (header.size() != 2) break;  // "trailer"
+    bool ok1 = false, ok2 = false;
+    const int first = header.at(0).toInt(&ok1);
+    const int count = header.at(1).toInt(&ok2);
+    if (!ok1 || !ok2 || count < 0) return false;
+    qsizetype entry = end + 1;
+    if (offsets.size() < first + count) offsets.resize(first + count);
+    for (int i = 0; i < count; ++i, entry += 20) offsets[first + i] = pdf.mid(entry, 10).toLongLong();
+    line = entry;
+  }
+  return true;
+}
+
+QByteArray objectBody(const QByteArray& pdf, qint64 offset) {
+  const qsizetype open = pdf.indexOf("<<", offset);
+  const qsizetype close = pdf.indexOf("\nendobj", offset);
+  if (open < 0 || close < 0 || close < open) return {};
+  return pdf.mid(open, close - open);
+}
+
+// Chinese fonts such as DengXian and Microsoft YaHei draw a Kangxi radical
+// (U+2F42 ⽂) and its ideograph (U+6587 文) with the same glyph. Qt's PDF
+// engine maps each glyph back to the lowest code point that uses it, so text
+// copied from or searched in the PDF would get the radicals. The ideograph is
+// what the document holds: its compatibility decomposition.
+//
+// Fonts that ligate (Noto Sans and DejaVu on Linux) draw "fi", "ff", "ffi"
+// ... as one glyph, which the engine maps to U+FB00-FB06: copied text would
+// read "\uFB01le" and a search for "file" would miss it. Those map back to
+// their letters (several code points for one glyph, as ToUnicode allows).
+bool isLatinLigature(uint code) { return code >= 0xFB00 && code <= 0xFB06; }
+
+QByteArray unifiedUnicode(const QByteArray& hex) {
+  bool ok = false;
+  const uint code = hex.toUInt(&ok, 16);
+  if (ok && hex.size() == 4 && isLatinLigature(code)) {
+    QByteArray letters;
+    for (const QChar ch : QString(QChar(char16_t(code))).normalized(QString::NormalizationForm_KC))
+      letters += QByteArray::number(ch.unicode(), 16).toUpper().rightJustified(4, '0');
+    return letters.isEmpty() ? hex : letters;
+  }
+  if (!ok || hex.size() != 4 || code < 0x2E80 || code > 0x2FDF) return hex;
+  // The CJK Radicals Supplement has no decomposition: the ideographs fonts
+  // draw these simplified-form radicals with.
+  static const QHash<uint, uint> supplement = {
+      {0x2E81, 0x5382}, {0x2E85, 0x4EBB}, {0x2E87, 0x51E0}, {0x2E89, 0x5202}, {0x2E8B, 0x353E},
+      {0x2E90, 0x5C22}, {0x2E92, 0x5DF3}, {0x2E93, 0x5E7A}, {0x2E96, 0x5FC4}, {0x2E9B, 0x65E1},
+      {0x2E9D, 0x6708}, {0x2EA0, 0x6C11}, {0x2EA1, 0x6C35}, {0x2EA6, 0x4E2C}, {0x2EA8, 0x72AD},
+      {0x2EA9, 0x738B}, {0x2EAB, 0x7F52}, {0x2EAC, 0x793A}, {0x2EAD, 0x793B}, {0x2EAF, 0x7CF8},
+      {0x2EB0, 0x7E9F}, {0x2EBB, 0x8080}, {0x2EBE, 0x8279}, {0x2EC1, 0x864E}, {0x2EC2, 0x8864},
+      {0x2EC3, 0x8980}, {0x2EC4, 0x897F}, {0x2EC5, 0x89C1}, {0x2EC6, 0x89D2}, {0x2EC8, 0x8BA0},
+      {0x2EC9, 0x8D1D}, {0x2ECB, 0x8F66}, {0x2ECD, 0x8FB6}, {0x2ECF, 0x961D}, {0x2ED0, 0x9485},
+      {0x2ED1, 0x9577}, {0x2ED3, 0x957F}, {0x2ED4, 0x95E8}, {0x2ED6, 0x961D}, {0x2ED7, 0x96E8},
+      {0x2ED8, 0x9752}, {0x2ED9, 0x97E6}, {0x2EDA, 0x9875}, {0x2EDB, 0x98CE}, {0x2EDC, 0x98DE},
+      {0x2EDD, 0x98DF}, {0x2EDF, 0x98E0}, {0x2EE0, 0x9963}, {0x2EE2, 0x9A6C}, {0x2EE3, 0x9AA8},
+      {0x2EE4, 0x9B3C}, {0x2EE5, 0x9C7C}, {0x2EE6, 0x9E1F}, {0x2EE7, 0x5364}, {0x2EE8, 0x9EA6},
+      {0x2EE9, 0x9EC4}, {0x2EEC, 0x9F50}, {0x2EEE, 0x9F7F}, {0x2EF0, 0x9F99}};
+  uint unified = supplement.value(code, 0);
+  if (unified == 0) {
+    const QString ideograph = QString(QChar(char16_t(code))).normalized(QString::NormalizationForm_KC);
+    if (ideograph.size() == 1 && ideograph.at(0).unicode() >= 0x3400) unified = ideograph.at(0).unicode();
+  }
+  if (unified == 0) return hex;
+  return QByteArray::number(unified, 16).toUpper().rightJustified(4, '0');
+}
+
+// The CMap with each destination code point passed through unifiedUnicode.
+QByteArray unifiedCMap(const QByteArray& cmap, bool* changed) {
+  static const QRegularExpression hexToken(QStringLiteral("<([0-9A-Fa-f]+)>"));
+  auto mapAll = [&](const QByteArray& text) {
+    QByteArray out;
+    qsizetype last = 0;
+    const QString source = QString::fromLatin1(text);
+    for (auto it = hexToken.globalMatch(source); it.hasNext();) {
+      const QRegularExpressionMatch m = it.next();
+      out += text.mid(last, m.capturedStart(1) - last);
+      const QByteArray hex = m.captured(1).toLatin1();
+      const QByteArray mapped = unifiedUnicode(hex);
+      if (mapped != hex) *changed = true;
+      out += mapped;
+      last = m.capturedEnd(1);
+    }
+    return out + text.mid(last);
+  };
+  QByteArray out;
+  enum { None, Char, Range } section = None;
+  for (const QByteArray& line : cmap.split('\n')) {
+    const QByteArray t = line.trimmed();
+    QByteArray result = line;
+    if (t.endsWith("beginbfchar")) section = Char;
+    else if (t.endsWith("beginbfrange")) section = Range;
+    else if (t == "endbfchar" || t == "endbfrange") section = None;
+    else if (section == Char && t.startsWith('<')) {
+      const qsizetype split = line.indexOf('>') + 1;  // after the source code
+      result = line.left(split) + mapAll(line.mid(split));
+    } else if (section == Range && t.startsWith('<')) {
+      const qsizetype second = line.indexOf('>', line.indexOf('>') + 1) + 1;  // after <start> <end>
+      const QByteArray rest = line.mid(second);
+      if (rest.contains('[')) {
+        result = line.left(second) + mapAll(rest);
+      } else {
+        // <start> <end> <first>: consecutive code points; spelled out when
+        // any of them is a radical or a ligature.
+        const QList<QByteArray> parts = t.split(' ');
+        bool ok1 = false, ok2 = false, ok3 = false;
+        const uint from = parts.value(0).mid(1, parts.value(0).size() - 2).toUInt(&ok1, 16);
+        const uint to = parts.value(1).mid(1, parts.value(1).size() - 2).toUInt(&ok2, 16);
+        const QByteArray firstHex = parts.value(2).mid(1, parts.value(2).size() - 2);
+        const uint first = firstHex.toUInt(&ok3, 16);
+        const auto touches = [&](uint low, uint high) { return first <= high && first + (to - from) >= low; };
+        if (ok1 && ok2 && ok3 && firstHex.size() == 4 && to >= from &&
+            (touches(0x2E80, 0x2FDF) || touches(0xFB00, 0xFB06))) {
+          QByteArray array = "[";
+          for (uint i = 0; i <= to - from; ++i)
+            array += '<' + QByteArray::number(first + i, 16).toUpper().rightJustified(4, '0') + "> ";
+          array += ']';
+          result = line.left(second) + ' ' + mapAll(array);
+        }
+      }
+    }
+    out += result + '\n';
+  }
+  out.chop(1);
+  return out;
+}
+
+}  // namespace
+
+QByteArray withUnifiedIdeographs(const QByteArray& pdf) {
+  const qsizetype startxref = pdf.lastIndexOf("startxref");
+  const qsizetype trailerAt = pdf.lastIndexOf("trailer");
+  if (startxref < 0 || trailerAt < 0 || trailerAt > startxref) return pdf;
+  const qint64 previous = pdf.mid(startxref + 9, 24).trimmed().split('\n').value(0).trimmed().toLongLong();
+  const QString trailer = QString::fromLatin1(pdf.mid(trailerAt, startxref - trailerAt));
+  static const QRegularExpression toUnicode(QStringLiteral("/ToUnicode (\\d+) 0 R"));
+  static const QRegularExpression lengthRe(QStringLiteral("^<<\\s*/Length (\\d+)\\s*>>\\s*stream\\r?\\n"));
+  static const QRegularExpression keep(QStringLiteral("/(Size|Root|Info) [^/>]*|/ID \\[[^\\]]*\\]"));
+  if (previous <= 0) return pdf;
+  QVector<int> seen;
+  QByteArray update;
+  QVector<QPair<int, qint64>> written;
+  const qint64 base = pdf.size() + (pdf.endsWith('\n') ? 0 : 1);
+  for (auto it = toUnicode.globalMatch(QString::fromLatin1(pdf)); it.hasNext();) {
+    const int id = it.next().captured(1).toInt();
+    if (seen.contains(id)) continue;
+    seen.append(id);
+    const QByteArray header = "\n" + QByteArray::number(id) + " 0 obj";
+    qsizetype at = pdf.indexOf(header);
+    if (at < 0) continue;
+    at += header.size();
+    while (at < pdf.size() && (pdf.at(at) == '\n' || pdf.at(at) == '\r' || pdf.at(at) == ' ')) ++at;
+    // Only a plain (unfiltered) stream, as QPdfWriter writes its CMaps.
+    const QRegularExpressionMatch m = lengthRe.match(QString::fromLatin1(pdf.mid(at, 96)));
+    if (!m.hasMatch()) continue;
+    const qsizetype length = m.captured(1).toLongLong();
+    const QByteArray cmap = pdf.mid(at + m.capturedLength(), length);
+    if (cmap.size() != length) continue;
+    bool changed = false;
+    const QByteArray fixed = unifiedCMap(cmap, &changed);
+    if (!changed) continue;
+    written.append({id, base + update.size()});
+    update += QByteArray::number(id) + " 0 obj\n<<\n/Length " + QByteArray::number(fixed.size()) + "\n>>\nstream\n" +
+              fixed + "\nendstream\nendobj\n";
+  }
+  if (written.isEmpty()) return pdf;
+  std::sort(written.begin(), written.end());
+  const qint64 xref = base + update.size();
+  update += "xref\n0 1\n0000000000 65535 f \n";
+  for (const auto& [id, offset] : written)
+    update += QByteArray::number(id) + " 1\n" + QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
+  update += "trailer\n<<\n";
+  for (auto it = keep.globalMatch(trailer); it.hasNext();) update += it.next().captured(0).trimmed().toLatin1() + '\n';
+  update += "/Prev " + QByteArray::number(previous) + "\n>>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+  QByteArray out = pdf;
+  if (!out.endsWith('\n')) out += '\n';
+  return out + update;
+}
+
+QByteArray withBookmarks(const QByteArray& pdf, const QVector<Bookmark>& bookmarks) {
+  if (bookmarks.isEmpty()) return pdf;
+  const qsizetype startxref = pdf.lastIndexOf("startxref");
+  const qsizetype trailerAt = pdf.lastIndexOf("trailer");
+  if (startxref < 0 || trailerAt < 0) return pdf;
+  const qint64 previous = pdf.mid(startxref + 9, 24).trimmed().split('\n').value(0).trimmed().toLongLong();
+  const QByteArray trailer = pdf.mid(trailerAt, startxref - trailerAt);
+  static const QRegularExpression sizeRe(QStringLiteral("/Size (\\d+)"));
+  static const QRegularExpression rootRe(QStringLiteral("/Root (\\d+) 0 R"));
+  static const QRegularExpression infoRe(QStringLiteral("/Info (\\d+) 0 R"));
+  static const QRegularExpression idRe(QStringLiteral("/ID \\[[^\\]]*\\]"));
+  static const QRegularExpression pagesRe(QStringLiteral("/Pages (\\d+) 0 R"));
+  static const QRegularExpression refRe(QStringLiteral("(\\d+) 0 R"));
+  const QString trailerText = QString::fromLatin1(trailer);
+  const auto size = sizeRe.match(trailerText), root = rootRe.match(trailerText);
+  if (!size.hasMatch() || !root.hasMatch() || previous <= 0) return pdf;
+  QVector<qint64> offsets;
+  if (!readXref(pdf, previous, offsets)) return pdf;
+  const int rootObject = root.captured(1).toInt();
+  if (rootObject <= 0 || rootObject >= offsets.size()) return pdf;
+  QByteArray catalog = objectBody(pdf, offsets.at(rootObject));
+  const auto pagesMatch = pagesRe.match(QString::fromLatin1(catalog));
+  if (catalog.isEmpty() || !pagesMatch.hasMatch() || catalog.contains("/Outlines")) return pdf;
+  const int pagesObject = pagesMatch.captured(1).toInt();
+  if (pagesObject <= 0 || pagesObject >= offsets.size()) return pdf;
+  const QByteArray pagesBody = objectBody(pdf, offsets.at(pagesObject));
+  const qsizetype kids = pagesBody.indexOf("/Kids");
+  const qsizetype kidsOpen = pagesBody.indexOf('[', kids), kidsClose = pagesBody.indexOf(']', kids);
+  if (kids < 0 || kidsOpen < 0 || kidsClose < kidsOpen) return pdf;
+  QVector<int> pages;
+  auto refs = refRe.globalMatch(QString::fromLatin1(pagesBody.mid(kidsOpen, kidsClose - kidsOpen)));
+  while (refs.hasNext()) pages.append(refs.next().captured(1).toInt());
+  if (pages.isEmpty()) return pdf;
+
+  // The outline tree: each heading under the last heading of a higher level.
+  const int count = bookmarks.size();
+  const int first = size.captured(1).toInt();  // the outline root's number
+  auto number = [first](int index) { return first + 1 + index; };
+  QVector<int> parent(count, -1), next(count, -1), previousSibling(count, -1), firstChild(count, -1),
+      lastChild(count, -1), descendants(count, 0);
+  QVector<int> stack;
+  int rootFirst = -1, rootLast = -1;
+  for (int i = 0; i < count; ++i) {
+    while (!stack.isEmpty() && bookmarks.at(stack.constLast()).level >= bookmarks.at(i).level) stack.removeLast();
+    parent[i] = stack.isEmpty() ? -1 : stack.constLast();
+    int& last = parent[i] < 0 ? rootLast : lastChild[parent[i]];
+    if (last >= 0) {
+      next[last] = i;
+      previousSibling[i] = last;
+    } else if (parent[i] < 0) {
+      rootFirst = i;
+    } else {
+      firstChild[parent[i]] = i;
+    }
+    last = i;
+    for (int up = parent[i]; up >= 0; up = parent[up]) ++descendants[up];
+    stack.append(i);
+  }
+
+  QByteArray update;
+  QVector<QPair<int, qint64>> written;
+  qint64 at = pdf.size();
+  if (!pdf.endsWith('\n')) {
+    update += '\n';
+    ++at;
+  }
+  auto object = [&](int id, const QByteArray& body) {
+    written.append({id, at + update.size()});
+    update += QByteArray::number(id) + " 0 obj\n" + body + "\nendobj\n";
+  };
+  object(first, "<<\n/Type /Outlines\n/First " + QByteArray::number(number(rootFirst)) + " 0 R\n/Last " +
+                    QByteArray::number(number(rootLast)) + " 0 R\n/Count " + QByteArray::number(count) + "\n>>");
+  for (int i = 0; i < count; ++i) {
+    const Bookmark& b = bookmarks.at(i);
+    const int page = pages.at(qBound(0, b.page, int(pages.size()) - 1));
+    QByteArray body = "<<\n/Title " + pdfText(b.title) + "\n/Parent " +
+                      QByteArray::number(parent[i] < 0 ? first : number(parent[i])) + " 0 R\n";
+    if (previousSibling[i] >= 0) body += "/Prev " + QByteArray::number(number(previousSibling[i])) + " 0 R\n";
+    if (next[i] >= 0) body += "/Next " + QByteArray::number(number(next[i])) + " 0 R\n";
+    if (firstChild[i] >= 0) {
+      body += "/First " + QByteArray::number(number(firstChild[i])) + " 0 R\n/Last " +
+              QByteArray::number(number(lastChild[i])) + " 0 R\n/Count " + QByteArray::number(descendants[i]) +
+              "\n";
+    }
+    body += "/Dest [" + QByteArray::number(page) + " 0 R /XYZ null " + QByteArray::number(b.top, 'f', 2) +
+            " null]\n>>";
+    object(number(i), body);
+  }
+  // The catalog again, now with the outline, shown when the file opens.
+  catalog.chop(2);  // ">>"
+  while (catalog.endsWith('\n')) catalog.chop(1);
+  object(rootObject, catalog + "\n/Outlines " + QByteArray::number(first) + " 0 R\n/PageMode /UseOutlines\n>>");
+
+  const qint64 xref = at + update.size();
+  std::sort(written.begin(), written.end());
+  update += "xref\n0 1\n0000000000 65535 f \n";
+  for (qsizetype i = 0; i < written.size();) {
+    qsizetype j = i + 1;
+    while (j < written.size() && written.at(j).first == written.at(j - 1).first + 1) ++j;
+    update += QByteArray::number(written.at(i).first) + ' ' + QByteArray::number(j - i) + '\n';
+    for (qsizetype k = i; k < j; ++k)
+      update += QByteArray::number(written.at(k).second).rightJustified(10, '0') + " 00000 n \n";
+    i = j;
+  }
+  update += "trailer\n<<\n/Size " + QByteArray::number(number(count - 1) + 1) + "\n/Root " +
+            QByteArray::number(rootObject) + " 0 R\n";
+  const auto info = infoRe.match(trailerText);
+  if (info.hasMatch()) update += "/Info " + info.captured(1).toLatin1() + " 0 R\n";
+  const auto id = idRe.match(trailerText);
+  if (id.hasMatch()) update += id.captured(0).toLatin1() + '\n';
+  update += "/Prev " + QByteArray::number(previous) + "\n>>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+  return pdf + update;
+}
+
+}  // namespace exporting

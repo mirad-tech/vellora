@@ -134,6 +134,44 @@ pub fn frontmatter_end_line(lines: &[&str]) -> usize {
   0
 }
 
+/// Index of the first body line after a leading YAML header that an export
+/// leaves out (0 when none): HTML and PDF share this rule. Stricter than
+/// [`frontmatter_end_line`], which only decides what the editor keeps verbatim:
+/// the opening `---` is not followed by a blank line and every line before the
+/// closing `---` or `...` reads as YAML (`key: value`, an indented
+/// continuation, a `- item` or a `# comment`), with at least one key. Anything
+/// else is the document's own text, which an export must not drop.
+pub fn yaml_header_end_line(lines: &[&str]) -> usize {
+  let end = frontmatter_end_line(lines);
+  if end < 3 || lines[1].trim().is_empty() {
+    return 0;
+  }
+  let mut keys = 0usize;
+  for line in &lines[1..end - 1] {
+    let line = line.trim_end();
+    if line.is_empty() || line.starts_with(['#', ' ', '\t']) || line == "-" || line.starts_with("- ") {
+      continue;
+    }
+    if !is_yaml_key_line(line) {
+      return 0;
+    }
+    keys += 1;
+  }
+  if keys > 0 {
+    end
+  } else {
+    0
+  }
+}
+
+/// `key:` or `key: value` (the first colon followed by white space or the end).
+fn is_yaml_key_line(line: &str) -> bool {
+  let bytes = line.as_bytes();
+  bytes.iter().enumerate().any(|(index, byte)| {
+    *byte == b':' && index > 0 && bytes.get(index + 1).is_none_or(|next| *next == b' ' || *next == b'\t')
+  })
+}
+
 fn byte_lines(body: &str, range: std::ops::Range<usize>, offsets: &[usize]) -> (usize, usize) {
   // Exclude the extra sentinel (a trailing newline already contributes an EOF
   // line start). This is equivalent to counting prefix newlines, without an

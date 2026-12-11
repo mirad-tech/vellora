@@ -18,6 +18,7 @@
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
@@ -37,6 +38,7 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "export.h"
 #include "file_tree_panel.h"
 #include "heap_trim.h"
 #include "settings_page.h"
@@ -73,7 +75,8 @@ QString findDropTarget(const QMimeData* mime, bool* isDir) {
 shortcuts::Action matchWindowShortcut(const QKeyEvent* event) {
   using shortcuts::Action;
   return shortcuts::matchAny(event, {Action::Settings, Action::Save, Action::Open, Action::Find, Action::Replace,
-                                     Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode});
+                                     Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode,
+                                     Action::Export});
 }
 
 // Moves the result out of a finished watcher. watcher->result() returns a copy
@@ -242,6 +245,7 @@ void MainWindow::buildUi() {
   connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(documentView_, &DocumentView::openRequested, this, &MainWindow::chooseFile);
   connect(documentView_, &DocumentView::linkActivated, this, &MainWindow::openLink);
+  connect(documentView_, &DocumentView::exportRequested, this, &MainWindow::exportDocument);
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
     if (applying_ || documentMode_) return;
     draftMarkdown_ = sourceMarkdown();
@@ -778,6 +782,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
 void MainWindow::refreshIdentity() {
   const QString status = opening_ ? ui::tr("正在打开文件")
       : busy_ ? ui::tr("正在保存")
+      : !exportStatus_.isEmpty() ? exportStatus_
       : !failure_.isEmpty() ? failure_
       : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
       : savedFeedback_ ? ui::tr("已保存")
@@ -972,6 +977,94 @@ void MainWindow::showError(const QString& message) {
   ask(QStringLiteral("Vellora"), message, ui::tr("知道了"), QString());
 }
 
+// ---------------------------------------------------------------- Export
+
+void MainWindow::showExportMenu() {
+  if (documentPath_.isEmpty() || modalOpen_) return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("exportMenu"));
+  menu.setStyleSheet(theme::menuCss());
+  QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
+  QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
+  // Under the top bar's right-hand buttons, where Save is.
+  const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
+  QAction* chosen = menu.exec(at);
+  if (chosen == html) exportDocument(0);
+  else if (chosen == pdf) exportDocument(1);
+}
+
+void MainWindow::exportDocument(int format) {
+  if (documentPath_.isEmpty() || modalOpen_) return;
+  if (exportJob_) {
+    showError(ui::tr("正在导出，请等当前导出完成。"));
+    return;
+  }
+  afterComposition([this, format] {
+    if (documentPath_.isEmpty() || isBusy() || !collectDraft()) return;
+    const bool pdf = format == 1;
+    const QString path = documentPath_;
+    const quint64 expectedSession = session_;
+    QString target;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      QFileDialog dialog(this, pdf ? ui::tr("导出为 PDF") : ui::tr("导出为 HTML"),
+                         exporting::defaultTarget(path, pdf ? exporting::Format::Pdf : exporting::Format::Html),
+                         pdf ? ui::tr("PDF 文件 (*.pdf)") : ui::tr("HTML 文件 (*.html *.htm)"));
+      dialog.setAcceptMode(QFileDialog::AcceptSave);
+      dialog.setFileMode(QFileDialog::AnyFile);
+      dialog.setDefaultSuffix(pdf ? QStringLiteral("pdf") : QStringLiteral("html"));
+      if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
+    }
+    if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return;
+    exportTo(format, QFileInfo(target).absoluteFilePath());
+  });
+}
+
+exporting::Job* MainWindow::exportJob() const { return exportJob_; }
+
+exporting::Job* MainWindow::exportTo(int format, const QString& target) {
+  if (documentPath_.isEmpty() || target.isEmpty() || exportJob_ || !collectDraft()) return nullptr;
+  const bool pdf = format == 1;
+  exporting::Options options;
+  options.paper = preferences_.exportPaper == app_settings::ExportPaper::Letter ? exporting::Paper::Letter
+                                                                                 : exporting::Paper::A4;
+  options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
+  options.embedImages = preferences_.exportEmbedImages;
+  auto* job = new exporting::Job(pdf ? exporting::Format::Pdf : exporting::Format::Html, draftMarkdown_,
+                                 documentPath_, target, options, this);
+  exportJob_ = job;
+  const auto progress = [this, pdf](int percent) {
+    exportStatus_ = (pdf ? ui::tr("正在导出 PDF… %1%") : ui::tr("正在导出 HTML… %1%")).arg(percent);
+    refreshIdentity();
+  };
+  connect(job, &exporting::Job::progressChanged, this, progress);
+  connect(job, &exporting::Job::finished, this, [this, job](bool ok, const QString& error) {
+    job->deleteLater();
+    if (exportJob_ == job) exportJob_ = nullptr;
+    const quint64 notice = ++exportNotice_;
+    const int skipped = ok ? job->skippedImages() : 0;
+    exportStatus_ = !ok ? QString()
+        : skipped > 0 ? ui::tr("已导出到 %1，但有 %2 张图片未能导出（如 C:/ 绝对路径、不安全来源或找不到文件）")
+                            .arg(QFileInfo(job->target()).fileName())
+                            .arg(skipped)
+                      : ui::tr("已导出到 %1").arg(QFileInfo(job->target()).fileName());
+    refreshIdentity();
+    if (!ok) {
+      showError(error);
+      return;
+    }
+    // A warning stays up longer than the plain confirmation.
+    QTimer::singleShot(skipped > 0 ? 12000 : 4000, this, [this, notice] {
+      if (notice != exportNotice_ || exportJob_) return;
+      exportStatus_.clear();
+      refreshIdentity();
+    });
+  });
+  progress(0);
+  job->start();
+  return job;
+}
+
 void MainWindow::openLink(const QString& href) {
   if (isAsyncBusy()) return;
   const quint64 initialRequest = openRequestId_;
@@ -1032,23 +1125,15 @@ void MainWindow::refreshOutline(const QJsonObject& plan) {
   outlineSynced_ = true;
   headings_ = QJsonArray();
   sourceHeadingPositions_.clear();
-  QHash<QString, int> ids;
   // The parser supplies normalized-LF UTF-16 source offsets. Visible text is
   // not a valid source locator: duplicates, inline marks and HTML all differ.
+  // It also names each heading's anchor (md/src/anchor.rs), the id "#id"
+  // links and the exported HTML and PDF use.
   for (const auto& value : plan.value("outline").toArray()) {
     const QJsonObject heading = value.toObject();
-    const QString text = heading.value("text").toString();
-    QString id = text.normalized(QString::NormalizationForm_KC).toLower().trimmed();
-    id.remove(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}\\s_-]")));
-    id.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral("-"));
-    id.replace(QRegularExpression(QStringLiteral("-+")), QStringLiteral("-"));
-    if (id.startsWith('-')) id.remove(0, 1);
-    if (id.endsWith('-')) id.chop(1);
-    id = QStringLiteral("heading-") + (id.isEmpty() ? QStringLiteral("heading") : id);
-    const int occurrence = ++ids[id];
-    const QString unique = occurrence > 1 ? id + QStringLiteral("-%1").arg(occurrence) : id;
     headings_.append(QJsonObject{{"level", heading.value("level").toInt(1)},
-                                 {"text", text}, {"id", unique}});
+                                 {"text", heading.value("text").toString()},
+                                 {"id", heading.value("id").toString()}});
     sourceHeadingPositions_.append(qMax(0, heading.value("sourceOffset").toInt()));
   }
   outline_->setHeadings(headings_);
@@ -1665,6 +1750,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Settings: openSettings(); return;
     case Action::Replace: openSearchPanel(true); return;
     case Action::RevealFile: showFiles(true); return;
+    case Action::Export: showExportMenu(); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
     default: break;

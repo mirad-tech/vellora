@@ -1273,7 +1273,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
 QString pageLede(SettingsPage::Category category) {
   switch (category) {
     case SettingsPage::Appearance: return ui::tr("主题、字号和阅读宽度。改动立即生效。");
-    case SettingsPage::Editing: return ui::tr("保存、打开方式和文件操作。");
+    case SettingsPage::Editing: return ui::tr("保存、打开方式、文件操作和导出。");
     case SettingsPage::Interface: return ui::tr("阅读时的行为、启动方式和界面语言。");
     case SettingsPage::Shortcuts: return ui::tr("点击快捷键即可修改。按 Esc 取消，按 Backspace 清除。");
     case SettingsPage::Updates: return ui::tr("从 GitHub Releases 获取新版本。");
@@ -1480,6 +1480,17 @@ void SettingsPage::buildEditing() {
   moveToTrash_ = addToggleRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "),
                               "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
                               [this] { refreshEditingDescriptions(); }, &trashHint_);
+
+  card = section(body, layout, ui::tr("导出"));
+  exportPaper_ = addEnumRow(card, ui::tr("PDF 纸张"), QString(), {QStringLiteral("A4"), QStringLiteral("Letter")},
+                            "exportPaperChoice", &app_settings::Preferences::exportPaper);
+  exportMargin_ = addEnumRow(card, ui::tr("PDF 页边距"), QString(),
+                             {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")), ui::tr("标准（%1 毫米）").arg(20),
+                              ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
+                             "exportMarginChoice", &app_settings::Preferences::exportMargin);
+  exportEmbedImages_ = addToggleRow(card, ui::tr("HTML 内嵌本地图片"),
+                                    ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
+                                    "exportEmbedImagesToggle", &app_settings::Preferences::exportEmbedImages);
 }
 
 void SettingsPage::refreshEditingDescriptions() {
@@ -1808,6 +1819,9 @@ void SettingsPage::setPreferences(const app_settings::Preferences& preferences) 
   externalChange_->setCurrent(static_cast<int>(preferences.externalChange), false);
   defaultView_->setCurrent(static_cast<int>(preferences.defaultView), false);
   moveToTrash_->setChecked(preferences.moveToTrash);
+  exportPaper_->setCurrent(static_cast<int>(preferences.exportPaper), false);
+  exportMargin_->setCurrent(static_cast<int>(preferences.exportMargin), false);
+  exportEmbedImages_->setChecked(preferences.exportEmbedImages);
   updating_ = previous;
   refreshShortcuts();
   refreshEditingDescriptions();

@@ -794,6 +794,7 @@ void DocumentView::applyReadingWidth() {
 }
 
 int DocumentView::contentWidth() const {
+  if (exportWidth_ > 0) return qMax(160, qRound(exportWidth_));
   // A hidden preview's viewport keeps its old (often 160 px) width until it is
   // shown; images measured against it leave the preview too short.
   if (previewMode_) return qMax(160, isVisible() ? viewport()->width() : width() - 2 * frameWidth());
@@ -927,6 +928,15 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   document_->setLayoutEnabled(false);
   document_->setUndoRedoEnabled(false);
   buildDocument(plan);
+  // A printed page has no horizontal scroll: code wraps instead.
+  if (exportWidth_ > 0) {
+    for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+      QTextBlockFormat format = block.blockFormat();
+      if (format.intProperty(RoleProperty) != RoleCode || !format.nonBreakableLines()) continue;
+      format.setNonBreakableLines(false);
+      QTextCursor(block).setBlockFormat(format);
+    }
+  }
   // Everything below reads the document and the slimmed modelTree_. Dropping
   // this reference (the last one when the caller moved it in) frees the parsed
   // plan before layout allocates, which lowers the peak for large files.
@@ -1401,6 +1411,7 @@ struct DocumentView::BuildContext {
       surface.node = currentNode;
       surface.preview = new DocumentView(view.viewport());
       surface.preview->previewMode_ = true;
+      surface.preview->exportWidth_ = view.exportWidth_;
       surface.preview->readOnly_ = true;
       surface.preview->resize(view.contentWidth(), 400);
       surface.align = block.value(QStringLiteral("align")).toString();
@@ -2101,9 +2112,9 @@ void DocumentView::rebuildDecorations() {
   }
 }
 
-void DocumentView::paintDecorations(QPainter& painter) {
+void DocumentView::paintDecorations(QPainter& painter, const QRectF& clip) {
   painter.save();
-  painter.setClipRect(QRectF(0, scrollValue()-topPadding(), contentWidth(), viewport()->height()), Qt::IntersectClip);
+  painter.setClipRect(clip, Qt::IntersectClip);
   painter.setRenderHint(QPainter::Antialiasing, true);
 
   // Code blocks: 12px rounded surface with 16px padding.
@@ -2181,8 +2192,7 @@ void DocumentView::paintDecorations(QPainter& painter) {
 
   // Images with the stylesheet's 6px rounding.
   for (const ImageBox& image : imageBoxes_) {
-    const qreal visibleTop = scrollValue() - topPadding();
-    if (image.rect.bottom() < visibleTop - 200 || image.rect.top() > visibleTop + viewport()->height() + 200) continue;
+    if (image.rect.bottom() < clip.top() - 200 || image.rect.top() > clip.bottom() + 200) continue;
     QImage pixmap = decodedImage(image.path);
     if (pixmap.isNull()) continue;
     paintRoundedImage(painter, image.rect, pixmap);
@@ -2258,7 +2268,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
 
   painter.save();
   painter.translate(contentLeft(), topPadding() - verticalScrollBar()->value());
-  paintDecorations(painter);
+  paintDecorations(painter, QRectF(0, scrollValue() - topPadding(), contentWidth(), viewport()->height()));
 
   QAbstractTextDocumentLayout::PaintContext context;
   context.palette = palette();
@@ -2285,41 +2295,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
   if (cursor_.hasSelection() && !searchOwnedSelection) {
     addSelection(cursor_, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText));
   }
-  // CSS disc/circle markers are geometric shapes, not the much smaller bullet
-  // glyph in Segoe UI Variable. Hide only the generated marker's ink through
-  // the transient paint context; retain its document positions and list-editing
-  // semantics. Visit visible blocks only, including after incremental edits.
-  struct VisibleBullet { QPointF centre; bool nested; QColor colour; };
-  QVector<VisibleBullet> bullets;
-  auto* textLayout = document_->documentLayout();
-  const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
-  for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
-    const QRectF bounds = textLayout->blockBoundingRect(block);
-    if (bounds.top() > context.clip.bottom()) break;
-    const auto format = block.blockFormat();
-    if (!block.isVisible() || !bounds.intersects(context.clip) ||
-        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty) ||
-        format.hasProperty(TaskCheckedProperty)) continue;
-    auto fragment = block.begin().fragment();
-    if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
-    auto* lines = block.layout();
-    if (!lines || lines->lineCount() == 0) continue;
-    const auto line = lines->lineAt(0);
-    QAbstractTextDocumentLayout::Selection hidden;
-    hidden.cursor = QTextCursor(document_);
-    hidden.cursor.setPosition(fragment.position());
-    hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
-    hidden.format.setForeground(Qt::transparent);
-    context.selections.append(hidden);
-    const int markerEnd = fragment.position() + fragment.length() - block.position();
-    const QFontMetricsF metrics(theme::bodyFont(kBody));
-    QColor colour = format.intProperty(QuoteDepthProperty) > 0 ? theme::muted() : theme::text();
-    if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
-        cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
-    bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
-                           bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2),
-                    format.intProperty(ListDepthProperty) > 0, colour});
-  }
+  const QVector<VisibleBullet> bullets = hideBulletMarkers(context);
   // Paint scrolling blocks separately so horizontal movement never moves the
   // reading column, neighbouring prose, or the code-copy button.
   painter.save();
@@ -2344,15 +2320,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     document_->documentLayout()->draw(&painter, local);
     painter.restore();
   }
-  painter.save();
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  for (const auto& bullet : bullets) {
-    painter.setPen(bullet.nested ? QPen(bullet.colour, 1) : QPen(Qt::NoPen));
-    painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
-    const qreal radius = bullet.nested ? 2.5 : 3;
-    painter.drawEllipse(bullet.centre, radius, radius);
-  }
-  painter.restore();
+  paintBullets(painter, bullets);
   paintCaret(painter);
   const QPointF pointer = toDocument(viewport()->mapFromGlobal(QCursor::pos()));
   for (const auto& region : horizontalRegions_) {
@@ -4878,7 +4846,9 @@ QImage DocumentView::decodedImage(const QString& path) {
   QImageReader reader(&buffer);
   const QSize natural = reader.size();
   if (!natural.isValid() || qint64(natural.width()) * natural.height() > 100000000) return {};
-  const QSize scaled = natural.scaled(qMin(natural.width(),qRound(qMax(160, contentWidth()) * devicePixelRatioF())),
+  // Printed pages keep three times the column's pixels.
+  const qreal ratio = exportWidth_ > 0 ? 3.0 : devicePixelRatioF();
+  const QSize scaled = natural.scaled(qMin(natural.width(),qRound(qMax(160, contentWidth()) * ratio)),
                                      8192, Qt::KeepAspectRatio);
   if (scaled.width() < natural.width() || scaled.height() < natural.height()) reader.setScaledSize(scaled);
   if (reader.supportsAnimation()) {
@@ -5080,6 +5050,11 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [href] {
       if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(href);
     });
+  }
+  if (!previewMode_ && exportWidth_ <= 0) {
+    menu.addSeparator();
+    connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
+    connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });
   }
   menu.exec(event->globalPos());
 }
@@ -5567,6 +5542,220 @@ void DocumentView::commitMathEditor(bool apply) {
   setFocus(Qt::OtherFocusReason);
   finishCaretAction();
   viewport()->update();
+}
+
+QVector<DocumentView::VisibleBullet> DocumentView::hideBulletMarkers(
+    QAbstractTextDocumentLayout::PaintContext& context) const {
+  // CSS disc/circle markers are geometric shapes, not the much smaller bullet
+  // glyph in Segoe UI Variable. Hide only the generated marker's ink through
+  // the transient paint context; retain its document positions and list-editing
+  // semantics. Visit visible blocks only, including after incremental edits.
+  QVector<VisibleBullet> bullets;
+  auto* textLayout = document_->documentLayout();
+  const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
+  for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
+    const QRectF bounds = textLayout->blockBoundingRect(block);
+    if (bounds.top() > context.clip.bottom()) break;
+    const auto format = block.blockFormat();
+    if (!block.isVisible() || !bounds.intersects(context.clip) ||
+        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty) ||
+        format.hasProperty(TaskCheckedProperty)) continue;
+    auto fragment = block.begin().fragment();
+    if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
+    auto* lines = block.layout();
+    if (!lines || lines->lineCount() == 0) continue;
+    const auto line = lines->lineAt(0);
+    QAbstractTextDocumentLayout::Selection hidden;
+    hidden.cursor = QTextCursor(document_);
+    hidden.cursor.setPosition(fragment.position());
+    hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+    hidden.format.setForeground(Qt::transparent);
+    context.selections.append(hidden);
+    const int markerEnd = fragment.position() + fragment.length() - block.position();
+    const QFontMetricsF metrics(theme::bodyFont(kBody));
+    QColor colour = format.intProperty(QuoteDepthProperty) > 0 ? theme::muted() : theme::text();
+    if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
+        cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
+    bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
+                           bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2),
+                    format.intProperty(ListDepthProperty) > 0, colour});
+  }
+  return bullets;
+}
+
+void DocumentView::paintBullets(QPainter& painter, const QVector<VisibleBullet>& bullets) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  for (const auto& bullet : bullets) {
+    painter.setPen(bullet.nested ? QPen(bullet.colour, 1) : QPen(Qt::NoPen));
+    painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
+    const qreal radius = bullet.nested ? 2.5 : 3;
+    painter.drawEllipse(bullet.centre, radius, radius);
+  }
+  painter.restore();
+}
+
+// ---------------------------------------------------------------- Export (PDF)
+
+void DocumentView::setExportWidth(qreal width) {
+  exportWidth_ = qMax<qreal>(0, width);
+  readOnly_ = exportWidth_ > 0 || readOnly_;
+}
+
+qreal DocumentView::exportHeight() const { return empty_ ? 0 : document_->size().height(); }
+
+QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
+  QVector<QPair<qreal, qreal>> spans;
+  if (empty_) return spans;
+  auto* layout = document_->documentLayout();
+  bool headingOpen = false;
+  qreal headingTop = 0;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    const QTextLayout* lines = block.layout();
+    if (!block.isVisible() || lines == nullptr || lines->lineCount() == 0) continue;
+    const QRectF rect = layout->blockBoundingRect(block);
+    for (int i = 0; i < lines->lineCount(); ++i) {
+      const QTextLine line = lines->lineAt(i);
+      spans.append({rect.top() + line.y(), rect.top() + line.y() + line.height()});
+    }
+    const QTextBlockFormat format = block.blockFormat();
+    // A heading stays with the first line after it.
+    if (headingOpen) spans.append({headingTop, spans.constLast().first + lines->lineAt(0).height()});
+    headingOpen = format.intProperty(RoleProperty) == RoleHeading;
+    if (headingOpen) headingTop = rect.top() + lines->lineAt(0).y();
+    // An HTML block's preview breaks between its own lines.
+    if (format.hasProperty(RawPreviewOwnerProperty)) {
+      const RawSurface surface = rawSurfaces_.value(format.intProperty(RawPreviewOwnerProperty));
+      if (surface.preview && !surface.source) {
+        for (const auto& span : surface.preview->exportKeepTogether())
+          spans.append({rect.top() + span.first, rect.top() + span.second});
+      }
+    }
+  }
+  for (const TableBox& table : tableBoxes_) {
+    for (int row = 0; row + 1 < table.rows.size(); ++row) spans.append({table.rows.at(row), table.rows.at(row + 1)});
+  }
+  std::sort(spans.begin(), spans.end());
+  return spans;
+}
+
+QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
+    const std::function<ExportAnchor(int segment)>& anchorFor,
+    const std::function<bool(const QString&)>& linkAllowed) {
+  QVector<ExportHeading> headings;
+  if (empty_) return headings;
+  const bool suppressed = std::exchange(suppressEdits_, true);
+  struct Change {
+    int position;
+    int length;
+    QTextCharFormat format;
+  };
+  QVector<Change> changes;
+  auto* layout = document_->documentLayout();
+  QSet<int> previews;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !fragment.charFormat().isAnchor()) continue;
+      QTextCharFormat format = fragment.charFormat();
+      const QString href = format.anchorHref();
+      if (href.isEmpty()) continue;
+      if (!linkAllowed(href)) {
+        // Not a link the PDF may carry (a script, a local file): its text stays.
+        format.setAnchor(false);
+        format.setAnchorHref(QString());
+        changes.append({fragment.position(), fragment.length(), format});
+        continue;
+      }
+      // The PDF writer takes a link as Latin-1: percent-encode it. A "#id"
+      // link names the heading anchor itself, which may be any text.
+      const QString target = href.startsWith(QLatin1Char('#'))
+          ? QStringLiteral("#") + QUrl::fromPercentEncoding(href.mid(1).toUtf8())
+          : QString::fromLatin1(QUrl(href, QUrl::TolerantMode).toEncoded());
+      if (target == href) continue;
+      format.setAnchorHref(target);
+      changes.append({fragment.position(), fragment.length(), format});
+    }
+    const QTextBlockFormat blockFormat = block.blockFormat();
+    // An HTML block's preview: its headings are the outline's entries for the
+    // block's segment.
+    if (blockFormat.hasProperty(RawPreviewOwnerProperty)) {
+      const int owner = blockFormat.intProperty(RawPreviewOwnerProperty);
+      const RawSurface surface = rawSurfaces_.value(owner);
+      if (surface.preview && !surface.source && !previews.contains(owner)) {
+        previews.insert(owner);
+        // The placeholder follows the hidden source block, which has the segment.
+        const int segment = segmentOf(block) >= 0 ? segmentOf(block) : segmentOf(block.previous());
+        const qreal top = layout->blockBoundingRect(block).top();
+        for (ExportHeading heading :
+             surface.preview->prepareExport([&anchorFor, segment](int) { return anchorFor(segment); }, linkAllowed)) {
+          heading.y += top;
+          headings.append(heading);
+        }
+      }
+    }
+    if (blockFormat.intProperty(RoleProperty) != RoleHeading) continue;
+    // Every heading takes its outline entry, so the ones after it keep theirs.
+    const ExportAnchor anchor = anchorFor(segmentOf(block));
+    if (!block.isVisible()) continue;
+    QString text = anchor.text.simplified();
+    if (text.isEmpty()) {
+      text = block.text();
+      text.remove(QChar::ObjectReplacementCharacter);
+      text = text.simplified();
+    }
+    if (text.isEmpty()) continue;
+    const int first = block.text().indexOf(QRegularExpression(QStringLiteral("[^\\x{FFFC}\\s]")));
+    if (!anchor.id.isEmpty() && first >= 0) {
+      QTextCharFormat name;
+      name.setAnchorNames({anchor.id});
+      changes.append({block.position() + first, -1, name});
+    }
+    headings.append({qBound(1, blockFormat.intProperty(HeadingLevelProperty), 6), text,
+                     layout->blockBoundingRect(block).top()});
+  }
+  for (const Change& change : changes) {
+    QTextCursor range(document_);
+    range.setPosition(change.position);
+    range.setPosition(change.position + qAbs(change.length), QTextCursor::KeepAnchor);
+    if (change.length < 0) range.mergeCharFormat(change.format);
+    else range.setCharFormat(change.format);
+  }
+  suppressEdits_ = suppressed;
+  if (!changes.isEmpty()) rebuildDecorations();
+  std::stable_sort(headings.begin(), headings.end(),
+                   [](const ExportHeading& a, const ExportHeading& b) { return a.y < b.y; });
+  return headings;
+}
+
+void DocumentView::paintExport(QPainter* painter, const QRectF& region) {
+  if (empty_ || painter == nullptr) return;
+  const QRectF clip(0, region.top(), contentWidth(), region.height());
+  painter->save();
+  painter->setClipRect(clip, Qt::IntersectClip);
+  paintDecorations(*painter, clip);
+  QAbstractTextDocumentLayout::PaintContext context;
+  context.palette = palette();
+  context.palette.setColor(QPalette::Text, theme::text());
+  context.clip = clip;
+  const QVector<VisibleBullet> bullets = hideBulletMarkers(context);
+  document_->documentLayout()->draw(painter, context);
+  paintBullets(*painter, bullets);
+  // HTML blocks: each preview paints itself where its placeholder sits.
+  if (!rawSurfaces_.isEmpty()) {
+    for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+      const QTextBlockFormat format = block.blockFormat();
+      if (!block.isVisible() || !format.hasProperty(RawPreviewOwnerProperty)) continue;
+      const RawSurface surface = rawSurfaces_.value(format.intProperty(RawPreviewOwnerProperty));
+      const QRectF rect = document_->documentLayout()->blockBoundingRect(block);
+      if (!surface.preview || surface.source || !rect.intersects(clip)) continue;
+      painter->save();
+      painter->translate(0, rect.top());
+      surface.preview->paintExport(painter, clip.translated(0, -rect.top()));
+      painter->restore();
+    }
+  }
+  painter->restore();
 }
 
 bool DocumentView::eventFilter(QObject* watched, QEvent* event) {

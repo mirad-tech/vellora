@@ -667,6 +667,8 @@ name = "vellora-md"
 version = "0.3.1"
 dependencies = [
  "html5ever",
+ "icu_normalizer",
+ "icu_properties",
  "pulldown-cmark",
  "serde_json",
  "unicase",
