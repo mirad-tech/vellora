@@ -305,6 +305,8 @@ class SelectPopup final : public QWidget {
   }
   void closeEvent(QCloseEvent* event) override {
     qApp->removeEventFilter(this);
+    // Back the way it came: up into the button, or down when it opened above.
+    if (isVisible() && shown_ >= 1) leaveSurface(this, QPointF(0, opensUp_ ? 6 : -6), theme::Elevation::None);
     if (owner_) {
       owner_->popupClosed();
       if (hasFocus() || !QApplication::focusWidget()) owner_->setFocus(Qt::PopupFocusReason);

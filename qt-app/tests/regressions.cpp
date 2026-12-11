@@ -1353,10 +1353,10 @@ class NativeRegressions : public QObject {
       QApplication::sendEvent(target, &event);
       QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
       QCOMPARE(seen.value(0), view == document ? QStringLiteral("documentMenu") : QStringLiteral("sourceMenu"));
-      // The app's menu card: its rows exactly; the card itself is either drawn
-      // by the style sheet or, on Windows 11, rounded by the system.
-      const QString css = theme::menuCss();
-      QVERIFY2(style.endsWith(css.mid(css.indexOf(QStringLiteral("QMenu::item")))), qPrintable(style));
+      // The app's menu card exactly, with a margin round it for its own small
+      // shadow in place of the system's.
+      QVERIFY2(style.startsWith(theme::menuCss()), qPrintable(style));
+      QVERIFY2(style.contains(QStringLiteral("margin: 10px")), qPrintable(style));
       // Same Chinese labels with their shortcuts in both views, not Qt's own menu.
       QVERIFY2(seen.contains(ui::tr("复制") + QStringLiteral("|Ctrl+C")), qPrintable(seen.join(", ")));
       QVERIFY2(seen.contains(ui::tr("全选") + QStringLiteral("|Ctrl+A")), qPrintable(seen.join(", ")));
