@@ -1,4 +1,5 @@
 #include "document_view.h"
+#include "motion.h"
 #include "image_decode.h"
 #include "remote_images.h"
 #include "document_accessibility.h"
@@ -5050,7 +5051,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   if (position >= 0 && !cursor_.hasSelection()) cursor_.setPosition(position);
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("documentMenu"));
-  menu.setStyleSheet(theme::menuCss());
+  styleMenu(&menu);
   // Each item replays the platform's own key for it, so Redo sends
   // Ctrl+Shift+Z on Linux and Cmd+Shift+Z on macOS rather than Ctrl+Y,
   // which only Windows binds to Redo.

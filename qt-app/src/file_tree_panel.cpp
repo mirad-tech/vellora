@@ -777,7 +777,7 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   const QString path = index.isValid() ? pathForIndex(index) : rootPath_;
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("fileTreeMenu"));
-  menu.setStyleSheet(theme::menuCss());
+  styleMenu(&menu);
   QAction* create = menu.addAction(ui::tr("新建 Markdown 文件"));
   QAction* rename = nullptr;
   QAction* remove = nullptr;
@@ -1029,8 +1029,9 @@ void SidePanel::setFloating(bool floating) {
   if (floating_ == floating) return;
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
-  // Same surface as the original floating outline: shadow and enter motion.
-  setGraphicsEffect(floating ? createSurfaceEnterEffect(this) : nullptr);
+  // Floating: the floating shadow, and in from the window's left edge, where
+  // the docked sidebar lives.
+  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Floating, QPointF(-12, 0)) : nullptr);
   applyTheme();
 }
 

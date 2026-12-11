@@ -120,6 +120,27 @@ inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)
 inline QColor shadowColor() { return pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 120)); }
 inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 48), QColor(0, 0, 0, 160)); }
 
+// How far a surface sits above the page, one shadow per level so every layer
+// reads the same way: the higher it floats, the softer and lower its shadow.
+//   Popover:  menus and select lists, right next to what opened them.
+//   Floating: panels over the document (search, floating sidebar, notices).
+//   Modal:    dialogs over the dimmed window.
+enum class Elevation { None, Popover, Floating, Modal };
+struct ShadowSpec {
+  qreal blur = 0;
+  qreal offsetY = 0;
+  QColor color;
+};
+inline ShadowSpec shadow(Elevation level) {
+  switch (level) {
+    case Elevation::Popover: return {16, 4, pick(QColor(0, 0, 0, 30), QColor(0, 0, 0, 110))};
+    case Elevation::Floating: return {24, 8, shadowColor()};
+    case Elevation::Modal: return {48, 16, modalShadowColor()};
+    case Elevation::None: break;
+  }
+  return {0, 0, QColor(0, 0, 0, 0)};
+}
+
 // Every pop-up menu in the app (document, source, file tree, export): a raised
 // card with the hover row, separators and disabled rows in theme colours.
 inline QString menuCss() {

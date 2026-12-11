@@ -202,7 +202,9 @@ class FileTreeRegressions : public QObject {
     QVERIFY(sidebar->isVisible());
     QVERIFY(toggle->isChecked());
     QVERIFY(!sidebar->isFloating());
-    QCOMPARE(sidebar->geometry().left(), 0);
+    // The docked sidebar slides in from the window's edge, then settles at it.
+    QVERIFY(sidebar->geometry().left() <= 0);
+    QTRY_COMPARE_WITH_TIMEOUT(sidebar->geometry().left(), 0, 1000);
     QVERIFY(!sidebar->graphicsEffect());
     QCOMPARE(sidebar->currentTab(), SidePanel::Files);
     QVERIFY(named(sidebar, QStringLiteral("文件")));
@@ -221,14 +223,15 @@ class FileTreeRegressions : public QObject {
     QTRY_VERIFY(sidebar->isFloating());
     QVERIFY(sidebar->isVisible());
     QVERIFY(toggle->isChecked());
-    QCOMPARE(sidebar->geometry().topLeft(), QPoint(12, 8));
+    // It moves from its docked place to its floating one instead of jumping.
+    QTRY_COMPARE_WITH_TIMEOUT(sidebar->geometry().topLeft(), QPoint(12, 8), 1000);
     QCOMPARE(sidebar->width(), 248);
     QVERIFY(sidebar->graphicsEffect());
     w.resize(1200, 700);
     QTRY_VERIFY(!sidebar->isFloating());
     QVERIFY(sidebar->isVisible());
     QVERIFY(toggle->isChecked());
-    QCOMPARE(sidebar->width(), 232);
+    QTRY_COMPARE_WITH_TIMEOUT(sidebar->width(), 232, 1000);
     toggle->click();
     QVERIFY(!sidebar->isVisible());
     QVERIFY(!toggle->isChecked());

@@ -22,6 +22,8 @@ class SidePanel;
 class OutlinePanel;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
+class QVariantAnimation;
+#include <functional>
 class SettingsPage;
 class UpdateNotice;
 namespace app_update {
@@ -165,6 +167,13 @@ class MainWindow : public QMainWindow {
   void replaceAll();
   void closeSearch();
   void layoutSidebar();
+  // The sidebar on its way between its places (docked, floating, away): a
+  // slot in the row holds the room the document gives or takes back while
+  // `frame` moves the sidebar (or its picture) for each step.
+  void runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
+                        std::function<void()> done);
+  void finishSidebarMotion();
+  QRect floatingSidebarRect() const;
   void setSidebarVisible(bool visible, bool remember);
   void sidebarShown();
   void showFiles(bool focus);
@@ -228,6 +237,9 @@ class MainWindow : public QMainWindow {
   QWidget* body_ = nullptr;
   QHBoxLayout* bodyLayout_ = nullptr;
   bool sideFloating_ = false;
+  QPointer<QWidget> sideSlot_;
+  QPointer<QVariantAnimation> sideMotion_;
+  std::function<void()> sideMotionDone_;
   bool sidePreferred_ = false;
   bool settingsEnabled_ = false;
   QString pendingTreeRename_;

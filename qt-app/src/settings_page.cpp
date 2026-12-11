@@ -25,6 +25,7 @@
 #include <QPointer>
 #include <QTime>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QResizeEvent>
 #include <QTextLayout>
 #include <QtMath>
@@ -195,6 +196,12 @@ class SelectPopup final : public QWidget {
     for (const QString& label : owner->labels_) width = qMax(width, metrics.horizontalAdvance(label) + 10 + 32 + 2 * kPad);
     menuSize_ = QSize(width, 2 * kPad + kRow * owner->count() + (owner->count() - 1));
     resize(menuSize_ + QSize(2 * kShadow, 2 * kShadow));
+    // In from the button: down from under it, or up when it opens above.
+    enter_.setDuration(kSurfaceMotionMs); enter_.setEasingCurve(surfaceEasing());
+    enter_.setStartValue(0.0); enter_.setEndValue(1.0);
+    connect(&enter_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      shown_ = value.toReal(); update();
+    });
   }
 
   void place() {
@@ -204,8 +211,8 @@ class SelectPopup final : public QWidget {
     const QPoint topRight = owner_->mapTo(host, QPoint(owner_->width(), 0));
     int x = topRight.x() - menuSize_.width();
     int y = topRight.y() + owner_->height() + 4;
-    if (y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8)
-      y = topRight.y() - 4 - menuSize_.height();
+    opensUp_ = y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8;
+    if (opensUp_) y = topRight.y() - 4 - menuSize_.height();
     x = qBound(8, x, qMax(8, host->width() - menuSize_.width() - 8));
     move(x - kShadow, y - kShadow);
     raise();
@@ -221,10 +228,17 @@ class SelectPopup final : public QWidget {
       if (rowRect(i).contains(pos)) return i;
     return -1;
   }
+  void showEvent(QShowEvent* event) override {
+    QWidget::showEvent(event);
+    shown_ = 1;
+    if (surfaceMotionEnabled()) { shown_ = 0; enter_.start(); }
+  }
   void paintEvent(QPaintEvent*) override {
     if (!owner_) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setOpacity(shown_);
+    painter.translate(0, (opensUp_ ? 6 : -6) * (1 - shown_));
     const QRectF menu(kShadow, kShadow, menuSize_.width(), menuSize_.height());
     // A soft shadow from stacked faint layers, offset downwards, then the
     // menu with its 1 px line.
@@ -340,6 +354,9 @@ class SelectPopup final : public QWidget {
   QPointer<SelectBox> owner_;
   QSize menuSize_;
   int hovered_ = -1;
+  bool opensUp_ = false;
+  QVariantAnimation enter_{this};
+  qreal shown_ = 1;
 };
 
 SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
@@ -2149,10 +2166,8 @@ UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& 
   close->setFixedSize(28, 28);
   connect(close, &QPushButton::clicked, this, &UpdateNotice::dismissed);
   layout->addWidget(close);
-  auto* shadow = new QGraphicsDropShadowEffect(this);
-  shadow->setBlurRadius(24);
-  shadow->setOffset(0, 8);
-  setGraphicsEffect(shadow);
+  // Floating, and in from below: it sits in the window's bottom corner.
+  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Floating, QPointF(0, 8)));
   applyTheme();
   theme::onColorSchemeChanged(this, &UpdateNotice::applyTheme);
 }
@@ -2171,9 +2186,6 @@ void UpdateNotice::applyTheme() {
           "QPushButton#updateNoticeClose { padding: 0; }")
           .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
                theme::muted().name(), theme::rgbaCss(theme::hover()), theme::primaryHover().name()));
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) {
-    shadow->setColor(theme::shadowColor());
-  }
   adjustSize();
   place();
 }

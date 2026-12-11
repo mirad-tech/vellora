@@ -1,5 +1,8 @@
 #include "chrome.h"
 #include <QClipboard>
+#include <QCursor>
+#include <QMenu>
+#include <QOperatingSystemVersion>
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QGuiApplication>
@@ -70,39 +73,29 @@ int measureLabelHeight(QLabel* label, int width, int minHeight) {
   return required;
 }
 
-bool surfaceMotionEnabled() {
-#ifdef VELLORA_CHROME_UI_TEST_HOOKS
-  const QVariant override = qApp->property("velloraTestSurfaceMotion");
-  if (override.isValid()) return override.toBool();
-#endif
-#ifdef Q_OS_WIN
-  BOOL enabled = TRUE;
-  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return enabled;
-#endif
-  return true;
-}
-
-QEasingCurve surfaceEasing() {
-  QEasingCurve curve(QEasingCurve::BezierSpline);
-  curve.addCubicBezierSegment(QPointF(.165, .84), QPointF(.44, 1), QPointF(1, 1));
-  return curve;
-}
-
-// CSS surface-enter: 200ms opacity + translateY(-4px), with immediate removal.
-// Animate the existing effect, not widget geometry or focus/hit-test state.
-class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
+// CSS surface-enter: 200ms opacity + travel from one side (translateY(-4px)
+// for the search box). Animate the effect, not widget geometry or
+// focus/hit-test state, so the widget is in its place the moment it shows.
+class SurfaceEffect final : public QGraphicsDropShadowEffect {
  public:
-  explicit SurfaceEnterEffect(QWidget* owner) : QGraphicsDropShadowEffect(owner), animation_(this) {
-    setBlurRadius(24); setOffset(0, 8);
-    setColor(theme::shadowColor());
+  SurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale, bool enterOnShow = true)
+      : QGraphicsDropShadowEffect(owner), level_(level), from_(from), fromScale_(fromScale), animation_(this) {
+    applyLevel();
     animation_.setObjectName("surfaceEnterAnimation");
-    animation_.setDuration(200); animation_.setEasingCurve(surfaceEasing());
+    animation_.setDuration(kSurfaceMotionMs); animation_.setEasingCurve(surfaceEasing());
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       progress_ = value.toReal(); update();
     });
-    theme::onColorSchemeChanged(this, [this] { setColor(theme::shadowColor()); });
-    owner->installEventFilter(this);
+    theme::onColorSchemeChanged(this, [this] { applyLevel(); });
+    if (enterOnShow) owner->installEventFilter(this);
   }
+  // Runs the motion between two points: 0 is away (`from`, faded out), 1 is
+  // in place.
+  void play(qreal start, qreal end) {
+    animation_.stop(); progress_ = start; update();
+    animation_.setStartValue(start); animation_.setEndValue(end); animation_.start();
+  }
+  QVariantAnimation* animation() { return &animation_; }
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Show) {
@@ -115,17 +108,57 @@ class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
     return QGraphicsDropShadowEffect::eventFilter(watched, event);
   }
   QRectF boundingRectFor(const QRectF& rect) const override {
-    return QGraphicsDropShadowEffect::boundingRectFor(rect).adjusted(0, -4, 0, 0);
+    const QRectF shadowed = level_ == theme::Elevation::None ? rect : QGraphicsDropShadowEffect::boundingRectFor(rect);
+    // Room for the travel, on the side it comes from.
+    return shadowed.adjusted(qMin<qreal>(0, from_.x()), qMin<qreal>(0, from_.y()),
+                             qMax<qreal>(0, from_.x()), qMax<qreal>(0, from_.y()));
   }
   void draw(QPainter* painter) override {
-    painter->save(); painter->setOpacity(painter->opacity() * progress_);
-    painter->translate(0, -4 * (1 - progress_));
-    QGraphicsDropShadowEffect::draw(painter); painter->restore();
+    const bool still = progress_ >= 1;
+    if (!still) {
+      painter->save(); painter->setOpacity(painter->opacity() * qMax<qreal>(0, progress_));
+      const qreal away = 1 - progress_;
+      painter->translate(from_ * away);
+      if (fromScale_ != 1.0) {
+        const qreal scale = 1 - (1 - fromScale_) * away;
+        const QPointF centre = sourceBoundingRect(Qt::LogicalCoordinates).center();
+        painter->translate(centre); painter->scale(scale, scale); painter->translate(-centre);
+      }
+    }
+    if (level_ == theme::Elevation::None) drawSource(painter);
+    else QGraphicsDropShadowEffect::draw(painter);
+    if (!still) painter->restore();
   }
  private:
+  void applyLevel() {
+    const theme::ShadowSpec spec = theme::shadow(level_);
+    setBlurRadius(spec.blur); setOffset(0, spec.offsetY); setColor(spec.color);
+  }
+  theme::Elevation level_;
+  QPointF from_;
+  qreal fromScale_ = 1.0;
   QVariantAnimation animation_;
   qreal progress_ = 1;
 };
+
+// What is left of a surface on its way out: its picture, which the surface
+// effect moves and fades, then deletes. It never takes a click or focus.
+class SurfaceGhost final : public QWidget {
+ public:
+  SurfaceGhost(QWidget* parent, const QRect& geometry, const QPixmap& picture) : QWidget(parent), picture_(picture) {
+    setObjectName(QStringLiteral("surfaceGhost"));
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setFocusPolicy(Qt::NoFocus);
+    setGeometry(geometry);
+  }
+ protected:
+  void paintEvent(QPaintEvent*) override { QPainter(this).drawPixmap(rect(), picture_); }
+ private:
+  QPixmap picture_;
+};
+
+
 
 class CentredToolButton final : public QToolButton {
  public:
@@ -258,11 +291,15 @@ class ElidedOutlineButton final : public QPushButton {
 /// rather than opening a separate OS window.
 class Scrim : public QWidget {
  public:
-  explicit Scrim(QWidget* parent) : QWidget(parent) {
+  explicit Scrim(QWidget* parent) : QWidget(parent), fade_(this) {
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::ArrowCursor);
     if (parent) parent->installEventFilter(this);
     theme::onColorSchemeChanged(this, [this] { update(); });
+    // The dimming comes up with the dialog.
+    fade_.setDuration(kSurfaceMotionMs); fade_.setEasingCurve(surfaceEasing());
+    fade_.setStartValue(0.0); fade_.setEndValue(1.0);
+    connect(&fade_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { dim_ = value.toReal(); update(); });
   }
 
   std::function<void()> onDismiss;
@@ -277,8 +314,14 @@ class Scrim : public QWidget {
     }
     return QWidget::eventFilter(watched, event);
   }
+  void showEvent(QShowEvent* event) override {
+    QWidget::showEvent(event);
+    dim_ = 1;
+    if (surfaceMotionEnabled()) { dim_ = 0; fade_.start(); }
+  }
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
+    painter.setOpacity(dim_);
     painter.fillRect(rect(), theme::scrim());
   }
 
@@ -297,6 +340,10 @@ class Scrim : public QWidget {
   void keyPressEvent(QKeyEvent* event) override {
     if (event->key() == Qt::Key_Escape && onDismiss) onDismiss();
   }
+
+ private:
+  QVariantAnimation fade_;
+  qreal dim_ = 1;
 };
 
 }  // namespace
@@ -640,8 +687,8 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
     emit replaceToggled(!replaceMode_);
   });
 
-  auto* shadow = new SurfaceEnterEffect(this);
-  setGraphicsEffect(shadow);
+  // In from just above, under the bar's search button.
+  setGraphicsEffect(new SurfaceEffect(this, theme::Elevation::Floating, QPointF(0, -4), 1.0));
 
   setFixedWidth(theme::searchWidth());
   applyTheme();
@@ -745,6 +792,8 @@ void SearchPanel::openWith(bool replaceMode, const QString& selection) {
 }
 
 void SearchPanel::closePanel() {
+  // Back up the way it came.
+  leaveSurface(this, QPointF(0, -4), theme::Elevation::Floating);
   hide();
   animateRow(replaceRow_, replacementAnimation_, replaceMode_, 40);
   setNavigationVisible(hasNavigation());
@@ -907,7 +956,7 @@ void OutlinePanel::setFloating(bool floating) {
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
   applyTheme();
-  setGraphicsEffect(floating ? new SurfaceEnterEffect(this) : nullptr);
+  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Floating, QPointF(-12, 0)) : nullptr);
 }
 
 void OutlinePanel::setEmbedded(bool embedded) {
@@ -1209,10 +1258,8 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   buttonRow_->addWidget(primaryButton);
   layout->addLayout(buttonRow_);
 
-  auto* shadow = new QGraphicsDropShadowEffect(this);
-  shadow->setBlurRadius(48);
-  shadow->setOffset(0, 16);
-  setGraphicsEffect(shadow);
+  // In from the middle of the window: it grows into place as it fades in.
+  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Modal, QPointF(0, 8), 0.96));
   applyTheme();
   theme::onColorSchemeChanged(this, &ModalDialog::applyTheme);
   fitToParent();
@@ -1380,6 +1427,22 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   scrim->onDismiss = {};
   if (afterLoop) afterLoop();
   const int result = dialog->result();
+  // Out the way it came: the dialog and the dimming fade together. A button
+  // has closed the dialog by now, so its picture goes on the backdrop's.
+  if (host && scrim->isVisible() && surfaceMotionEnabled()) {
+    QPixmap picture = scrim->grab();
+    if (dialog->isHidden()) {
+      QPainter painter(&picture);
+      dialog->render(&painter, dialog->pos());
+    }
+    auto* ghost = new SurfaceGhost(host, scrim->geometry(), picture);
+    auto* effect = new SurfaceEffect(ghost, theme::Elevation::None, QPointF(0, 0), 1.0, false);
+    ghost->setGraphicsEffect(effect);
+    ghost->stackUnder(scrim);
+    ghost->show();
+    QObject::connect(effect->animation(), &QVariantAnimation::finished, ghost, &QObject::deleteLater);
+    effect->play(1.0, 0.0);
+  }
   scrim->hide();
   if (syncDelete) delete scrim;
   else scrim->deleteLater();
@@ -1499,7 +1562,31 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
       [&] { stale.stop(); }, current, true);
 }
 
-QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) { return new SurfaceEnterEffect(owner); }
+QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale) {
+  return new SurfaceEffect(owner, level, from, fromScale);
+}
+
+QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) {
+  return createSurfaceEffect(owner, theme::Elevation::Floating);
+}
+
+void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale) {
+  if (!widget || widget->isWindow() || !widget->parentWidget() || !widget->isVisible() || !surfaceMotionEnabled()) return;
+  // The picture is the surface alone; the ghost draws its own shadow.
+  QGraphicsEffect* own = widget->graphicsEffect();
+  const bool ownEnabled = own && own->isEnabled();
+  if (own) own->setEnabled(false);
+  const QPixmap picture = widget->grab();
+  if (own) own->setEnabled(ownEnabled);
+  auto* ghost = new SurfaceGhost(widget->parentWidget(), widget->geometry(), picture);
+  auto* effect = new SurfaceEffect(ghost, level, to, toScale, false);
+  ghost->setGraphicsEffect(effect);
+  ghost->stackUnder(widget);
+  ghost->show();
+  QObject::connect(effect->animation(), &QVariantAnimation::finished, ghost, &QObject::deleteLater);
+  effect->play(1.0, 0.0);
+}
+
 
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
   const QString svg = QStringLiteral(

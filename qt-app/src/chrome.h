@@ -12,9 +12,13 @@
 #include <QVector>
 #include <QWidget>
 
+#include "motion.h"
+#include "theme.h"
 #include "ui_text.h"
 
+class QEasingCurve;
 class QGraphicsEffect;
+class QMenu;
 class QLabel;
 class QPropertyAnimation;
 class QVariantAnimation;
@@ -25,9 +29,17 @@ class QHBoxLayout;
 class QVBoxLayout;
 class QScrollArea;
 
-// The floating outline's surface: drop shadow plus the 200 ms enter motion,
-// which respects the system's reduced-motion setting. Shared by the sidebar.
+// A surface's shadow at its elevation plus its way in: each time it is shown
+// it fades in while travelling from `from` (pixels away from its place, the
+// side it comes from) and growing from `fromScale`.
+QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level,
+                                     QPointF from = QPointF(0, -4), qreal fromScale = 1.0);
+// The floating outline's surface: floating shadow, in from just above.
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
+// Its way out, the reverse: a picture of `widget` stays where it was and
+// fades while travelling to `to` (and shrinking to `toScale`). Call it just
+// before hiding or deleting the widget, whose own state changes at once.
+void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale = 1.0);
 
 // The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
 // the settings page so its back buttons match the bar.
