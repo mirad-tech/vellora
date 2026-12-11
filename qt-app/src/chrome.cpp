@@ -696,12 +696,11 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   next->setFixedWidth(24);
   navLayout->addWidget(next);
 
-  navLayout->addStretch(1);
-
   replaceOne_ = new QToolButton(navRow_);
   replaceOne_->setText(ui::tr("替换"));
   replaceAll_ = new QToolButton(navRow_);
-  replaceAll_->setText(ui::tr("全部替换"));
+  replaceAll_->setText(ui::trShort("全部替换"));
+  if (replaceAll_->text() != ui::tr("全部替换")) replaceAll_->setToolTip(ui::tr("全部替换"));
   // A short hairline keeps the text actions apart from the count beside them.
   auto* replaceRule = new QFrame(navRow_);
   replaceRule->setObjectName(QStringLiteral("replaceActionRule"));
@@ -717,7 +716,6 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   }
 
   counter_ = new QLabel(navRow_);
-  counter_->setMinimumWidth(48);
   counter_->setContentsMargins(6, 0, 0, 0);
   counter_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   navLayout->insertWidget(2, counter_);
@@ -855,7 +853,7 @@ void SearchPanel::applyTheme() {
     rule->setStyleSheet(QStringLiteral("background: %1; border: 0;").arg(borderCss));
 
   counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
-  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px;").arg(theme::muted().name()));
+  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px 0 0;").arg(theme::muted().name()));
   update();
 }
 

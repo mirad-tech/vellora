@@ -3,8 +3,8 @@
 
 Every ui::tr("...") / ui::trTrash("...") string in qt-app/src must have a
 finished English translation in qt-app/translations/vellora_en.ts, with plural
-forms for counted strings and one entry per trash variant ("recycle-bin" for
-Windows, "trash" elsewhere). The .ts must not keep translations nothing uses,
+forms for counted strings, one entry per trash variant ("recycle-bin" for
+Windows, "trash" elsewhere) and a "short" entry for ui::trShort. The .ts must not keep translations nothing uses,
 and no Chinese text may reach the UI without going through ui::tr. Run it from
 anywhere; it reads files only. Exit status 1 lists every problem.
 """
@@ -26,7 +26,7 @@ HAN = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 ALLOWED_CHINESE = ("Vellora 用于阅读、直接编辑与源码编辑。",)
 
 STRING = r'"(?:[^"\\\n]|\\.)*"'
-CALL = re.compile(r"ui::(tr|trTrash)\(\s*((?:" + STRING + r"\s*)+)(,\s*[^)]+)?\)")
+CALL = re.compile(r"ui::(tr|trTrash|trShort)\(\s*((?:" + STRING + r"\s*)+)(,\s*[^)]+)?\)")
 ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "'": "'"}
 
 
@@ -50,7 +50,7 @@ def used_strings() -> tuple[dict[tuple[str, str], bool], list[str]]:
       kind, literals, extra = match.groups()
       source = unescape(literals)
       numerus = bool(extra) and kind == "tr"
-      comments = TRASH_VARIANTS if kind == "trTrash" else ("",)
+      comments = TRASH_VARIANTS if kind == "trTrash" else ("short",) if kind == "trShort" else ("",)
       for comment in comments:
         used[(source, comment)] = used.get((source, comment), False) or numerus
     # Chinese outside ui::tr reaches the UI untranslated.

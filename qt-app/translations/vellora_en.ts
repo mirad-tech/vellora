@@ -19,7 +19,7 @@ The open document will be closed.</translation>
 当前文档有未保存的更改，删除后这些更改会丢失。</source>
         <translation>
 
-The current document has unsaved changes. They will be lost when it is deleted.</translation>
+Its unsaved changes will be lost.</translation>
     </message>
     <message>
         <source>GitHub 暂时限制了查询次数，请稍后再试。</source>
@@ -106,12 +106,12 @@ Move anyway?</translation>
     <message>
         <source>之后可以从回收站还原。</source>
         <comment>recycle-bin</comment>
-        <translation> You can restore it from the Recycle Bin later.</translation>
+        <translation> You can restore it later.</translation>
     </message>
     <message>
         <source>之后可以从回收站还原。</source>
         <comment>trash</comment>
-        <translation> You can restore it from the Trash later.</translation>
+        <translation> You can restore it later.</translation>
     </message>
     <message>
         <source>也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。</source>
@@ -123,7 +123,7 @@ Move anyway?</translation>
     </message>
     <message>
         <source>从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。</source>
-        <translation>Downloads online images in documents, such as badges. When off, nothing is requested.</translation>
+        <translation>Loads web images, such as badges. Off sends no requests.</translation>
     </message>
     <message>
         <source>侧边栏</source>
@@ -156,6 +156,11 @@ Move anyway?</translation>
     <message>
         <source>全部替换</source>
         <translation>Replace All</translation>
+    </message>
+    <message>
+        <source>全部替换</source>
+        <comment>short</comment>
+        <translation>All</translation>
     </message>
     <message>
         <source>关于</source>
@@ -207,7 +212,7 @@ Move anyway?</translation>
     </message>
     <message>
         <source>向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。</source>
-        <translation>Hides when you scroll down. Shows when you scroll up, point at the top edge, or press Alt.</translation>
+        <translation>Hides on scroll down; shows on scroll up, top edge or Alt.</translation>
     </message>
     <message>
         <source>启动时打开上次的文件</source>
@@ -291,8 +296,8 @@ Move anyway?</translation>
     <message numerus="yes">
         <source>已替换 %n 处</source>
         <translation>
-            <numerusform>Replaced %n match</numerusform>
-            <numerusform>Replaced %n matches</numerusform>
+            <numerusform>%n replaced</numerusform>
+            <numerusform>%n replaced</numerusform>
         </translation>
     </message>
     <message>
