@@ -194,7 +194,10 @@ class FileTreeView final : public QTreeView {
       painter->setRenderHint(QPainter::Antialiasing, true);
       painter->setPen(Qt::NoPen);
       painter->setBrush(fill);
-      painter->drawRoundedRect(QRect(0, item.top() + 1, qMax(0, viewport()->width() - 6), item.height() - 2), 6, 6);
+      // On whole device pixels: at 150 % the row's own offset can put its
+      // edges on half a pixel, which shows as a soft line.
+      const QRectF row(0, item.top() + 1, qMax(0, viewport()->width() - 6), item.height() - 2);
+      painter->drawRoundedRect(theme::snapToDevice(*painter, row), theme::radiusRow(), theme::radiusRow());
       painter->restore();
     }
     QTreeView::drawRow(painter, option, index);
@@ -386,7 +389,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   titleLabel_->setMinimumWidth(0);
   titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   headerLayout->addWidget(titleLabel_, 1);
-  newButton_ = headerButton(header, ui::tr("新建 Markdown 文件"));
+  newButton_ = headerButton(header, ui::tr("新建"));
   folderButton_ = headerButton(header, ui::tr("打开文件夹"));
   collapseButton_ = headerButton(header, ui::tr("全部折叠"));
   for (auto* button : {newButton_, folderButton_, collapseButton_}) headerLayout->addWidget(button);
@@ -780,7 +783,7 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("fileTreeMenu"));
   styleMenu(&menu);
-  QAction* create = menu.addAction(ui::tr("新建 Markdown 文件"));
+  QAction* create = menu.addAction(ui::tr("新建"));
   QAction* rename = nullptr;
   QAction* remove = nullptr;
   if (index.isValid()) {

@@ -2065,7 +2065,9 @@ void DocumentView::rebuildDecorations() {
       rowY.append(top);
       bottom = qMax(bottom, rowBottom);
     }
-    rowY.append(bottom);
+    // The last row runs to the table's own bottom edge, where the frame is,
+    // so column rules reach it.
+    rowY.append(qMax(bottom, rect.bottom()));
 
     QVector<qreal> colX;
     colX.reserve(columns + 1);
@@ -2154,15 +2156,14 @@ void DocumentView::paintDecorations(QPainter& painter) {
     if (table.header) painter.fillRect(QRectF(rect.left(), table.rows.at(0), rect.width(),
                             table.rows.at(1) - table.rows.at(0)),
                      theme::bg());
-    painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.setPen(QPen(theme::border(), 1));
-    for (const auto& line : table.grid) painter.drawLine(line);
+    // Grid and frame are hairlines: one device pixel, on whole device
+    // pixels, at any scale (a 1px logical pen is two soft rows at 150 %).
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
+    for (const auto& line : table.grid) painter.drawLine(theme::snapLineToDevice(painter, line));
     painter.restore();
 
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme::border(), 1));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(container.adjusted(0.5, 0.5, -0.5, -0.5), kRadiusCode, kRadiusCode);
+    theme::paintHairline(painter, container, theme::HairlineAll, kRadiusCode, theme::border());
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.restore();
   }

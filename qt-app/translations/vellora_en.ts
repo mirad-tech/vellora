@@ -42,7 +42,7 @@ The current document has unsaved changes. They will be lost when it is deleted.<
 
 要永久删除吗？永久删除后无法恢复。</source>
         <comment>recycle-bin</comment>
-        <translation>The location of “%1” doesn&apos;t support the Recycle Bin, or the item is too large to fit in it.
+        <translation>The location of "%1" doesn&apos;t support the Recycle Bin, or the item is too large to fit in it.
 
 Delete it permanently? This can&apos;t be undone.</translation>
     </message>
@@ -51,7 +51,7 @@ Delete it permanently? This can&apos;t be undone.</translation>
 
 要永久删除吗？永久删除后无法恢复。</source>
         <comment>trash</comment>
-        <translation>The location of “%1” doesn&apos;t support the Trash, or the item is too large to fit in it.
+        <translation>The location of "%1" doesn&apos;t support the Trash, or the item is too large to fit in it.
 
 Delete it permanently? This can&apos;t be undone.</translation>
     </message>
@@ -59,7 +59,7 @@ Delete it permanently? This can&apos;t be undone.</translation>
         <source>“%1”里有 %2 处用相对路径写的图片或链接，例如 %3。移到“%4”后，它们可能找不到。
 
 要继续移动吗？</source>
-        <translation>“%1” has images or links with relative paths (%2 in total, e.g. %3). After the move to “%4”, they may no longer be found.
+        <translation>"%1" has images or links with relative paths (%2 in total, e.g. %3). After the move to "%4", they may no longer be found.
 
 Move anyway?</translation>
     </message>
@@ -412,8 +412,8 @@ Move anyway?</translation>
         <translation>Document Editor</translation>
     </message>
     <message>
-        <source>新建 Markdown 文件</source>
-        <translation>New Markdown File</translation>
+        <source>新建</source>
+        <translation>New</translation>
     </message>
     <message>
         <source>新版本已下载并通过校验，重新启动 Vellora 即可完成更新。</source>
@@ -644,22 +644,22 @@ Move anyway?</translation>
     <message>
         <source>要把“%1”移到回收站吗？</source>
         <comment>recycle-bin</comment>
-        <translation>Move “%1” to the Recycle Bin?</translation>
+        <translation>Move "%1" to the Recycle Bin?</translation>
     </message>
     <message>
         <source>要把“%1”移到回收站吗？</source>
         <comment>trash</comment>
-        <translation>Move “%1” to the Trash?</translation>
+        <translation>Move "%1" to the Trash?</translation>
     </message>
     <message>
         <source>要把文件夹“%1”及其中的全部内容移到回收站吗？文件列表里不显示的其他文件（例如图片）也会一起删除。</source>
         <comment>recycle-bin</comment>
-        <translation>Move the folder “%1” and everything in it to the Recycle Bin? Other files not shown in the list (such as images) are deleted too.</translation>
+        <translation>Move the folder "%1" and everything in it to the Recycle Bin? Other files not shown in the list (such as images) are deleted too.</translation>
     </message>
     <message>
         <source>要把文件夹“%1”及其中的全部内容移到回收站吗？文件列表里不显示的其他文件（例如图片）也会一起删除。</source>
         <comment>trash</comment>
-        <translation>Move the folder “%1” and everything in it to the Trash? Other files not shown in the list (such as images) are deleted too.</translation>
+        <translation>Move the folder "%1" and everything in it to the Trash? Other files not shown in the list (such as images) are deleted too.</translation>
     </message>
     <message>
         <source>覆盖外部版本</source>
@@ -759,15 +759,15 @@ Move anyway?</translation>
     </message>
     <message>
         <source>%1 不能单独用作快捷键，请加上 Ctrl 或 Alt，或使用功能键。</source>
-        <translation>%1 can’t be a shortcut on its own. Add Ctrl or Alt, or use a function key.</translation>
+        <translation>%1 can't be a shortcut on its own. Add Ctrl or Alt, or use a function key.</translation>
     </message>
     <message>
         <source>%1 已用于「%2」。</source>
-        <translation>%1 is already used for “%2”.</translation>
+        <translation>%1 is already used for "%2".</translation>
     </message>
     <message>
         <source>%1 是系统快捷键「%2」，不能占用。</source>
-        <translation>%1 is the system shortcut for “%2” and can’t be used.</translation>
+        <translation>%1 is the system shortcut for "%2" and can't be used.</translation>
     </message>
     <message>
         <source>%1 的快捷键</source>
@@ -785,13 +785,13 @@ Move anyway?</translation>
         <source>“%1”已被其他程序修改。
 
 你还有未保存的更改，重新加载会丢失这些更改。</source>
-        <translation>“%1” was changed by another program.
+        <translation>"%1" was changed by another program.
 
 You have unsaved changes. Reloading will discard them.</translation>
     </message>
     <message>
         <source>“%1”已被其他程序修改。要重新加载吗？</source>
-        <translation>“%1” was changed by another program. Reload it?</translation>
+        <translation>"%1" was changed by another program. Reload it?</translation>
     </message>
     <message>
         <source>一级标题</source>
@@ -871,11 +871,11 @@ You have unsaved changes. Reloading will discard them.</translation>
     </message>
     <message>
         <source>删除会立即永久生效，删除前会再确认一次。</source>
-        <translation>Deleting is immediate and permanent. You’ll be asked to confirm first.</translation>
+        <translation>Deleting is immediate and permanent. You'll be asked to confirm first.</translation>
     </message>
     <message>
         <source>删除后无法恢复。</source>
-        <translation>This can’t be undone.</translation>
+        <translation>This can't be undone.</translation>
     </message>
     <message>
         <source>删除文件时移到回收站</source>
@@ -1071,11 +1071,11 @@ You have unsaved changes. Reloading will discard them.</translation>
     </message>
     <message>
         <source>要永久删除“%1”吗？</source>
-        <translation>Permanently delete “%1”?</translation>
+        <translation>Permanently delete "%1"?</translation>
     </message>
     <message>
         <source>要永久删除文件夹“%1”及其中的全部内容吗？文件列表里不显示的其他文件（例如图片）也会一起删除。</source>
-        <translation>Permanently delete the folder “%1” and everything in it? Files the list doesn’t show (such as images) are deleted too.</translation>
+        <translation>Permanently delete the folder "%1" and everything in it? Files the list doesn't show (such as images) are deleted too.</translation>
     </message>
     <message>
         <source>记住上次</source>
@@ -1121,13 +1121,13 @@ You have unsaved changes. Reloading will discard them.</translation>
         <source>“%1”已被删除或移动，更改还没有保存。
 
 可以在原位置重新创建这个文件，或者另存为其他文件。</source>
-        <translation>“%1” was deleted or moved, and your changes aren&apos;t saved yet.
+        <translation>"%1" was deleted or moved, and your changes aren&apos;t saved yet.
 
 You can recreate the file where it was, or save it as another file.</translation>
     </message>
     <message>
         <source>“%1”已被删除或移动，当前更改还没有保存。</source>
-        <translation>“%1” was deleted or moved, and your changes aren&apos;t saved yet.</translation>
+        <translation>"%1" was deleted or moved, and your changes aren&apos;t saved yet.</translation>
     </message>
     <message>
         <source>文件已被删除或移动，自动保存已暂停</source>
@@ -1155,7 +1155,7 @@ You can recreate the file where it was, or save it as another file.</translation
     </message>
     <message>
         <source>所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。</source>
-        <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.</translation>
+        <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can't be undone.</translation>
     </message>
     <message>
         <source>链接无效。</source>
@@ -1163,11 +1163,11 @@ You can recreate the file where it was, or save it as another file.</translation
     </message>
     <message>
         <source>无法打开链接</source>
-        <translation>Can’t Open Link</translation>
+        <translation>Can't Open Link</translation>
     </message>
     <message>
         <source>系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：</source>
-        <translation>The system couldn’t open this link. A default browser may not be set. Copy the link and open it in a browser:</translation>
+        <translation>The system couldn't open this link. A default browser may not be set. Copy the link and open it in a browser:</translation>
     </message>
     <message>
         <source>复制链接</source>

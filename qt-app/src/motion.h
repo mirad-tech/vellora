@@ -2,7 +2,9 @@
 // Header-only, so every target that shows a menu has it without chrome.cpp.
 #pragma once
 
+#include <QAction>
 #include <QApplication>
+#include <QBitmap>
 #include <QCursor>
 #include <QEasingCurve>
 #include <QGuiApplication>
@@ -90,24 +92,97 @@ inline bool translucentPopupsSupported() {
 namespace motion_detail {
 
 // The menu card filling `rect`: the popover surface round theme::menuRadius()
-// corners with its hairline along the rounded edge, antialiased, no shadow.
-inline void paintMenuCard(QPainter& painter, const QRectF& rect) {
+// corners with its hairline along the rounded edge, antialiased, no shadow,
+// its edges on whole device pixels. `opaque`: the window cannot be
+// see-through and a mask cuts its corners, so the whole window is filled
+// first; the antialiased edge pixels inside the mask then blend with the
+// popover colour, never with the black an unpainted window shows.
+inline void paintMenuCard(QPainter& painter, const QRectF& rect, bool opaque = false) {
   const qreal radius = theme::menuRadius();
+  if (opaque) painter.fillRect(rect, theme::popover());
+  const QRectF card = theme::snapToDevice(painter, rect, true);
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.setPen(Qt::NoPen);
   painter.setBrush(theme::popover());
-  painter.drawRoundedRect(rect, radius, radius);
+  painter.drawRoundedRect(card, radius, radius);
   painter.restore();
-  theme::paintHairline(painter, rect, theme::HairlineAll, radius, theme::borderStrong());
+  theme::paintHairline(painter, card, theme::HairlineAll, radius, theme::borderStrong());
 }
 
 // The same rounded shape as a window mask, for where windows cannot be
-// see-through (aliased, but still round).
+// see-through: a pixel is in when at least half of it is inside the rounded
+// rectangle (an aliased fill samples pixel centres), so all four corners
+// come out the same.
 inline QRegion menuShape(const QRect& rect) {
-  QPainterPath path;
-  path.addRoundedRect(QRectF(rect), theme::menuRadius(), theme::menuRadius());
-  return QRegion(path.toFillPolygon().toPolygon());
+  if (rect.isEmpty()) return QRegion(rect);
+  QBitmap bits(rect.size());
+  bits.fill(Qt::color0);
+  QPainter painter(&bits);
+  painter.setRenderHint(QPainter::Antialiasing, false);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(Qt::color1);
+  painter.drawRoundedRect(QRectF(QPointF(0, 0), QSizeF(rect.size())), theme::menuRadius(), theme::menuRadius());
+  painter.end();
+  return QRegion(bits).translated(rect.topLeft());
+}
+
+// How far a menu item's label and shortcut sit in from the item's edges, and
+// the least room between the two columns (theme::menuCss() reserves it as the
+// item's right padding, ahead of the shortcut column QMenu adds).
+constexpr int kMenuItemInset = 12;
+constexpr int kMenuShortcutGap = 24;
+
+// One menu's items, drawn the same way for every menu: the label left-aligned
+// at the item's inset, its shortcut right-aligned at the item's far inset (so
+// every shortcut ends on one column), no mnemonic underline, the hover or
+// keyboard row on a theme::radiusRow() rounded fill, separators as a hairline.
+inline void paintMenuItems(QPainter& painter, QMenu* menu) {
+  painter.save();
+  painter.setFont(menu->font());
+  const QAction* active = menu->activeAction();
+  for (QAction* action : menu->actions()) {
+    if (!action->isVisible()) continue;
+    const QRect item = menu->actionGeometry(action);
+    if (item.isEmpty()) continue;
+    if (action->isSeparator()) {
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
+      const qreal y = item.top() + item.height() / 2.0;
+      painter.drawLine(theme::snapLineToDevice(painter, QLineF(item.left() + 8, y, item.right() + 1 - 8, y)));
+      continue;
+    }
+    const bool enabled = action->isEnabled();
+    if (action == active && enabled) {
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme::hover());
+      painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(item)), theme::radiusRow(), theme::radiusRow());
+    }
+    QString label = action->text();
+    QString keys;
+    const qsizetype tab = label.indexOf(u'\t');
+    if (tab >= 0) {
+      keys = label.mid(tab + 1);
+      label.truncate(tab);
+    } else if (action->isShortcutVisibleInContextMenu() && !action->shortcut().isEmpty()) {
+      keys = action->shortcut().toString(QKeySequence::NativeText);
+    }
+    const int flags = Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextHideMnemonic;
+    const QRect text = item.adjusted(kMenuItemInset, 0, -kMenuItemInset, 0);
+    painter.setPen(enabled ? theme::text() : theme::disabled());
+    painter.drawText(text, flags | Qt::AlignLeft, label);
+    if (!keys.isEmpty()) painter.drawText(text, flags | Qt::AlignRight, keys);
+    if (action->menu()) {
+      // A submenu: a small chevron in the shortcut column.
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(QPen(enabled ? theme::muted() : theme::disabled(), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      const QPointF tip(text.right() - 1.0, item.top() + item.height() / 2.0);
+      const QPointF points[3] = {tip + QPointF(-3.5, -4), tip, tip + QPointF(-3.5, 4)};
+      painter.drawPolyline(points, 3);
+    }
+  }
+  painter.restore();
 }
 
 #ifdef Q_OS_WIN
@@ -177,10 +252,13 @@ class MenuDecor final : public QObject {
     } else if (event->type() == QEvent::Resize && masked_) {
       menu_->setMask(menuShape(menu_->rect()));
     } else if (event->type() == QEvent::Paint) {
-      // The card under the menu's own painting (its style sheet background
-      // is transparent; its items sit inside the padding).
+      // The whole menu is drawn here, card and items, in place of the
+      // style's menu painting, so every menu (the app's and Qt's own) lays
+      // its labels and shortcuts out the same way.
       QPainter painter(menu_);
-      paintMenuCard(painter, QRectF(menu_->rect()));
+      paintMenuCard(painter, QRectF(menu_->rect()), masked_);
+      paintMenuItems(painter, menu_);
+      return true;
     }
     return QObject::eventFilter(watched, event);
   }
@@ -193,7 +271,42 @@ class MenuDecor final : public QObject {
   int rise_ = 0;
 };
 
+// A tooltip's window: kept square by Windows 11 (the card has its own
+// corners) and, where it cannot be see-through, cut to the card's shape.
+class TipDecor final : public QObject {
+ public:
+  TipDecor(QWidget* tip, bool masked) : QObject(tip), tip_(tip), masked_(masked) { tip->installEventFilter(this); }
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (watched == tip_) {
+#ifdef Q_OS_WIN
+      if (event->type() == QEvent::Show) keepWindowSquare(tip_->internalWinId());
+#endif
+      if (event->type() == QEvent::Resize && masked_) tip_->setMask(menuShape(tip_->rect()));
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+ private:
+  QWidget* tip_;
+  bool masked_;
+};
+
 }  // namespace motion_detail
+
+// A tooltip window (Qt's QTipLabel): the same card as a menu, theme::menuRadius()
+// round with a hairline, frameless and without the system's border, shadow or
+// corners. Its card is painted by AppStyle (PE_PanelTipLabel). Once, before
+// its window exists.
+inline void styleTooltip(QWidget* tip) {
+  if (!tip || tip->property("velloraTooltipCard").isValid() || tip->testAttribute(Qt::WA_WState_Created)) return;
+  tip->setProperty("velloraTooltipCard", true);
+  const bool translucent = translucentPopupsSupported();
+  tip->overrideWindowFlags(tip->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+  if (translucent) tip->setAttribute(Qt::WA_TranslucentBackground, true);
+  new motion_detail::TipDecor(tip, !translucent);
+}
 
 // Every pop-up menu: the app's popover card with theme::menuRadius()
 // corners, coming in from the point that opened it. Frameless, see-through

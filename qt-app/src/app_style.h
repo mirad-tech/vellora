@@ -29,6 +29,9 @@ class AppStyle final : public QProxyStyle {
     const Qt::WindowType type = widget->windowType();
     if (widget->isWindow() && (type == Qt::ToolTip || type == Qt::Popup) && !widget->testAttribute(Qt::WA_WState_Created))
       widget->overrideWindowFlags(widget->windowFlags() | Qt::NoDropShadowWindowHint);
+    // Tooltips are the menu card too: round, see-through corners, no native
+    // border (PE_PanelTipLabel below paints the card).
+    if (widget->isWindow() && type == Qt::ToolTip && widget->inherits("QTipLabel")) styleTooltip(widget);
     // Every menu is the app's menu card, Qt's own ones (text field context
     // menus) included; the app's menus are styled already and skip this.
     if (auto* menu = qobject_cast<QMenu*>(widget)) styleMenu(menu);
@@ -38,13 +41,23 @@ class AppStyle final : public QProxyStyle {
                      const QWidget* widget = nullptr) const override {
     if (element == PE_FrameFocusRect) return;
     if (element == PE_PanelTipLabel && option && painter) {
-      // A tooltip: the popover surface with a hairline, square, no shadow.
-      painter->fillRect(option->rect, theme::popover());
-      theme::paintHairline(*painter, QRectF(option->rect), theme::HairlineAll, 0, theme::borderStrong());
+      // A tooltip: the menu card, theme::menuRadius() round with a hairline,
+      // no shadow. A window that cannot be see-through is filled whole and
+      // cut to shape by its mask (styleTooltip).
+      const bool opaque = !widget || !widget->testAttribute(Qt::WA_TranslucentBackground);
+      motion_detail::paintMenuCard(*painter, QRectF(option->rect), opaque);
       return;
     }
     const Unfocused unfocused(option);
     QProxyStyle::drawPrimitive(element, option, painter, widget);
+  }
+
+  int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
+                  const QWidget* widget = nullptr) const override {
+    // Room inside a tooltip's card, clear of its rounded corners (QTipLabel's
+    // margin is one more than this).
+    if (metric == PM_ToolTipLabelFrameWidth) return 4;
+    return QProxyStyle::pixelMetric(metric, option, widget);
   }
 
   void drawControl(ControlElement element, const QStyleOption* option, QPainter* painter,

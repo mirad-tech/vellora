@@ -197,12 +197,52 @@ inline qreal hairlineWidth(qreal devicePixelRatio) {
 inline qreal hairlineWidth(const QPainter& painter) {
   return hairlineWidth(painter.device() ? painter.device()->devicePixelRatioF() : 1.0);
 }
+// `rect` (in the painter's coordinates) with its edges on whole device
+// pixels, so a fill or a line along it is crisp at any scale (150 % puts an
+// odd logical edge, or a child widget's offset, on half a device pixel).
+// `inward` moves each edge inside the rectangle, for an edge that must stay
+// within its widget; otherwise each edge goes to the nearest pixel.
+inline QRectF snapToDevice(const QPainter& painter, const QRectF& rect, bool inward = false) {
+  if (!painter.isActive() || rect.isEmpty()) return rect;
+  const QTransform& t = painter.deviceTransform();
+  if (t.type() > QTransform::TxScale || !t.isInvertible()) return rect;
+  const QRectF d = t.mapRect(rect);
+  constexpr qreal e = 0.01;
+  const QRectF s = inward ? QRectF(QPointF(std::ceil(d.left() - e), std::ceil(d.top() - e)),
+                                   QPointF(std::floor(d.right() + e), std::floor(d.bottom() + e)))
+                          : QRectF(QPointF(std::round(d.left()), std::round(d.top())),
+                                   QPointF(std::round(d.right()), std::round(d.bottom())));
+  if (s.width() < 1 || s.height() < 1) return rect;
+  return t.inverted().mapRect(s);
+}
+// A horizontal or vertical line moved onto the middle of a device pixel row
+// or column, so a one-device-pixel pen covers exactly one.
+inline QLineF snapLineToDevice(const QPainter& painter, const QLineF& line) {
+  if (!painter.isActive()) return line;
+  const QTransform& t = painter.deviceTransform();
+  if (t.type() > QTransform::TxScale || !t.isInvertible()) return line;
+  QLineF d = t.map(line);
+  auto mid = [](qreal v) { return std::floor(v + 0.01) + 0.5; };
+  if (qFuzzyCompare(d.y1(), d.y2())) {
+    const qreal y = mid(d.y1() - 0.5);
+    d.setLine(std::round(d.x1()), y, std::round(d.x2()), y);
+  } else if (qFuzzyCompare(d.x1(), d.x2())) {
+    const qreal x = mid(d.x1() - 0.5);
+    d.setLine(x, std::round(d.y1()), x, std::round(d.y2()));
+  } else {
+    return line;
+  }
+  return t.inverted().map(d);
+}
+
 enum HairlineSide { HairlineTop = 1, HairlineRight = 2, HairlineBottom = 4, HairlineLeft = 8, HairlineAll = 15 };
 // Strokes the inside edge of `outer` (a widget's rectangle): all four sides
-// round `radius`, or only the sides asked for, straight.
-inline void paintHairline(QPainter& painter, const QRectF& outer, int sides, qreal radius,
+// round `radius`, or only the sides asked for, straight. The edges are moved
+// in to whole device pixels first, so each side is one crisp device pixel.
+inline void paintHairline(QPainter& painter, const QRectF& rect, int sides, qreal radius,
                           const QColor& colour = border()) {
-  if (sides == 0 || outer.isEmpty()) return;
+  if (sides == 0 || rect.isEmpty()) return;
+  const QRectF outer = snapToDevice(painter, rect, true);
   const qreal w = hairlineWidth(painter);
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
@@ -282,20 +322,20 @@ inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cd
 inline QEasingCurve easeOvershoot() { return bezier(.34, 1.3, .64, 1); } // --cds-ease-overshoot
 
 // Every pop-up menu in the app (document, source, file tree, export, and
-// Qt's own text field menus): items in theme colours on a see-through window.
-// The card itself, its menuRadius() corners and hairline are painted by
-// styleMenu() (motion.h), antialiased the same way on every platform; the 1px
-// transparent border keeps the hairline's room.
+// Qt's own text field menus) on a see-through window. Only the geometry comes
+// from here: the card, its menuRadius() corners and hairline, and the items
+// (labels, shortcuts, hover rows, separators) are painted by styleMenu()
+// (motion.h), the same way on every platform. The 1px transparent border
+// keeps the hairline's room; an item's right padding is its inset plus the
+// least gap before the shortcut column, which QMenu adds after it.
 inline QString menuCss() {
   return QStringLiteral(
              "QMenu { background: transparent; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %1; font-size: 13px; }"
-             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: %5px; background: transparent; }"
-             "QMenu::item:selected { background: %2; }"
-             "QMenu::item:disabled { color: %3; }"
-             "QMenu::item:disabled:selected { background: transparent; }"
-             "QMenu::separator { height: 1px; background: %4; margin: 4px 8px; }")
-      .arg(text().name(), rgbaCss(hover()), disabled().name(), rgbaCss(border()))
-      .arg(radiusRow());
+             "QMenu::item { padding: 6px %2px 6px %3px; background: transparent; }"
+             "QMenu::separator { height: 1px; background: transparent; margin: 4px 8px; }")
+      .arg(text().name())
+      .arg(12 + 24)
+      .arg(12);
 }
 
 inline QString verticalScrollBarCss(bool zeroBorder = false) {

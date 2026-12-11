@@ -65,6 +65,37 @@ QLabel* makeWrappedLabel(const QString& text, QWidget* parent, const char* objec
   return label;
 }
 
+// Chinese text breaks between any two characters, so a paragraph can end on
+// a line holding one character and its full stop ("盖。"). Each paragraph's
+// last four characters are joined with WORD JOINER (U+2060, invisible, no
+// width), so its last line always carries at least the word it ends on.
+static QString keepParagraphEndsTogether(const QString& text) {
+  QStringList lines = text.split(u'\n');
+  for (QString& line : lines) {
+    const QString trimmed = line.trimmed();
+    if (trimmed.size() < 6) continue;
+    bool cjk = false;
+    for (const QChar c : trimmed)
+      if (c.unicode() >= 0x2E80 && c.unicode() <= 0x9FFF) { cjk = true; break; }
+    if (!cjk) continue;
+    const int end = int(line.indexOf(trimmed) + trimmed.size());
+    QString tail;
+    int start = end;
+    for (int taken = 0; start > 0 && taken < 4; ++taken) {
+      const QChar c = line.at(start - 1);
+      if (c.isSpace() || c.unicode() < 0x2E80) break;
+      --start;
+    }
+    if (end - start < 2) continue;
+    for (int i = start; i < end; ++i) {
+      if (i > start) tail += QChar(0x2060);
+      tail += line.at(i);
+    }
+    line = line.left(start) + tail + line.mid(end);
+  }
+  return lines.join(u'\n');
+}
+
 int measureLabelHeight(QLabel* label, int width, int minHeight) {
   label->ensurePolished();
   label->setMinimumHeight(0);
@@ -337,7 +368,15 @@ class Scrim : public QWidget {
   // On its way out: the dimming fades off the window at the surface pace,
   // taking no clicks, keys or focus, then goes. The window under it is drawn
   // live the whole time.
+  // Whether it is fading out (leave()), and how dim it is now.
+  bool leaving() const { return leaving_; }
+  qreal dim() const { return dim_; }
+  // Comes up from `dim` instead of clear: it takes over from a dimming that
+  // was still fading out, so a dialog right after another never flashes.
+  void continueFrom(qreal dim) { startDim_ = qBound<qreal>(0, dim, 1); }
+
   void leave() {
+    leaving_ = true;
     onDismiss = {};
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setFocusPolicy(Qt::NoFocus);
@@ -361,7 +400,11 @@ class Scrim : public QWidget {
   void showEvent(QShowEvent* event) override {
     QWidget::showEvent(event);
     dim_ = 1;
-    if (surfaceMotionEnabled()) { dim_ = 0; fade_.start(); }
+    if (surfaceMotionEnabled() && startDim_ < 1) {
+      dim_ = startDim_;
+      fade_.setStartValue(startDim_);
+      fade_.start();
+    }
   }
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
@@ -388,6 +431,8 @@ class Scrim : public QWidget {
  private:
   QVariantAnimation fade_;
   qreal dim_ = 1;
+  qreal startDim_ = 0;
+  bool leaving_ = false;
 };
 
 }  // namespace
@@ -965,12 +1010,13 @@ void OutlinePanel::applyTheme() {
   hairline::set(this, embedded_ ? 0 : floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight),
                 floating_ ? theme::radiusCard() : 0);
   setStyleSheet(panelRule + QStringLiteral(
-      "QPushButton { border: 0; border-radius: 8px; text-align: left;"
+      "QPushButton { border: 0; border-radius: %4px; text-align: left;"
       "  padding: 0 8px; height: 32px; font-size: 13px; color: %1; background: transparent; }"
       "QPushButton:hover { background: %2; }"
       "QPushButton:focus { outline: 0; }"
       "QLabel#outlineEmpty { color: %3; font-size: 13px; padding: 8px 12px; }")
-      .arg(theme::text().name(), hoverCss, theme::muted().name()));
+      .arg(theme::text().name(), hoverCss, theme::muted().name())
+      .arg(theme::radiusRow()));
   titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
   closeButton_->setStyleSheet(QStringLiteral(
                                   "QToolButton { border: 0; border-radius: 6px; color: %1; font-size: 16px; }"
@@ -1282,7 +1328,8 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   bodyTextLayout_ = new QVBoxLayout(bodyText_);
   bodyTextLayout_->setContentsMargins(0, 0, 0, 0);
   bodyTextLayout_->setSpacing(0);
-  messageLabel_ = makeWrappedLabel(message, bodyText_, "message", 22);
+  messageLabel_ = makeWrappedLabel(keepParagraphEndsTogether(message), bodyText_, "message", 22);
+  messageLabel_->setAccessibleName(message);
   bodyTextLayout_->addWidget(messageLabel_);
   bodyScroll_->setWidget(bodyText_);
   layout->addWidget(bodyScroll_);
@@ -1322,13 +1369,15 @@ void ModalDialog::applyTheme() {
                     "QLabel#title { color: %3; font-size: 16px; font-weight: 600; }"
                     "QLabel#message { color: %4; font-size: 14px; }"
                     // Secondary: a borderless fill; primary: the near-black fill.
-                    "QPushButton { border: 1px solid transparent; border-radius: 8px; height: 32px; padding: 0 12px;"
+                    // No border: a transparent one clips the fill inside it, round
+                    // 7px, not the control's 8; the padding keeps the width.
+                    "QPushButton { border: 0; border-radius: 8px; height: 32px; padding: 0 13px;"
                     "  background: %2; color: %3; font-size: 13px; }"
                     "QPushButton:hover { background: %5; }"
                     "QPushButton:focus { outline: 0; }"
-                    "QPushButton[primary=\"true\"] { background: %3; color: %1; border-color: %3; }"
+                    "QPushButton[primary=\"true\"] { background: %3; color: %1; }"
                     "QPushButton[primary=\"true\"]:hover { background: %6; }"
-                    "QPushButton[destructive=\"true\"] { color: %7; background: %8; border-color: transparent; }"
+                    "QPushButton[destructive=\"true\"] { color: %7; background: %8; }"
                     "QPushButton[destructive=\"true\"]:hover { background: %9; }")
                     .arg(theme::raised().name(), theme::rgbaCss(theme::secondaryFill()), theme::text().name(),
                          theme::muted().name(), theme::rgbaCss(theme::secondaryFillHover()), theme::primaryHover().name(),
@@ -1336,7 +1385,7 @@ void ModalDialog::applyTheme() {
                          theme::dangerBgHover().name()) +
                 // Primary greys out while the window is inactive; destructive keeps its own fill.
                 theme::primaryFillCss(QStringLiteral("QPushButton[primary=\"true\"]")) +
-                QStringLiteral("QPushButton[destructive=\"true\"] { background: %1; border-color: transparent; }"
+                QStringLiteral("QPushButton[destructive=\"true\"] { background: %1; }"
                                "QPushButton[destructive=\"true\"]:hover { background: %2; }")
                     .arg(theme::dangerBg().name(), theme::dangerBgHover().name()));
   bodyScroll_->setStyleSheet(scrollAreaStyle(true));
@@ -1468,7 +1517,25 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
                     const std::function<bool()>& restoreFocus = {},
                     bool syncDelete = false) {
   QWidget* host = parent ? parent->window() : nullptr;
+  // A dialog right after another: the last one's leaving card and dimming go
+  // at once, so the two never show together half see-through (and leave no
+  // trace in the new one's first frames); the new dimming carries on from
+  // where the old one was.
+  qreal carriedDim = 0;
+  if (host) {
+    for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+      if (child->property("velloraDialogGhost").toBool()) {
+        child->hide();
+        child->deleteLater();
+      } else if (auto* old = dynamic_cast<Scrim*>(child); old && old->leaving()) {
+        carriedDim = qMax(carriedDim, old->dim());
+        old->hide();
+        old->deleteLater();
+      }
+    }
+  }
   auto* scrim = new Scrim(host);
+  scrim->continueFrom(carriedDim);
   if (host) scrim->setGeometry(host->rect());
   auto* dialog = new ModalDialog(scrim, title, message, primary, secondary, destructive);
   QPointer<QWidget> previousFocus = QApplication::focusWidget();
@@ -1493,6 +1560,7 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
     const QPixmap picture = surfacePicture(dialog);
     if (own) own->setEnabled(ownEnabled);
     auto* ghost = new SurfaceGhost(host, QRect(scrim->mapTo(host, dialog->pos()), dialog->size()), picture);
+    ghost->setProperty("velloraDialogGhost", true);
     auto* effect = new SurfaceEffect(ghost, theme::Elevation::Card, QPointF(0, 0), 1.0, false, cardRadius(dialog));
     ghost->setGraphicsEffect(effect);
     ghost->show();
@@ -1574,9 +1642,11 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
         const auto choose = [dialog, feedback, confirm, reload, cancel, &step, &conflict](int next) {
           step = next;
           feedback->clear(); feedback->hide();
-          dialog->messageLabel_->setText(step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
+          const QString message = step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
               : step == 2 ? ui::tr("重新加载将放弃当前草稿，确认继续？")
-              : conflict.value("message").toString());
+              : conflict.value("message").toString();
+          dialog->messageLabel_->setText(keepParagraphEndsTogether(message));
+          dialog->messageLabel_->setAccessibleName(message);
           confirm->setText(step == 1 ? ui::tr("确认覆盖")
               : step == 2 ? ui::tr("放弃草稿并重新加载") : ui::tr("覆盖外部版本"));
           reload->setVisible(step == 0);

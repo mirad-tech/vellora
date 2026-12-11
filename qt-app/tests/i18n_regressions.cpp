@@ -292,7 +292,7 @@ class I18nRegressions : public QObject {
     QCOMPARE(ui::tr("另存为…"), QStringLiteral("Save As…"));
     QCOMPARE(ui::tr("另存为"), QStringLiteral("Save As"));
     QCOMPARE(ui::tr("“%1”已被删除或移动，当前更改还没有保存。").arg(QStringLiteral("a.md")),
-             QStringLiteral("“a.md” was deleted or moved, and your changes aren't saved yet."));
+             QStringLiteral("\"a.md\" was deleted or moved, and your changes aren't saved yet."));
 #ifdef Q_OS_WIN
     const QString bin = QStringLiteral("Recycle Bin");
 #else
@@ -337,7 +337,7 @@ class I18nRegressions : public QObject {
     QVERIFY(named(side(w), QStringLiteral("Files")));
     QVERIFY(named(side(w), QStringLiteral("Outline")));
     QVERIFY(named(side(w), QStringLiteral("Close Sidebar")));
-    QVERIFY(named(panel(w), QStringLiteral("New Markdown File")));
+    QVERIFY(named(panel(w), QStringLiteral("New")));
     QVERIFY(named(panel(w), QStringLiteral("Open Folder")));
     QVERIFY(named(panel(w), QStringLiteral("Collapse All")));
     QStringList labels;
@@ -422,7 +422,7 @@ class I18nRegressions : public QObject {
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
     QCOMPARE(menuItems.size(), 4);
     if (Language(language) == Language::English) {
-      QCOMPARE(menuItems, (QStringList{"New Markdown File", "Rename", "Delete", "Copy Path"}));
+      QCOMPARE(menuItems, (QStringList{"New", "Rename", "Delete", "Copy Path"}));
     }
     side(w)->setCurrentTab(SidePanel::Files);
 

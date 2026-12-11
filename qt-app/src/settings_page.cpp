@@ -160,15 +160,17 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   const QRectF track(2, 2, 36, 20);
   const bool on = isChecked();
   painter.setPen(Qt::NoPen);
-  painter.setBrush(on ? (underMouse() ? theme::primaryFillHover() : theme::primaryFill())
-                      : (underMouse() ? theme::pressed() : theme::hover()));
+  // Off: a solid mid-grey track (theme::faint(), over 3:1 against the
+  // card in both themes, where a faint fill and hairline were about 1.1:1)
+  // with the same knob as on, so the switch reads at a glance either way.
+  QColor offTrack = theme::faint();
+  if (underMouse()) offTrack = theme::isDark() ? offTrack.lighter(115) : offTrack.darker(115);
+  painter.setBrush(on ? (underMouse() ? theme::primaryFillHover() : theme::primaryFill()) : offTrack);
   painter.drawRoundedRect(track, 10, 10);
-  if (!on) theme::paintHairline(painter, track, theme::HairlineAll, 10, theme::borderStrong());
   const QRectF knob(on ? track.right() - 18 : track.left() + 2, track.top() + 2, 16, 16);
   painter.setPen(Qt::NoPen);
-  painter.setBrush(on ? theme::surface() : theme::popover());
+  painter.setBrush(on ? theme::surface() : (theme::isDark() ? theme::text() : theme::raised()));
   painter.drawEllipse(knob);
-  if (!on) theme::paintHairline(painter, knob, theme::HairlineAll, 8);
 }
 
 // ---------------------------------------------------------------- SelectBox
@@ -607,7 +609,8 @@ class CategoryDelegate final : public QStyledItemDelegate {
              const QModelIndex& index) const override {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
-    const QRectF box = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5);
+    // Edges on whole device pixels, crisp at 150 % too.
+    const QRectF box = theme::snapToDevice(*painter, QRectF(option.rect));
     const bool wide = page_->isWide();
     const bool chosen = wide && index.row() == list_->currentRow();
     const bool hovered = option.state & QStyle::State_MouseOver;
@@ -672,8 +675,11 @@ void paintKeyCaps(QPainter* painter, const QRect& area, const QStringList& parts
     } else {
       painter->setPen(Qt::NoPen);
       painter->setBrush(fill);
-      painter->drawRoundedRect(QRectF(x, y, w, kHeight), 5, 5);
-      theme::paintHairline(*painter, QRectF(x, y, w, kHeight), theme::HairlineAll, 5, border);
+      // Fill and hairline share one rectangle on whole device pixels, so
+      // each side is one crisp device pixel at 150 % too.
+      const QRectF cap = theme::snapToDevice(*painter, QRectF(x, y, w, kHeight));
+      painter->drawRoundedRect(cap, 5, 5);
+      theme::paintHairline(*painter, cap, theme::HairlineAll, 5, border);
       painter->setPen(text);
       painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     }
@@ -2005,8 +2011,8 @@ void SettingsPage::updateLayoutMode(bool force) {
   const int rowHeight = wide ? 34 : 44;
   list_->setFixedHeight(CategoryCount * (rowHeight + 2 * list_->spacing()) + 2);
   for (QWidget* holder : bodies_) {
-    const int margin = qMax(wide ? 32 : 20, (holder->width() - kColumnWidth) / 2);
-    holder->layout()->setContentsMargins(margin, 0, margin, 32);
+    const QPair<int, int> margins = columnMargins(holder, wide ? 32 : 20);
+    holder->layout()->setContentsMargins(margins.first, 0, margins.second, 32);
   }
   contentHeader_->layout()->setContentsMargins(wide ? 32 : 12, 12, 12, 8);
   // Narrowing keeps the category on screen; widening shows the list beside it.
@@ -2068,6 +2074,20 @@ void SettingsPage::focusFirst() {
   list_->setFocus(Qt::TabFocusReason);
 }
 
+// A page's left and right margins round its centred column. The column is
+// centred in the whole scroll area, scroll bar included, so a page that
+// scrolls (Shortcuts) puts it where a page that does not puts it; the right
+// margin gives up the scroll bar's width.
+QPair<int, int> SettingsPage::columnMargins(QWidget* holder, int side) {
+  QWidget* viewport = holder->parentWidget();
+  auto* area = viewport ? qobject_cast<QScrollArea*>(viewport->parentWidget()) : nullptr;
+  const int full = area ? qMax(holder->width(), area->width()) : holder->width();
+  const int bar = full - holder->width();
+  const int left = qMax(side, (full - kColumnWidth) / 2);
+  const int right = qMax(side - bar, left - bar);
+  return {left, qMax(0, right)};
+}
+
 void SettingsPage::focusContent() {
   QWidget* page = pages_->currentWidget();
   for (QWidget* widget : focusChain()) {
@@ -2082,13 +2102,14 @@ void SettingsPage::focusContent() {
 bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
   if (event->type() == QEvent::Resize && bodies_.contains(static_cast<QWidget*>(watched))) {
     auto* holder = static_cast<QWidget*>(watched);
-    const int side = wide_ ? 32 : 20;
-    const int margin = qMax(side, (holder->width() - kColumnWidth) / 2);
+    const QPair<int, int> margins = columnMargins(holder, wide_ ? 32 : 20);
     // Queued: changing margins inside a resize would resize again at once.
-    if (holder->layout()->contentsMargins().left() != margin) {
-      QTimer::singleShot(0, holder, [holder, margin] {
-        if (holder->layout()->contentsMargins().left() != margin)
-          holder->layout()->setContentsMargins(margin, 0, margin, 32);
+    const QMargins current = holder->layout()->contentsMargins();
+    if (current.left() != margins.first || current.right() != margins.second) {
+      QTimer::singleShot(0, holder, [holder, margins] {
+        const QMargins now = holder->layout()->contentsMargins();
+        if (now.left() != margins.first || now.right() != margins.second)
+          holder->layout()->setContentsMargins(margins.first, 0, margins.second, 32);
       });
     }
   }
