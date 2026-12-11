@@ -18,6 +18,7 @@
 #include "main_window.h"
 #include "source_view.h"
 #include "theme.h"
+#include "motion.h"
 
 // Hold the shared worker pool at a known boundary without production test hooks.
 // The hook-enabled app built beside the suites by build.ps1 / build.sh.
@@ -1325,6 +1326,18 @@ class NativeRegressions : public QObject {
     save(w); QCOMPARE(read(path), QByteArray("Body\n"));
     QInputMethodEvent commit; commit.setCommitString(committed); QApplication::sendEvent(doc(w), &commit); QVERIFY(!doc(w)->isComposing()); save(w);
     QCOMPARE(read(path), QString("Body" + committed + "\n").toUtf8());
+  }
+
+  void styledMenuLeavesItsParentAlien() {
+    // Asking a menu for its native handle while styling it once made the
+    // floating sidebar paint as an empty card and lose its hover cursors.
+    QWidget host;
+    auto* child = new QWidget(&host);
+    QMenu menu(child);
+    styleMenu(&menu);
+    QVERIFY(!menu.internalWinId());
+    QVERIFY(!child->internalWinId());
+    QVERIFY(!child->testAttribute(Qt::WA_NativeWindow));
   }
 
   void rightClickMenusShareTheAppMenuStyle() {
