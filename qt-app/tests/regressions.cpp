@@ -21,7 +21,8 @@
 #include "source_view.h"
 #include "theme.h"
 
-// Hold the shared worker pool at a known boundary without production test hooks.
+// Hold the shared worker pool at a known boundary without production test hooks.
+
 
 // The hook-enabled app built beside the suites by build.ps1 / build.sh.
 #ifdef Q_OS_WIN
@@ -1630,7 +1631,7 @@ class NativeRegressions : public QObject {
         "# 安全\n\n<script>alert(1)</script>\n\n<div onclick=\"x()\">点 <a href=\"javascript:alert(2)\">原始</a>"
         " <img src=\"p.png\" onerror=\"y()\"></div>\n\n"
         "[js](javascript:alert(3)) [JS](JaVaScRiPt:alert(4)) [vb](vbscript:x) [data](data:text/html;base64,PHNjcmlwdD4=) "
-        "[rel](other.md) [ok](https://example.com/ok) [mail](mailto:a@example.com) [top](#heading-安全)\n");
+        "[rel](other.md) [ok](https://example.com/ok) [mail](mailto:a@example.com) [top](#heading-安全) [none]()\n");
     const QString path = dir + "/safe.md";
     QVERIFY(test_helpers::writeBytes(path, markdown));
     exporting::Job htmlJob(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/safe.html", {});
@@ -1652,6 +1653,37 @@ class NativeRegressions : public QObject {
       QVERIFY2(!pdf.contains(bad), bad);
     QVERIFY(pdf.contains("/uri (https://example.com/ok)"));
     QVERIFY(pdf.contains("/uri (mailto:a@example.com)"));
+    // A link it leaves out is only text: no empty link over it either.
+    QVERIFY(!pdf.contains("/uri ()"));
+    QCOMPARE(pdf.count("/uri ("), 2);
+  }
+
+  void exportPdfFootnotesKeepTheirTextAndLinks() {
+    const QString dir = files_.filePath(QStringLiteral("export-footnotes"));
+    QVERIFY(QDir().mkpath(dir));
+    // Adjacent definitions (once read as link reference definitions: the text
+    // of both lost, the body showing ^n1), a repeated reference, a Unicode
+    // label and one in a table.
+    const QByteArray markdown(
+        "# 脚注\n\n正文[^n1] 和[^n2]，再次[^n1]。\n\n| 列 |\n|---|\n| 格[^注] |\n\n"
+        "[^n1]: 甲条。\n[^n2]: 乙条。\n[^注]: 丙条。\n");
+    const QString path = dir + "/notes.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job job(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/notes.pdf", {});
+    QCOMPARE(runExport(&job), QString());
+    const QByteArray pdf = read(dir + "/notes.pdf");
+    const QByteArray streams = pdfStreams(pdf);
+    // Every definition's text is in the PDF (甲, 乙, 丙 appear nowhere else),
+    // and no ^ of the authored labels.
+    for (const char* code : {"<7532>", "<4E59>", "<4E19>"}) QVERIFY2(streams.contains(code), code);
+    QVERIFY(!streams.contains("<005E>"));
+    // Each definition is a named place, each reference a link to it.
+    for (const QString& label : {QStringLiteral("n1"), QStringLiteral("n2"), QStringLiteral("注")})
+      QVERIFY2(pdf.contains(pdfName(label)), qPrintable(label));
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("n1"))), 2);
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("n2"))), 1);
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("注"))), 1);
+    QVERIFY(!pdf.contains("/URI ("));
   }
 
   void exportLeavesOutOnlyAYamlHeader() {
