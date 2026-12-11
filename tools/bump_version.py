@@ -94,8 +94,11 @@ def main():
 
     # READMEs: the allowlist sentence gains the old version, then labels move on.
     readme = read('installer/README.md')
+    # Move the labels on first, or the old version just added to the
+    # allowlist would be rewritten to the new one too.
+    readme = every.sub(new, readme)
     readme = sub_once(readme, re.escape('/' + prev + ' '), '/' + prev + '/' + old + ' ', 'installer/README.md')
-    write('installer/README.md', every.sub(new, readme))
+    write('installer/README.md', readme)
     write('qt-app/README.md', every.sub(new, read('qt-app/README.md')))
 
     # Website: version labels and the download links of the current release.

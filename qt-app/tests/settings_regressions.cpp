@@ -500,6 +500,20 @@ class SettingsRegressions : public QObject {
     QVERIFY(w.findChild<SourceView*>()->isVisible());
   }
 
+  void cardLinkHoverFollowsTheCardCorners() {
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    QStringList edges;
+    for (auto* button : page->findChildren<QPushButton*>())
+      if (button->property("cardLink").toBool()) edges << button->property("edge").toString();
+    // Homepage, issues, licence: the top and bottom rows round their hover fill.
+    QCOMPARE(edges, (QStringList{QStringLiteral("first"), QString(), QStringLiteral("last")}));
+  }
+
   void wideLayoutListsCategoriesBesideContent() {
     MainWindow w;
     w.resize(1000, 700);
