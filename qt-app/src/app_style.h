@@ -6,6 +6,7 @@
 #include <QStyleOption>
 #include <QWidget>
 
+#include "motion.h"
 #include "theme.h"
 
 // The application style: Fusion, minus every keyboard focus outline. Vellora
@@ -28,6 +29,9 @@ class AppStyle final : public QProxyStyle {
     const Qt::WindowType type = widget->windowType();
     if (widget->isWindow() && (type == Qt::ToolTip || type == Qt::Popup) && !widget->testAttribute(Qt::WA_WState_Created))
       widget->overrideWindowFlags(widget->windowFlags() | Qt::NoDropShadowWindowHint);
+    // Every menu is the app's menu card, Qt's own ones (text field context
+    // menus) included; the app's menus are styled already and skip this.
+    if (auto* menu = qobject_cast<QMenu*>(widget)) styleMenu(menu);
   }
 
   void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,

@@ -174,6 +174,9 @@ inline QColor scrim() { return QColor(0, 0, 0, 102); }
 // Device-independent pixels, the same on every platform.
 inline int radiusRow() { return 6; }       // --cds-radius--xs: rows inside menus and lists
 inline int radiusControl() { return 8; }   // --cds-radius: buttons, selects, segments
+// Every menu: pop-up and context menus, the settings selects' option lists.
+// One radius for all of them on every platform, the control radius.
+inline int menuRadius() { return radiusControl(); }
 inline int radiusCard() { return 12; }     // --cds-panel-radius: cards and floating panels
 inline int radiusInput() { return 14; }    // --cds-radius-composer: search and filter fields
 inline int radiusDialog() { return 16; }   // --cds-radius-dialog
@@ -278,20 +281,20 @@ inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cd
 inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
 inline QEasingCurve easeOvershoot() { return bezier(.34, 1.3, .64, 1); } // --cds-ease-overshoot
 
-// Every pop-up menu in the app (document, source, file tree, export): a
-// popover card in theme colours. A top-level pop-up can only be see-through
-// where a compositor runs, so menus are opaque and square on every platform;
-// their hairline is painted on top (hairline.h) and the 1px transparent border
-// keeps its room.
+// Every pop-up menu in the app (document, source, file tree, export, and
+// Qt's own text field menus): items in theme colours on a see-through window.
+// The card itself, its menuRadius() corners and hairline are painted by
+// styleMenu() (motion.h), antialiased the same way on every platform; the 1px
+// transparent border keeps the hairline's room.
 inline QString menuCss() {
   return QStringLiteral(
-             "QMenu { background: %1; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %2; font-size: 13px; }"
-             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: %6px; background: transparent; }"
-             "QMenu::item:selected { background: %3; }"
-             "QMenu::item:disabled { color: %4; }"
+             "QMenu { background: transparent; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %1; font-size: 13px; }"
+             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: %5px; background: transparent; }"
+             "QMenu::item:selected { background: %2; }"
+             "QMenu::item:disabled { color: %3; }"
              "QMenu::item:disabled:selected { background: transparent; }"
-             "QMenu::separator { height: 1px; background: %5; margin: 4px 8px; }")
-      .arg(popover().name(), text().name(), rgbaCss(hover()), disabled().name(), rgbaCss(border()))
+             "QMenu::separator { height: 1px; background: %4; margin: 4px 8px; }")
+      .arg(text().name(), rgbaCss(hover()), disabled().name(), rgbaCss(border()))
       .arg(radiusRow());
 }
 

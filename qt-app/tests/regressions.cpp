@@ -1338,10 +1338,72 @@ class NativeRegressions : public QObject {
     QVERIFY(!menu.internalWinId());
     QVERIFY(!child->internalWinId());
     QVERIFY(!child->testAttribute(Qt::WA_NativeWindow));
-    // Opaque and without the system's drop shadow on every platform: no
-    // see-through shadow margin that only a compositor can show.
-    QVERIFY(!menu.testAttribute(Qt::WA_TranslucentBackground));
+    // See-through only round its rounded corners (where a compositor runs),
+    // and without the system's drop shadow on every platform.
+    QCOMPARE(menu.testAttribute(Qt::WA_TranslucentBackground), translucentPopupsSupported());
     QVERIFY(menu.windowFlags().testFlag(Qt::NoDropShadowWindowHint));
+  }
+
+  void everyMenuReportsTheUniformRadius() {
+    QCOMPARE(theme::menuRadius(), theme::radiusControl());
+    QCOMPARE(theme::menuRadius(), 8);
+    QMenu menu;
+    styleMenu(&menu);
+    QCOMPARE(menu.property("velloraMenuRadius").toInt(), theme::menuRadius());
+    // Qt's own menus (a text field's) get the same card through the app style.
+    QStyle* previous = QApplication::style();
+    const bool ours = dynamic_cast<AppStyle*>(previous) != nullptr;
+    if (!ours) QApplication::setStyle(new AppStyle);
+    {
+      QLineEdit edit;
+      std::unique_ptr<QMenu> standard(edit.createStandardContextMenu());
+      standard->ensurePolished();
+      QCOMPARE(standard->property("velloraMenuRadius").toInt(), theme::menuRadius());
+      QCOMPARE(standard->styleSheet(), theme::menuCss());
+      QVERIFY(standard->windowFlags().testFlag(Qt::NoDropShadowWindowHint));
+      QVERIFY(!edit.internalWinId());
+    }
+    if (!ours) QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+  }
+
+  void menuCardHasRoundCleanCorners() {
+    // The card fills the menu: rounded by menuRadius(), only the corners
+    // clear, a continuous hairline and no dark fringe, light and dark.
+    if (!translucentPopupsSupported()) QSKIP("no compositor: menus are masked instead");
+    const QVariant mode = qApp->property("velloraThemeMode");
+    for (const int scheme : {1, 2}) {
+      qApp->setProperty("velloraThemeMode", scheme);
+      QMenu menu;
+      styleMenu(&menu);
+      menu.addAction(QStringLiteral("A"));
+      menu.addAction(QStringLiteral("B"));
+      menu.ensurePolished();
+      menu.resize(menu.sizeHint());
+      const QImage image = menu.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+      const qreal dpr = image.devicePixelRatio();
+      const int w = image.width(), h = image.height();
+      QVERIFY(w > 40 && h > 20);
+      for (const QPoint corner : {QPoint(0, 0), QPoint(w - 1, 0), QPoint(0, h - 1), QPoint(w - 1, h - 1)})
+        QVERIFY2(qAlpha(image.pixel(corner)) == 0, qPrintable(QStringLiteral("corner %1,%2").arg(corner.x()).arg(corner.y())));
+      // Fully opaque along the straight edges and inside.
+      for (const QPoint edge : {QPoint(w / 2, 0), QPoint(w / 2, h - 1), QPoint(0, h / 2), QPoint(w - 1, h / 2), QPoint(w / 2, h / 2)})
+        QVERIFY2(qAlpha(image.pixel(edge)) == 255, qPrintable(QStringLiteral("edge %1,%2").arg(edge.x()).arg(edge.y())));
+      // The straight edge is the hairline over the card, not the bare card.
+      const QRgb card = image.pixel(w / 2, qCeil(3 * dpr));
+      QVERIFY(image.pixel(w / 2, 0) != card);
+      // Round the corner, nothing darker than the hairline or the card.
+      const int edgeGray = qMin(qGray(image.pixel(w / 2, 0)), qGray(card));
+      const int reach = qCeil(theme::menuRadius() * dpr);
+      for (int y = 0; y < reach; ++y)
+        for (int x = 0; x < reach; ++x) {
+          const QRgb pixel = image.pixel(x, y);
+          if (qAlpha(pixel) < 64) continue;
+          const QColor colour = QColor::fromRgba(pixel);
+          QVERIFY2(qGray(colour.rgb()) >= edgeGray - 24,
+                   qPrintable(QStringLiteral("dark pixel at %1,%2 (scheme %3)").arg(x).arg(y).arg(scheme)));
+        }
+    }
+    qApp->setProperty("velloraThemeMode", mode);
   }
 
   void rightClickMenusShareTheAppMenuStyle() {

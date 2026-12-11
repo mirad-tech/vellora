@@ -189,6 +189,7 @@ class SelectPopup final : public QWidget {
     setFocusPolicy(Qt::StrongFocus);
     qApp->installEventFilter(this);
     setAccessibleName(owner->accessibleName());
+    setProperty("velloraMenuRadius", theme::menuRadius());
     hovered_ = owner->current();
     // At least as wide as the button; wider only for an option in medium
     // weight (the checked one) that would not fit.
@@ -244,8 +245,8 @@ class SelectPopup final : public QWidget {
     // The popover surface with its hairline, no shadow.
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::popover());
-    painter.drawRoundedRect(menu, theme::radiusControl(), theme::radiusControl());
-    theme::paintHairline(painter, menu, theme::HairlineAll, theme::radiusControl(), theme::borderStrong());
+    painter.drawRoundedRect(menu, theme::menuRadius(), theme::menuRadius());
+    theme::paintHairline(painter, menu, theme::HairlineAll, theme::menuRadius(), theme::borderStrong());
     for (int i = 0; i < owner_->count(); ++i) {
       const QRect row = rowRect(i);
       if (i == hovered_) {
