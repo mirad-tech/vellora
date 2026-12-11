@@ -71,10 +71,14 @@ class ThemeRegressions : public QObject {
 
     setScheme(Qt::ColorScheme::Dark);
     QVERIFY(theme::isDark());
-    QCOMPARE(theme::bg(), QColor("#181817"));
-    QCOMPARE(theme::surface(), QColor("#1e1e1c"));
-    QCOMPARE(theme::raised(), QColor("#262624"));
+    QCOMPARE(theme::bg(), QColor("#0b0b0b"));
+    QCOMPARE(theme::surface(), QColor("#151515"));
+    QCOMPARE(theme::raised(), QColor("#1a1a19"));
     QCOMPARE(theme::text(), QColor("#ededeb"));
+    // The CDS dark ramp: surface-0/1/2 and the popover, secondary and muted text.
+    QCOMPARE(theme::popover(), QColor("#2c2c2a"));
+    QCOMPARE(theme::muted(), QColor("#c3c2b7"));
+    QCOMPARE(theme::faint(), QColor("#898781"));
     QVERIFY(theme::bg() != lightBg);
     QVERIFY(theme::surface() != lightSurface);
     QVERIFY(theme::raised() != lightRaised);
@@ -92,6 +96,25 @@ class ThemeRegressions : public QObject {
     QVERIFY(contrastRatio(theme::searchCurrentText(), theme::searchCurrentBg()) >= 4.5);
     QVERIFY(contrastRatio(theme::danger(), theme::dangerBg()) >= 4.5);
     QVERIFY(contrastRatio(theme::dangerText(), theme::dangerBg()) >= 4.5);
+  }
+
+  void primaryFillGreysOutWhileTheWindowIsInactive() {
+    // CDS window-inactive desaturation: primary fills go gray-450 / gray-400.
+    setScheme(Qt::ColorScheme::Light);
+    QCOMPARE(theme::primaryFill(), theme::text());
+    QCOMPARE(theme::primaryFillHover(), theme::primaryHover());
+    qApp->setProperty("velloraTestWindowInactive", true);
+    QCOMPARE(theme::primaryFill(), QColor("#7b7974"));
+    QCOMPARE(theme::primaryFillHover(), QColor("#898781"));
+    QVERIFY(theme::primaryFillCss(QStringLiteral("QPushButton")).contains(QStringLiteral("#7b7974")));
+    qApp->setProperty("velloraTestWindowInactive", QVariant());
+    QCOMPARE(theme::primaryFill(), theme::text());
+  }
+
+  void hairlinesAreOneDevicePixel() {
+    QCOMPARE(theme::hairlineWidth(1.0), 1.0);
+    QCOMPARE(theme::hairlineWidth(2.0), 0.5);
+    QCOMPARE(theme::hairlineWidth(1.25), 0.8);
   }
 
   void darkColdStartRendersChromeAndViews() {
@@ -173,7 +196,7 @@ class ThemeRegressions : public QObject {
     // Switch Light -> Dark while editing.
     setScheme(Qt::ColorScheme::Dark);
     const QImage darkImage = view.viewport()->grab().toImage();
-    QVERIFY(countColour(darkImage, QColor("#1e1e1c")) > 5000);
+    QVERIFY(countColour(darkImage, QColor("#151515")) > 5000);
     QCOMPARE(countColour(darkImage, QColor("#fcfcfb")), 0);
     QVERIFY(countColour(darkImage, theme::codeBg()) > 200);
     QVERIFY2(countNearColour(darkImage, theme::accent()) > 15, accentCounts(darkImage).constData());
@@ -233,7 +256,7 @@ class ThemeRegressions : public QObject {
     // Live switch to Dark updates SourceView background and search ExtraSelections.
     setScheme(Qt::ColorScheme::Dark);
     const QImage darkSource = source->viewport()->grab().toImage();
-    QVERIFY(countColour(darkSource, QColor("#1e1e1c")) > 2000);
+    QVERIFY(countColour(darkSource, QColor("#151515")) > 2000);
     QVERIFY(countColour(darkSource, QColor("#a84f32")) > 30);
     QVERIFY(countColour(darkSource, QColor("#594a21")) > 30);
 
@@ -245,7 +268,7 @@ class ThemeRegressions : public QObject {
     QCoreApplication::processEvents();
     const QImage darkModal = dialog.grab().toImage();
     const qreal dpr = darkModal.devicePixelRatio();
-    QCOMPARE(darkModal.pixelColor(qRound(12 * dpr), qRound(40 * dpr)), QColor("#262624"));
+    QCOMPARE(darkModal.pixelColor(qRound(12 * dpr), qRound(40 * dpr)), QColor("#1a1a19"));
 
     setScheme(Qt::ColorScheme::Light);
     const QImage lightModal = dialog.grab().toImage();

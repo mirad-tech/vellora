@@ -1342,8 +1342,8 @@ class SettingsRegressions : public QObject {
     QTest::mouseClick(autoSave, Qt::LeftButton);
     QTRY_VERIFY(autoSave->isOpen());
     menu = autoSave->popup();
-    // Rows start 12 + 4 px in and are 33 px apart.
-    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(40, 16 + 16));
+    // Rows start 4 px in (no shadow margin any more) and are 33 px apart.
+    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(40, 4 + 16));
     QTRY_VERIFY(!autoSave->isOpen());
     QCOMPARE(autoSave->current(), 0);
 
@@ -1352,7 +1352,7 @@ class SettingsRegressions : public QObject {
     QTest::mouseClick(autoSave, Qt::LeftButton);
     QTRY_VERIFY(autoSave->isOpen());
     menu = autoSave->popup();
-    const QPoint second = menu->mapTo(&w, QPoint(40, 16 + 33 + 16));
+    const QPoint second = menu->mapTo(&w, QPoint(40, 4 + 33 + 16));
     QTest::mouseClick(w.windowHandle(), Qt::LeftButton, Qt::NoModifier, second);
     QTRY_VERIFY(!autoSave->isOpen());
     QCOMPARE(autoSave->current(), 1);

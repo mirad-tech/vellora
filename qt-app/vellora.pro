@@ -22,6 +22,7 @@ HEADERS += \
     src/bridge.h \
     src/code_highlight.h \
     src/chrome.h \
+    src/hairline.h \
     src/motion.h \
     src/document_view.h \
     src/main_window.h \

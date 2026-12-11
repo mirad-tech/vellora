@@ -17,7 +17,7 @@
 #include <QInputMethodEvent>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QGraphicsDropShadowEffect>
+#include <QGraphicsEffect>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -42,6 +42,7 @@
 #include <QVBoxLayout>
 
 #include "shortcuts.h"
+#include "hairline.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -73,20 +74,29 @@ int measureLabelHeight(QLabel* label, int width, int minHeight) {
   return required;
 }
 
-// CSS surface-enter: 200ms opacity + travel from one side (translateY(-4px)
-// for the search box). Animate the effect, not widget geometry or
-// focus/hit-test state, so the widget is in its place the moment it shows.
-class SurfaceEffect final : public QGraphicsDropShadowEffect {
+// The radius a card surface rounds its card shadow to: its own, else the
+// card token.
+qreal cardRadius(const QWidget* widget) {
+  const QVariant radius = widget ? widget->property("velloraCardRadius") : QVariant();
+  return radius.isValid() ? radius.toReal() : theme::radiusCard();
+}
+
+// CSS surface-enter: --cds-dur-base opacity + travel from one side
+// (translateY(-4px) for the search box). Animate the effect, not widget
+// geometry or focus/hit-test state, so the widget is in its place the moment
+// it shows. A card also gets the card shadow under it; nothing else has one.
+class SurfaceEffect final : public QGraphicsEffect {
  public:
-  SurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale, bool enterOnShow = true)
-      : QGraphicsDropShadowEffect(owner), level_(level), from_(from), fromScale_(fromScale), animation_(this) {
-    applyLevel();
+  SurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale, bool enterOnShow = true,
+                qreal radius = -1)
+      : QGraphicsEffect(owner), level_(level), from_(from), fromScale_(fromScale),
+        radius_(radius >= 0 ? radius : cardRadius(owner)), animation_(this) {
     animation_.setObjectName("surfaceEnterAnimation");
     animation_.setDuration(kSurfaceMotionMs); animation_.setEasingCurve(surfaceEasing());
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       progress_ = value.toReal(); update();
     });
-    theme::onColorSchemeChanged(this, [this] { applyLevel(); });
+    theme::onColorSchemeChanged(this, [this] { update(); });
     if (enterOnShow) owner->installEventFilter(this);
   }
   // Runs the motion between two points: 0 is away (`from`, faded out), 1 is
@@ -105,18 +115,20 @@ class SurfaceEffect final : public QGraphicsDropShadowEffect {
     } else if (event->type() == QEvent::Hide) {
       animation_.stop(); progress_ = 1; update();
     }
-    return QGraphicsDropShadowEffect::eventFilter(watched, event);
+    return QGraphicsEffect::eventFilter(watched, event);
   }
   QRectF boundingRectFor(const QRectF& rect) const override {
-    const QRectF shadowed = level_ == theme::Elevation::None ? rect : QGraphicsDropShadowEffect::boundingRectFor(rect);
+    const QMargins reach = level_ == theme::Elevation::Card ? theme::cardShadowMargins() : QMargins();
+    const QRectF shadowed = rect.adjusted(-reach.left(), -reach.top(), reach.right(), reach.bottom());
     // Room for the travel, on the side it comes from.
     return shadowed.adjusted(qMin<qreal>(0, from_.x()), qMin<qreal>(0, from_.y()),
                              qMax<qreal>(0, from_.x()), qMax<qreal>(0, from_.y()));
   }
   void draw(QPainter* painter) override {
     const bool still = progress_ >= 1;
+    painter->save();
     if (!still) {
-      painter->save(); painter->setOpacity(painter->opacity() * qMax<qreal>(0, progress_));
+      painter->setOpacity(painter->opacity() * qMax<qreal>(0, progress_));
       const qreal away = 1 - progress_;
       painter->translate(from_ * away);
       if (fromScale_ != 1.0) {
@@ -125,24 +137,23 @@ class SurfaceEffect final : public QGraphicsDropShadowEffect {
         painter->translate(centre); painter->scale(scale, scale); painter->translate(-centre);
       }
     }
-    if (level_ == theme::Elevation::None) {
-      // Through its picture, as the shadow levels draw: drawn straight, the
-      // widget's later frames never reached the screen.
-      QPoint offset;
-      const QPixmap picture = sourcePixmap(Qt::LogicalCoordinates, &offset, QGraphicsEffect::NoPad);
+    if (level_ == theme::Elevation::Card)
+      theme::paintCardShadow(*painter, sourceBoundingRect(Qt::LogicalCoordinates), radius_);
+    // Through its picture at device resolution: drawn straight, the widget's
+    // later frames never reached the screen.
+    QPoint offset;
+    const QPixmap picture = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+    if (!picture.isNull()) {
+      painter->setWorldTransform(QTransform());
       painter->drawPixmap(offset, picture);
     }
-    else QGraphicsDropShadowEffect::draw(painter);
-    if (!still) painter->restore();
+    painter->restore();
   }
  private:
-  void applyLevel() {
-    const theme::ShadowSpec spec = theme::shadow(level_);
-    setBlurRadius(spec.blur); setOffset(0, spec.offsetY); setColor(spec.color);
-  }
   theme::Elevation level_;
   QPointF from_;
   qreal fromScale_ = 1.0;
+  qreal radius_;
   QVariantAnimation animation_;
   qreal progress_ = 1;
 };
@@ -433,8 +444,8 @@ SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
   }
   setFocusProxy(segments_[current_]);
   animation_ = new QPropertyAnimation(this, "slider", this);
-  animation_->setDuration(120);
-  animation_->setEasingCurve(QEasingCurve(QEasingCurve::OutCubic));
+  animation_->setDuration(theme::kDurSnap);
+  animation_->setEasingCurve(theme::easeSnap());
   theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
@@ -522,24 +533,19 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
   if (!isEnabled()) painter.setOpacity(0.4);
   painter.setRenderHint(QPainter::Antialiasing, true);
 
-  // Track: --control-hover on the toolbar surface, radius 8.
+  // The CDS pill: a rounded-full track with 1 px padding, and a thumb in the
+  // popover surface with a hairline, no shadow.
   painter.setPen(Qt::NoPen);
-  painter.setBrush(theme::hover());
-  painter.drawRoundedRect(QRectF(0, 0, width(), height()), theme::radiusControl(),
-                          theme::radiusControl());
+  painter.setBrush(theme::segmentedTrack());
+  const qreal trackRadius = height() / 2.0;
+  painter.drawRoundedRect(QRectF(0, 0, width(), height()), trackRadius, trackRadius);
 
   QRectF thumb = segmentRect(0);
   thumb.translate(slider_ * thumb.width(), 0);
-  const bool dark = theme::isDark();
-  painter.setBrush(QColor(0, 0, 0, dark ? 56 : 15));
-  painter.drawRoundedRect(thumb.adjusted(-0.5, 1.0, 0.5, 2.0), 7.5, 7.5);
-  painter.setBrush(QColor(0, 0, 0, dark ? 34 : 10));
-  painter.drawRoundedRect(thumb.adjusted(-1.0, 2.0, 1.0, 4.0), 8.0, 8.0);
-  painter.setBrush(theme::raised());
-  painter.drawRoundedRect(thumb, 7, 7);
-  painter.setBrush(Qt::NoBrush);
-  painter.setPen(QPen(theme::border(), 0.5));
-  painter.drawRoundedRect(thumb.adjusted(0.25, 0.25, -0.25, -0.25), 7, 7);
+  const qreal thumbRadius = thumb.height() / 2.0;
+  painter.setBrush(theme::segmentedThumb());
+  painter.drawRoundedRect(thumb, thumbRadius, thumbRadius);
+  theme::paintHairline(painter, thumb, theme::HairlineAll, thumbRadius);
 
 
   for (int i = 0; i < labels_.size(); ++i) {
@@ -671,7 +677,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   auto makeRowAnimation = [this](const char* name, QWidget* row, auto onFinish) {
     auto* anim = new QVariantAnimation(this);
     anim->setObjectName(QString::fromLatin1(name));
-    anim->setDuration(200);
+    anim->setDuration(theme::kDurBase);
     anim->setEasingCurve(surfaceEasing());
     connect(anim, &QVariantAnimation::valueChanged, this, [this, row](const QVariant& value) {
       row->setFixedHeight(qRound(value.toReal()));
@@ -721,7 +727,11 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   });
 
   // In from just above, under the bar's search button.
-  setGraphicsEffect(new SurfaceEffect(this, theme::Elevation::Floating, QPointF(0, -4), 1.0));
+  setProperty("velloraCardRadius", theme::radiusInput());
+  setGraphicsEffect(new SurfaceEffect(this, theme::Elevation::Card, QPointF(0, -4), 1.0));
+  hairline::set(this, theme::HairlineAll, theme::radiusInput());
+  hairline::set(replaceRow_, theme::HairlineTop);
+  hairline::set(navRow_, theme::HairlineTop);
 
   setFixedWidth(theme::searchWidth());
   applyTheme();
@@ -733,13 +743,14 @@ void SearchPanel::applyTheme() {
   const QString borderCss = theme::rgbaCss(theme::border());
   const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
-                    "#searchPanel { background: %1; border: 1px solid %2; border-radius: 14px; }"
-                    "#replacementRow, #navigationRow { background: transparent; border-top: 1px solid %2; }"
+                    "#searchPanel { background: %1; border: 1px solid transparent; border-radius: %6px; }"
+                    "#replacementRow, #navigationRow { background: transparent; border-top: 1px solid transparent; }"
                     "QLineEdit { border: 0; background: transparent; font-size: 14px; color: %3;"
                     "  selection-background-color: %4; selection-color: %5; padding: 0; }"
                     "QLineEdit:focus { outline: 0; }")
-                    .arg(theme::raised().name(), borderCss, theme::text().name(),
-                         theme::selectionBg().name(), theme::selectionText().name()));
+                    .arg(theme::raised().name(), theme::text().name(),
+                         theme::selectionBg().name(), theme::selectionText().name())
+                    .arg(theme::radiusInput()));
 
   const QPalette sel = theme::selectionPalette(palette());
   setPalette(sel);
@@ -773,8 +784,8 @@ void SearchPanel::applyTheme() {
       "QToolButton:hover:enabled { background: %4; }"
       "QToolButton:disabled { color: %5; }"
       "QToolButton:focus { outline: 0; }")
-      .arg(borderCss, theme::text().name(), theme::raised().name(), hoverCss,
-           theme::disabled().name());
+      .arg(borderCss, theme::text().name(), theme::rgbaCss(theme::secondaryFill()),
+           theme::rgbaCss(theme::secondaryFillHover()), theme::disabled().name());
   replaceOne_->setStyleSheet(actionCss);
   replaceAll_->setStyleSheet(actionCss);
 
@@ -826,7 +837,7 @@ void SearchPanel::openWith(bool replaceMode, const QString& selection) {
 
 void SearchPanel::closePanel() {
   // Back up the way it came.
-  leaveSurface(this, QPointF(0, -4), theme::Elevation::Floating);
+  leaveSurface(this, QPointF(0, -4), theme::Elevation::Card);
   hide();
   animateRow(replaceRow_, replacementAnimation_, replaceMode_, 40);
   setNavigationVisible(hasNavigation());
@@ -943,15 +954,16 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QFrame(parent) {
 }
 
 void OutlinePanel::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
   const QString hoverCss = theme::rgbaCss(theme::hover());
   const QString panelRule = embedded_
       ? QStringLiteral("#outlinePanel { background: transparent; border: 0; }")
       : floating_
-      ? QStringLiteral("#outlinePanel { background: %1; border: 1px solid %2; border-radius: 12px; }")
-            .arg(theme::raised().name(), borderCss)
-      : QStringLiteral("#outlinePanel { background: %1; border: 0; border-right: 1px solid %2; border-radius: 0; }")
-            .arg(theme::bg().name(), borderCss);
+      ? QStringLiteral("#outlinePanel { background: %1; border: 1px solid transparent; border-radius: %2px; }")
+            .arg(theme::raised().name()).arg(theme::radiusCard())
+      : QStringLiteral("#outlinePanel { background: %1; border: 0; border-right: 1px solid transparent; border-radius: 0; }")
+            .arg(theme::bg().name());
+  hairline::set(this, embedded_ ? 0 : floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight),
+                floating_ ? theme::radiusCard() : 0);
   setStyleSheet(panelRule + QStringLiteral(
       "QPushButton { border: 0; border-radius: 8px; text-align: left;"
       "  padding: 0 8px; height: 32px; font-size: 13px; color: %1; background: transparent; }"
@@ -989,7 +1001,7 @@ void OutlinePanel::setFloating(bool floating) {
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
   applyTheme();
-  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Floating, QPointF(-12, 0)) : nullptr);
+  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Card, QPointF(-12, 0)) : nullptr);
 }
 
 void OutlinePanel::setEmbedded(bool embedded) {
@@ -1096,6 +1108,7 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
 
   applyTheme();
   theme::onColorSchemeChanged(this, &Toolbar::applyTheme);
+  theme::onWindowActivityChanged(this, &Toolbar::applyTheme);
   layoutControls();
   updateAvailability();
 }
@@ -1106,8 +1119,9 @@ void Toolbar::syncSaveIcon() {
 }
 
 void Toolbar::applyTheme() {
-  setStyleSheet(QStringLiteral("Toolbar { background: %1; border-bottom: 1px solid %2; }")
-                    .arg(theme::bg().name(), theme::rgbaCss(theme::border())));
+  setStyleSheet(QStringLiteral("Toolbar { background: %1; border-bottom: 1px solid transparent; }")
+                    .arg(theme::bg().name()));
+  hairline::set(this, theme::HairlineBottom);
 
   const QString buttonCss = chromeToolButtonStyle();
   const QString iconButtonCss = buttonCss + QStringLiteral("QToolButton { padding: 0; }");
@@ -1144,7 +1158,8 @@ void Toolbar::applyTheme() {
       "QToolButton[primary=\"true\"]:hover { background: %7; }")
       .arg(theme::muted().name(), theme::text().name(), theme::disabled().name(),
            theme::surface().name(), theme::rgbaCss(theme::hover()),
-           theme::rgbaCss(theme::pressed()), theme::primaryHover().name()));
+           theme::rgbaCss(theme::pressed()), theme::primaryHover().name()) +
+      theme::primaryFillCss(QStringLiteral("QToolButton[primary=\"true\"]")));
   syncSaveIcon();
   repolish(saveButton_);
 
@@ -1292,37 +1307,41 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   layout->addLayout(buttonRow_);
 
   // In from the middle of the window: it grows into place as it fades in.
-  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Modal, QPointF(0, 8), 0.96));
+  setProperty("velloraCardRadius", theme::radiusDialog());
+  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Card, QPointF(0, 8), 0.96));
+  hairline::set(this, theme::HairlineAll, theme::radiusDialog());
   applyTheme();
   theme::onColorSchemeChanged(this, &ModalDialog::applyTheme);
+  theme::onWindowActivityChanged(this, &ModalDialog::applyTheme);
   fitToParent();
 }
 
 void ModalDialog::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
-  const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
-                    "#modal, #conflictModal { background: %1; border: 1px solid %2; border-radius: 16px; }"
+                    "#modal, #conflictModal { background: %1; border: 1px solid transparent; border-radius: 16px; }"
                     "QLabel#title { color: %3; font-size: 16px; font-weight: 600; }"
                     "QLabel#message { color: %4; font-size: 14px; }"
-                    "QPushButton { border: 1px solid %2; border-radius: 8px; height: 32px; padding: 0 12px;"
-                    "  background: %1; color: %3; font-size: 13px; }"
+                    // Secondary: a borderless fill; primary: the near-black fill.
+                    "QPushButton { border: 1px solid transparent; border-radius: 8px; height: 32px; padding: 0 12px;"
+                    "  background: %2; color: %3; font-size: 13px; }"
                     "QPushButton:hover { background: %5; }"
                     "QPushButton:focus { outline: 0; }"
                     "QPushButton[primary=\"true\"] { background: %3; color: %1; border-color: %3; }"
                     "QPushButton[primary=\"true\"]:hover { background: %6; }"
                     "QPushButton[destructive=\"true\"] { color: %7; background: %8; border-color: transparent; }"
                     "QPushButton[destructive=\"true\"]:hover { background: %9; }")
-                    .arg(theme::raised().name(), borderCss, theme::text().name(),
-                         theme::muted().name(), hoverCss, theme::primaryHover().name(),
+                    .arg(theme::raised().name(), theme::rgbaCss(theme::secondaryFill()), theme::text().name(),
+                         theme::muted().name(), theme::rgbaCss(theme::secondaryFillHover()), theme::primaryHover().name(),
                          theme::dangerText().name(), theme::dangerBg().name(),
-                         theme::dangerBgHover().name()));
+                         theme::dangerBgHover().name()) +
+                // Primary greys out while the window is inactive; destructive keeps its own fill.
+                theme::primaryFillCss(QStringLiteral("QPushButton[primary=\"true\"]")) +
+                QStringLiteral("QPushButton[destructive=\"true\"] { background: %1; border-color: transparent; }"
+                               "QPushButton[destructive=\"true\"]:hover { background: %2; }")
+                    .arg(theme::dangerBg().name(), theme::dangerBgHover().name()));
   bodyScroll_->setStyleSheet(scrollAreaStyle(true));
   if (auto* feedback = findChild<QLabel*>(QStringLiteral("conflictError"))) {
     feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
-  }
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) {
-    shadow->setColor(theme::modalShadowColor());
   }
   update();
 }
@@ -1474,7 +1493,7 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
     const QPixmap picture = surfacePicture(dialog);
     if (own) own->setEnabled(ownEnabled);
     auto* ghost = new SurfaceGhost(host, QRect(scrim->mapTo(host, dialog->pos()), dialog->size()), picture);
-    auto* effect = new SurfaceEffect(ghost, theme::Elevation::Modal, QPointF(0, 0), 1.0, false);
+    auto* effect = new SurfaceEffect(ghost, theme::Elevation::Card, QPointF(0, 0), 1.0, false, cardRadius(dialog));
     ghost->setGraphicsEffect(effect);
     ghost->show();
     ghost->raise();
@@ -1613,7 +1632,7 @@ QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level, QPo
 }
 
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) {
-  return createSurfaceEffect(owner, theme::Elevation::Floating);
+  return createSurfaceEffect(owner, theme::Elevation::Card);
 }
 
 void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale) {
@@ -1625,7 +1644,7 @@ void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toS
   const QPixmap picture = surfacePicture(widget);
   if (own) own->setEnabled(ownEnabled);
   auto* ghost = new SurfaceGhost(widget->parentWidget(), widget->geometry(), picture);
-  auto* effect = new SurfaceEffect(ghost, level, to, toScale, false);
+  auto* effect = new SurfaceEffect(ghost, level, to, toScale, false, cardRadius(widget));
   ghost->setGraphicsEffect(effect);
   ghost->stackUnder(widget);
   ghost->show();

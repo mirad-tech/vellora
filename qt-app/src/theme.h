@@ -3,6 +3,13 @@
 #pragma once
 
 #include <QColor>
+#include <QEasingCurve>
+#include <QList>
+#include <QMargins>
+#include <QPaintDevice>
+#include <QPainter>
+#include <QPen>
+#include <cmath>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -75,18 +82,54 @@ inline QString rgbaCss(const QColor& colour) {
       .arg(QString::number(colour.alphaF(), 'f', 3));
 }
 
-inline QColor bg() { return pick(QColor("#f9f9f7"), QColor("#181817")); }
-inline QColor surface() { return pick(QColor("#fcfcfb"), QColor("#1e1e1c")); }
-inline QColor raised() { return pick(QColor("#ffffff"), QColor("#262624")); }
+// ---------------------------------------------------------------- Colours
+// Values from the open-claude-ui teardown of the CDS tokens (cds-theme.css,
+// gray ramp gray-0 ... gray-900). Light first, dark second.
+//   bg()       --cds-surface-0: window, toolbar, sidebar   (gray-20 / gray-900)
+//   surface()  --cds-surface-1: the document canvas        (gray-10 / gray-850)
+//   raised()   --cds-surface-2: cards, panels, dialogs     (gray-0  / gray-830)
+//   popover()  --cds-surface-popover: menus, select lists  (gray-0  / gray-750)
+inline QColor bg() { return pick(QColor("#f9f9f7"), QColor("#0b0b0b")); }
+inline QColor surface() { return pick(QColor("#fcfcfb"), QColor("#151515")); }
+inline QColor raised() { return pick(QColor("#ffffff"), QColor("#1a1a19")); }
+inline QColor popover() { return pick(QColor("#ffffff"), QColor("#2c2c2a")); }
+// Neutral text scale: --cds-text-primary / -secondary / -muted. text() is also
+// the primary (near-black) control fill, so it keeps Vellora's own values.
 inline QColor text() { return pick(QColor("#0b0b0b"), QColor("#ededeb")); }
-inline QColor muted() { return pick(QColor("#52514e"), QColor("#a3a29e")); }
-inline QColor faint() { return pick(QColor("#898781"), QColor("#767570")); }
+inline QColor muted() { return pick(QColor("#52514e"), QColor("#c3c2b7")); }
+inline QColor faint() { return pick(QColor("#898781"), QColor("#898781")); }
 inline QColor disabled() { return pick(QColor("#b6b5b2"), QColor("#5c5b57")); }
+
+// ---------------------------------------------------------------- Accent roles
+// Vellora's accent scheme, kept in one place so a later switch is a token
+// change only: near-black primary controls (text() / primaryHover()), a warm
+// selection and warm search hits, and the blue accent for links only.
 inline QColor primaryHover() { return pick(QColor("#2c2c2a"), QColor("#d8d8d4")); }
+// Window-inactive desaturation (CDS [data-window-active=false]): while none of
+// Vellora's windows is active, primary fills turn gray-450 (hover gray-400) in
+// both themes, so the app reads as in the background. Offscreen test runs
+// have no active window at all and count as active.
+inline bool windowActive() {
+  const QVariant forced = appProperty("velloraTestWindowInactive");
+  if (forced.isValid()) return !forced.toBool();
+  if (QGuiApplication::instance() == nullptr) return true;
+  const QString platform = QGuiApplication::platformName();
+  if (platform == QLatin1String("offscreen") || platform == QLatin1String("minimal")) return true;
+  return QGuiApplication::applicationState() == Qt::ApplicationActive;
+}
+inline QColor primaryFill() { return windowActive() ? text() : QColor("#7b7974"); }
+inline QColor primaryFillHover() { return windowActive() ? primaryHover() : QColor("#898781"); }
+// The primary fill for a style sheet selector, appended after its own rules.
+inline QString primaryFillCss(const QString& selector) {
+  return QStringLiteral("%1 { background: %2; border-color: %2; } %1:hover { background: %3; }")
+      .arg(selector, primaryFill().name(), primaryFillHover().name());
+}
 inline QColor accent() { return pick(QColor("#184f95"), QColor("#6cb0f5")); }
 inline QColor linkUnderline() { return pick(QColor("#86b6ef"), QColor("#3b6ea5")); }
+// Kept for tests that prove it is never drawn: Vellora paints no focus ring,
+// outline or focus border anywhere (see AppStyle).
 inline QColor focusRing() { return pick(QColor("#2a78d6"), QColor("#5aa3f0")); }
-inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#292926")); }
+inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#20201f")); }
 // Vellora-specific warm selection, not an official Claude brand token. Search hits
 // deliberately retain their separate hit()/searchCurrentBg() colours.
 inline QColor selectionBg() { return pick(QColor("#e8d8c8"), QColor("#4a3b2e")); }
@@ -105,56 +148,151 @@ inline QColor dangerText() { return pick(QColor("#a33125"), QColor("#f08070")); 
 inline QColor dangerBg() { return pick(QColor("#faeeeb"), QColor("#3b2220")); }
 inline QColor dangerBgHover() { return pick(QColor("#f5dfd9"), QColor("#4b2b28")); }
 
+// The --cds-alpha-* ramp: the primary ink (gray-900 light, gray-0 dark) at a
+// fixed opacity, so lines and fills sit on any surface.
 inline QColor inkAlpha(int lightAlpha, int darkAlpha) {
-  return pick(QColor(11, 11, 11, lightAlpha), QColor(240, 240, 236, darkAlpha));
+  return pick(QColor(11, 11, 11, lightAlpha), QColor(255, 255, 255, darkAlpha));
 }
-inline QColor border() { return inkAlpha(26, 28); }
-inline QColor borderStrong() { return inkAlpha(51, 56); }
-inline QColor hover() { return inkAlpha(13, 18); }
-inline QColor pressed() { return inkAlpha(23, 30); }
+inline QColor border() { return inkAlpha(26, 26); }         // alpha-2, 10 %
+inline QColor borderStrong() { return inkAlpha(51, 51); }   // alpha-3, 20 %
+inline QColor hover() { return inkAlpha(13, 13); }          // alpha-1, fill-ghost-hover
+inline QColor pressed() { return inkAlpha(26, 26); }        // alpha-2, fill-ghost-selected
+// Secondary buttons: a borderless fill (CdsButton secondary).
+inline QColor secondaryFill() { return pick(QColor(0, 0, 0, 15), QColor(255, 255, 255, 26)); }
+inline QColor secondaryFillHover() { return pick(QColor(0, 0, 0, 26), QColor(255, 255, 255, 38)); }
+// Segmented control: --cds-segmented-track / -thumb.
+inline QColor segmentedTrack() { return pick(QColor(0, 0, 0, 15), QColor(255, 255, 255, 20)); }
+inline QColor segmentedThumb() { return popover(); }
 inline QColor scrollbarThumb() { return borderStrong(); }
-inline QColor scrollbarThumbHover() { return inkAlpha(89, 97); }
-inline QColor codeScrollTrack() { return inkAlpha(16, 20); }
-inline QColor codeScrollThumb() { return inkAlpha(70, 76); }
-inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)); }
-inline QColor shadowColor() { return pick(QColor(0, 0, 0, 25), QColor(0, 0, 0, 75)); }
-inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 30), QColor(0, 0, 0, 100)); }
-// One layer of a self-drawn menu shadow (menus, select lists): a few of these
-// stacked and spread downwards add up to a soft edge.
-inline QColor menuShadowLayer() { return pick(QColor(0, 0, 0, 4), QColor(0, 0, 0, 10)); }
+inline QColor scrollbarThumbHover() { return inkAlpha(89, 89); }
+inline QColor codeScrollTrack() { return inkAlpha(16, 16); }
+inline QColor codeScrollThumb() { return inkAlpha(70, 70); }
+// The dialog backdrop: black at 40 %, as the confirmation dialog's bg-black/40.
+inline QColor scrim() { return QColor(0, 0, 0, 102); }
 
-// How far a surface sits above the page, one shadow per level so every layer
-// reads the same way: the higher it floats, the softer and lower its shadow.
-//   Popover:  menus and select lists, right next to what opened them.
-//   Floating: panels over the document (search, floating sidebar, notices).
-//   Modal:    dialogs over the dimmed window.
-enum class Elevation { None, Popover, Floating, Modal };
-struct ShadowSpec {
-  qreal blur = 0;
-  qreal offsetY = 0;
+// ---------------------------------------------------------------- Geometry
+// Device-independent pixels, the same on every platform.
+inline int radiusRow() { return 6; }       // --cds-radius--xs: rows inside menus and lists
+inline int radiusControl() { return 8; }   // --cds-radius: buttons, selects, segments
+inline int radiusCard() { return 12; }     // --cds-panel-radius: cards and floating panels
+inline int radiusInput() { return 14; }    // --cds-radius-composer: search and filter fields
+inline int radiusDialog() { return 16; }   // --cds-radius-dialog
+inline int controlHeight() { return 32; }  // --cds-h-control
+// --cds-gap-*: 8 / 12 / 16 / 28 / 40.
+inline int gapXs() { return 8; }
+inline int gapSm() { return 12; }
+inline int gapMd() { return 16; }
+inline int gapLg() { return 28; }
+inline int gapXl() { return 40; }
+inline int scrollFadeSize() { return 28; }  // --cds-scroll-fade-size
+
+// A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
+// one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
+inline qreal hairlineWidth(qreal devicePixelRatio) {
+  return devicePixelRatio > 1.0 ? 1.0 / devicePixelRatio : 1.0;
+}
+inline qreal hairlineWidth(const QPainter& painter) {
+  return hairlineWidth(painter.device() ? painter.device()->devicePixelRatioF() : 1.0);
+}
+enum HairlineSide { HairlineTop = 1, HairlineRight = 2, HairlineBottom = 4, HairlineLeft = 8, HairlineAll = 15 };
+// Strokes the inside edge of `outer` (a widget's rectangle): all four sides
+// round `radius`, or only the sides asked for, straight.
+inline void paintHairline(QPainter& painter, const QRectF& outer, int sides, qreal radius,
+                          const QColor& colour = border()) {
+  if (sides == 0 || outer.isEmpty()) return;
+  const qreal w = hairlineWidth(painter);
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setBrush(Qt::NoBrush);
+  painter.setPen(QPen(colour, w, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+  const QRectF line = outer.adjusted(w / 2, w / 2, -w / 2, -w / 2);
+  if (sides == HairlineAll) {
+    if (radius > 0) painter.drawRoundedRect(line, qMax<qreal>(0, radius - w / 2), qMax<qreal>(0, radius - w / 2));
+    else painter.drawRect(line);
+  } else {
+    if (sides & HairlineTop) painter.drawLine(QPointF(outer.left(), line.top()), QPointF(outer.right(), line.top()));
+    if (sides & HairlineBottom) painter.drawLine(QPointF(outer.left(), line.bottom()), QPointF(outer.right(), line.bottom()));
+    if (sides & HairlineLeft) painter.drawLine(QPointF(line.left(), outer.top()), QPointF(line.left(), outer.bottom()));
+    if (sides & HairlineRight) painter.drawLine(QPointF(line.right(), outer.top()), QPointF(line.right(), outer.bottom()));
+  }
+  painter.restore();
+}
+
+// ---------------------------------------------------------------- Card shadow
+// The one shadow left in the app: --cds-panel-shadow's --cds-shadow-sm, under
+// cards only (dialogs, floating panels, settings cards). Menus, select lists,
+// popovers and tooltips have none. Self-painted, so it is the same everywhere.
+//   light: 0 1px 2px gray-900/6 %, 0 2px 8px gray-900/8 %
+//   dark:  0 1px 2px gray-900/8 %, 0 2px 8px rgba(0,0,0,.24)
+struct ShadowLayer {
+  qreal offsetY;
+  qreal blur;
   QColor color;
 };
-inline ShadowSpec shadow(Elevation level) {
-  switch (level) {
-    case Elevation::Popover: return {16, 4, pick(QColor(0, 0, 0, 19), QColor(0, 0, 0, 68))};
-    case Elevation::Floating: return {24, 8, shadowColor()};
-    case Elevation::Modal: return {48, 16, modalShadowColor()};
-    case Elevation::None: break;
+inline QList<ShadowLayer> cardShadow() {
+  return isDark() ? QList<ShadowLayer>{{1, 2, QColor(11, 11, 11, 20)}, {2, 8, QColor(0, 0, 0, 61)}}
+                  : QList<ShadowLayer>{{1, 2, QColor(11, 11, 11, 15)}, {2, 8, QColor(11, 11, 11, 20)}};
+}
+// How far the card shadow reaches past the card on each side.
+inline QMargins cardShadowMargins() { return QMargins(4, 3, 4, 6); }
+// Paints the card shadow under the rounded rectangle `card`: each layer as a
+// stack of faint rounded rectangles stepping through its blur, the CSS box
+// shadow's soft edge without a blur pass.
+inline void paintCardShadow(QPainter& painter, const QRectF& card, qreal radius) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  for (const ShadowLayer& layer : cardShadow()) {
+    const int steps = qMax(2, qRound(layer.blur));
+    QColor step = layer.color;
+    step.setAlphaF(1.0 - std::pow(1.0 - layer.color.alphaF(), 1.0 / steps));
+    painter.setBrush(step);
+    for (int i = 0; i < steps; ++i) {
+      // From blur/2 outside the edge to blur/2 inside it.
+      const qreal grow = layer.blur / 2 - (i + 0.5) * layer.blur / steps;
+      const QRectF rect = card.translated(0, layer.offsetY).adjusted(-grow, -grow, grow, grow);
+      const qreal r = qMax<qreal>(0, radius + grow);
+      painter.drawRoundedRect(rect, r, r);
+    }
   }
-  return {0, 0, QColor(0, 0, 0, 0)};
+  painter.restore();
 }
 
-// Every pop-up menu in the app (document, source, file tree, export): a raised
-// card with the hover row, separators and disabled rows in theme colours.
+// How far a surface sits above the page. A card gets the card shadow; every
+// other surface (menus, select lists, the settings page) gets none.
+enum class Elevation { None, Card };
+
+// ---------------------------------------------------------------- Motion
+// --cds-dur-*: fast 60 / snap 120 / base 200 / sheet 300 / slow 450 ms.
+constexpr int kDurFast = 60;
+constexpr int kDurSnap = 120;
+constexpr int kDurBase = 200;
+constexpr int kDurSheet = 300;
+constexpr int kDurSlow = 450;
+inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
+  QEasingCurve curve(QEasingCurve::BezierSpline);
+  curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1));
+  return curve;
+}
+inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cds-ease-out
+inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
+inline QEasingCurve easeOvershoot() { return bezier(.34, 1.3, .64, 1); } // --cds-ease-overshoot
+
+// Every pop-up menu in the app (document, source, file tree, export): a
+// popover card in theme colours. A top-level pop-up can only be see-through
+// where a compositor runs, so menus are opaque and square on every platform;
+// their hairline is painted on top (hairline.h) and the 1px transparent border
+// keeps its room.
 inline QString menuCss() {
   return QStringLiteral(
-             "QMenu { background: %1; border: 1px solid %2; border-radius: 8px; padding: 4px; color: %3; font-size: 13px; }"
-             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; background: transparent; }"
-             "QMenu::item:selected { background: %4; }"
-             "QMenu::item:disabled { color: %5; }"
+             "QMenu { background: %1; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %2; font-size: 13px; }"
+             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: %6px; background: transparent; }"
+             "QMenu::item:selected { background: %3; }"
+             "QMenu::item:disabled { color: %4; }"
              "QMenu::item:disabled:selected { background: transparent; }"
-             "QMenu::separator { height: 1px; background: %2; margin: 4px 8px; }")
-      .arg(raised().name(), rgbaCss(border()), text().name(), rgbaCss(hover()), disabled().name());
+             "QMenu::separator { height: 1px; background: %5; margin: 4px 8px; }")
+      .arg(popover().name(), text().name(), rgbaCss(hover()), disabled().name(), rgbaCss(border()))
+      .arg(radiusRow());
 }
 
 inline QString verticalScrollBarCss(bool zeroBorder = false) {
@@ -175,6 +313,14 @@ inline void onColorSchemeChanged(Receiver* receiver, Slot&& slot) {
   }
 }
 
+// The application becoming active or inactive (primaryFill() changes).
+template <typename Receiver, typename Slot>
+inline void onWindowActivityChanged(Receiver* receiver, Slot&& slot) {
+  if (auto* app = qobject_cast<QGuiApplication*>(QGuiApplication::instance())) {
+    QObject::connect(app, &QGuiApplication::applicationStateChanged, receiver, std::forward<Slot>(slot));
+  }
+}
+
 inline QPalette appPalette(QPalette palette = QPalette()) {
   const bool dark = isDark();
   const QColor window = bg(), base = raised(), fg = text(), dis = disabled();
@@ -188,7 +334,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
       {QPalette::ButtonText, fg},
       {QPalette::BrightText, searchCurrentText()},
       {QPalette::PlaceholderText, faint()},
-      {QPalette::ToolTipBase, base},
+      {QPalette::ToolTipBase, popover()},
       {QPalette::ToolTipText, fg},
       {QPalette::Link, accent()},
       {QPalette::LinkVisited, accent()},
@@ -204,9 +350,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
   return selectionPalette(palette);
 }
 
-inline int radiusControl() { return 8; }
 inline int toolbarHeight() { return 52; }
-inline int controlHeight() { return 32; }
 inline int searchWidth() { return 360; }
 // Settings > Reading width and Text size, kept on the application like the
 // theme mode. Without a choice: the designed 800 px column and 16 px body.

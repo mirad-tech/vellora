@@ -29,12 +29,13 @@ class QHBoxLayout;
 class QVBoxLayout;
 class QScrollArea;
 
-// A surface's shadow at its elevation plus its way in: each time it is shown
+// A surface's elevation (a card gets the card shadow, nothing else has one)
+// plus its way in: each time it is shown
 // it fades in while travelling from `from` (pixels away from its place, the
 // side it comes from) and growing from `fromScale`.
 QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level,
                                      QPointF from = QPointF(0, -4), qreal fromScale = 1.0);
-// The floating outline's surface: floating shadow, in from just above.
+// The floating outline's surface: card shadow, in from just above.
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
 // Its way out, the reverse: a picture of `widget` stays where it was and
 // fades while travelling to `to` (and shrinking to `toScale`). Call it just

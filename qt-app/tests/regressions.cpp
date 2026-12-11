@@ -1338,6 +1338,10 @@ class NativeRegressions : public QObject {
     QVERIFY(!menu.internalWinId());
     QVERIFY(!child->internalWinId());
     QVERIFY(!child->testAttribute(Qt::WA_NativeWindow));
+    // Opaque and without the system's drop shadow on every platform: no
+    // see-through shadow margin that only a compositor can show.
+    QVERIFY(!menu.testAttribute(Qt::WA_TranslucentBackground));
+    QVERIFY(menu.windowFlags().testFlag(Qt::NoDropShadowWindowHint));
   }
 
   void rightClickMenusShareTheAppMenuStyle() {
@@ -1366,10 +1370,8 @@ class NativeRegressions : public QObject {
       QApplication::sendEvent(target, &event);
       QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
       QCOMPARE(seen.value(0), view == document ? QStringLiteral("documentMenu") : QStringLiteral("sourceMenu"));
-      // The app's menu card exactly, with a margin round it for its own small
-      // shadow in place of the system's.
-      QVERIFY2(style.startsWith(theme::menuCss()), qPrintable(style));
-      QVERIFY2(style.contains(QStringLiteral("margin: 10px")), qPrintable(style));
+      // The app's menu card exactly: no shadow margin round it.
+      QCOMPARE(style, theme::menuCss());
       // Same Chinese labels with their shortcuts in both views, not Qt's own menu.
       QVERIFY2(seen.contains(ui::tr("复制") + QStringLiteral("|Ctrl+C")), qPrintable(seen.join(", ")));
       QVERIFY2(seen.contains(ui::tr("全选") + QStringLiteral("|Ctrl+A")), qPrintable(seen.join(", ")));

@@ -59,6 +59,7 @@
 #include <type_traits>
 
 #include "bridge.h"
+#include "hairline.h"
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -4670,7 +4671,7 @@ void DocumentView::scrollToHeadingPosition(int position) {
     connect(scroll, &QScrollBar::sliderPressed, this, &DocumentView::stopHeadingScroll);
     connect(scroll, &QScrollBar::actionTriggered, this, [this](int) { stopHeadingScroll(); });
   }
-  headingScroll_->setDuration(qBound(180, qAbs(target - scroll->value()) / 4, 450));
+  headingScroll_->setDuration(qBound(180, qAbs(target - scroll->value()) / 4, theme::kDurSlow));
   headingScroll_->setStartValue(scroll->value());
   headingScroll_->setEndValue(target);
   headingScroll_->start();
@@ -5468,10 +5469,10 @@ bool DocumentView::editMathAt(int position) {
   const bool display = format.boolProperty(MathDisplayProperty);
   auto* frame = new QFrame(viewport());
   frame->setObjectName(QStringLiteral("MathEditor"));
-  frame->setStyleSheet(QStringLiteral("#MathEditor{background:%1;border:1px solid %2;border-radius:8px;}"
-                                      "QPlainTextEdit{background:transparent;border:none;color:%3;}")
-                           .arg(theme::surface().name(QColor::HexArgb), theme::border().name(QColor::HexArgb),
-                                theme::text().name(QColor::HexArgb)));
+  frame->setStyleSheet(QStringLiteral("#MathEditor{background:%1;border:1px solid transparent;border-radius:8px;}"
+                                      "QPlainTextEdit{background:transparent;border:none;color:%2;}")
+                           .arg(theme::surface().name(QColor::HexArgb), theme::text().name(QColor::HexArgb)));
+  hairline::set(frame, theme::HairlineAll, theme::radiusControl());
   auto* layout = new QVBoxLayout(frame);
   layout->setContentsMargins(6, 6, 6, 6);
   layout->setSpacing(4);

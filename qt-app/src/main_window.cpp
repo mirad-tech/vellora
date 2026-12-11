@@ -1276,7 +1276,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
   QPointer<QLabel> leaving;
   if (!visible && motion && side_->isVisible()) {
     if (sideFloating_) {
-      leaveSurface(side_, QPointF(-12, 0), theme::Elevation::Floating);
+      leaveSurface(side_, QPointF(-12, 0), theme::Elevation::Card);
     } else {
       leaving = new QLabel(body_);
       leaving->setObjectName(QStringLiteral("sidebarGhost"));
@@ -2182,7 +2182,7 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
     });
     connect(updateNotice_, &UpdateNotice::dismissed, this, [this] {
       // Back down into the corner it came up from.
-      if (updateNotice_) leaveSurface(updateNotice_, QPointF(0, 8), theme::Elevation::Floating);
+      if (updateNotice_) leaveSurface(updateNotice_, QPointF(0, 8), theme::Elevation::Card);
       if (updateNotice_) updateNotice_->deleteLater();
       updateNotice_.clear();
       updateToolbarAutoHide();

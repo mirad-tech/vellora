@@ -37,6 +37,7 @@
 #include <algorithm>
 
 #include "chrome.h"
+#include "hairline.h"
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -479,18 +480,19 @@ void FileTreePanel::applyTheme() {
           "QLabel#fileTreeTitle { color: %1; font-size: 12px; }"
           "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
           "QLabel#fileTreeEmptyHint { color: %7; font-size: 12px; }"
-          "#fileTreePanel QPushButton { border: 1px solid %3; border-radius: 8px; padding: 0 12px;"
-          "  background: transparent; color: %5; font-size: 13px; }"
-          "#fileTreePanel QPushButton:hover { background: %2; }"
+          "#fileTreePanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
+          "  background: %8; color: %5; font-size: 13px; }"
+          "#fileTreePanel QPushButton:hover { background: %9; }"
           "#fileTreePanel QPushButton:focus { outline: 0; }"
           "QTreeView { background: transparent; border: 0; outline: 0; show-decoration-selected: 0;"
           "  selection-background-color: transparent; }"
           "QTreeView::item { border: 0; }"
           "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"
-          "QLineEdit#fileTreeRenameEditor { border: 1px solid %3; border-radius: 6px; padding: 0 5px;"
+          "QLineEdit#fileTreeRenameEditor { border: 1px solid transparent; border-radius: 6px; padding: 0 5px;"
           "  background: %4; color: %5; font-size: 13px; selection-background-color: %6; selection-color: %5; }")
-          .arg(theme::muted().name(), hover, theme::rgbaCss(theme::borderStrong()), theme::raised().name(),
-               theme::text().name(), theme::selectionBg().name(), theme::faint().name()) +
+          .arg(theme::muted().name(), hover, theme::raised().name(),
+               theme::text().name(), theme::selectionBg().name(), theme::faint().name(),
+               theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
       theme::verticalScrollBarCss(true));
   newButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
   folderButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
@@ -872,6 +874,7 @@ void FileTreePanel::openRenameEditor(const QModelIndex& index, const QString& pa
   tree_->setCurrentIndex(index);
   renameEditor_ = new QLineEdit(tree_->viewport());
   renameEditor_->setObjectName(QStringLiteral("fileTreeRenameEditor"));
+  hairline::set(renameEditor_, theme::HairlineAll, theme::radiusRow(), true);
   renameEditor_->setAccessibleName(ui::tr("重命名"));
   const QString name = QFileInfo(path).fileName();
   renameEditor_->setText(name);
@@ -1029,20 +1032,20 @@ void SidePanel::setFloating(bool floating) {
   if (floating_ == floating) return;
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
-  // Floating: the floating shadow, and in from the window's left edge, where
+  // Floating: the card shadow, and in from the window's left edge, where
   // the docked sidebar lives.
-  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Floating, QPointF(-12, 0)) : nullptr);
+  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Card, QPointF(-12, 0)) : nullptr);
   applyTheme();
 }
 
 void SidePanel::applyTheme() {
-  const QString border = theme::rgbaCss(theme::border());
   const QString hover = theme::rgbaCss(theme::hover());
   const QString panel = floating_
-      ? QStringLiteral("#sidePanel { background: %1; border: 1px solid %2; border-radius: 12px; }")
-            .arg(theme::raised().name(), border)
-      : QStringLiteral("#sidePanel { background: %1; border: 0; border-right: 1px solid %2; border-radius: 0; }")
-            .arg(theme::bg().name(), border);
+      ? QStringLiteral("#sidePanel { background: %1; border: 1px solid transparent; border-radius: %2px; }")
+            .arg(theme::raised().name()).arg(theme::radiusCard())
+      : QStringLiteral("#sidePanel { background: %1; border: 0; border-right: 1px solid transparent; border-radius: 0; }")
+            .arg(theme::bg().name());
+  hairline::set(this, floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight), floating_ ? theme::radiusCard() : 0);
   setStyleSheet(panel + QStringLiteral(
       "QToolButton#sideTab { border: 1px solid transparent; border-radius: 6px; background: transparent;"
       "  color: %1; padding: 0 10px; font-size: 12px; }"
