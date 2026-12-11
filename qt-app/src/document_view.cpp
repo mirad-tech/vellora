@@ -1127,6 +1127,8 @@ struct DocumentView::BuildContext {
   QTextCursor cursor;
   int currentNode = -1;
   int quoteDepth = 0;
+  // Inside a footnote definition (Export as PDF): no first-line indent.
+  bool inFootnote = false;
   QVariantList quoteListInsets;
   int currentListDepth = -1;
   bool firstContent = true;
@@ -1295,6 +1297,25 @@ struct DocumentView::BuildContext {
     into.insertText(run.value(QStringLiteral("text")).toString(), format);
   }
 
+  // A footnote's number, raised as in the HTML export (Export as PDF only): a
+  // reference links to its definition, and the definition's number is the
+  // place that link names.
+  void insertFootnoteRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base, bool reference) {
+    QTextCharFormat format = base;
+    applyRunMarks(format, run);
+    format.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+    const QString label = run.value(QStringLiteral("label")).toString();
+    if (reference) {
+      format.setAnchor(true);
+      // prepareExport decodes it back to the label, whatever its characters.
+      format.setAnchorHref(QStringLiteral("#") + QString::fromLatin1(QUrl::toPercentEncoding(label)));
+    } else {
+      format.setAnchorNames({label});
+    }
+    into.insertText(QString::number(run.value(QStringLiteral("number")).toInt()), format);
+    if (!reference) into.insertText(QStringLiteral(" "), base);
+  }
+
   void insertRuns(QTextCursor& into, const QJsonArray& runs, const QTextCharFormat& base) {
     for (const QJsonValue& value : runs) {
       const QJsonObject run = value.toObject();
@@ -1310,6 +1331,8 @@ struct DocumentView::BuildContext {
         insertInlineCodeRun(into, run, base);
       } else if (kind == QStringLiteral("math")) {
         insertMathRun(into, run, base);
+      } else if (kind == QStringLiteral("footnoteRef") || kind == QStringLiteral("footnoteLabel")) {
+        insertFootnoteRun(into, run, base, kind == QStringLiteral("footnoteRef"));
       } else {
         insertInlineTextRun(into, run, base);
       }
@@ -1361,7 +1384,7 @@ struct DocumentView::BuildContext {
       format.setAlignment(currentAlignment);
     } else if (displayMath) {
       format.setAlignment(Qt::AlignHCenter);
-    } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0) {
+    } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0 && !inFootnote) {
       format.setTextIndent(chineseFirstLineIndent(runText(runs)));
     }
     openBlock(format, segment);
@@ -1686,6 +1709,28 @@ struct DocumentView::BuildContext {
     insertInvisibleAnchorText(cursor);
   }
 
+  // A footnote definition (Export as PDF): its blocks, the first one opened by
+  // the footnote's number, as the HTML export writes it.
+  void insertFootnoteBlock(const QJsonObject& block, int depth, int segment) {
+    const QJsonObject label{{QStringLiteral("kind"), QStringLiteral("footnoteLabel")},
+                            {QStringLiteral("label"), block.value(QStringLiteral("label"))},
+                            {QStringLiteral("number"), block.value(QStringLiteral("number"))}};
+    QJsonArray blocks = block.value(QStringLiteral("blocks")).toArray();
+    QJsonObject first = blocks.isEmpty() ? QJsonObject() : blocks.first().toObject();
+    if (first.value(QStringLiteral("type")).toString() == QStringLiteral("paragraph")) {
+      QJsonArray runs = first.value(QStringLiteral("runs")).toArray();
+      runs.prepend(label);
+      first.insert(QStringLiteral("runs"), runs);
+      blocks.replace(0, first);
+    } else {
+      blocks.prepend(QJsonObject{{QStringLiteral("type"), QStringLiteral("paragraph")},
+                                 {QStringLiteral("runs"), QJsonArray{label}}});
+    }
+    const bool outer = std::exchange(inFootnote, true);
+    insertBlocks(blocks, depth, segment);
+    inFootnote = outer;
+  }
+
   void insertBlocks(const QJsonArray& list, int depth, int inheritedSegment) {
     if (depth > 16) return;
 
@@ -1723,6 +1768,8 @@ struct DocumentView::BuildContext {
         insertTableBlock(block, segment);
       } else if (type == QStringLiteral("hr")) {
         insertHorizontalRuleBlock(segment);
+      } else if (type == QStringLiteral("footnote")) {
+        insertFootnoteBlock(block, depth, segment);
       } else {
         handled = false;
       }
@@ -5659,11 +5706,12 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       if (!fragment.isValid() || !fragment.charFormat().isAnchor()) continue;
       QTextCharFormat format = fragment.charFormat();
       const QString href = format.anchorHref();
-      if (href.isEmpty()) continue;
-      if (!linkAllowed(href)) {
-        // Not a link the PDF may carry (a script, a local file): its text stays.
-        format.setAnchor(false);
-        format.setAnchorHref(QString());
+      if (href.isEmpty() || !linkAllowed(href)) {
+        // Not a link the PDF may carry (a script, a local file, no target): its
+        // text stays. The PDF writer links any text that has an href, an empty
+        // one included, so the href goes.
+        format.clearProperty(QTextFormat::IsAnchor);
+        format.clearProperty(QTextFormat::AnchorHref);
         changes.append({fragment.position(), fragment.length(), format});
         continue;
       }

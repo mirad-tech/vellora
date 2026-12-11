@@ -184,6 +184,11 @@ fn runs_json(inlines: &[Inline]) -> Value {
         "altOriginal": alt_source.as_ref().map(|saved| &saved.original),
         "reference": reference.as_ref().map(reference_json),
       })),
+      Inline::FootnoteReference { label, number, marks } => {
+        let mut run = json!({ "kind": "footnoteRef", "label": label, "number": number });
+        insert_marks(&mut run, marks);
+        runs.push(run);
+      }
     }
   }
   Value::Array(runs)
@@ -302,6 +307,9 @@ fn block_json(block: &Block, depth: usize) -> Value {
     }
     Block::HorizontalRule => json!({ "type": "hr" }),
     Block::RawSource(text) => json!({ "type": "raw", "text": text }),
+    Block::FootnoteDefinition { label, number, blocks } => {
+      json!({ "type": "footnote", "label": label, "number": number, "blocks": blocks_json(blocks, depth) })
+    }
   }
 }
 
@@ -576,7 +584,8 @@ pub unsafe extern "C" fn vellora_export_html_n(content: *const u8, content_len: 
 }
 
 /// The plan of a document for Export as PDF: `{ok, frontMatter, plan}`. The
-/// plan is the reading view's (same segments, same outline ids); `frontMatter`
+/// plan is the reading view's (same outline ids) plus footnotes, which the
+/// HTML export has too (`vellora_md::parse::parse_for_export`); `frontMatter`
 /// is true when its first segment is a YAML header the export leaves out, by
 /// the rule the HTML export uses (`vellora_md::parse::yaml_header_end_line`).
 ///
@@ -592,7 +601,10 @@ pub unsafe extern "C" fn vellora_export_plan_n(content: *const u8, content_len: 
       let lines: Vec<&str> = body.lines().collect();
       vellora_md::parse::yaml_header_end_line(&lines) > 0
     };
-    Ok((json!({ "ok": true, "frontMatter": front_matter }), Some(vellora_md::parse(&content))))
+    Ok((
+      json!({ "ok": true, "frontMatter": front_matter }),
+      Some(vellora_md::parse::parse_for_export(&content)),
+    ))
   })
 }
 
@@ -947,7 +959,9 @@ fn note_block(block: &Block, found: &mut Vec<String>, depth: usize) {
   }
   match block {
     Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => note_inlines(inlines, found),
-    Block::BlockQuote(blocks) => blocks.iter().for_each(|block| note_block(block, found, depth + 1)),
+    Block::BlockQuote(blocks) | Block::FootnoteDefinition { blocks, .. } => {
+      blocks.iter().for_each(|block| note_block(block, found, depth + 1))
+    }
     Block::List(list) => list.items.iter().flatten().for_each(|block| note_block(block, found, depth + 1)),
     Block::Table(table) => {
       table.header.iter().for_each(|cell| note_inlines(cell, found));
@@ -1237,6 +1251,61 @@ mod tests {
         assert_eq!(outline[0]["id"], "heading-t");
       }
     }
+  }
+
+  #[test]
+  fn export_plan_numbers_footnotes_as_the_html_export() {
+    // Adjacent definitions, a repeated reference, one in a heading and a table,
+    // a definition before its first use, a Unicode label and a missing one.
+    let text = "# 标题[^b]\n\n正文[^a] 再次[^a] 缺失[^none]。\n\n| 列 |\n|---|\n| 格[^注 1] |\n\n\
+                [^c]: 先定义。\n[^a]: 第一条。\n[^b]: 第二条。\n[^注 1]: 第三条。\n\n后文[^c]\n";
+    let reply = read_result(unsafe { vellora_export_plan_n(text.as_ptr(), text.len()) });
+    let blocks = reply["plan"]["blocks"].as_array().unwrap();
+    let mut refs = Vec::new();
+    let mut defs = Vec::new();
+    fn walk(value: &Value, refs: &mut Vec<(String, u64)>, defs: &mut Vec<(String, u64, String)>) {
+      match value {
+        Value::Object(map) => {
+          if map.get("kind").and_then(Value::as_str) == Some("footnoteRef") {
+            refs.push((map["label"].as_str().unwrap().to_string(), map["number"].as_u64().unwrap()));
+          }
+          if map.get("type").and_then(Value::as_str) == Some("footnote") {
+            let text = map["blocks"][0]["runs"][0]["text"].as_str().unwrap_or_default().to_string();
+            defs.push((map["label"].as_str().unwrap().to_string(), map["number"].as_u64().unwrap(), text));
+          }
+          map.values().for_each(|child| walk(child, refs, defs));
+        }
+        Value::Array(items) => items.iter().for_each(|child| walk(child, refs, defs)),
+        _ => {}
+      }
+    }
+    blocks.iter().for_each(|block| walk(block, &mut refs, &mut defs));
+    let refs: Vec<(&str, u64)> = refs.iter().map(|(label, number)| (label.as_str(), *number)).collect();
+    assert_eq!(refs, [("b", 1), ("a", 2), ("a", 2), ("注 1", 3), ("c", 4)]);
+    let defs: Vec<(&str, u64, &str)> =
+      defs.iter().map(|(label, number, text)| (label.as_str(), *number, text.as_str())).collect();
+    assert_eq!(
+      defs,
+      [("c", 4, "先定义。"), ("a", 2, "第一条。"), ("b", 1, "第二条。"), ("注 1", 3, "第三条。")]
+    );
+    // The heading's id and title leave the reference out, as the HTML does.
+    assert_eq!(reply["plan"]["outline"][0]["id"], "heading-标题");
+    assert_eq!(reply["plan"]["outline"][0]["text"], "标题");
+    // The HTML export gives every footnote the same number.
+    let html = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    let html: String = html["parts"].as_array().unwrap().iter().filter_map(|p| p["html"].as_str()).collect();
+    for (label, number) in [("b", 1), ("a", 2), ("注 1", 3), ("c", 4)] {
+      assert!(html.contains(&format!("<a href=\"#{label}\">{number}</a>")), "{label}: {html}");
+      assert!(
+        html.contains(&format!("id=\"{label}\"><sup class=\"footnote-definition-label\">{number}<")),
+        "{html}"
+      );
+    }
+    assert!(html.contains(" id=\"heading-标题\""), "{html}");
+    assert!(html.contains("[^none]"));
+    // The editor's own model keeps them as authored.
+    let editor = plan_json(&vellora_md::parse(text)).to_string();
+    assert!(!editor.contains("footnote"), "{editor}");
   }
 
   #[test]

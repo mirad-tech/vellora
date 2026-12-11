@@ -53,6 +53,13 @@ pub enum Block {
   HorizontalRule,
   /// Verbatim Markdown retained because the model cannot represent it.
   RawSource(String),
+  /// `[^label]: ...`, numbered like the HTML export. Only an export's parse
+  /// (`parse::parse_for_export`) makes one: the editor keeps it as source.
+  FootnoteDefinition {
+    label: String,
+    number: usize,
+    blocks: Vec<Block>,
+  },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +217,13 @@ pub enum Inline {
     alt_source: Option<ImageAltSource>,
     reference: Option<Reference>,
   },
+  /// `[^label]`, numbered like its definition. Export parse only, as
+  /// `Block::FootnoteDefinition`.
+  FootnoteReference {
+    label: String,
+    number: usize,
+    marks: Marks,
+  },
 }
 
 impl Inline {
@@ -220,7 +234,8 @@ impl Inline {
       | Inline::HardBreak { marks }
       | Inline::SoftBreak { marks }
       | Inline::Math { marks, .. }
-      | Inline::Image { marks, .. } => marks,
+      | Inline::Image { marks, .. }
+      | Inline::FootnoteReference { marks, .. } => marks,
     }
   }
 
@@ -230,6 +245,8 @@ impl Inline {
       Inline::Math { tex, .. } => tex.clone(),
       Inline::HardBreak { .. } | Inline::SoftBreak { .. } => "\n".to_string(),
       Inline::Image { alt, .. } => alt.clone(),
+      // Not part of the text: a heading's id and title leave it out, as in HTML.
+      Inline::FootnoteReference { .. } => String::new(),
     }
   }
 }
@@ -274,6 +291,12 @@ impl Block {
       }
       Block::CodeBlock { text, .. } | Block::RawSource(text) => out.push_str(text),
       Block::HorizontalRule => {}
+      Block::FootnoteDefinition { blocks, .. } => {
+        for block in blocks {
+          block.push_plain(out);
+          out.push('\n');
+        }
+      }
     }
   }
 }
@@ -285,6 +308,7 @@ fn push_inlines(inlines: &[Inline], out: &mut String) {
       Inline::Math { tex, .. } => out.push_str(tex),
       Inline::HardBreak { .. } | Inline::SoftBreak { .. } => out.push('\n'),
       Inline::Image { alt, .. } => out.push_str(alt),
+      Inline::FootnoteReference { .. } => {}
     }
   }
 }
