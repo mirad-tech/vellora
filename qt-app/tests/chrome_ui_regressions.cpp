@@ -150,6 +150,27 @@ class ChromeUiRegressions : public QObject {
     panel.setReplaceVisible(true);QCOMPARE(row->height(),40);QCOMPARE(animation->state(),QAbstractAnimation::Stopped);
     panel.setReplaceVisible(false);QVERIFY(row->isHidden());QCOMPARE(animation->state(),QAbstractAnimation::Stopped);
   }
+  void leavingSurfacesKeepTheirSeeThroughPartsClear() {
+    // On its way out a surface is only what it paints: a select's shadow margin
+    // and the dimming must not leave as a slab in the window colour.
+    struct Card : QWidget { using QWidget::QWidget; void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect().adjusted(20,20,-20,-20),Qt::blue); } };
+    qApp->setProperty("velloraTestSurfaceMotion",true);QWidget host;host.resize(500,400);
+    QPalette palette=host.palette();palette.setColor(QPalette::Window,QColor(255,0,255));host.setPalette(palette);host.setAutoFillBackground(true);
+    auto* content=new QWidget(&host);content->setAttribute(Qt::WA_StyledBackground,true);content->setStyleSheet("background:#00ff00;");content->setGeometry(host.rect());
+    auto* card=new Card(&host);card->setGeometry(100,100,120,80);host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    leaveSurface(card,QPointF(0,0),theme::Elevation::None);card->hide();QVERIFY(host.findChild<QWidget*>("surfaceGhost"));
+    QImage image=host.grab().toImage();qreal ratio=image.devicePixelRatio();
+    auto at=[&](int x,int y){return image.pixelColor(qRound(x*ratio),qRound(y*ratio));};
+    QCOMPARE(at(105,105),QColor(0,255,0));QCOMPARE(at(160,140),QColor(0,0,255));
+    for(auto* ghost:host.findChildren<QWidget*>("surfaceGhost")) delete ghost;
+    QTimer::singleShot(60,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"),true);
+    QVERIFY(host.findChild<QWidget*>("surfaceGhost"));
+    image=host.grab().toImage();ratio=image.devicePixelRatio();
+    const QColor dimmed=at(4,4);QVERIFY2(dimmed.red()<60&&dimmed.green()>100,qPrintable(dimmed.name()));
+    const QColor shown=at(250,200);  // the dialog fades out with the dimming
+    QVERIFY2(qAbs(shown.red()-dimmed.red())+qAbs(shown.green()-dimmed.green())+qAbs(shown.blue()-dimmed.blue())>60,qPrintable(shown.name()));
+  }
 };
 QTEST_MAIN(ChromeUiRegressions)
 #include "chrome_ui_regressions.moc"

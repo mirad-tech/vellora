@@ -125,7 +125,13 @@ class SurfaceEffect final : public QGraphicsDropShadowEffect {
         painter->translate(centre); painter->scale(scale, scale); painter->translate(-centre);
       }
     }
-    if (level_ == theme::Elevation::None) drawSource(painter);
+    if (level_ == theme::Elevation::None) {
+      // Through its picture, as the shadow levels draw: drawn straight, the
+      // widget's later frames never reached the screen.
+      QPoint offset;
+      const QPixmap picture = sourcePixmap(Qt::LogicalCoordinates, &offset, QGraphicsEffect::NoPad);
+      painter->drawPixmap(offset, picture);
+    }
     else QGraphicsDropShadowEffect::draw(painter);
     if (!still) painter->restore();
   }
@@ -157,6 +163,19 @@ class SurfaceGhost final : public QWidget {
  private:
   QPixmap picture_;
 };
+
+// What a surface paints of itself, on a clear picture. grab() would first fill
+// its rectangle with the palette's window colour, so a see-through part (a
+// select's shadow margin, the dimming over the window) would leave as an
+// opaque slab.
+QPixmap surfacePicture(QWidget* widget) {
+  const qreal ratio = widget->devicePixelRatioF();
+  QPixmap picture((QSizeF(widget->size()) * ratio).toSize());
+  picture.setDevicePixelRatio(ratio);
+  picture.fill(Qt::transparent);
+  widget->render(&picture, QPoint(), QRegion(), QWidget::DrawChildren);
+  return picture;
+}
 
 
 
@@ -1430,10 +1449,14 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   // Out the way it came: the dialog and the dimming fade together. A button
   // has closed the dialog by now, so its picture goes on the backdrop's.
   if (host && scrim->isVisible() && surfaceMotionEnabled()) {
-    QPixmap picture = scrim->grab();
+    QPixmap picture = surfacePicture(scrim);
     if (dialog->isHidden()) {
+      // Its own effect draws nothing once it is hidden: the card alone.
+      QGraphicsEffect* own = dialog->graphicsEffect();
+      if (own) own->setEnabled(false);
       QPainter painter(&picture);
-      dialog->render(&painter, dialog->pos());
+      dialog->render(&painter, dialog->pos(), QRegion(), QWidget::DrawChildren);
+      if (own) own->setEnabled(true);
     }
     auto* ghost = new SurfaceGhost(host, scrim->geometry(), picture);
     auto* effect = new SurfaceEffect(ghost, theme::Elevation::None, QPointF(0, 0), 1.0, false);
@@ -1576,7 +1599,7 @@ void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toS
   QGraphicsEffect* own = widget->graphicsEffect();
   const bool ownEnabled = own && own->isEnabled();
   if (own) own->setEnabled(false);
-  const QPixmap picture = widget->grab();
+  const QPixmap picture = surfacePicture(widget);
   if (own) own->setEnabled(ownEnabled);
   auto* ghost = new SurfaceGhost(widget->parentWidget(), widget->geometry(), picture);
   auto* effect = new SurfaceEffect(ghost, level, to, toScale, false);
