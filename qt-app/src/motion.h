@@ -84,7 +84,7 @@ class MenuDecor final : public QObject {
       QPainter painter(menu_);
       painter.setRenderHint(QPainter::Antialiasing, true);
       painter.setPen(Qt::NoPen);
-      painter.setBrush(QColor(0, 0, 0, theme::isDark() ? 16 : 6));
+      painter.setBrush(theme::menuShadowLayer());
       const QRectF card = QRectF(menu_->rect()).adjusted(kShadow, kShadow, -kShadow, -kShadow);
       for (int i = 1; i <= 6; ++i) {
         const qreal spread = i * 1.25;

@@ -117,8 +117,11 @@ inline QColor scrollbarThumbHover() { return inkAlpha(89, 97); }
 inline QColor codeScrollTrack() { return inkAlpha(16, 20); }
 inline QColor codeScrollThumb() { return inkAlpha(70, 76); }
 inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)); }
-inline QColor shadowColor() { return pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 120)); }
-inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 48), QColor(0, 0, 0, 160)); }
+inline QColor shadowColor() { return pick(QColor(0, 0, 0, 25), QColor(0, 0, 0, 75)); }
+inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 30), QColor(0, 0, 0, 100)); }
+// One layer of a self-drawn menu shadow (menus, select lists): a few of these
+// stacked and spread downwards add up to a soft edge.
+inline QColor menuShadowLayer() { return pick(QColor(0, 0, 0, 4), QColor(0, 0, 0, 10)); }
 
 // How far a surface sits above the page, one shadow per level so every layer
 // reads the same way: the higher it floats, the softer and lower its shadow.
@@ -133,7 +136,7 @@ struct ShadowSpec {
 };
 inline ShadowSpec shadow(Elevation level) {
   switch (level) {
-    case Elevation::Popover: return {16, 4, pick(QColor(0, 0, 0, 30), QColor(0, 0, 0, 110))};
+    case Elevation::Popover: return {16, 4, pick(QColor(0, 0, 0, 19), QColor(0, 0, 0, 68))};
     case Elevation::Floating: return {24, 8, shadowColor()};
     case Elevation::Modal: return {48, 16, modalShadowColor()};
     case Elevation::None: break;

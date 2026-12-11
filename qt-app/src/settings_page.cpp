@@ -243,7 +243,7 @@ class SelectPopup final : public QWidget {
     // A soft shadow from stacked faint layers, offset downwards, then the
     // menu with its 1 px line.
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, theme::isDark() ? 16 : 6));
+    painter.setBrush(theme::menuShadowLayer());
     for (int i = 1; i <= 8; ++i) {
       const qreal spread = i * 1.25;
       painter.drawRoundedRect(menu.adjusted(-spread * 0.6, -spread * 0.2, spread * 0.6, spread), 10 + spread, 10 + spread);
