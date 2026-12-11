@@ -323,6 +323,20 @@ class Scrim : public QWidget {
 
   std::function<void()> onDismiss;
 
+  // On its way out: the dimming fades off the window at the surface pace,
+  // taking no clicks, keys or focus, then goes. The window under it is drawn
+  // live the whole time.
+  void leave() {
+    onDismiss = {};
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setFocusPolicy(Qt::NoFocus);
+    if (hasFocus()) clearFocus();
+    fade_.stop();
+    fade_.setStartValue(dim_); fade_.setEndValue(0.0);
+    connect(&fade_, &QVariantAnimation::finished, this, &QObject::deleteLater);
+    fade_.start();
+  }
+
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
@@ -1446,29 +1460,38 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   scrim->onDismiss = {};
   if (afterLoop) afterLoop();
   const int result = dialog->result();
-  // Out the way it came: the dialog and the dimming fade together. A button
-  // has closed the dialog by now, so its picture goes on the backdrop's.
-  if (host && scrim->isVisible() && surfaceMotionEnabled()) {
-    QPixmap picture = surfacePicture(scrim);
-    if (dialog->isHidden()) {
-      // Its own effect draws nothing once it is hidden: the card alone.
-      QGraphicsEffect* own = dialog->graphicsEffect();
-      if (own) own->setEnabled(false);
-      QPainter painter(&picture);
-      dialog->render(&painter, dialog->pos(), QRegion(), QWidget::DrawChildren);
-      if (own) own->setEnabled(true);
-    }
-    auto* ghost = new SurfaceGhost(host, scrim->geometry(), picture);
-    auto* effect = new SurfaceEffect(ghost, theme::Elevation::None, QPointF(0, 0), 1.0, false);
+  // Out the way it came: the dialog and the dimming fade together. Only the
+  // card leaves as a picture (on a clear base, with its own modal shadow);
+  // the dimming fades on its own over the live window, so no frame ever
+  // shows a snapshot of the window, and a dialog that opens right after
+  // comes up over the document.
+  if (host && !syncDelete && scrim->isVisible() && surfaceMotionEnabled()) {
+    // A button has closed the dialog by now, and its own effect draws
+    // nothing once it is hidden: the card alone.
+    QGraphicsEffect* own = dialog->graphicsEffect();
+    const bool ownEnabled = own && own->isEnabled();
+    if (own) own->setEnabled(false);
+    const QPixmap picture = surfacePicture(dialog);
+    if (own) own->setEnabled(ownEnabled);
+    auto* ghost = new SurfaceGhost(host, QRect(scrim->mapTo(host, dialog->pos()), dialog->size()), picture);
+    auto* effect = new SurfaceEffect(ghost, theme::Elevation::Modal, QPointF(0, 0), 1.0, false);
     ghost->setGraphicsEffect(effect);
-    ghost->stackUnder(scrim);
     ghost->show();
+    ghost->raise();
     QObject::connect(effect->animation(), &QVariantAnimation::finished, ghost, &QObject::deleteLater);
     effect->play(1.0, 0.0);
+    // The dialog and anything else the session put on the backdrop go now,
+    // as before; only the dimming stays for its fade.
+    for (QWidget* child : scrim->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+      child->hide();
+      child->deleteLater();
+    }
+    scrim->leave();
+  } else {
+    scrim->hide();
+    if (syncDelete) delete scrim;
+    else scrim->deleteLater();
   }
-  scrim->hide();
-  if (syncDelete) delete scrim;
-  else scrim->deleteLater();
   if (previousFocus && (!restoreFocus || restoreFocus())) previousFocus->setFocus(Qt::OtherFocusReason);
   return result;
 }
