@@ -237,19 +237,38 @@ QPixmap surfacePicture(QWidget* widget) {
 
 
 // A vertical hairline the height of the widget: one device pixel wide at
-// any scale, on a whole device pixel column at the widget's middle, the way
-// theme::paintHairline draws every other hairline. A style sheet background
-// on a 1px widget is 1.5 device pixels at 150 % and comes out 2 wide.
+// any scale, filled on exactly one whole device pixel column. A style sheet
+// background on a 1px widget is 1.5 device pixels at 150 % and comes out 2
+// wide; and a 1px widget can hold no whole device pixel at all (at 150 % a
+// widget on an even logical x covers 1.5 device pixels, the pixel a line
+// snapped to its middle lands on is clipped away, and nothing shows). So the
+// widget is kLineRoom wide, the line sits kLineX in (where a 1px rule's
+// middle was), and the column it is filled on is the device pixel holding
+// that x, moved if need be to one the widget covers whole, which a widget
+// at least two logical pixels wide always has.
 class VerticalHairline final : public QWidget {
  public:
+  static constexpr int kLineRoom = 2;
+  static constexpr qreal kLineX = 0.5;
   using QWidget::QWidget;
  protected:
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
-    const qreal x = width() / 2.0;
-    painter.drawLine(theme::snapLineToDevice(painter, QLineF(x, 0, x, height())));
+    const QTransform& t = painter.deviceTransform();
+    if (t.type() > QTransform::TxScale || !t.isInvertible() || t.m11() <= 0 || t.m22() <= 0) {
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
+      painter.drawLine(theme::snapLineToDevice(painter, QLineF(kLineX, 0, kLineX, height())));
+      return;
+    }
+    constexpr qreal e = 0.01;
+    const QRectF box = t.mapRect(QRectF(rect()));
+    const qreal first = std::ceil(box.left() - e), last = std::floor(box.right() + e) - 1;
+    qreal column = std::floor(t.map(QPointF(kLineX, 0)).x() + e);
+    if (first <= last) column = qBound(first, column, last);
+    const QRectF band(QPointF(column, std::round(box.top())), QPointF(column + 1, std::round(box.bottom())));
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.fillRect(t.inverted().mapRect(band), theme::border());
   }
 };
 
@@ -741,10 +760,12 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   // A short hairline keeps the text actions apart from the count beside them.
   auto* replaceRule = new VerticalHairline(navRow_);
   replaceRule->setObjectName(QStringLiteral("replaceActionRule"));
-  replaceRule->setFixedSize(1, 16);
+  // Its line is where a 1px rule's was; the extra logical pixel of room comes
+  // out of the spacing after it, so nothing beside it moves.
+  replaceRule->setFixedSize(VerticalHairline::kLineRoom, 16);
   replaceRule->hide();
   navLayout->addWidget(replaceRule);
-  navLayout->addSpacing(2);
+  navLayout->addSpacing(3 - VerticalHairline::kLineRoom);
   for (QToolButton* button : {replaceOne_, replaceAll_}) {
     button->setCursor(Qt::PointingHandCursor);
     button->setFixedHeight(28);

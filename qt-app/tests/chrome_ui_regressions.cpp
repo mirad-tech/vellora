@@ -238,13 +238,35 @@ class ChromeUiRegressions : public QObject {
     QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(true,"a");panel.setFeedback(QStringLiteral("已替换 2 处"));
     QCoreApplication::processEvents();
     auto* rule=panel.findChild<QWidget*>("replaceActionRule");QVERIFY(rule&&rule->isVisible());
-    for(int shift:{0,1})for(qreal ratio:{1.0,1.25,1.5,2.0}){
+    // Through the window (and the panel's surface effect), at each whole
+    // logical offset phase: one column, never two soft ones.
+    for(int shift:{0,1,2,3})for(qreal ratio:{1.0,1.25,1.5,1.75,2.0}){
       const QImage image=renderAt(&host,ratio,QPoint(shift,0));
       const QRectF r=deviceRect(rule,&host,ratio,QPoint(shift,0));
-      const int y=int(r.center().y());const QRgb background=image.pixel(int(r.left())-4,y);
+      const int y=int(r.center().y());const QRgb background=image.pixel(int(std::floor(r.left()))-4,y);
       int columns=0;
-      for(int x=int(r.left())-3;x<=int(r.right())+3;++x)if(image.pixel(x,y)!=background)++columns;
+      for(int x=int(std::floor(r.left()))-3;x<=int(std::ceil(r.right()))+3;++x)if(image.pixel(x,y)!=background)++columns;
       QVERIFY2(columns==1,qPrintable(QStringLiteral("x%1 shift %2: rule %3 device px wide").arg(ratio).arg(shift).arg(columns)));
+    }
+    // The rule itself wherever its left edge falls in a device pixel (at
+    // 150 % a whole logical x puts it on a boundary or half way in; "3
+    // replaced" put it on a boundary on Windows and nothing showed): the one
+    // column it fills lies wholly inside the device pixels it covers, the
+    // only ones a window's clip is sure to keep, in the full border colour.
+    for(qreal phase:{0.0,0.25,0.5,0.75})for(qreal ratio:{1.0,1.25,1.5,1.75,2.0}){
+      const QSize size=(QSizeF(rule->size()+QSize(4,0))*ratio).toSize()+QSize(2,2);
+      QImage image(size,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
+      const qreal left=2*ratio+phase;
+      {QPainter painter(&image);painter.translate(left,0);painter.scale(ratio,ratio);rule->render(&painter,QPoint(),QRegion(),QWidget::RenderFlags());}
+      const qreal right=left+rule->width()*ratio;
+      const QString where=QStringLiteral("x%1, left edge at device %2..%3").arg(ratio).arg(left).arg(right);
+      const int y=int(rule->height()*ratio/2);
+      QList<int> ink;
+      for(int x=0;x<image.width();++x)if(image.pixel(x,y)!=qRgb(255,255,255))ink<<x;
+      QVERIFY2(ink.size()==1,qPrintable(where+QStringLiteral(": %1 columns inked").arg(ink.size())));
+      QVERIFY2(ink.first()>=std::ceil(left-0.01)&&ink.first()+1<=std::floor(right+0.01),qPrintable(where+QStringLiteral(": filled column %1 is not wholly inside").arg(ink.first())));
+      QImage full(1,1,QImage::Format_ARGB32_Premultiplied);full.fill(Qt::white);QPainter(&full).fillRect(0,0,1,1,theme::border());
+      QCOMPARE(image.pixel(ink.first(),y),full.pixel(0,0));
     }
   }
   void magnifierSitsOverTheDownArrow() {
