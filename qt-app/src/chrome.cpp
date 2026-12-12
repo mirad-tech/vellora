@@ -66,9 +66,11 @@ QLabel* makeWrappedLabel(const QString& text, QWidget* parent, const char* objec
 }
 
 // Chinese text breaks between any two characters, so a paragraph can end on
-// a line holding one character and its full stop ("盖。"). Each paragraph's
-// last four characters are joined with WORD JOINER (U+2060, invisible, no
-// width), so its last line always carries at least the word it ends on.
+// a line holding one character and its full stop ("盖。"), or split the
+// phrase it ends on ("或确 / 认覆盖。"). Each paragraph's closing punctuation
+// and the four characters before it (two two-character words, "确认覆盖")
+// are joined with WORD JOINER (U+2060, invisible, no width), so its last line
+// always carries the whole phrase it ends on.
 static QString keepParagraphEndsTogether(const QString& text) {
   QStringList lines = text.split(u'\n');
   for (QString& line : lines) {
@@ -81,9 +83,11 @@ static QString keepParagraphEndsTogether(const QString& text) {
     const int end = int(line.indexOf(trimmed) + trimmed.size());
     QString tail;
     int start = end;
+    // Closing punctuation (。！？」…) rides along without counting.
+    while (start > 0 && line.at(start - 1).unicode() >= 0x2E80 && line.at(start - 1).isPunct()) --start;
     for (int taken = 0; start > 0 && taken < 4; ++taken) {
       const QChar c = line.at(start - 1);
-      if (c.isSpace() || c.unicode() < 0x2E80) break;
+      if (c.isSpace() || c.unicode() < 0x2E80 || c.isPunct()) break;
       --start;
     }
     if (end - start < 2) continue;
@@ -158,24 +162,35 @@ class SurfaceEffect final : public QGraphicsEffect {
   void draw(QPainter* painter) override {
     const bool still = progress_ >= 1;
     painter->save();
+    // Through its picture at device resolution: drawn straight, the widget's
+    // later frames never reached the screen. The picture is taken before the
+    // motion is applied: Qt sizes a device-coordinate picture to the
+    // painter's transformed rectangle but renders the widget into it
+    // untransformed, so a picture taken mid-scale was smaller than the
+    // widget and cut its right and bottom edges off straight (the corners
+    // there square) until the scale reached 1.
+    QPoint offset;
+    const QPixmap picture = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+    const QTransform base = painter->worldTransform();
+    QTransform motion;
     if (!still) {
       painter->setOpacity(painter->opacity() * qMax<qreal>(0, progress_));
       const qreal away = 1 - progress_;
-      painter->translate(from_ * away);
+      motion.translate(from_.x() * away, from_.y() * away);
       if (fromScale_ != 1.0) {
         const qreal scale = 1 - (1 - fromScale_) * away;
         const QPointF centre = sourceBoundingRect(Qt::LogicalCoordinates).center();
-        painter->translate(centre); painter->scale(scale, scale); painter->translate(-centre);
+        motion.translate(centre.x(), centre.y()); motion.scale(scale, scale); motion.translate(-centre.x(), -centre.y());
       }
     }
+    painter->setWorldTransform(motion * base);
     if (level_ == theme::Elevation::Card)
       theme::paintCardShadow(*painter, sourceBoundingRect(Qt::LogicalCoordinates), radius_);
-    // Through its picture at device resolution: drawn straight, the widget's
-    // later frames never reached the screen.
-    QPoint offset;
-    const QPixmap picture = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
     if (!picture.isNull()) {
-      painter->setWorldTransform(QTransform());
+      // The picture is in the painter's untransformed coordinates; the same
+      // motion, carried into them, moves and scales it with its shadow.
+      painter->setWorldTransform(still ? QTransform() : base.inverted() * motion * base);
+      if (!still) painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
       painter->drawPixmap(offset, picture);
     }
     painter->restore();
@@ -1385,26 +1400,20 @@ void ModalDialog::applyTheme() {
                     "#modal, #conflictModal { background: %1; border: 1px solid transparent; border-radius: 16px; }"
                     "QLabel#title { color: %3; font-size: 16px; font-weight: 600; }"
                     "QLabel#message { color: %4; font-size: 14px; }"
-                    // Secondary: a borderless fill; primary: the near-black fill.
-                    // No border: a transparent one clips the fill inside it, round
-                    // 7px, not the control's 8; the padding keeps the width.
-                    "QPushButton { border: 0; border-radius: 8px; height: 32px; padding: 0 13px;"
-                    "  background: %2; color: %3; font-size: 13px; }"
-                    "QPushButton:hover { background: %5; }"
+                    // The buttons' fills are painted by paintButtonFill(), not
+                    // the style sheet: the sheet only sets their text and size.
+                    // No border: a transparent one would narrow the button's
+                    // padding box; the padding keeps the width.
+                    "QPushButton { border: 0; height: 32px; padding: 0 13px;"
+                    "  background: transparent; color: %3; font-size: 13px; }"
+                    // A hover rule, so the style repaints the button (and its
+                    // fill) as the pointer comes and goes.
+                    "QPushButton:hover { background: transparent; }"
                     "QPushButton:focus { outline: 0; }"
-                    "QPushButton[primary=\"true\"] { background: %3; color: %1; }"
-                    "QPushButton[primary=\"true\"]:hover { background: %6; }"
-                    "QPushButton[destructive=\"true\"] { color: %7; background: %8; }"
-                    "QPushButton[destructive=\"true\"]:hover { background: %9; }")
-                    .arg(theme::raised().name(), theme::rgbaCss(theme::secondaryFill()), theme::text().name(),
-                         theme::muted().name(), theme::rgbaCss(theme::secondaryFillHover()), theme::primaryHover().name(),
-                         theme::dangerText().name(), theme::dangerBg().name(),
-                         theme::dangerBgHover().name()) +
-                // Primary greys out while the window is inactive; destructive keeps its own fill.
-                theme::primaryFillCss(QStringLiteral("QPushButton[primary=\"true\"]")) +
-                QStringLiteral("QPushButton[destructive=\"true\"] { background: %1; }"
-                               "QPushButton[destructive=\"true\"]:hover { background: %2; }")
-                    .arg(theme::dangerBg().name(), theme::dangerBgHover().name()));
+                    "QPushButton[primary=\"true\"] { color: %1; }"
+                    "QPushButton[destructive=\"true\"] { color: %2; }")
+                    .arg(theme::raised().name(), theme::dangerText().name(), theme::text().name(),
+                         theme::muted().name()));
   bodyScroll_->setStyleSheet(scrollAreaStyle(true));
   if (auto* feedback = findChild<QLabel*>(QStringLiteral("conflictError"))) {
     feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
@@ -1426,9 +1435,14 @@ void ModalDialog::fitToParent() {
   const int titleHeight = measureLabelHeight(titleLabel_, textWidth, 24);
   int buttonsWidth = 0, buttonsCount = 0;
   for (int i = 0; i < buttonRow_->count(); ++i) {
-    if (auto* widget = buttonRow_->itemAt(i)->widget(); widget && !widget->isHidden()) {
-      widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
+    if (auto* widget = buttonRow_->itemAt(i)->widget()) {
+      // Every button, shown or not, gets its fill (and the key routing)
+      // from this dialog; repaints on hover for the fill's hover tone.
+      widget->setAttribute(Qt::WA_Hover, true);
+      widget->removeEventFilter(this);
       widget->installEventFilter(this);
+      if (widget->isHidden()) continue;
+      widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
     }
   }
   const bool stacked = buttonsWidth + qMax(0, buttonsCount - 1) * buttonRow_->spacing() > textWidth;
@@ -1481,7 +1495,35 @@ bool ModalDialog::scrollBodyForKey(QKeyEvent* event) {
   return true;
 }
 
+// A dialog button's fill: secondary, primary (greyed while the window is
+// inactive) or destructive, a little stronger under the pointer, round
+// theme::radiusControl() on whole device pixels. A style sheet fill is drawn
+// from the button's logical rectangle, which at 150 % starts half a device
+// pixel into a pixel whenever the button sits at an odd logical position (as
+// the centred card's buttons do); the widget's clip then shaves that half
+// pixel off every side and the corners came out round 10 device pixels (6.7
+// logical) instead of 12. Moved in to whole pixels first, the corners keep
+// their full radius at any scale, as the toolbar's do.
+static void paintButtonFill(QPushButton* button) {
+  const bool hover = button->isEnabled() && button->underMouse();
+  QColor fill;
+  if (button->property("destructive").toBool()) fill = hover ? theme::dangerBgHover() : theme::dangerBg();
+  else if (button->property("primary").toBool()) fill = hover ? theme::primaryFillHover() : theme::primaryFill();
+  else fill = hover ? theme::secondaryFillHover() : theme::secondaryFill();
+  QPainter painter(button);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(fill);
+  const qreal radius = theme::radiusControl();
+  painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(button->rect()), true), radius, radius);
+}
+
 bool ModalDialog::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Paint) {
+    // Under the button's own painting (its text, from the style sheet).
+    if (auto* button = qobject_cast<QPushButton*>(watched); button && isAncestorOf(button)) paintButtonFill(button);
+    return QFrame::eventFilter(watched, event);
+  }
   // Buttons normally consume arrow keys to move focus. In a scrolling card,
   // route only these reading keys to its body and leave decisions untouched.
   if (event->type() == QEvent::KeyPress && scrollBodyForKey(static_cast<QKeyEvent*>(event))) return true;
@@ -1568,7 +1610,12 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   // the dimming fades on its own over the live window, so no frame ever
   // shows a snapshot of the window, and a dialog that opens right after
   // comes up over the document.
-  if (host && !syncDelete && scrim->isVisible() && surfaceMotionEnabled()) {
+  // `syncDelete`: the session's buttons and timers point into its caller's
+  // stack, so the dialog and everything on the backdrop are deleted before
+  // this returns; the dimming itself holds nothing of the caller's and
+  // fades like any other, so a dialog that opens right after (keep editing,
+  // then "changed elsewhere") carries it on instead of starting clear.
+  if (host && scrim->isVisible() && surfaceMotionEnabled()) {
     // A button has closed the dialog by now, and its own effect draws
     // nothing once it is hidden: the card alone.
     QGraphicsEffect* own = dialog->graphicsEffect();
@@ -1588,7 +1635,8 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
     // as before; only the dimming stays for its fade.
     for (QWidget* child : scrim->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
       child->hide();
-      child->deleteLater();
+      if (syncDelete) delete child;
+      else child->deleteLater();
     }
     scrim->leave();
   } else {
