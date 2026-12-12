@@ -1412,7 +1412,7 @@ class SettingsRegressions : public QObject {
     constexpr int kPad = 4, kRow = 32;
     const qreal ratio = 1.5;
     const int x = menu->width() - 28;  // right of every label, left of the check
-    auto near = [](QRgb a, QRgb b) {
+    auto closeTo = [](QRgb a, QRgb b) {
       return qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b)) + qAbs(qBlue(a) - qBlue(b)) <= 3;
     };
     for (int hovered = 0; hovered < select->count(); ++hovered) {
@@ -1428,10 +1428,10 @@ class SettingsRegressions : public QObject {
         const QRgb hover = image.pixel(dx, int((shift + kPad + hovered * (kRow + 1) + kRow / 2) * ratio));
         const int other = hovered == 0 ? 1 : 0;
         const QRgb card = image.pixel(dx, int((shift + kPad + other * (kRow + 1) + kRow / 2) * ratio));
-        QVERIFY2(!near(hover, card), "highlight not drawn");
+        QVERIFY2(!closeTo(hover, card), "highlight not drawn");
         for (int y = top; y < bottom; ++y) {
           const QRgb p = image.pixel(dx, y);
-          QVERIFY2(near(p, hover) || near(p, card),
+          QVERIFY2(closeTo(p, hover) || closeTo(p, card),
                    qPrintable(QStringLiteral("row %1 shift %2: device row %3 is a half-tone (#%4; card #%5, highlight #%6)")
                                   .arg(hovered).arg(shift).arg(y).arg(p & 0xffffff, 6, 16, QChar('0'))
                                   .arg(card & 0xffffff, 6, 16, QChar('0')).arg(hover & 0xffffff, 6, 16, QChar('0'))));
