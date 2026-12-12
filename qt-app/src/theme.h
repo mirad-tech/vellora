@@ -194,7 +194,16 @@ inline int scrollFadeSize() { return 28; }  // --cds-scroll-fade-size
 inline qreal hairlineWidth(qreal devicePixelRatio) {
   return devicePixelRatio > 1.0 ? 1.0 / devicePixelRatio : 1.0;
 }
+// From the painter's own scale to device pixels where it has one: a widget
+// painted through a graphics effect's picture (or rendered into a scaled
+// image) can report a device ratio of 1 while its painter maps one logical
+// pixel to 1.5 device pixels, and a 1px pen there was two soft columns.
 inline qreal hairlineWidth(const QPainter& painter) {
+  if (painter.isActive()) {
+    const QTransform& t = painter.deviceTransform();
+    if (t.type() <= QTransform::TxScale && qFuzzyCompare(qAbs(t.m11()), qAbs(t.m22())) && qAbs(t.m11()) > 1.0 + 1e-6)
+      return hairlineWidth(qAbs(t.m11()));
+  }
   return hairlineWidth(painter.device() ? painter.device()->devicePixelRatioF() : 1.0);
 }
 // `rect` (in the painter's coordinates) with its edges on whole device

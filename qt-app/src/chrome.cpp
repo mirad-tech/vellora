@@ -236,6 +236,23 @@ QPixmap surfacePicture(QWidget* widget) {
 
 
 
+// A vertical hairline the height of the widget: one device pixel wide at
+// any scale, on a whole device pixel column at the widget's middle, the way
+// theme::paintHairline draws every other hairline. A style sheet background
+// on a 1px widget is 1.5 device pixels at 150 % and comes out 2 wide.
+class VerticalHairline final : public QWidget {
+ public:
+  using QWidget::QWidget;
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
+    const qreal x = width() / 2.0;
+    painter.drawLine(theme::snapLineToDevice(painter, QLineF(x, 0, x, height())));
+  }
+};
+
 class CentredToolButton final : public QToolButton {
  public:
   using QToolButton::QToolButton;
@@ -669,7 +686,12 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
   prefixLayout->addWidget(replaceToggle_);
   setTabOrder(replaceToggle_, query_);  // Tab reaches the toggle before the field
+  // The magnifier sits over the down arrow below: its 20px column ends
+  // where the arrow's 24px button does, and its ink is centred in it.
   searchIcon_ = new QLabel(prefix);
+  searchIcon_->setObjectName(QStringLiteral("searchIcon"));
+  searchIcon_->setFixedWidth(20);
+  searchIcon_->setAlignment(Qt::AlignCenter);
   prefixLayout->addWidget(searchIcon_);
   prefixLayout->addStretch(1);
   closeButton_ = smallButton(fieldRow);
@@ -717,7 +739,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceAll_->setText(ui::trShort("全部替换"));
   if (replaceAll_->text() != ui::tr("全部替换")) replaceAll_->setToolTip(ui::tr("全部替换"));
   // A short hairline keeps the text actions apart from the count beside them.
-  auto* replaceRule = new QFrame(navRow_);
+  auto* replaceRule = new VerticalHairline(navRow_);
   replaceRule->setObjectName(QStringLiteral("replaceActionRule"));
   replaceRule->setFixedSize(1, 16);
   replaceRule->hide();
@@ -742,7 +764,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   feedback_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   feedback_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   feedback_->hide();
-  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule")))
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule")))
     navLayout->insertWidget(navLayout->indexOf(rule), feedback_, 100);
 
   replaceRow_->hide();
@@ -815,7 +837,6 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
 }
 
 void SearchPanel::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
   const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
                     "#searchPanel { background: %1; border: 1px solid transparent; border-radius: %6px; }"
@@ -845,8 +866,12 @@ void SearchPanel::applyTheme() {
   }
 
   updateReplaceToggleIcon();
-  searchIcon_->setPixmap(chromeStrokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>")
-                             .pixmap(15, 15));
+  // Drawn round its ink's centre (9.875, the handle reaches further than the
+  // lens), at the size and stroke it always had, so the lens and handle
+  // together sit in the middle of the 16px picture rather than to its left.
+  searchIcon_->setPixmap(chromeStrokeIcon("<g transform='translate(10 10) scale(0.9375) translate(-9.875 -9.875)'>"
+                                          "<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/></g>")
+                             .pixmap(16, 16));
   closeButton_->setIcon(chromeStrokeIcon("<path d='m5 5 6 6m0-6-6 6'/>", QColor(), 16));
   replaceIcon_->setPixmap(chromeStrokeIcon("<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>")
                               .pixmap(16, 16));
@@ -864,8 +889,7 @@ void SearchPanel::applyTheme() {
       .arg(theme::muted().name(), hoverCss, theme::text().name(), theme::disabled().name());
   replaceOne_->setStyleSheet(actionCss);
   replaceAll_->setStyleSheet(actionCss);
-  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule")))
-    rule->setStyleSheet(QStringLiteral("background: %1; border: 0;").arg(borderCss));
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule"))) rule->update();
 
   counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
   feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px 0 0;").arg(theme::muted().name()));
@@ -953,7 +977,7 @@ void SearchPanel::setReplaceVisible(bool visible) {
   animateRow(replaceRow_, replacementAnimation_, visible, 40);
   replaceOne_->setVisible(visible);
   replaceAll_->setVisible(visible);
-  if (auto* rule = navRow_->findChild<QFrame*>(QStringLiteral("replaceActionRule"))) rule->setVisible(visible);
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule"))) rule->setVisible(visible);
   updateReplaceToggleIcon();
   adjustSize();
 }

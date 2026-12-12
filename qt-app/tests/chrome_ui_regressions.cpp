@@ -231,6 +231,38 @@ class ChromeUiRegressions : public QObject {
       }
     }
   }
+  void replaceRuleIsOneDevicePixelAtAnyScale() {
+    // Rendered through the host: the panel draws itself through its surface
+    // effect, which a render of the panel alone leaves out (only its shadow).
+    qApp->setProperty("velloraTestSurfaceMotion",false);
+    QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(true,"a");panel.setFeedback(QStringLiteral("已替换 2 处"));
+    QCoreApplication::processEvents();
+    auto* rule=panel.findChild<QWidget*>("replaceActionRule");QVERIFY(rule&&rule->isVisible());
+    for(int shift:{0,1})for(qreal ratio:{1.0,1.25,1.5,2.0}){
+      const QImage image=renderAt(&host,ratio,QPoint(shift,0));
+      const QRectF r=deviceRect(rule,&host,ratio,QPoint(shift,0));
+      const int y=int(r.center().y());const QRgb background=image.pixel(int(r.left())-4,y);
+      int columns=0;
+      for(int x=int(r.left())-3;x<=int(r.right())+3;++x)if(image.pixel(x,y)!=background)++columns;
+      QVERIFY2(columns==1,qPrintable(QStringLiteral("x%1 shift %2: rule %3 device px wide").arg(ratio).arg(shift).arg(columns)));
+    }
+  }
+  void magnifierSitsOverTheDownArrow() {
+    qApp->setProperty("velloraTestSurfaceMotion",false);
+    QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(false,"a");panel.setCounter(1,3);QCoreApplication::processEvents();
+    auto* icon=panel.findChild<QLabel*>("searchIcon");
+    auto* down=test_helpers::findByAccessibleName<QToolButton>(&panel,QStringLiteral("下一个匹配项"));
+    QVERIFY(icon&&down&&down->isVisible());
+    for(qreal ratio:{1.0,1.5}){
+      const QImage image=renderAt(&host,ratio);
+      const QRgb background=image.pixel(int(deviceRect(icon,&host,ratio).left())+1,int(deviceRect(icon,&host,ratio).top())+1);
+      const auto lens=inkColumns(image,deviceRect(icon,&host,ratio).toAlignedRect(),background);
+      const auto arrow=inkColumns(image,deviceRect(down,&host,ratio).toAlignedRect(),background);
+      QVERIFY(lens.first>=0&&arrow.first>=0);
+      const double lensCentre=(lens.first+lens.second)/2.0/ratio,arrowCentre=(arrow.first+arrow.second)/2.0/ratio;
+      QVERIFY2(qAbs(lensCentre-arrowCentre)<=0.5,qPrintable(QStringLiteral("x%1: magnifier ink centre %2, arrow %3 (logical)").arg(ratio).arg(lensCentre).arg(arrowCentre)));
+    }
+  }
   void paragraphEndKeepsItsLastPhrase() {
     // "……重新加载或确 / 认覆盖。": the last line keeps the phrase it ends on.
     QWidget host;host.resize(820,600);
