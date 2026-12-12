@@ -438,6 +438,23 @@ class Scrim : public QWidget {
     fade_.start();
   }
 
+  // While leaving: stays as dim as it is now for `graceMs` (a dialog that
+  // opens meanwhile takes it over), then fades out from there.
+  void hold(int graceMs) {
+    if (!leaving_) return;
+    fade_.stop();
+    dim_ = qMax(dim_, fade_.startValue().toReal());
+    update();
+    holding_ = true;
+    QTimer::singleShot(qMax(0, graceMs), this, [this] {
+      if (!holding_) return;
+      holding_ = false;
+      fade_.setStartValue(dim_); fade_.setEndValue(0.0);
+      fade_.start();
+    });
+  }
+  bool holding() const { return holding_; }
+
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
@@ -484,6 +501,7 @@ class Scrim : public QWidget {
   qreal dim_ = 1;
   qreal startDim_ = 0;
   bool leaving_ = false;
+  bool holding_ = false;
 };
 
 }  // namespace
@@ -1805,6 +1823,13 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
         scrim->show(); scrim->raise(); dialog->show(); dialog->raise(); choose(0);
       },
       [&] { stale.stop(); }, current, true);
+}
+
+void ModalDialog::holdDimmingForNext(QWidget* parent, int graceMs) {
+  QWidget* host = parent ? parent->window() : nullptr;
+  if (!host) return;
+  for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+    if (auto* scrim = dynamic_cast<Scrim*>(child); scrim && scrim->leaving()) scrim->hold(graceMs);
 }
 
 QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale) {

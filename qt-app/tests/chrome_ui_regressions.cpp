@@ -373,6 +373,50 @@ class ChromeUiRegressions : public QObject {
     QVERIFY(checked);
     QVERIFY2(first.green()<200,qPrintable(QStringLiteral("backdrop %1 on the next dialog's first frame").arg(first.name())));
   }
+  void dimmingHoldsForAFollowUpThatComesLater() {
+    // The real flow: keep editing in the conflict dialog, and the watcher's
+    // "changed elsewhere" comes 300-500 ms later. Held, the backdrop stays
+    // dim the whole gap (never clearing and fading back), and the next dialog
+    // comes up on it.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QTimer::singleShot(250,&host,[&]{if(auto* d=visibleDialog(host))QTest::keyClick(d,Qt::Key_Escape);});
+    QCOMPARE(ModalDialog::resolveConflict(&host,{{"message","Changed"},{"conflictToken","one"}},[](bool,const QString&){return QJsonObject();},[]{return true;}),1);
+    ModalDialog::holdDimmingForNext(&host);
+    const int dimmed=host.grab().toImage().pixelColor(4,4).green();
+    QVERIFY2(dimmed<200,qPrintable(QStringLiteral("backdrop %1 right after the conflict").arg(dimmed)));
+    QElapsedTimer clock;clock.start();int lightest=0;
+    while(clock.elapsed()<450){QTest::qWait(25);lightest=qMax(lightest,host.grab().toImage().pixelColor(4,4).green());}
+    QVERIFY2(lightest<=dimmed+2,qPrintable(QStringLiteral("backdrop lightened to %1 (from %2) waiting for the next dialog").arg(lightest).arg(dimmed)));
+    QList<int> frames;bool closed=false;
+    std::function<void()> sample=[&]{frames<<host.grab().toImage().pixelColor(4,4).green();
+      if(frames.size()<8){QTimer::singleShot(25,&host,sample);return;}
+      if(auto* d=visibleDialog(host)){closed=true;d->close();}};
+    QTimer::singleShot(0,&host,sample);
+    ModalDialog::ask(&host,QStringLiteral("文件已在别处修改"),QStringLiteral("“a.md”已被其他程序修改。要重新加载吗？"),QStringLiteral("重新加载"),QStringLiteral("保留当前内容"));
+    QVERIFY(closed);
+    for(int i=0;i<frames.size();++i)QVERIFY2(frames.at(i)<=dimmed+2,qPrintable(QStringLiteral("next dialog frame %1: backdrop %2 (held at %3)").arg(i).arg(frames.at(i)).arg(dimmed)));
+    // That one closes on its own: nothing holds it, so it fades as before.
+    QTRY_COMPARE_WITH_TIMEOUT(host.grab().toImage().pixelColor(4,4).green(),255,kSurfaceMotionMs+400);
+  }
+  void aDialogThatClosesAloneStillFades() {
+    // No follow-up: a dialog's dimming fades at once; held with none coming,
+    // it fades once the grace period is over.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    auto greenAt=[&]{return host.grab().toImage().pixelColor(4,4).green();};
+    QTimer::singleShot(120,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"));
+    QElapsedTimer clock;clock.start();
+    QTRY_COMPARE_WITH_TIMEOUT(greenAt(),255,kSurfaceMotionMs+400);
+    QVERIFY2(clock.elapsed()<kSurfaceMotionMs+300,qPrintable(QStringLiteral("cleared after %1 ms").arg(clock.elapsed())));
+    QTimer::singleShot(120,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"));
+    ModalDialog::holdDimmingForNext(&host,300);
+    QTest::qWait(200);
+    QVERIFY2(greenAt()<200,qPrintable(QStringLiteral("held backdrop %1 inside the grace period").arg(greenAt())));
+    QTRY_COMPARE_WITH_TIMEOUT(greenAt(),255,300+kSurfaceMotionMs+400);
+  }
   void leavingSurfacesKeepTheirSeeThroughPartsClear() {
     // On its way out a surface is only what it paints: a select's shadow margin
     // and the dimming must not leave as a slab in the window colour.

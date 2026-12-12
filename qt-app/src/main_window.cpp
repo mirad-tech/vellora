@@ -857,6 +857,13 @@ bool MainWindow::save(QString conflictToken) {
       !result.value("conflictToken").toString().isEmpty()) {
     QScopedValueRollback<bool> modal(modalOpen_, true);
     const int answer = ModalDialog::resolveConflict(this, result, attempt, current);
+    // Kept editing: the file is still changed on disk, and the watcher's
+    // "changed elsewhere" follows a few hundred milliseconds later. The
+    // dimming holds for it instead of clearing and coming back.
+    if (answer == 1 && current() && externalChangePromptPending()) {
+      ModalDialog::holdDimmingForNext(this);
+      if (!externalChangeTimer_.isActive()) externalChangeTimer_.start();
+    }
     refreshIdentity();
     // Reload never authorizes an enclosing save-and-close operation.
     return answer == 2 && current() && !dirty_;
@@ -1889,6 +1896,15 @@ QString diskText(const QString& path, bool* ok) {
   return comparableText(utf8(file.readAll()));
 }
 }  // namespace
+
+bool MainWindow::externalChangePromptPending() const {
+  // The same tests checkExternalChange makes before it asks.
+  if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return false;
+  bool ok = false;
+  const QString disk = diskText(documentPath_, &ok);
+  if (!ok || disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return false;
+  return dirty_ || preferences_.externalChange != app_settings::ExternalChange::Reload;
+}
 
 void MainWindow::checkExternalChange() {
   // Saving replaces the file, which can drop it from the watcher: watch again.

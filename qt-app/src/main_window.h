@@ -204,6 +204,8 @@ class MainWindow : public QMainWindow {
   void rememberLastView(bool source);
   void watchDocument();
   void checkExternalChange();
+  // Whether checkExternalChange would ask about the file on disk now.
+  bool externalChangePromptPending() const;
   void reloadFromDisk();
   void saveWorkspace();
   bool confirmSwitch();

@@ -241,6 +241,15 @@ class ModalDialog : public QFrame {
       const std::function<QJsonObject(bool, const QString&)>& resolve,
       const std::function<bool()>& current);
 
+  // The dialog that just closed on `parent`'s window is about to be followed
+  // by another a little later (keep editing a conflict, then the file
+  // watcher's "changed elsewhere"): its dimming holds where it is for up to
+  // kFollowUpGraceMs instead of fading, and the next dialog comes up on it.
+  // With none by then it fades as usual. Call it right after the session
+  // returns; a dialog that closes on its own is not held.
+  static constexpr int kFollowUpGraceMs = 1000;
+  static void holdDimmingForNext(QWidget* parent, int graceMs = kFollowUpGraceMs);
+
  signals:
   void finished();
 
