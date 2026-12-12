@@ -22,8 +22,12 @@ TS_FILE = ROOT / "qt-app" / "translations" / "vellora_en.ts"
 CONTEXT = "Vellora"
 TRASH_VARIANTS = ("recycle-bin", "trash")
 HAN = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
-# Content, not interface: a font-metrics sample in a test-only layout dump.
-ALLOWED_CHINESE = ("Vellora 用于阅读、直接编辑与源码编辑。",)
+# Not interface text of ours:
+# - content: a font-metrics sample in a test-only layout dump;
+# - Qt's own Chinese catalogue (qtbase_zh_CN) writes Undo as "撤消", which
+#   motion.h's normalizeMenuAction matches to replace with ui::tr("撤销");
+#   it is looked for, never shown (only the literal "撤消" on its own).
+ALLOWED_CHINESE = ("Vellora 用于阅读、直接编辑与源码编辑。", '"撤消"')
 
 STRING = r'"(?:[^"\\\n]|\\.)*"'
 CALL = re.compile(r"ui::(tr|trTrash|trShort)\(\s*((?:" + STRING + r"\s*)+)(,\s*[^)]+)?\)")

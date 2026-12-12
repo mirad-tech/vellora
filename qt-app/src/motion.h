@@ -23,6 +23,7 @@
 #endif
 
 #include "theme.h"
+#include "ui_text.h"
 
 // Every surface comes and goes at --cds-dur-base with --cds-ease-out.
 constexpr int kSurfaceMotionMs = theme::kDurBase;
@@ -153,7 +154,9 @@ inline void normalizeMenuAction(QAction* action) {
     label.truncate(open);
     label = label.trimmed();
   }
-  label.replace(QStringLiteral("撤消"), QStringLiteral("撤销"));
+  // "撤消" is Qt's catalogue's word, matched and never shown (see
+  // tools/check_translations.py); what replaces it is the app's own "Undo".
+  label.replace(QStringLiteral("撤消"), ui::tr("撤销"));
   const QString normalized = tab >= 0 ? label + text.mid(tab) : label;
   if (normalized != text) action->setText(normalized);
 }
