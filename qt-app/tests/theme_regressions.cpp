@@ -117,6 +117,46 @@ class ThemeRegressions : public QObject {
     QCOMPARE(theme::hairlineWidth(1.25), 0.8);
   }
 
+  // A table grid in a see-through colour is one shape: each line one device
+  // row or column on whole device pixels, and where a row line crosses a
+  // column line the pixel is no darker than the lines (stroking each line
+  // covered every crossing twice).
+  void tableGridCrossingsAreCoveredOnce() {
+    const QColor ink(0, 0, 0, 60);
+    const QList<QLineF> grid{QLineF(0, 20, 120, 20), QLineF(0, 53, 120, 53),
+                             QLineF(30, 0, 30, 80), QLineF(71, 0, 71, 80)};
+    for (const qreal ratio : {1.0, 1.25, 1.5, 2.0})
+      for (const qreal shift : {0.0, 0.5, 1.0}) {
+        QImage image((QSizeF(122, 82) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::white);
+        {
+          QPainter painter(&image);
+          painter.setRenderHint(QPainter::Antialiasing, true);
+          painter.translate(shift, shift);
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(ink);
+          painter.drawPath(theme::hairlineGridPath(painter, grid));
+        }
+        const QString at = QStringLiteral("x%1 shift %2").arg(ratio).arg(shift);
+        QSet<int> greys;
+        for (int y = 0; y < image.height(); ++y)
+          for (int x = 0; x < image.width(); ++x)
+            if (qGray(image.pixel(x, y)) != 255) greys.insert(qGray(image.pixel(x, y)));
+        // One shade only: no half-tone edge, no darker crossing.
+        QVERIFY2(greys.size() == 1, qPrintable(at + QStringLiteral(": %1 shades").arg(greys.size())));
+        // Down a column clear of the column lines: one device row per row line.
+        int rows = 0;
+        const int column = int((shift + 10) * ratio);
+        for (int y = 0; y < image.height(); ++y) rows += qGray(image.pixel(column, y)) != 255;
+        QVERIFY2(rows == 2, qPrintable(at + QStringLiteral(": %1 device rows for two lines").arg(rows)));
+        int columns = 0;
+        const int row = int((shift + 10) * ratio);
+        for (int x = 0; x < image.width(); ++x) columns += qGray(image.pixel(x, row)) != 255;
+        QVERIFY2(columns == 2, qPrintable(at + QStringLiteral(": %1 device columns for two lines").arg(columns)));
+      }
+  }
+
   void darkColdStartRendersChromeAndViews() {
     setScheme(Qt::ColorScheme::Dark);
     const QString markdown = QStringLiteral(

@@ -8,6 +8,7 @@
 #include <QMargins>
 #include <QPaintDevice>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <cmath>
 #include <QFont>
@@ -242,6 +243,34 @@ inline QLineF snapLineToDevice(const QPainter& painter, const QLineF& line) {
     return line;
   }
   return t.inverted().map(d);
+}
+
+// Horizontal and vertical hairlines as one shape to fill: each line a one
+// device pixel band on whole device pixels (snapLineToDevice), all of them
+// in one winding path, so a pixel two lines cross is filled once. A line
+// that is neither horizontal nor vertical is stroked into the path as is.
+inline QPainterPath hairlineGridPath(const QPainter& painter, const QList<QLineF>& lines) {
+  const qreal w = hairlineWidth(painter);
+  QPainterPath path;
+  path.setFillRule(Qt::WindingFill);
+  for (const QLineF& raw : lines) {
+    const QLineF line = snapLineToDevice(painter, raw);
+    if (qFuzzyCompare(line.y1(), line.y2())) {
+      path.addRect(QRectF(QPointF(qMin(line.x1(), line.x2()), line.y1() - w / 2),
+                          QPointF(qMax(line.x1(), line.x2()), line.y1() + w / 2)));
+    } else if (qFuzzyCompare(line.x1(), line.x2())) {
+      path.addRect(QRectF(QPointF(line.x1() - w / 2, qMin(line.y1(), line.y2())),
+                          QPointF(line.x1() + w / 2, qMax(line.y1(), line.y2()))));
+    } else {
+      QPainterPath single(line.p1());
+      single.lineTo(line.p2());
+      QPainterPathStroker stroker;
+      stroker.setWidth(w);
+      stroker.setCapStyle(Qt::FlatCap);
+      path.addPath(stroker.createStroke(single));
+    }
+  }
+  return path;
 }
 
 enum HairlineSide { HairlineTop = 1, HairlineRight = 2, HairlineBottom = 4, HairlineLeft = 8, HairlineAll = 15 };

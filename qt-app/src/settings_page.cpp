@@ -243,8 +243,11 @@ class SelectPopup final : public QWidget {
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setOpacity(shown_);
     painter.translate(0, (opensUp_ ? 6 : -6) * (1 - shown_));
-    const QRectF menu(0, 0, menuSize_.width(), menuSize_.height());
-    // The popover surface with its hairline, no shadow.
+    // The popover surface with its hairline, no shadow. Its edges and each
+    // row's highlight sit on whole device pixels: a 33px row step is half a
+    // device pixel at 150 %, which left every other row's top and bottom
+    // edge as a soft half-tone line.
+    const QRectF menu = theme::snapToDevice(painter, QRectF(0, 0, menuSize_.width(), menuSize_.height()), true);
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::popover());
     painter.drawRoundedRect(menu, theme::menuRadius(), theme::menuRadius());
@@ -254,7 +257,7 @@ class SelectPopup final : public QWidget {
       if (i == hovered_) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(theme::hover());
-        painter.drawRoundedRect(row, theme::radiusRow(), theme::radiusRow());
+        painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(row)), theme::radiusRow(), theme::radiusRow());
       }
       const bool current = i == owner_->current();
       painter.setPen(theme::text());

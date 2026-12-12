@@ -1388,6 +1388,60 @@ class SettingsRegressions : public QObject {
     QTest::qWait(20);
   }
 
+  // At 150 % the open menu's rows (33 px apart, half a device pixel) keep
+  // hard edges: down a column between the label and the check every device
+  // row is the card or the highlight, never a half-tone of the two, for each
+  // row highlighted and with the menu on a whole or half device pixel.
+  void selectMenuRowsSitOnWholeDevicePixels() {
+    MainWindow w;
+    w.resize(1100, 760);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    page->setCurrentCategory(SettingsPage::Editing);
+    QTest::qWait(50);
+    auto* select = page->findChild<SelectBox*>(QStringLiteral("autoSaveChoice"));
+    QVERIFY(select);
+    QTest::mouseClick(select, Qt::LeftButton);
+    QTRY_VERIFY(select->isOpen());
+    QWidget* menu = select->popup();
+    QVERIFY(menu);
+    QTest::qWait(500);  // the entrance (fade and slide) has finished
+    constexpr int kPad = 4, kRow = 32;
+    const qreal ratio = 1.5;
+    const int x = menu->width() - 28;  // right of every label, left of the check
+    auto near = [](QRgb a, QRgb b) {
+      return qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b)) + qAbs(qBlue(a) - qBlue(b)) <= 3;
+    };
+    for (int hovered = 0; hovered < select->count(); ++hovered) {
+      QTest::mouseMove(menu, QPoint(x, kPad + hovered * (kRow + 1) + kRow / 2));
+      QCoreApplication::processEvents();
+      for (int shift : {0, 1}) {
+        QImage image((QSizeF(menu->size() + QSize(0, shift)) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::white);
+        menu->render(&image, QPoint(0, shift));
+        const int dx = int(x * ratio);
+        const int top = int((shift + kPad) * ratio), bottom = int((shift + menu->height() - kPad) * ratio);
+        const QRgb hover = image.pixel(dx, int((shift + kPad + hovered * (kRow + 1) + kRow / 2) * ratio));
+        const int other = hovered == 0 ? 1 : 0;
+        const QRgb card = image.pixel(dx, int((shift + kPad + other * (kRow + 1) + kRow / 2) * ratio));
+        QVERIFY2(!near(hover, card), "highlight not drawn");
+        for (int y = top; y < bottom; ++y) {
+          const QRgb p = image.pixel(dx, y);
+          QVERIFY2(near(p, hover) || near(p, card),
+                   qPrintable(QStringLiteral("row %1 shift %2: device row %3 is a half-tone (#%4; card #%5, highlight #%6)")
+                                  .arg(hovered).arg(shift).arg(y).arg(p & 0xffffff, 6, 16, QChar('0'))
+                                  .arg(card & 0xffffff, 6, 16, QChar('0')).arg(hover & 0xffffff, 6, 16, QChar('0'))));
+        }
+      }
+    }
+    QTest::keyClick(menu, Qt::Key_Escape);
+    QTRY_VERIFY(!select->isOpen());
+  }
+
   void pageTextFitsInBothLanguagesThemesAndWidths() {
     const QStringList languages{QStringLiteral("zh"), QStringLiteral("en")};
     for (const QString& tag : languages) {

@@ -2158,9 +2158,22 @@ void DocumentView::paintDecorations(QPainter& painter) {
                      theme::bg());
     // Grid and frame are hairlines: one device pixel, on whole device
     // pixels, at any scale (a 1px logical pen is two soft rows at 150 %).
+    // The border colour is see-through, so the grid is one filled shape:
+    // where a row line crosses a column line the pixel is covered once,
+    // not twice (stroking each line darkened every crossing). It stops
+    // inside the frame's hairline, so where a line meets the frame the
+    // pixel is the frame's alone.
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
-    for (const auto& line : table.grid) painter.drawLine(theme::snapLineToDevice(painter, line));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme::border());
+    {
+      const qreal hairline = theme::hairlineWidth(painter);
+      const QRectF frame = theme::snapToDevice(painter, container.translated(table.scroll, 0), true);
+      painter.save();
+      painter.setClipRect(frame.adjusted(hairline, hairline, -hairline, -hairline), Qt::IntersectClip);
+      painter.drawPath(theme::hairlineGridPath(painter, table.grid));
+      painter.restore();
+    }
     painter.restore();
 
     theme::paintHairline(painter, container, theme::HairlineAll, kRadiusCode, theme::border());
