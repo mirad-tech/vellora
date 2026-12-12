@@ -278,6 +278,38 @@ class ChromeUiRegressions : public QObject {
       QVERIFY2(tail.endsWith(QStringLiteral("确认覆盖。")),qPrintable(QStringLiteral("width %1: last line \"%2\"").arg(width).arg(tail)));
     }
   }
+  void qtTextFieldMenuMatchesTheAppMenus() {
+    // Qt's own menu (a text field's) is as wide as the app's and reads the
+    // same: no icon column, no "(&U)" marker, "撤销" not "撤消".
+    QMenu app;styleMenu(&app);
+    const QList<QPair<QString,QKeySequence::StandardKey>> items{{QStringLiteral("撤销"),QKeySequence::Undo},{QStringLiteral("重做"),QKeySequence::Redo},
+      {QStringLiteral("剪切"),QKeySequence::Cut},{QStringLiteral("复制"),QKeySequence::Copy},{QStringLiteral("粘贴"),QKeySequence::Paste},{QStringLiteral("全选"),QKeySequence::SelectAll}};
+    for(const auto& [label,key]:items){app.addAction(label)->setShortcut(QKeySequence(key));}
+    QPixmap dot(16,16);dot.fill(Qt::red);
+    const QStringList mnemonics{QStringLiteral("U"),QStringLiteral("R"),QStringLiteral("T"),QStringLiteral("C"),QStringLiteral("P"),QStringLiteral("A")};
+    auto addQtItems=[&](QMenu& menu){int i=0;for(const auto& [label,key]:items){
+      QString text=QString(label).replace(QStringLiteral("撤销"),QStringLiteral("撤消"))+QStringLiteral("(&%1)\t").arg(mnemonics.at(i++))+QKeySequence(key).toString(QKeySequence::NativeText);
+      menu.addAction(QIcon(dot),text);}};
+    QMenu before;addQtItems(before);styleMenu(&before);   // Qt fills its menu, then AppStyle::polish styles it
+    QMenu after;styleMenu(&after);addQtItems(after);      // items added to a menu already styled
+    for(QMenu* menu:{&before,&after}){
+      for(QAction* action:menu->actions()){
+        QVERIFY2(!action->text().contains(QStringLiteral("(&"))&&!action->text().contains(QStringLiteral("撤消")),qPrintable(action->text()));
+        QVERIFY(action->icon().isNull());
+      }
+      QCOMPARE(menu->actions().first()->text().section(u'\t',0,0),QStringLiteral("撤销"));
+      QCOMPARE(menu->sizeHint().width(),app.sizeHint().width());
+    }
+    // Qt's real one, in Chinese where this Qt ships its catalogue.
+    QTranslator qt;
+    if(qt.load(QStringLiteral("qtbase_zh_CN"),QLibraryInfo::path(QLibraryInfo::TranslationsPath))){
+      QCoreApplication::installTranslator(&qt);
+      QLineEdit field;field.setText(QStringLiteral("abc"));std::unique_ptr<QMenu> menu(field.createStandardContextMenu());styleMenu(menu.get());
+      for(QAction* action:menu->actions()){QVERIFY2(!action->text().contains(QStringLiteral("(&"))&&!action->text().contains(QStringLiteral("撤消")),qPrintable(action->text()));QVERIFY(action->icon().isNull());}
+      QCOMPARE(menu->actions().first()->text().section(u'\t',0,0),QStringLiteral("撤销"));
+      QCoreApplication::removeTranslator(&qt);
+    }
+  }
   void dialogEntranceDrawsTheWholeCard() {
     // Mid-entrance (scaled to 96 %..100 %) the card is whole: rounded at all
     // four corners, never cut off straight on its right or bottom.

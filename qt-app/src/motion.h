@@ -3,6 +3,8 @@
 #pragma once
 
 #include <QAction>
+#include <QActionEvent>
+#include <QIcon>
 #include <QApplication>
 #include <QBitmap>
 #include <QCursor>
@@ -133,6 +135,29 @@ inline QRegion menuShape(const QRect& rect) {
 constexpr int kMenuItemInset = 12;
 constexpr int kMenuShortcutGap = 24;
 
+// One item's text as every menu writes it, for the menus Qt builds itself
+// (a text field's Undo, Cut, Paste...): no icon (the items are drawn without
+// one, and a theme icon would still reserve its column, widening the menu),
+// no mnemonic marker (Qt's Chinese catalogue writes a trailing "(&U)" whose
+// width QMenu would still measure), and the app's wording ("撤销", where
+// that catalogue says "撤消"). Done to the action itself, before the menu
+// measures it, so Qt's menus come out as wide as the app's own.
+inline void normalizeMenuAction(QAction* action) {
+  if (!action || action->isSeparator()) return;
+  if (!action->icon().isNull()) action->setIcon(QIcon());
+  const QString text = action->text();
+  const qsizetype tab = text.indexOf(u'\t');
+  QString label = tab >= 0 ? text.left(tab) : text;
+  if (const qsizetype open = label.lastIndexOf(QStringLiteral("(&")); open > 0 && label.endsWith(u')') &&
+      label.size() - open == 4) {
+    label.truncate(open);
+    label = label.trimmed();
+  }
+  label.replace(QStringLiteral("撤消"), QStringLiteral("撤销"));
+  const QString normalized = tab >= 0 ? label + text.mid(tab) : label;
+  if (normalized != text) action->setText(normalized);
+}
+
 // One menu's items, drawn the same way for every menu: the label left-aligned
 // at the item's inset, its shortcut right-aligned at the item's far inset (so
 // every shortcut ends on one column), no mnemonic underline, the hover or
@@ -236,7 +261,10 @@ class MenuDecor final : public QObject {
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (watched != menu_) return QObject::eventFilter(watched, event);
-    if (event->type() == QEvent::Show) {
+    if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionChanged) {
+      // Idempotent, so the change it makes (another ActionChanged) stops here.
+      normalizeMenuAction(static_cast<QActionEvent*>(event)->action());
+    } else if (event->type() == QEvent::Show) {
 #ifdef Q_OS_WIN
       // Created by now (only its handle is read, nothing is made native).
       keepWindowSquare(menu_->internalWinId());
@@ -330,6 +358,7 @@ inline void styleMenu(QMenu* menu) {
     menu->overrideWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
   if (translucent) menu->setAttribute(Qt::WA_TranslucentBackground, true);
   menu->setStyleSheet(theme::menuCss());
+  for (QAction* action : menu->actions()) motion_detail::normalizeMenuAction(action);
   new motion_detail::MenuDecor(menu, !translucent);
   if (!translucent && !menu->size().isEmpty()) menu->setMask(motion_detail::menuShape(menu->rect()));
 }
