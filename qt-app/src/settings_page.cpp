@@ -2,7 +2,6 @@
 
 #include <QApplication>
 #include <QCoreApplication>
-#include <QGraphicsDropShadowEffect>
 #include <QListWidget>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
@@ -25,6 +24,7 @@
 #include <QPointer>
 #include <QTime>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QResizeEvent>
 #include <QTextLayout>
 #include <QtMath>
@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "chrome.h"
+#include "hairline.h"
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_language.h"
@@ -134,6 +135,7 @@ ToggleSwitch::ToggleSwitch(QWidget* parent) : QAbstractButton(parent) {
   configureInteractiveButton(this);
   setFixedSize(sizeHint());
   theme::onColorSchemeChanged(this, [this] { update(); });
+  theme::onWindowActivityChanged(this, [this] { update(); });
 }
 
 QSize ToggleSwitch::sizeHint() const { return QSize(40, 24); }
@@ -157,29 +159,31 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   // 36 x 20 track centred in the 40 x 24 box, with a 2px margin.
   const QRectF track(2, 2, 36, 20);
   const bool on = isChecked();
-  painter.setPen(on ? Qt::NoPen : QPen(theme::borderStrong(), 1));
-  painter.setBrush(on ? (underMouse() ? theme::primaryHover() : theme::text())
-                      : (underMouse() ? theme::pressed() : theme::hover()));
-  painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 9.5, 9.5);
+  painter.setPen(Qt::NoPen);
+  // Off: a solid mid-grey track (theme::faint(), over 3:1 against the
+  // card in both themes, where a faint fill and hairline were about 1.1:1)
+  // with the same knob as on, so the switch reads at a glance either way.
+  QColor offTrack = theme::faint();
+  if (underMouse()) offTrack = theme::isDark() ? offTrack.lighter(115) : offTrack.darker(115);
+  painter.setBrush(on ? (underMouse() ? theme::primaryFillHover() : theme::primaryFill()) : offTrack);
+  painter.drawRoundedRect(track, 10, 10);
   const QRectF knob(on ? track.right() - 18 : track.left() + 2, track.top() + 2, 16, 16);
-  painter.setPen(on ? Qt::NoPen : QPen(theme::border(), 0.5));
-  painter.setBrush(on ? theme::surface() : theme::raised());
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(on ? theme::surface() : (theme::isDark() ? theme::text() : theme::raised()));
   painter.drawEllipse(knob);
 }
 
 // ---------------------------------------------------------------- SelectBox
 
-// The open menu: a layer over the window with a soft shadow in its
-// transparent margin, one 32 px row per option, the current one checked.
+// The open menu: a popover layer over the window with a hairline and no
+// shadow, one 32 px row per option, the current one checked.
 class SelectPopup final : public QWidget {
  public:
-  static constexpr int kShadow = 12;  // transparent margin for the shadow
   static constexpr int kPad = 4;
   static constexpr int kRow = 32;
 
-  // A child of the window rather than a top-level popup, so the rounded
-  // corners and shadow need no window compositor (plain X11 draws a
-  // translucent popup's margin black).
+  // A child of the window rather than a top-level popup, so its rounded
+  // corners need no window compositor and look the same everywhere.
   explicit SelectPopup(SelectBox* owner) : QWidget(owner->window()), owner_(owner) {
     setAttribute(Qt::WA_DeleteOnClose, true);
     setAttribute(Qt::WA_Hover, true);
@@ -187,6 +191,7 @@ class SelectPopup final : public QWidget {
     setFocusPolicy(Qt::StrongFocus);
     qApp->installEventFilter(this);
     setAccessibleName(owner->accessibleName());
+    setProperty("velloraMenuRadius", theme::menuRadius());
     hovered_ = owner->current();
     // At least as wide as the button; wider only for an option in medium
     // weight (the checked one) that would not fit.
@@ -194,7 +199,13 @@ class SelectPopup final : public QWidget {
     int width = owner->width();
     for (const QString& label : owner->labels_) width = qMax(width, metrics.horizontalAdvance(label) + 10 + 32 + 2 * kPad);
     menuSize_ = QSize(width, 2 * kPad + kRow * owner->count() + (owner->count() - 1));
-    resize(menuSize_ + QSize(2 * kShadow, 2 * kShadow));
+    resize(menuSize_);
+    // In from the button: down from under it, or up when it opens above.
+    enter_.setDuration(kSurfaceMotionMs); enter_.setEasingCurve(surfaceEasing());
+    enter_.setStartValue(0.0); enter_.setEndValue(1.0);
+    connect(&enter_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      shown_ = value.toReal(); update();
+    });
   }
 
   void place() {
@@ -204,16 +215,16 @@ class SelectPopup final : public QWidget {
     const QPoint topRight = owner_->mapTo(host, QPoint(owner_->width(), 0));
     int x = topRight.x() - menuSize_.width();
     int y = topRight.y() + owner_->height() + 4;
-    if (y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8)
-      y = topRight.y() - 4 - menuSize_.height();
+    opensUp_ = y + menuSize_.height() > host->height() - 8 && topRight.y() - 4 - menuSize_.height() >= 8;
+    if (opensUp_) y = topRight.y() - 4 - menuSize_.height();
     x = qBound(8, x, qMax(8, host->width() - menuSize_.width() - 8));
-    move(x - kShadow, y - kShadow);
+    move(x, y);
     raise();
   }
 
  protected:
   QRect rowRect(int index) const {
-    return QRect(kShadow + kPad, kShadow + kPad + index * (kRow + 1), menuSize_.width() - 2 * kPad, kRow);
+    return QRect(kPad, kPad + index * (kRow + 1), menuSize_.width() - 2 * kPad, kRow);
   }
   int rowAt(const QPoint& pos) const {
     if (!owner_) return -1;
@@ -221,28 +232,32 @@ class SelectPopup final : public QWidget {
       if (rowRect(i).contains(pos)) return i;
     return -1;
   }
+  void showEvent(QShowEvent* event) override {
+    QWidget::showEvent(event);
+    shown_ = 1;
+    if (surfaceMotionEnabled()) { shown_ = 0; enter_.start(); }
+  }
   void paintEvent(QPaintEvent*) override {
     if (!owner_) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF menu(kShadow, kShadow, menuSize_.width(), menuSize_.height());
-    // A soft shadow from stacked faint layers, offset downwards, then the
-    // menu with its 1 px line.
+    painter.setOpacity(shown_);
+    painter.translate(0, (opensUp_ ? 6 : -6) * (1 - shown_));
+    // The popover surface with its hairline, no shadow. Its edges and each
+    // row's highlight sit on whole device pixels: a 33px row step is half a
+    // device pixel at 150 %, which left every other row's top and bottom
+    // edge as a soft half-tone line.
+    const QRectF menu = theme::snapToDevice(painter, QRectF(0, 0, menuSize_.width(), menuSize_.height()), true);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, theme::isDark() ? 16 : 6));
-    for (int i = 1; i <= 8; ++i) {
-      const qreal spread = i * 1.25;
-      painter.drawRoundedRect(menu.adjusted(-spread * 0.6, -spread * 0.2, spread * 0.6, spread), 10 + spread, 10 + spread);
-    }
-    painter.setBrush(theme::raised());
-    painter.setPen(QPen(theme::borderStrong(), 1));
-    painter.drawRoundedRect(menu.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    painter.setBrush(theme::popover());
+    painter.drawRoundedRect(menu, theme::menuRadius(), theme::menuRadius());
+    theme::paintHairline(painter, menu, theme::HairlineAll, theme::menuRadius(), theme::borderStrong());
     for (int i = 0; i < owner_->count(); ++i) {
       const QRect row = rowRect(i);
       if (i == hovered_) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(theme::hover());
-        painter.drawRoundedRect(row, 6, 6);
+        painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(row)), theme::radiusRow(), theme::radiusRow());
       }
       const bool current = i == owner_->current();
       painter.setPen(theme::text());
@@ -291,6 +306,8 @@ class SelectPopup final : public QWidget {
   }
   void closeEvent(QCloseEvent* event) override {
     qApp->removeEventFilter(this);
+    // Back the way it came: up into the button, or down when it opened above.
+    if (isVisible() && shown_ >= 1) leaveSurface(this, QPointF(0, opensUp_ ? 6 : -6), theme::Elevation::None);
     if (owner_) {
       owner_->popupClosed();
       if (hasFocus() || !QApplication::focusWidget()) owner_->setFocus(Qt::PopupFocusReason);
@@ -340,6 +357,9 @@ class SelectPopup final : public QWidget {
   QPointer<SelectBox> owner_;
   QSize menuSize_;
   int hovered_ = -1;
+  bool opensUp_ = false;
+  QVariantAnimation enter_{this};
+  qreal shown_ = 1;
 };
 
 SelectBox::SelectBox(const QStringList& labels, QWidget* parent)
@@ -408,17 +428,13 @@ void SelectBox::paintEvent(QPaintEvent*) {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   if (!isEnabled()) painter.setOpacity(0.4);
-  // Same surface as the page's secondary buttons. Keyboard focus shows as the
-  // hover fill, never as a coloured ring.
-  const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-  painter.setPen(QPen(theme::borderStrong(), 1));
-  painter.setBrush(theme::raised());
+  // Same surface as the page's secondary buttons: a borderless fill. Keyboard
+  // focus shows as the hover fill, never as a ring or border.
+  const QRectF box = QRectF(rect());
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(underMouse() || hasFocus() || isOpen() || isDown() ? theme::secondaryFillHover()
+                                                                     : theme::secondaryFill());
   painter.drawRoundedRect(box, theme::radiusControl(), theme::radiusControl());
-  if (underMouse() || hasFocus() || isOpen() || isDown()) {
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(isDown() ? theme::pressed() : theme::hover());
-    painter.drawRoundedRect(box, theme::radiusControl(), theme::radiusControl());
-  }
   painter.setPen(theme::text());
   painter.setFont(theme::uiFont(13));
   const QRect textRect = rect().adjusted(12, 0, -32, 0);
@@ -577,6 +593,7 @@ void updateRowDividers(QWidget* card) {
       widget->setProperty("edge", edge);
       repolish(widget);
     }
+    hairline::set(widget, divided ? theme::HairlineTop : 0);
   }
 }
 
@@ -595,7 +612,8 @@ class CategoryDelegate final : public QStyledItemDelegate {
              const QModelIndex& index) const override {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
-    const QRectF box = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5);
+    // Edges on whole device pixels, crisp at 150 % too.
+    const QRectF box = theme::snapToDevice(*painter, QRectF(option.rect));
     const bool wide = page_->isWide();
     const bool chosen = wide && index.row() == list_->currentRow();
     const bool hovered = option.state & QStyle::State_MouseOver;
@@ -658,9 +676,13 @@ void paintKeyCaps(QPainter* painter, const QRect& area, const QStringList& parts
       painter->setPen(theme::faint());
       painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     } else {
-      painter->setPen(QPen(border, 1));
+      painter->setPen(Qt::NoPen);
       painter->setBrush(fill);
-      painter->drawRoundedRect(QRectF(x + 0.5, y + 0.5, w - 1, kHeight - 1), 5, 5);
+      // Fill and hairline share one rectangle on whole device pixels, so
+      // each side is one crisp device pixel at 150 % too.
+      const QRectF cap = theme::snapToDevice(*painter, QRectF(x, y, w, kHeight));
+      painter->drawRoundedRect(cap, 5, 5);
+      theme::paintHairline(*painter, cap, theme::HairlineAll, 5, border);
       painter->setPen(text);
       painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     }
@@ -738,10 +760,11 @@ class ThemeTile final : public QAbstractButton {
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    // 3 px all round for the focus outline drawn outside the thumbnail.
+    // The thumbnail keeps its 3 px inset; no focus outline is drawn round it.
     const QRectF thumb(3, 3, width() - 6, 74);
+    // Miniatures of the light and dark canvas with secondary text and lines.
     const QColor lightBg("#fcfcfb"), lightLine("#d9d9d5"), lightStrong("#52514e");
-    const QColor darkBg("#1e1e1c"), darkLine("#3a3a37"), darkStrong("#a3a29e");
+    const QColor darkBg("#151515"), darkLine("#383835"), darkStrong("#c3c2b7");
     QPainterPath clip;
     clip.addRoundedRect(thumb, 8, 8);
     painter.save();
@@ -766,17 +789,14 @@ class ThemeTile final : public QAbstractButton {
       drawMini(thumb, kind_ == 2);
     }
     painter.restore();
-    const bool focusVisible = hasFocus() && keyboardFocus_;
-    QPen pen = isChecked() ? QPen(theme::text(), 2) : QPen(underMouse() ? theme::borderStrong() : theme::border(), 1);
-    painter.setPen(pen);
-    painter.setBrush(Qt::NoBrush);
-    const qreal inset = pen.widthF() / 2;
-    painter.drawRoundedRect(thumb.adjusted(inset - 0.5, inset - 0.5, 0.5 - inset, 0.5 - inset), 8, 8);
-    // Keyboard focus, checked or not: a neutral outline 2 px outside the
-    // thumbnail, never a coloured ring.
-    if (focusVisible) {
-      painter.setPen(QPen(theme::faint(), 1.5));
-      painter.drawRoundedRect(thumb.adjusted(-2.25, -2.25, 2.25, 2.25), 10, 10);
+    // The chosen theme: a 2 px near-black edge (a selection mark, not focus);
+    // the others a hairline. Keyboard focus draws nothing extra.
+    if (isChecked()) {
+      painter.setPen(QPen(theme::text(), 2));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(thumb.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    } else {
+      theme::paintHairline(painter, thumb, theme::HairlineAll, 8, underMouse() ? theme::borderStrong() : theme::border());
     }
     painter.setPen(isChecked() ? theme::text() : theme::muted());
     painter.setFont(theme::uiFont(13, isChecked() ? QFont::Medium : QFont::Normal));
@@ -802,20 +822,9 @@ class ThemeTile final : public QAbstractButton {
     QAbstractButton::keyPressEvent(event);
   }
 
-  void focusInEvent(QFocusEvent* event) override {
-    // Only keyboard focus is outlined; a click already shows the choice.
-    keyboardFocus_ = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason ||
-                     event->reason() == Qt::ShortcutFocusReason;
-    QAbstractButton::focusInEvent(event);
-  }
-  void mousePressEvent(QMouseEvent* event) override {
-    keyboardFocus_ = false;
-    QAbstractButton::mousePressEvent(event);
-  }
 
  private:
   int kind_;
-  bool keyboardFocus_ = false;
 };
 
 // ---------------------------------------------------------------- ShortcutRow
@@ -1197,6 +1206,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   auto* footer = new QWidget(nav_);
   footer->setObjectName(QStringLiteral("settingsNavFooter"));
   footer->setAttribute(Qt::WA_StyledBackground, true);
+  hairline::set(footer, theme::HairlineTop);
   auto* footerLayout = new QVBoxLayout(footer);
   footerLayout->setContentsMargins(8, 8, 8, 12);
   footerLayout->setSpacing(2);
@@ -1265,6 +1275,7 @@ SettingsPage::SettingsPage(const app_settings::Preferences& preferences, QWidget
   setPreferences(preferences_);
   applyTheme();
   theme::onColorSchemeChanged(this, &SettingsPage::applyTheme);
+  theme::onWindowActivityChanged(this, &SettingsPage::applyTheme);
   wide_ = width() >= kWideWidth;
   updateLayoutMode(true);
   showCategory(Appearance);
@@ -1346,6 +1357,10 @@ QWidget* SettingsPage::section(QWidget* parent, QVBoxLayout* layout, const QStri
   auto* card = new QFrame(box);
   card->setObjectName(QStringLiteral("card"));
   card->setAttribute(Qt::WA_StyledBackground, true);
+  // A raised card: hairline edge and the card shadow, painted by the page body
+  // round the column, which has room for it.
+  hairline::set(card, theme::HairlineAll, theme::radiusCard());
+  hairline::setCardShadow(card, theme::radiusCard(), parent ? parent->parentWidget() : nullptr);
   zeroLayout<QVBoxLayout>(card);
   boxLayout->addWidget(card);
   layout->addWidget(box);
@@ -1433,6 +1448,7 @@ void SettingsPage::buildAppearance() {
   auto* previewRowLayout = makeCardRow<QVBoxLayout>(card, previewRow, 12, 12);
   auto* previewBox = new QFrame(previewRow);
   previewBox->setObjectName(QStringLiteral("previewBox"));
+  hairline::set(previewBox, theme::HairlineAll, theme::radiusControl());
   auto* previewLayout = new QVBoxLayout(previewBox);
   previewLayout->setContentsMargins(16, 12, 16, 14);
   previewLayout->setSpacing(4);
@@ -1539,6 +1555,7 @@ void SettingsPage::buildShortcuts() {
 
   shortcutFilter_ = new QLineEdit(body);
   shortcutFilter_->setObjectName(QStringLiteral("shortcutFilter"));
+  hairline::set(shortcutFilter_, theme::HairlineAll, theme::radiusInput());
   shortcutFilter_->setPlaceholderText(ui::tr("搜索操作或按键"));
   shortcutFilter_->setAccessibleName(ui::tr("搜索快捷键"));
   shortcutFilter_->setClearButtonEnabled(true);
@@ -1754,6 +1771,7 @@ void SettingsPage::buildAbout() {
   storageLayout->addWidget(storageTitle);
   auto* storage = plainLabel(app_settings::storageLocation(), storageRow, true);
   storage->setObjectName(QStringLiteral("storageLocation"));
+  hairline::set(storage, theme::HairlineAll, theme::radiusRow());
   storage->setTextInteractionFlags(Qt::TextSelectableByMouse);
   storage->setAccessibleName(ui::tr("设置保存位置"));
   storageLayout->addWidget(storage);
@@ -1880,13 +1898,12 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
 }
 
 void SettingsPage::applyTheme() {
-  const QString border = theme::rgbaCss(theme::border());
   QString css =
       QStringLiteral(
           "#settingsPage, #settingsContent { background: %1; }"
           "#settingsNav { background: %1; border: 0; }"
-          "#settingsNav[wide=\"true\"] { background: %11; border-right: 1px solid %2; }"
-          "#settingsNavFooter { background: transparent; border-top: 1px solid %2; margin: 0 8px; }"
+          "#settingsNav[wide=\"true\"] { background: %11; border-right: 1px solid transparent; }"
+          "#settingsNavFooter { background: transparent; border-top: 1px solid transparent; margin: 0 8px; }"
           "#settingsBody, #settingsColumn, #settingsPages { background: transparent; }"
           "QListWidget { background: transparent; border: 0; outline: 0; }"
           "QLabel { color: %3; font-size: 14px; background: transparent; }"
@@ -1898,20 +1915,23 @@ void SettingsPage::applyTheme() {
           "QLabel#versionFooter { color: %9; font-size: 12px; }"
           "QLabel[hint=\"true\"] { color: %4; font-size: 12px; }"
           "QLabel#versionLabel { font-size: 17px; font-weight: 600; }"
-          "QLabel#storageLocation { color: %4; font-size: 12px; background: %1; border: 1px solid %2;"
+          "QLabel#storageLocation { color: %4; font-size: 12px; background: %1; border: 1px solid transparent;"
           "  border-radius: 6px; padding: 7px 9px; }"
           "QLabel#updateStatus { color: %4; font-size: 12px; }"
           "QLabel#updateStatus[error=\"true\"] { color: %7; }"
           "QLabel#shortcutTag { color: %4; font-size: 11px; background: %5; border-radius: 4px; padding: 1px 6px; }"
           "QLabel#shortcutConflict { color: %7; font-size: 12px; }"
           "QLabel#previewTitle { font-size: 13px; font-weight: 600; }"
-          "QFrame#card { background: %12; border: 1px solid %2; border-radius: 12px; }"
-          "QFrame#previewBox { background: %1; border: 1px solid %2; border-radius: 8px; }"
+          // Edges and dividers are hairlines painted on top (hairline.h); the
+          // transparent 1px borders keep their room.
+          "QFrame#card { background: %12; border: 1px solid transparent; border-radius: 12px; }"
+          "QFrame#previewBox { background: %1; border: 1px solid transparent; border-radius: 8px; }"
           "QWidget[cardRow=\"true\"] { background: transparent; border: 0; }"
-          "QWidget[cardRow=\"true\"][divided=\"true\"] { border-top: 1px solid %2; }"
-          "QPushButton { border: 1px solid %2; border-radius: 8px; height: 32px; padding: 0 12px;"
-          "  background: %12; color: %3; font-size: 13px; }"
-          "QPushButton:hover { background: %5; }"
+          "QWidget[cardRow=\"true\"][divided=\"true\"] { border-top: 1px solid transparent; }"
+          // Secondary buttons: the borderless CDS fill.
+          "QPushButton { border: 1px solid transparent; border-radius: 8px; height: 32px; padding: 0 12px;"
+          "  background: %13; color: %3; font-size: 13px; }"
+          "QPushButton:hover { background: %14; }"
           "QPushButton:pressed { background: %8; }"
           "QPushButton:disabled { color: %10; }"
           "QPushButton:focus { outline: 0; }"
@@ -1923,22 +1943,23 @@ void SettingsPage::applyTheme() {
           "QPushButton[link=\"true\"]:hover { background: %5; }"
           "QPushButton[cardLink=\"true\"] { border: 0; border-radius: 0; background: transparent; text-align: left;"
           "  padding: 0 16px; font-size: 14px; height: 48px; }"
-          "QPushButton[cardLink=\"true\"][divided=\"true\"] { border-top: 1px solid %2; }"
+          "QPushButton[cardLink=\"true\"][divided=\"true\"] { border-top: 1px solid transparent; }"
           "QPushButton[cardLink=\"true\"]:hover { background: %5; }"
           // The card is 12px round with a 1px border, so its inside corner is 11px.
           "QPushButton[cardLink=\"true\"][edge=\"first\"], QPushButton[cardLink=\"true\"][edge=\"only\"]"
           "  { border-top-left-radius: 11px; border-top-right-radius: 11px; }"
           "QPushButton[cardLink=\"true\"][edge=\"last\"], QPushButton[cardLink=\"true\"][edge=\"only\"]"
           "  { border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }"
-          "QLineEdit#shortcutFilter { background: %12; border: 1px solid %2; border-radius: 14px; padding: 0 10px 0 4px;"
-          "  color: %3; font-size: 13px; }"
-          "QLineEdit#shortcutFilter:focus { border-color: %13; }")
-          .arg(theme::surface().name(), border, theme::text().name(), theme::muted().name(),
-               theme::rgbaCss(theme::hover()), theme::primaryHover().name(),
-               theme::dangerText().name())
-          .arg(theme::rgbaCss(theme::pressed()), theme::faint().name(), theme::disabled().name(),
-               theme::bg().name(), theme::raised().name(), theme::rgbaCss(theme::borderStrong()));
-  css += QStringLiteral(
+          "QLineEdit#shortcutFilter { background: %12; border: 1px solid transparent; border-radius: 14px; padding: 0 10px 0 4px;"
+          "  color: %3; font-size: 13px; }")
+          .arg(theme::surface().name(), theme::text().name(), theme::muted().name(),
+               theme::rgbaCss(theme::hover()), theme::primaryHover().name(), theme::dangerText().name(),
+               theme::rgbaCss(theme::pressed()))
+          .arg(theme::faint().name(), theme::disabled().name(), theme::bg().name(), theme::raised().name(),
+               theme::rgbaCss(theme::secondaryFill()))
+          .arg(theme::rgbaCss(theme::secondaryFillHover()));
+  css += theme::primaryFillCss(QStringLiteral("QPushButton[primary=\"true\"]"));
+css += QStringLiteral(
              "#updateDot { border-radius: 3px; background: %1; }"
              "#updateDot[state=\"ok\"] { background: %2; }"
              "#updateDot[state=\"new\"] { background: %3; }"
@@ -1981,6 +2002,7 @@ void SettingsPage::updateLayoutMode(bool force) {
   wide_ = wide;
   nav_->setProperty("wide", wide);
   repolish(nav_);
+  hairline::set(nav_, wide ? theme::HairlineRight : 0);
   // Same column, different measures: a sidebar when wide, the whole page when
   // narrow, where rows are taller for easier tapping.
   nav_->setMaximumWidth(wide ? 220 : QWIDGETSIZE_MAX);
@@ -1992,8 +2014,8 @@ void SettingsPage::updateLayoutMode(bool force) {
   const int rowHeight = wide ? 34 : 44;
   list_->setFixedHeight(CategoryCount * (rowHeight + 2 * list_->spacing()) + 2);
   for (QWidget* holder : bodies_) {
-    const int margin = qMax(wide ? 32 : 20, (holder->width() - kColumnWidth) / 2);
-    holder->layout()->setContentsMargins(margin, 0, margin, 32);
+    const QPair<int, int> margins = columnMargins(holder, wide ? 32 : 20);
+    holder->layout()->setContentsMargins(margins.first, 0, margins.second, 32);
   }
   contentHeader_->layout()->setContentsMargins(wide ? 32 : 12, 12, 12, 8);
   // Narrowing keeps the category on screen; widening shows the list beside it.
@@ -2055,6 +2077,20 @@ void SettingsPage::focusFirst() {
   list_->setFocus(Qt::TabFocusReason);
 }
 
+// A page's left and right margins round its centred column. The column is
+// centred in the whole scroll area, scroll bar included, so a page that
+// scrolls (Shortcuts) puts it where a page that does not puts it; the right
+// margin gives up the scroll bar's width.
+QPair<int, int> SettingsPage::columnMargins(QWidget* holder, int side) {
+  QWidget* viewport = holder->parentWidget();
+  auto* area = viewport ? qobject_cast<QScrollArea*>(viewport->parentWidget()) : nullptr;
+  const int full = area ? qMax(holder->width(), area->width()) : holder->width();
+  const int bar = full - holder->width();
+  const int left = qMax(side, (full - kColumnWidth) / 2);
+  const int right = qMax(side - bar, left - bar);
+  return {left, qMax(0, right)};
+}
+
 void SettingsPage::focusContent() {
   QWidget* page = pages_->currentWidget();
   for (QWidget* widget : focusChain()) {
@@ -2069,13 +2105,14 @@ void SettingsPage::focusContent() {
 bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
   if (event->type() == QEvent::Resize && bodies_.contains(static_cast<QWidget*>(watched))) {
     auto* holder = static_cast<QWidget*>(watched);
-    const int side = wide_ ? 32 : 20;
-    const int margin = qMax(side, (holder->width() - kColumnWidth) / 2);
+    const QPair<int, int> margins = columnMargins(holder, wide_ ? 32 : 20);
     // Queued: changing margins inside a resize would resize again at once.
-    if (holder->layout()->contentsMargins().left() != margin) {
-      QTimer::singleShot(0, holder, [holder, margin] {
-        if (holder->layout()->contentsMargins().left() != margin)
-          holder->layout()->setContentsMargins(margin, 0, margin, 32);
+    const QMargins current = holder->layout()->contentsMargins();
+    if (current.left() != margins.first || current.right() != margins.second) {
+      QTimer::singleShot(0, holder, [holder, margins] {
+        const QMargins now = holder->layout()->contentsMargins();
+        if (now.left() != margins.first || now.right() != margins.second)
+          holder->layout()->setContentsMargins(margins.first, 0, margins.second, 32);
       });
     }
   }
@@ -2149,18 +2186,18 @@ UpdateNotice::UpdateNotice(QWidget* parent, const QString& version, const QUrl& 
   close->setFixedSize(28, 28);
   connect(close, &QPushButton::clicked, this, &UpdateNotice::dismissed);
   layout->addWidget(close);
-  auto* shadow = new QGraphicsDropShadowEffect(this);
-  shadow->setBlurRadius(24);
-  shadow->setOffset(0, 8);
-  setGraphicsEffect(shadow);
+  // Floating, and in from below: it sits in the window's bottom corner.
+  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Card, QPointF(0, 8)));
+  hairline::set(this, theme::HairlineAll, theme::radiusCard());
   applyTheme();
   theme::onColorSchemeChanged(this, &UpdateNotice::applyTheme);
+  theme::onWindowActivityChanged(this, &UpdateNotice::applyTheme);
 }
 
 void UpdateNotice::applyTheme() {
   setStyleSheet(
       QStringLiteral(
-          "#updateNotice { background: %1; border: 1px solid %2; border-radius: 12px; }"
+          "#updateNotice { background: %1; border: 1px solid transparent; border-radius: 12px; }"
           "QLabel { color: %3; font-size: 13px; background: transparent; }"
           "QPushButton { border: 0; border-radius: 8px; background: transparent; color: %4;"
           "  padding: 0 10px; font-size: 13px; }"
@@ -2169,11 +2206,9 @@ void UpdateNotice::applyTheme() {
           "QPushButton#updateNoticeOpen { background: %3; color: %1; font-weight: 500; }"
           "QPushButton#updateNoticeOpen:hover { background: %6; }"
           "QPushButton#updateNoticeClose { padding: 0; }")
-          .arg(theme::raised().name(), theme::rgbaCss(theme::border()), theme::text().name(),
-               theme::muted().name(), theme::rgbaCss(theme::hover()), theme::primaryHover().name()));
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) {
-    shadow->setColor(theme::shadowColor());
-  }
+          .arg(theme::raised().name(), theme::text().name(), theme::muted().name(),
+               theme::rgbaCss(theme::hover()), theme::primaryHover().name()) +
+      theme::primaryFillCss(QStringLiteral("QPushButton#updateNoticeOpen")));
   adjustSize();
   place();
 }

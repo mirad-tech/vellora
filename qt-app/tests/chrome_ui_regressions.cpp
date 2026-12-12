@@ -3,6 +3,68 @@
 #include "chrome.h"
 #include "test_helpers.h"
 
+namespace {
+// `widget`'s window (or `root`) drawn at `ratio` device pixels per logical
+// pixel, the way the screen draws it at that scale: a child at an odd
+// logical position starts half a device pixel into a pixel at 150 %.
+QImage renderAt(QWidget* root, qreal ratio, QPoint offset = QPoint()) {
+  QImage image((QSizeF(root->size() + QSize(offset.x(), offset.y())) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+  image.setDevicePixelRatio(ratio);
+  image.fill(Qt::white);
+  root->render(&image, offset);
+  return image;
+}
+double grey(const QImage& image, int x, int y) { return qGray(image.pixel(x, y)); }
+// The radius, in device pixels, of the rounded fill whose top-left corner is
+// at the top-left of `rect` (device pixels): its coverage over the corner's
+// `n` x `n` pixels fitted against an exact round corner.
+double cornerRadius(const QImage& image, const QRectF& rect, int n) {
+  const int cy = int(rect.center().y()), cx = int(rect.center().x());
+  const double bg = grey(image, int(rect.left()) - 3, cy), fill = grey(image, int(rect.left()) + 3, cy);
+  if (qAbs(fill - bg) < 4) return -1;
+  auto covered = [&](int x, int y) { return qBound(0.0, (grey(image, x, y) - bg) / (fill - bg), 1.0); };
+  int left = int(rect.left()) - 3, top = int(rect.top()) - 3;
+  while (left < cx && covered(left, cy) < 0.02) ++left;
+  while (top < cy && covered(cx, top) < 0.02) ++top;
+  double best = -1, bestError = 1e9;
+  for (int tenth = 10; tenth <= 10 * 2 * n; ++tenth) {
+    const double r = tenth / 10.0;
+    double error = 0;
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i) {
+        int inside = 0;
+        for (int sy = 0; sy < 4; ++sy)
+          for (int sx = 0; sx < 4; ++sx) {
+            const double x = i + (sx + 0.5) / 4, y = j + (sy + 0.5) / 4;
+            inside += !(x < r && y < r && (x - r) * (x - r) + (y - r) * (y - r) > r * r);
+          }
+        const double d = inside / 16.0 - covered(left + i, top + j);
+        error += d * d;
+      }
+    if (error < bestError) { bestError = error; best = r; }
+  }
+  return best;
+}
+QRectF deviceRect(QWidget* widget, QWidget* root, qreal ratio, QPoint offset = QPoint()) {
+  return QRectF(QPointF(widget->mapTo(root, QPoint(0, 0)) + offset) * ratio, QSizeF(widget->size()) * ratio);
+}
+// The device-pixel span (first, last+1) of what differs from `background`
+// inside `rect`, along x.
+QPair<int, int> inkColumns(const QImage& image, const QRect& rect, QRgb background) {
+  int first = -1, last = -1;
+  for (int x = rect.left(); x <= rect.right(); ++x)
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+      const QRgb p = image.pixel(x, y);
+      if (qAbs(qRed(p) - qRed(background)) + qAbs(qGreen(p) - qGreen(background)) + qAbs(qBlue(p) - qBlue(background)) > 24) {
+        if (first < 0) first = x;
+        last = x;
+        break;
+      }
+    }
+  return {first, last + 1};
+}
+}  // namespace
+
 class ChromeUiRegressions : public QObject {
   Q_OBJECT
   static ModalDialog* visibleDialog(QWidget& host) {
@@ -149,6 +211,232 @@ class ChromeUiRegressions : public QObject {
     auto* row=panel.findChild<QWidget*>("replacementRow");auto* animation=panel.findChild<QVariantAnimation*>("searchReplacementAnimation");
     panel.setReplaceVisible(true);QCOMPARE(row->height(),40);QCOMPARE(animation->state(),QAbstractAnimation::Stopped);
     panel.setReplaceVisible(false);QVERIFY(row->isHidden());QCOMPARE(animation->state(),QAbstractAnimation::Stopped);
+  }
+  void dialogButtonsKeepTheirRadiusAtFractionalScales() {
+    // 8 logical px at every scale, wherever the card puts its buttons: an odd
+    // logical position used to shave the corners to 6.7 at 150 %.
+    qApp->setProperty("velloraTestSurfaceMotion",false);
+    QWidget host;host.resize(821,600);host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    ModalDialog dialog(&host,QStringLiteral("文件已被外部修改"),QStringLiteral("文件已被其他程序修改。"),QStringLiteral("覆盖外部版本"),QStringLiteral("继续编辑"));
+    dialog.show();dialog.fitToParent();
+    for(const QPoint at:{QPoint(190,100),QPoint(191,101)}){
+      dialog.move(at);QCoreApplication::processEvents();
+      for(qreal ratio:{1.0,1.25,1.5,2.0}){
+        const QImage image=renderAt(&host,ratio);
+        for(auto* button:dialog.findChildren<QPushButton*>()){
+          const double r=cornerRadius(image,deviceRect(button,&host,ratio),int(std::ceil(10*ratio)));
+          QVERIFY2(qAbs(r-8*ratio)<=0.6,qPrintable(QStringLiteral("%1 at %2,%3 x%4: radius %5 device px, want %6")
+                   .arg(button->text()).arg(at.x()).arg(at.y()).arg(ratio).arg(r).arg(8*ratio)));
+        }
+      }
+    }
+  }
+  void replaceRuleIsOneDevicePixelAtAnyScale() {
+    // Rendered through the host: the panel draws itself through its surface
+    // effect, which a render of the panel alone leaves out (only its shadow).
+    qApp->setProperty("velloraTestSurfaceMotion",false);
+    QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(true,"a");panel.setFeedback(QStringLiteral("已替换 2 处"));
+    QCoreApplication::processEvents();
+    auto* rule=panel.findChild<QWidget*>("replaceActionRule");QVERIFY(rule&&rule->isVisible());
+    // Through the window (and the panel's surface effect), at each whole
+    // logical offset phase: one column, never two soft ones.
+    for(int shift:{0,1,2,3})for(qreal ratio:{1.0,1.25,1.5,1.75,2.0}){
+      const QImage image=renderAt(&host,ratio,QPoint(shift,0));
+      const QRectF r=deviceRect(rule,&host,ratio,QPoint(shift,0));
+      const int y=int(r.center().y());const QRgb background=image.pixel(int(std::floor(r.left()))-4,y);
+      int columns=0;
+      for(int x=int(std::floor(r.left()))-3;x<=int(std::ceil(r.right()))+3;++x)if(image.pixel(x,y)!=background)++columns;
+      QVERIFY2(columns==1,qPrintable(QStringLiteral("x%1 shift %2: rule %3 device px wide").arg(ratio).arg(shift).arg(columns)));
+    }
+    // The rule itself wherever its left edge falls in a device pixel (at
+    // 150 % a whole logical x puts it on a boundary or half way in; "3
+    // replaced" put it on a boundary on Windows and nothing showed): the one
+    // column it fills lies wholly inside the device pixels it covers, the
+    // only ones a window's clip is sure to keep, in the full border colour.
+    for(qreal phase:{0.0,0.25,0.5,0.75})for(qreal ratio:{1.0,1.25,1.5,1.75,2.0}){
+      const QSize size=(QSizeF(rule->size()+QSize(4,0))*ratio).toSize()+QSize(2,2);
+      QImage image(size,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
+      const qreal left=2*ratio+phase;
+      {QPainter painter(&image);painter.translate(left,0);painter.scale(ratio,ratio);rule->render(&painter,QPoint(),QRegion(),QWidget::RenderFlags());}
+      const qreal right=left+rule->width()*ratio;
+      const QString where=QStringLiteral("x%1, left edge at device %2..%3").arg(ratio).arg(left).arg(right);
+      const int y=int(rule->height()*ratio/2);
+      QList<int> ink;
+      for(int x=0;x<image.width();++x)if(image.pixel(x,y)!=qRgb(255,255,255))ink<<x;
+      QVERIFY2(ink.size()==1,qPrintable(where+QStringLiteral(": %1 columns inked").arg(ink.size())));
+      QVERIFY2(ink.first()>=std::ceil(left-0.01)&&ink.first()+1<=std::floor(right+0.01),qPrintable(where+QStringLiteral(": filled column %1 is not wholly inside").arg(ink.first())));
+      QImage full(1,1,QImage::Format_ARGB32_Premultiplied);full.fill(Qt::white);QPainter(&full).fillRect(0,0,1,1,theme::border());
+      QCOMPARE(image.pixel(ink.first(),y),full.pixel(0,0));
+    }
+  }
+  void magnifierSitsOverTheDownArrow() {
+    qApp->setProperty("velloraTestSurfaceMotion",false);
+    QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(false,"a");panel.setCounter(1,3);QCoreApplication::processEvents();
+    auto* icon=panel.findChild<QLabel*>("searchIcon");
+    auto* down=test_helpers::findByAccessibleName<QToolButton>(&panel,QStringLiteral("下一个匹配项"));
+    QVERIFY(icon&&down&&down->isVisible());
+    for(qreal ratio:{1.0,1.5}){
+      const QImage image=renderAt(&host,ratio);
+      const QRgb background=image.pixel(int(deviceRect(icon,&host,ratio).left())+1,int(deviceRect(icon,&host,ratio).top())+1);
+      const auto lens=inkColumns(image,deviceRect(icon,&host,ratio).toAlignedRect(),background);
+      const auto arrow=inkColumns(image,deviceRect(down,&host,ratio).toAlignedRect(),background);
+      QVERIFY(lens.first>=0&&arrow.first>=0);
+      const double lensCentre=(lens.first+lens.second)/2.0/ratio,arrowCentre=(arrow.first+arrow.second)/2.0/ratio;
+      QVERIFY2(qAbs(lensCentre-arrowCentre)<=0.5,qPrintable(QStringLiteral("x%1: magnifier ink centre %2, arrow %3 (logical)").arg(ratio).arg(lensCentre).arg(arrowCentre)));
+    }
+  }
+  void paragraphEndKeepsItsLastPhrase() {
+    // "……重新加载或确 / 认覆盖。": the last line keeps the phrase it ends on.
+    QWidget host;host.resize(820,600);
+    const QString message=QStringLiteral("文件已被其他程序修改，请选择保留草稿、重新加载或确认覆盖。");
+    ModalDialog dialog(&host,QStringLiteral("文件已被外部修改"),message,QStringLiteral("覆盖外部版本"),QStringLiteral("继续编辑"));
+    dialog.show();dialog.fitToParent();
+    auto* label=dialog.findChild<QLabel*>("message");QVERIFY(label);label->ensurePolished();
+    QCOMPARE(QString(label->text()).remove(QChar(0x2060)),message);
+    for(int width=120;width<=420;++width){
+      QTextLayout layout(label->text(),label->font());QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option);
+      layout.beginLayout();QTextLine last;for(QTextLine line=layout.createLine();line.isValid();line=layout.createLine()){line.setLineWidth(width);last=line;}layout.endLayout();
+      const QString tail=label->text().mid(last.textStart()).remove(QChar(0x2060));
+      QVERIFY2(tail.endsWith(QStringLiteral("确认覆盖。")),qPrintable(QStringLiteral("width %1: last line \"%2\"").arg(width).arg(tail)));
+    }
+  }
+  void qtTextFieldMenuMatchesTheAppMenus() {
+    // Qt's own menu (a text field's) is as wide as the app's and reads the
+    // same: no icon column, no "(&U)" marker, "撤销" not "撤消".
+    QMenu app;styleMenu(&app);
+    const QList<QPair<QString,QKeySequence::StandardKey>> items{{QStringLiteral("撤销"),QKeySequence::Undo},{QStringLiteral("重做"),QKeySequence::Redo},
+      {QStringLiteral("剪切"),QKeySequence::Cut},{QStringLiteral("复制"),QKeySequence::Copy},{QStringLiteral("粘贴"),QKeySequence::Paste},{QStringLiteral("全选"),QKeySequence::SelectAll}};
+    for(const auto& [label,key]:items){app.addAction(label)->setShortcut(QKeySequence(key));}
+    QPixmap dot(16,16);dot.fill(Qt::red);
+    const QStringList mnemonics{QStringLiteral("U"),QStringLiteral("R"),QStringLiteral("T"),QStringLiteral("C"),QStringLiteral("P"),QStringLiteral("A")};
+    auto addQtItems=[&](QMenu& menu){int i=0;for(const auto& [label,key]:items){
+      QString text=QString(label).replace(QStringLiteral("撤销"),QStringLiteral("撤消"))+QStringLiteral("(&%1)\t").arg(mnemonics.at(i++))+QKeySequence(key).toString(QKeySequence::NativeText);
+      menu.addAction(QIcon(dot),text);}};
+    QMenu before;addQtItems(before);styleMenu(&before);   // Qt fills its menu, then AppStyle::polish styles it
+    QMenu after;styleMenu(&after);addQtItems(after);      // items added to a menu already styled
+    for(QMenu* menu:{&before,&after}){
+      for(QAction* action:menu->actions()){
+        QVERIFY2(!action->text().contains(QStringLiteral("(&"))&&!action->text().contains(QStringLiteral("撤消")),qPrintable(action->text()));
+        QVERIFY(action->icon().isNull());
+      }
+      QCOMPARE(menu->actions().first()->text().section(u'\t',0,0),QStringLiteral("撤销"));
+      QCOMPARE(menu->sizeHint().width(),app.sizeHint().width());
+    }
+    // Qt's real one, in Chinese where this Qt ships its catalogue.
+    QTranslator qt;
+    if(qt.load(QStringLiteral("qtbase_zh_CN"),QLibraryInfo::path(QLibraryInfo::TranslationsPath))){
+      QCoreApplication::installTranslator(&qt);
+      QLineEdit field;field.setText(QStringLiteral("abc"));std::unique_ptr<QMenu> menu(field.createStandardContextMenu());styleMenu(menu.get());
+      for(QAction* action:menu->actions()){QVERIFY2(!action->text().contains(QStringLiteral("(&"))&&!action->text().contains(QStringLiteral("撤消")),qPrintable(action->text()));QVERIFY(action->icon().isNull());}
+      QCOMPARE(menu->actions().first()->text().section(u'\t',0,0),QStringLiteral("撤销"));
+      QCoreApplication::removeTranslator(&qt);
+    }
+  }
+  void dialogEntranceDrawsTheWholeCard() {
+    // Mid-entrance (scaled to 96 %..100 %) the card is whole: rounded at all
+    // four corners, never cut off straight on its right or bottom.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    bool checked=false;
+    QTimer::singleShot(0,&host,[&]{
+      auto* d=visibleDialog(host);if(!d)return;
+      auto* entrance=d->graphicsEffect()->findChild<QVariantAnimation*>("surfaceEnterAnimation");if(!entrance)return;
+      entrance->pause();entrance->setCurrentTime(60);QCoreApplication::processEvents();
+      const QImage image=host.grab().toImage();const qreal ratio=image.devicePixelRatio();
+      const QRect card(d->mapTo(&host,QPoint(0,0))*ratio,d->size()*ratio);
+      // The card's own fill: brighter than the dimmed green round it.
+      auto isCard=[&](int x,int y){return image.pixelColor(x,y).red()>60;};
+      const int midY=card.center().y(),midX=card.center().x();
+      int right=card.right()+12;while(right>midX&&!isCard(right,midY))--right;
+      int bottom=card.bottom()+12;while(bottom>midY&&!isCard(midX,bottom))--bottom;
+      int left=card.left()-12;while(left<midX&&!isCard(left,midY))++left;
+      int top=card.top()-12;while(top<midY&&!isCard(midX,top))++top;
+      for(const QPoint corner:{QPoint(left+1,top+1),QPoint(right-1,top+1),QPoint(left+1,bottom-1),QPoint(right-1,bottom-1)})
+        QVERIFY2(!isCard(corner.x(),corner.y()),qPrintable(QStringLiteral("corner %1,%2 of %3..%4 x %5..%6 is square").arg(corner.x()).arg(corner.y()).arg(left).arg(right).arg(top).arg(bottom)));
+      QVERIFY2(right-left<card.width()-2,qPrintable(QStringLiteral("card %1 wide mid-entrance, %2 at rest").arg(right-left).arg(card.width())));
+      checked=true;entrance->resume();d->close();
+    });
+    ModalDialog::ask(&host,QStringLiteral("删除文件"),QStringLiteral("要把“a.md”移到回收站吗？"),QStringLiteral("删除"),QStringLiteral("取消"),true);
+    QVERIFY(checked);
+  }
+  void dimmingCarriesOverFromAConflictToTheNextDialog() {
+    // Keep editing in the conflict dialog, then "changed elsewhere" right
+    // away: the backdrop stays dim between the two instead of clearing.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QTimer::singleShot(250,&host,[&]{if(auto* d=visibleDialog(host))QTest::keyClick(d,Qt::Key_Escape);});
+    ModalDialog::resolveConflict(&host,{{"message","Changed"},{"conflictToken","one"}},[](bool,const QString&){return QJsonObject();},[]{return true;});
+    QVERIFY(!visibleDialog(host));
+    QColor first;bool checked=false;
+    QTimer::singleShot(0,&host,[&]{first=host.grab().toImage().pixelColor(4,4);checked=true;if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("文件已在别处修改"),QStringLiteral("“a.md”已被其他程序修改。要重新加载吗？"),QStringLiteral("重新加载"),QStringLiteral("保留当前内容"));
+    QVERIFY(checked);
+    QVERIFY2(first.green()<200,qPrintable(QStringLiteral("backdrop %1 on the next dialog's first frame").arg(first.name())));
+  }
+  void dimmingHoldsForAFollowUpThatComesLater() {
+    // The real flow: keep editing in the conflict dialog, and the watcher's
+    // "changed elsewhere" comes 300-500 ms later. Held, the backdrop stays
+    // dim the whole gap (never clearing and fading back), and the next dialog
+    // comes up on it.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QTimer::singleShot(250,&host,[&]{if(auto* d=visibleDialog(host))QTest::keyClick(d,Qt::Key_Escape);});
+    QCOMPARE(ModalDialog::resolveConflict(&host,{{"message","Changed"},{"conflictToken","one"}},[](bool,const QString&){return QJsonObject();},[]{return true;}),1);
+    ModalDialog::holdDimmingForNext(&host);
+    const int dimmed=host.grab().toImage().pixelColor(4,4).green();
+    QVERIFY2(dimmed<200,qPrintable(QStringLiteral("backdrop %1 right after the conflict").arg(dimmed)));
+    QElapsedTimer clock;clock.start();int lightest=0;
+    while(clock.elapsed()<450){QTest::qWait(25);lightest=qMax(lightest,host.grab().toImage().pixelColor(4,4).green());}
+    QVERIFY2(lightest<=dimmed+2,qPrintable(QStringLiteral("backdrop lightened to %1 (from %2) waiting for the next dialog").arg(lightest).arg(dimmed)));
+    QList<int> frames;bool closed=false;
+    std::function<void()> sample=[&]{frames<<host.grab().toImage().pixelColor(4,4).green();
+      if(frames.size()<8){QTimer::singleShot(25,&host,sample);return;}
+      if(auto* d=visibleDialog(host)){closed=true;d->close();}};
+    QTimer::singleShot(0,&host,sample);
+    ModalDialog::ask(&host,QStringLiteral("文件已在别处修改"),QStringLiteral("“a.md”已被其他程序修改。要重新加载吗？"),QStringLiteral("重新加载"),QStringLiteral("保留当前内容"));
+    QVERIFY(closed);
+    for(int i=0;i<frames.size();++i)QVERIFY2(frames.at(i)<=dimmed+2,qPrintable(QStringLiteral("next dialog frame %1: backdrop %2 (held at %3)").arg(i).arg(frames.at(i)).arg(dimmed)));
+    // That one closes on its own: nothing holds it, so it fades as before.
+    QTRY_COMPARE_WITH_TIMEOUT(host.grab().toImage().pixelColor(4,4).green(),255,kSurfaceMotionMs+400);
+  }
+  void aDialogThatClosesAloneStillFades() {
+    // No follow-up: a dialog's dimming fades at once; held with none coming,
+    // it fades once the grace period is over.
+    qApp->setProperty("velloraTestSurfaceMotion",true);
+    QWidget host;host.resize(820,600);{QPalette green=host.palette();green.setColor(QPalette::Window,QColor(0,255,0));host.setPalette(green);host.setAutoFillBackground(true);}host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    auto greenAt=[&]{return host.grab().toImage().pixelColor(4,4).green();};
+    QTimer::singleShot(120,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"));
+    QElapsedTimer clock;clock.start();
+    QTRY_COMPARE_WITH_TIMEOUT(greenAt(),255,kSurfaceMotionMs+400);
+    QVERIFY2(clock.elapsed()<kSurfaceMotionMs+300,qPrintable(QStringLiteral("cleared after %1 ms").arg(clock.elapsed())));
+    QTimer::singleShot(120,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"));
+    ModalDialog::holdDimmingForNext(&host,300);
+    QTest::qWait(200);
+    QVERIFY2(greenAt()<200,qPrintable(QStringLiteral("held backdrop %1 inside the grace period").arg(greenAt())));
+    QTRY_COMPARE_WITH_TIMEOUT(greenAt(),255,300+kSurfaceMotionMs+400);
+  }
+  void leavingSurfacesKeepTheirSeeThroughPartsClear() {
+    // On its way out a surface is only what it paints: a select's shadow margin
+    // and the dimming must not leave as a slab in the window colour.
+    struct Card : QWidget { using QWidget::QWidget; void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect().adjusted(20,20,-20,-20),Qt::blue); } };
+    qApp->setProperty("velloraTestSurfaceMotion",true);QWidget host;host.resize(500,400);
+    QPalette palette=host.palette();palette.setColor(QPalette::Window,QColor(255,0,255));host.setPalette(palette);host.setAutoFillBackground(true);
+    auto* content=new QWidget(&host);content->setAttribute(Qt::WA_StyledBackground,true);content->setStyleSheet("background:#00ff00;");content->setGeometry(host.rect());
+    auto* card=new Card(&host);card->setGeometry(100,100,120,80);host.show();QVERIFY(QTest::qWaitForWindowExposed(&host));
+    leaveSurface(card,QPointF(0,0),theme::Elevation::None);card->hide();QVERIFY(host.findChild<QWidget*>("surfaceGhost"));
+    QImage image=host.grab().toImage();qreal ratio=image.devicePixelRatio();
+    auto at=[&](int x,int y){return image.pixelColor(qRound(x*ratio),qRound(y*ratio));};
+    QCOMPARE(at(105,105),QColor(0,255,0));QCOMPARE(at(160,140),QColor(0,0,255));
+    for(auto* ghost:host.findChildren<QWidget*>("surfaceGhost")) delete ghost;
+    QTimer::singleShot(60,&host,[&]{if(auto* d=visibleDialog(host))d->close();});
+    ModalDialog::ask(&host,QStringLiteral("恢复默认设置"),QStringLiteral("此操作无法撤销。"),QStringLiteral("恢复默认"),QStringLiteral("取消"),true);
+    QVERIFY(host.findChild<QWidget*>("surfaceGhost"));
+    image=host.grab().toImage();ratio=image.devicePixelRatio();
+    const QColor dimmed=at(4,4);QVERIFY2(dimmed.red()<60&&dimmed.green()>100,qPrintable(dimmed.name()));
+    const QColor shown=at(250,200);  // the dialog fades out with the dimming
+    QVERIFY2(qAbs(shown.red()-dimmed.red())+qAbs(shown.green()-dimmed.green())+qAbs(shown.blue()-dimmed.blue())>60,qPrintable(shown.name()));
   }
 };
 QTEST_MAIN(ChromeUiRegressions)

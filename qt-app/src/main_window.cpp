@@ -17,6 +17,8 @@
 #include <QHBoxLayout>
 #include <QInputMethod>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QVariantAnimation>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QRegularExpression>
@@ -855,6 +857,13 @@ bool MainWindow::save(QString conflictToken) {
       !result.value("conflictToken").toString().isEmpty()) {
     QScopedValueRollback<bool> modal(modalOpen_, true);
     const int answer = ModalDialog::resolveConflict(this, result, attempt, current);
+    // Kept editing: the file is still changed on disk, and the watcher's
+    // "changed elsewhere" follows a few hundred milliseconds later. The
+    // dimming holds for it instead of clearing and coming back.
+    if (answer == 1 && current() && externalChangePromptPending()) {
+      ModalDialog::holdDimmingForNext(this);
+      if (!externalChangeTimer_.isActive()) externalChangeTimer_.start();
+    }
     refreshIdentity();
     // Reload never authorizes an enclosing save-and-close operation.
     return answer == 2 && current() && !dirty_;
@@ -1205,13 +1214,50 @@ void MainWindow::layoutSidebar() {
   // document, and switching between docked and floating keeps it open or shut.
   const bool floating = width() < 1024;
   if (floating != sideFloating_) {
+    finishSidebarMotion();
     const bool wasVisible = !side_->isHidden();
+    const QRect from = side_->geometry();
     sideFloating_ = floating;
-    if (floating) bodyLayout_->removeWidget(side_);
-    else bodyLayout_->insertWidget(0, side_);
-    side_->setFloating(floating);
-    side_->setVisible(wasVisible);
-    bodyLayout_->activate();
+    // An open sidebar moves between its places: docked to floating lifts it
+    // off the edge as the document takes the room back, floating to docked
+    // sets it down at the edge as the document makes room.
+    const bool animate = wasVisible && isVisible() && surfaceMotionEnabled();
+    auto between = [](const QRect& a, const QRect& b, qreal t) {
+      auto mix = [t](int x, int y) { return qRound(x + (y - x) * t); };
+      return QRect(mix(a.x(), b.x()), mix(a.y(), b.y()), mix(a.width(), b.width()), mix(a.height(), b.height()));
+    };
+    if (floating) {
+      bodyLayout_->removeWidget(side_);
+      side_->setFloating(true);
+      side_->setVisible(wasVisible);
+      bodyLayout_->activate();
+      if (animate) {
+        side_->setMinimumWidth(0); side_->setMaximumWidth(QWIDGETSIZE_MAX);
+        side_->raise();
+        runSidebarMotion(from.width(), 0, [this, from, between](qreal t, int) {
+          side_->setGeometry(between(from, floatingSidebarRect(), t));
+        }, [this] {
+          if (sideFloating_) side_->setFixedWidth(248);
+        });
+      }
+    } else if (animate) {
+      side_->setMinimumWidth(0); side_->setMaximumWidth(QWIDGETSIZE_MAX);
+      side_->raise();
+      runSidebarMotion(0, 232, [this, from, between](qreal t, int) {
+        side_->setGeometry(between(from, QRect(0, 0, 232, body_->height()), t));
+      }, [this] {
+        if (sideFloating_) return;
+        side_->setFloating(false);
+        side_->setFixedWidth(232);
+        bodyLayout_->insertWidget(0, side_);
+        bodyLayout_->activate();
+      });
+    } else {
+      bodyLayout_->insertWidget(0, side_);
+      side_->setFloating(false);
+      side_->setVisible(wasVisible);
+      bodyLayout_->activate();
+    }
   }
   if (floating) {
     if (side_->isVisible()) side_->raise();
@@ -1230,17 +1276,106 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
     if (documentMode_) documentView_->setFocus();
     else sourceView_->setFocus();
   }
+  finishSidebarMotion();
+  const bool motion = isVisible() && surfaceMotionEnabled();
+  // Away to the left edge, where it came from. Floating, it fades as it goes;
+  // docked, it slides out while the document takes its room back.
+  QPointer<QLabel> leaving;
+  if (!visible && motion && side_->isVisible()) {
+    if (sideFloating_) {
+      leaveSurface(side_, QPointF(-12, 0), theme::Elevation::Card);
+    } else {
+      leaving = new QLabel(body_);
+      leaving->setObjectName(QStringLiteral("sidebarGhost"));
+      leaving->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+      leaving->setPixmap(side_->grab());
+      leaving->setGeometry(side_->geometry());
+    }
+  }
   side_->setVisible(visible);
+  if (leaving) {
+    const QRect from = leaving->geometry();
+    leaving->show();
+    leaving->raise();
+    runSidebarMotion(from.width(), 0, [leaving, from](qreal, int slot) {
+      if (leaving) leaving->move(slot - from.width(), from.y());
+    }, [leaving] { if (leaving) leaving->deleteLater(); });
+  }
   if (visible) {
     layoutSidebar();
     if (sideFloating_) {
       side_->raise();
       side_->focusCurrent();
+    } else if (motion) {
+      // Docked, it slides in from the left edge as the document makes room.
+      bodyLayout_->removeWidget(side_);
+      side_->raise();
+      const int width = side_->width();
+      runSidebarMotion(0, width, [this, width](qreal, int slot) {
+        side_->setGeometry(slot - width, 0, width, body_->height());
+      }, [this] {
+        if (sideFloating_ || bodyLayout_->indexOf(side_) >= 0) return;
+        bodyLayout_->insertWidget(0, side_);
+        bodyLayout_->activate();
+      });
     }
     sidebarShown();
   }
   positionSearchPanel();
   if (remember) saveWorkspace();
+}
+
+QRect MainWindow::floatingSidebarRect() const {
+  const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+  return QRect(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
+}
+
+void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
+                                  std::function<void()> done) {
+  finishSidebarMotion();
+  if (!surfaceMotionEnabled() || !isVisible() || !body_->isVisible()) {
+    if (done) done();
+    return;
+  }
+  if (!sideSlot_) {
+    sideSlot_ = new QWidget(body_);
+    sideSlot_->setObjectName(QStringLiteral("sidebarSlot"));
+    sideSlot_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+  }
+  sideSlot_->setFixedWidth(slotFrom);
+  bodyLayout_->insertWidget(0, sideSlot_);
+  sideSlot_->show();
+  sideMotionDone_ = std::move(done);
+  auto* motion = new QVariantAnimation(this);
+  motion->setObjectName(QStringLiteral("sidebarMotion"));
+  motion->setDuration(kSurfaceMotionMs);
+  motion->setEasingCurve(surfaceEasing());
+  motion->setStartValue(0.0);
+  motion->setEndValue(1.0);
+  auto step = [this, slotFrom, slotTo, frame](qreal t) {
+    const int slot = qRound(slotFrom + (slotTo - slotFrom) * t);
+    if (sideSlot_) sideSlot_->setFixedWidth(slot);
+    bodyLayout_->activate();
+    if (frame) frame(t, slot);
+  };
+  connect(motion, &QVariantAnimation::valueChanged, this, [step](const QVariant& value) { step(value.toReal()); });
+  connect(motion, &QVariantAnimation::finished, this, [this] { finishSidebarMotion(); });
+  sideMotion_ = motion;
+  step(0);
+  motion->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void MainWindow::finishSidebarMotion() {
+  if (QVariantAnimation* motion = sideMotion_) {
+    sideMotion_.clear();
+    motion->stop();
+  }
+  if (sideSlot_ && bodyLayout_->indexOf(sideSlot_) >= 0) {
+    bodyLayout_->removeWidget(sideSlot_);
+    sideSlot_->hide();
+  }
+  if (auto done = std::exchange(sideMotionDone_, {})) done();
+  if (bodyLayout_) bodyLayout_->activate();
 }
 
 void MainWindow::sidebarShown() {
@@ -1762,6 +1897,15 @@ QString diskText(const QString& path, bool* ok) {
 }
 }  // namespace
 
+bool MainWindow::externalChangePromptPending() const {
+  // The same tests checkExternalChange makes before it asks.
+  if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return false;
+  bool ok = false;
+  const QString disk = diskText(documentPath_, &ok);
+  if (!ok || disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return false;
+  return dirty_ || preferences_.externalChange != app_settings::ExternalChange::Reload;
+}
+
 void MainWindow::checkExternalChange() {
   // Saving replaces the file, which can drop it from the watcher: watch again.
   watchDocument();
@@ -1929,6 +2073,16 @@ void MainWindow::openSettings() {
   page->setCurrentCategory(static_cast<SettingsPage::Category>(settingsCategory_), false);
   static_cast<QBoxLayout*>(centralWidget()->layout())->addWidget(page, 1);
   body_->hide();
+  // The page comes down from the bar's settings button into the document's
+  // place; the effect goes once it is there.
+  if (surfaceMotionEnabled() && isVisible()) {
+    QGraphicsEffect* entrance = createSurfaceEffect(page, theme::Elevation::None, QPointF(0, -8));
+    page->setGraphicsEffect(entrance);
+    if (auto* motion = entrance->findChild<QVariantAnimation*>(QStringLiteral("surfaceEnterAnimation"))) {
+      connect(motion, &QVariantAnimation::finished, page, [page] { page->setGraphicsEffect(nullptr); },
+              Qt::QueuedConnection);
+    }
+  }
   page->show();
   centralWidget()->layout()->activate();
   toolbar_->setSettingsChecked(true);
@@ -1942,6 +2096,8 @@ void MainWindow::closeSettings() {
   SettingsPage* page = settingsPage_;
   settingsCategory_ = page->currentCategory();
   settingsPage_.clear();
+  // Back up toward the bar, uncovering the document.
+  leaveSurface(page, QPointF(0, -8), theme::Elevation::None);
   body_->show();
   page->hide();
   page->deleteLater();
@@ -2041,6 +2197,8 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
       startUpdateDownload();
     });
     connect(updateNotice_, &UpdateNotice::dismissed, this, [this] {
+      // Back down into the corner it came up from.
+      if (updateNotice_) leaveSurface(updateNotice_, QPointF(0, 8), theme::Elevation::Card);
       if (updateNotice_) updateNotice_->deleteLater();
       updateNotice_.clear();
       updateToolbarAutoHide();
@@ -2232,7 +2390,8 @@ void MainWindow::updateSidebarInset() {
   const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
   if (sideFloating_) {
     side_->setTopInset(0);
-    side_->setGeometry(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
+    // On its way to or from the edge, the motion places it.
+    if (!sideMotion_) side_->setGeometry(floatingSidebarRect());
   } else {
     side_->setTopInset(inset);
   }
@@ -2280,6 +2439,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
       }
     } else if (toolbarOpacity_) {
       toolbar_->setGraphicsEffect(nullptr);
+      if (toolbarFloating_) placeFloatingToolbar();
     }
   };
   if (!animate || !isVisible()) {
@@ -2289,10 +2449,15 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   }
   auto* fade = new QPropertyAnimation(toolbarOpacity_, "opacity", toolbarOpacity_);
   toolbarFade_ = fade;
-  fade->setDuration(hidden ? 200 : 120);
-  fade->setEasingCurve(QEasingCurve::OutCubic);
+  fade->setDuration(kSurfaceMotionMs);
+  fade->setEasingCurve(surfaceEasing());
   fade->setStartValue(toolbarOpacity_->opacity());
   fade->setEndValue(target);
+  // Over the document the bar comes down from the window's top edge and goes
+  // back up into it as it fades.
+  connect(fade, &QPropertyAnimation::valueChanged, this, [this](const QVariant& value) {
+    if (toolbarFloating_) toolbar_->move(0, -qRound((1 - value.toReal()) * toolbar_->height()));
+  });
   connect(fade, &QPropertyAnimation::finished, this, finish);
   fade->start(QAbstractAnimation::DeleteWhenStopped);
 }

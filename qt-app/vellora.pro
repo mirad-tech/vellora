@@ -22,6 +22,8 @@ HEADERS += \
     src/bridge.h \
     src/code_highlight.h \
     src/chrome.h \
+    src/hairline.h \
+    src/motion.h \
     src/document_view.h \
     src/main_window.h \
     src/single_instance.h \
@@ -76,6 +78,19 @@ SOURCES += $$PWD/src/ui_language.cpp
 HEADERS += $$PWD/src/ui_language.h $$PWD/src/ui_text.h
 TRANSLATIONS += $$PWD/translations/vellora_en.ts
 CONFIG += lrelease embed_translations
+# Qt's own strings (the text-field context menu: Undo, Cut, Paste...) in
+# Chinese, embedded too so neither installer has to ship translations/. A Qt
+# without its translations still builds: ui_language.cpp then keeps Qt's own
+# menus in English, so a missing catalogue is a warning, not an error.
+QT_ZH_QM = $$[QT_INSTALL_TRANSLATIONS]/qtbase_zh_CN.qm
+exists($$QT_ZH_QM) {
+    qt_zh_translations.files = $$QT_ZH_QM
+    qt_zh_translations.base = $$[QT_INSTALL_TRANSLATIONS]
+    qt_zh_translations.prefix = /i18n
+    RESOURCES += qt_zh_translations
+} else {
+    warning("Missing $$QT_ZH_QM; Qt's own menus (the text-field context menu) stay English.")
+}
 
 # Linux / BSD: `make install` (honours INSTALL_ROOT) lays out the binary,
 # desktop entry, MIME glob and hicolor icons under PREFIX (default /usr/local).

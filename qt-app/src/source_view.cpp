@@ -1,4 +1,5 @@
 #include "source_view.h"
+#include "motion.h"
 
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -202,7 +203,7 @@ void SourceView::revealOffset(int offset) {
 void SourceView::contextMenuEvent(QContextMenuEvent* event) {
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("sourceMenu"));
-  menu.setStyleSheet(theme::menuCss());
+  styleMenu(&menu);
   const bool editing = !isReadOnly() && !composing_;
   const bool selection = textCursor().hasSelection();
   auto command = [&](const QString& label, const QKeySequence& keys, bool enabled, auto slot) {

@@ -1,4 +1,5 @@
 #include "document_view.h"
+#include "motion.h"
 #include "image_decode.h"
 #include "remote_images.h"
 #include "document_accessibility.h"
@@ -58,6 +59,7 @@
 #include <type_traits>
 
 #include "bridge.h"
+#include "hairline.h"
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -2063,7 +2065,9 @@ void DocumentView::rebuildDecorations() {
       rowY.append(top);
       bottom = qMax(bottom, rowBottom);
     }
-    rowY.append(bottom);
+    // The last row runs to the table's own bottom edge, where the frame is,
+    // so column rules reach it.
+    rowY.append(qMax(bottom, rect.bottom()));
 
     QVector<qreal> colX;
     colX.reserve(columns + 1);
@@ -2152,15 +2156,27 @@ void DocumentView::paintDecorations(QPainter& painter) {
     if (table.header) painter.fillRect(QRectF(rect.left(), table.rows.at(0), rect.width(),
                             table.rows.at(1) - table.rows.at(0)),
                      theme::bg());
-    painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.setPen(QPen(theme::border(), 1));
-    for (const auto& line : table.grid) painter.drawLine(line);
+    // Grid and frame are hairlines: one device pixel, on whole device
+    // pixels, at any scale (a 1px logical pen is two soft rows at 150 %).
+    // The border colour is see-through, so the grid is one filled shape:
+    // where a row line crosses a column line the pixel is covered once,
+    // not twice (stroking each line darkened every crossing). It stops
+    // inside the frame's hairline, so where a line meets the frame the
+    // pixel is the frame's alone.
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme::border());
+    {
+      const qreal hairline = theme::hairlineWidth(painter);
+      const QRectF frame = theme::snapToDevice(painter, container.translated(table.scroll, 0), true);
+      painter.save();
+      painter.setClipRect(frame.adjusted(hairline, hairline, -hairline, -hairline), Qt::IntersectClip);
+      painter.drawPath(theme::hairlineGridPath(painter, table.grid));
+      painter.restore();
+    }
     painter.restore();
 
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme::border(), 1));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(container.adjusted(0.5, 0.5, -0.5, -0.5), kRadiusCode, kRadiusCode);
+    theme::paintHairline(painter, container, theme::HairlineAll, kRadiusCode, theme::border());
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.restore();
   }
@@ -4669,7 +4685,7 @@ void DocumentView::scrollToHeadingPosition(int position) {
     connect(scroll, &QScrollBar::sliderPressed, this, &DocumentView::stopHeadingScroll);
     connect(scroll, &QScrollBar::actionTriggered, this, [this](int) { stopHeadingScroll(); });
   }
-  headingScroll_->setDuration(qBound(180, qAbs(target - scroll->value()) / 4, 450));
+  headingScroll_->setDuration(qBound(180, qAbs(target - scroll->value()) / 4, theme::kDurSlow));
   headingScroll_->setStartValue(scroll->value());
   headingScroll_->setEndValue(target);
   headingScroll_->start();
@@ -5050,7 +5066,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   if (position >= 0 && !cursor_.hasSelection()) cursor_.setPosition(position);
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("documentMenu"));
-  menu.setStyleSheet(theme::menuCss());
+  styleMenu(&menu);
   // Each item replays the platform's own key for it, so Redo sends
   // Ctrl+Shift+Z on Linux and Cmd+Shift+Z on macOS rather than Ctrl+Y,
   // which only Windows binds to Redo.
@@ -5467,10 +5483,10 @@ bool DocumentView::editMathAt(int position) {
   const bool display = format.boolProperty(MathDisplayProperty);
   auto* frame = new QFrame(viewport());
   frame->setObjectName(QStringLiteral("MathEditor"));
-  frame->setStyleSheet(QStringLiteral("#MathEditor{background:%1;border:1px solid %2;border-radius:8px;}"
-                                      "QPlainTextEdit{background:transparent;border:none;color:%3;}")
-                           .arg(theme::surface().name(QColor::HexArgb), theme::border().name(QColor::HexArgb),
-                                theme::text().name(QColor::HexArgb)));
+  frame->setStyleSheet(QStringLiteral("#MathEditor{background:%1;border:1px solid transparent;border-radius:8px;}"
+                                      "QPlainTextEdit{background:transparent;border:none;color:%2;}")
+                           .arg(theme::surface().name(QColor::HexArgb), theme::text().name(QColor::HexArgb)));
+  hairline::set(frame, theme::HairlineAll, theme::radiusControl());
   auto* layout = new QVBoxLayout(frame);
   layout->setContentsMargins(6, 6, 6, 6);
   layout->setSpacing(4);

@@ -3,6 +3,14 @@
 #pragma once
 
 #include <QColor>
+#include <QEasingCurve>
+#include <QList>
+#include <QMargins>
+#include <QPaintDevice>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <cmath>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -75,18 +83,54 @@ inline QString rgbaCss(const QColor& colour) {
       .arg(QString::number(colour.alphaF(), 'f', 3));
 }
 
-inline QColor bg() { return pick(QColor("#f9f9f7"), QColor("#181817")); }
-inline QColor surface() { return pick(QColor("#fcfcfb"), QColor("#1e1e1c")); }
-inline QColor raised() { return pick(QColor("#ffffff"), QColor("#262624")); }
+// ---------------------------------------------------------------- Colours
+// Values from the open-claude-ui teardown of the CDS tokens (cds-theme.css,
+// gray ramp gray-0 ... gray-900). Light first, dark second.
+//   bg()       --cds-surface-0: window, toolbar, sidebar   (gray-20 / gray-900)
+//   surface()  --cds-surface-1: the document canvas        (gray-10 / gray-850)
+//   raised()   --cds-surface-2: cards, panels, dialogs     (gray-0  / gray-830)
+//   popover()  --cds-surface-popover: menus, select lists  (gray-0  / gray-750)
+inline QColor bg() { return pick(QColor("#f9f9f7"), QColor("#0b0b0b")); }
+inline QColor surface() { return pick(QColor("#fcfcfb"), QColor("#151515")); }
+inline QColor raised() { return pick(QColor("#ffffff"), QColor("#1a1a19")); }
+inline QColor popover() { return pick(QColor("#ffffff"), QColor("#2c2c2a")); }
+// Neutral text scale: --cds-text-primary / -secondary / -muted. text() is also
+// the primary (near-black) control fill, so it keeps Vellora's own values.
 inline QColor text() { return pick(QColor("#0b0b0b"), QColor("#ededeb")); }
-inline QColor muted() { return pick(QColor("#52514e"), QColor("#a3a29e")); }
-inline QColor faint() { return pick(QColor("#898781"), QColor("#767570")); }
+inline QColor muted() { return pick(QColor("#52514e"), QColor("#c3c2b7")); }
+inline QColor faint() { return pick(QColor("#898781"), QColor("#898781")); }
 inline QColor disabled() { return pick(QColor("#b6b5b2"), QColor("#5c5b57")); }
+
+// ---------------------------------------------------------------- Accent roles
+// Vellora's accent scheme, kept in one place so a later switch is a token
+// change only: near-black primary controls (text() / primaryHover()), a warm
+// selection and warm search hits, and the blue accent for links only.
 inline QColor primaryHover() { return pick(QColor("#2c2c2a"), QColor("#d8d8d4")); }
+// Window-inactive desaturation (CDS [data-window-active=false]): while none of
+// Vellora's windows is active, primary fills turn gray-450 (hover gray-400) in
+// both themes, so the app reads as in the background. Offscreen test runs
+// have no active window at all and count as active.
+inline bool windowActive() {
+  const QVariant forced = appProperty("velloraTestWindowInactive");
+  if (forced.isValid()) return !forced.toBool();
+  if (QGuiApplication::instance() == nullptr) return true;
+  const QString platform = QGuiApplication::platformName();
+  if (platform == QLatin1String("offscreen") || platform == QLatin1String("minimal")) return true;
+  return QGuiApplication::applicationState() == Qt::ApplicationActive;
+}
+inline QColor primaryFill() { return windowActive() ? text() : QColor("#7b7974"); }
+inline QColor primaryFillHover() { return windowActive() ? primaryHover() : QColor("#898781"); }
+// The primary fill for a style sheet selector, appended after its own rules.
+inline QString primaryFillCss(const QString& selector) {
+  return QStringLiteral("%1 { background: %2; border-color: %2; } %1:hover { background: %3; }")
+      .arg(selector, primaryFill().name(), primaryFillHover().name());
+}
 inline QColor accent() { return pick(QColor("#184f95"), QColor("#6cb0f5")); }
 inline QColor linkUnderline() { return pick(QColor("#86b6ef"), QColor("#3b6ea5")); }
+// Kept for tests that prove it is never drawn: Vellora paints no focus ring,
+// outline or focus border anywhere (see AppStyle).
 inline QColor focusRing() { return pick(QColor("#2a78d6"), QColor("#5aa3f0")); }
-inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#292926")); }
+inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#20201f")); }
 // Vellora-specific warm selection, not an official Claude brand token. Search hits
 // deliberately retain their separate hit()/searchCurrentBg() colours.
 inline QColor selectionBg() { return pick(QColor("#e8d8c8"), QColor("#4a3b2e")); }
@@ -105,32 +149,231 @@ inline QColor dangerText() { return pick(QColor("#a33125"), QColor("#f08070")); 
 inline QColor dangerBg() { return pick(QColor("#faeeeb"), QColor("#3b2220")); }
 inline QColor dangerBgHover() { return pick(QColor("#f5dfd9"), QColor("#4b2b28")); }
 
+// The --cds-alpha-* ramp: the primary ink (gray-900 light, gray-0 dark) at a
+// fixed opacity, so lines and fills sit on any surface.
 inline QColor inkAlpha(int lightAlpha, int darkAlpha) {
-  return pick(QColor(11, 11, 11, lightAlpha), QColor(240, 240, 236, darkAlpha));
+  return pick(QColor(11, 11, 11, lightAlpha), QColor(255, 255, 255, darkAlpha));
 }
-inline QColor border() { return inkAlpha(26, 28); }
-inline QColor borderStrong() { return inkAlpha(51, 56); }
-inline QColor hover() { return inkAlpha(13, 18); }
-inline QColor pressed() { return inkAlpha(23, 30); }
+inline QColor border() { return inkAlpha(26, 26); }         // alpha-2, 10 %
+inline QColor borderStrong() { return inkAlpha(51, 51); }   // alpha-3, 20 %
+inline QColor hover() { return inkAlpha(13, 13); }          // alpha-1, fill-ghost-hover
+inline QColor pressed() { return inkAlpha(26, 26); }        // alpha-2, fill-ghost-selected
+// Secondary buttons: a borderless fill (CdsButton secondary).
+inline QColor secondaryFill() { return pick(QColor(0, 0, 0, 15), QColor(255, 255, 255, 26)); }
+inline QColor secondaryFillHover() { return pick(QColor(0, 0, 0, 26), QColor(255, 255, 255, 38)); }
+// Segmented control: --cds-segmented-track / -thumb.
+inline QColor segmentedTrack() { return pick(QColor(0, 0, 0, 15), QColor(255, 255, 255, 20)); }
+inline QColor segmentedThumb() { return popover(); }
 inline QColor scrollbarThumb() { return borderStrong(); }
-inline QColor scrollbarThumbHover() { return inkAlpha(89, 97); }
-inline QColor codeScrollTrack() { return inkAlpha(16, 20); }
-inline QColor codeScrollThumb() { return inkAlpha(70, 76); }
-inline QColor scrim() { return pick(QColor(11, 11, 11, 61), QColor(0, 0, 0, 128)); }
-inline QColor shadowColor() { return pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 120)); }
-inline QColor modalShadowColor() { return pick(QColor(0, 0, 0, 48), QColor(0, 0, 0, 160)); }
+inline QColor scrollbarThumbHover() { return inkAlpha(89, 89); }
+inline QColor codeScrollTrack() { return inkAlpha(16, 16); }
+inline QColor codeScrollThumb() { return inkAlpha(70, 70); }
+// The dialog backdrop: black at 40 %, as the confirmation dialog's bg-black/40.
+inline QColor scrim() { return QColor(0, 0, 0, 102); }
 
-// Every pop-up menu in the app (document, source, file tree, export): a raised
-// card with the hover row, separators and disabled rows in theme colours.
+// ---------------------------------------------------------------- Geometry
+// Device-independent pixels, the same on every platform.
+inline int radiusRow() { return 6; }       // --cds-radius--xs: rows inside menus and lists
+inline int radiusControl() { return 8; }   // --cds-radius: buttons, selects, segments
+// Every menu: pop-up and context menus, the settings selects' option lists.
+// One radius for all of them on every platform, the control radius.
+inline int menuRadius() { return radiusControl(); }
+inline int radiusCard() { return 12; }     // --cds-panel-radius: cards and floating panels
+inline int radiusInput() { return 14; }    // --cds-radius-composer: search and filter fields
+inline int radiusDialog() { return 16; }   // --cds-radius-dialog
+inline int controlHeight() { return 32; }  // --cds-h-control
+// --cds-gap-*: 8 / 12 / 16 / 28 / 40.
+inline int gapXs() { return 8; }
+inline int gapSm() { return 12; }
+inline int gapMd() { return 16; }
+inline int gapLg() { return 28; }
+inline int gapXl() { return 40; }
+inline int scrollFadeSize() { return 28; }  // --cds-scroll-fade-size
+
+// A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
+// one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
+inline qreal hairlineWidth(qreal devicePixelRatio) {
+  return devicePixelRatio > 1.0 ? 1.0 / devicePixelRatio : 1.0;
+}
+// From the painter's own scale to device pixels where it has one: a widget
+// painted through a graphics effect's picture (or rendered into a scaled
+// image) can report a device ratio of 1 while its painter maps one logical
+// pixel to 1.5 device pixels, and a 1px pen there was two soft columns.
+inline qreal hairlineWidth(const QPainter& painter) {
+  if (painter.isActive()) {
+    const QTransform& t = painter.deviceTransform();
+    if (t.type() <= QTransform::TxScale && qFuzzyCompare(qAbs(t.m11()), qAbs(t.m22())) && qAbs(t.m11()) > 1.0 + 1e-6)
+      return hairlineWidth(qAbs(t.m11()));
+  }
+  return hairlineWidth(painter.device() ? painter.device()->devicePixelRatioF() : 1.0);
+}
+// `rect` (in the painter's coordinates) with its edges on whole device
+// pixels, so a fill or a line along it is crisp at any scale (150 % puts an
+// odd logical edge, or a child widget's offset, on half a device pixel).
+// `inward` moves each edge inside the rectangle, for an edge that must stay
+// within its widget; otherwise each edge goes to the nearest pixel.
+inline QRectF snapToDevice(const QPainter& painter, const QRectF& rect, bool inward = false) {
+  if (!painter.isActive() || rect.isEmpty()) return rect;
+  const QTransform& t = painter.deviceTransform();
+  if (t.type() > QTransform::TxScale || !t.isInvertible()) return rect;
+  const QRectF d = t.mapRect(rect);
+  constexpr qreal e = 0.01;
+  const QRectF s = inward ? QRectF(QPointF(std::ceil(d.left() - e), std::ceil(d.top() - e)),
+                                   QPointF(std::floor(d.right() + e), std::floor(d.bottom() + e)))
+                          : QRectF(QPointF(std::round(d.left()), std::round(d.top())),
+                                   QPointF(std::round(d.right()), std::round(d.bottom())));
+  if (s.width() < 1 || s.height() < 1) return rect;
+  return t.inverted().mapRect(s);
+}
+// A horizontal or vertical line moved onto the middle of a device pixel row
+// or column, so a one-device-pixel pen covers exactly one.
+inline QLineF snapLineToDevice(const QPainter& painter, const QLineF& line) {
+  if (!painter.isActive()) return line;
+  const QTransform& t = painter.deviceTransform();
+  if (t.type() > QTransform::TxScale || !t.isInvertible()) return line;
+  QLineF d = t.map(line);
+  auto mid = [](qreal v) { return std::floor(v + 0.01) + 0.5; };
+  if (qFuzzyCompare(d.y1(), d.y2())) {
+    const qreal y = mid(d.y1() - 0.5);
+    d.setLine(std::round(d.x1()), y, std::round(d.x2()), y);
+  } else if (qFuzzyCompare(d.x1(), d.x2())) {
+    const qreal x = mid(d.x1() - 0.5);
+    d.setLine(x, std::round(d.y1()), x, std::round(d.y2()));
+  } else {
+    return line;
+  }
+  return t.inverted().map(d);
+}
+
+// Horizontal and vertical hairlines as one shape to fill: each line a one
+// device pixel band on whole device pixels (snapLineToDevice), all of them
+// in one winding path, so a pixel two lines cross is filled once. A line
+// that is neither horizontal nor vertical is stroked into the path as is.
+inline QPainterPath hairlineGridPath(const QPainter& painter, const QList<QLineF>& lines) {
+  const qreal w = hairlineWidth(painter);
+  QPainterPath path;
+  path.setFillRule(Qt::WindingFill);
+  for (const QLineF& raw : lines) {
+    const QLineF line = snapLineToDevice(painter, raw);
+    if (qFuzzyCompare(line.y1(), line.y2())) {
+      path.addRect(QRectF(QPointF(qMin(line.x1(), line.x2()), line.y1() - w / 2),
+                          QPointF(qMax(line.x1(), line.x2()), line.y1() + w / 2)));
+    } else if (qFuzzyCompare(line.x1(), line.x2())) {
+      path.addRect(QRectF(QPointF(line.x1() - w / 2, qMin(line.y1(), line.y2())),
+                          QPointF(line.x1() + w / 2, qMax(line.y1(), line.y2()))));
+    } else {
+      QPainterPath single(line.p1());
+      single.lineTo(line.p2());
+      QPainterPathStroker stroker;
+      stroker.setWidth(w);
+      stroker.setCapStyle(Qt::FlatCap);
+      path.addPath(stroker.createStroke(single));
+    }
+  }
+  return path;
+}
+
+enum HairlineSide { HairlineTop = 1, HairlineRight = 2, HairlineBottom = 4, HairlineLeft = 8, HairlineAll = 15 };
+// Strokes the inside edge of `outer` (a widget's rectangle): all four sides
+// round `radius`, or only the sides asked for, straight. The edges are moved
+// in to whole device pixels first, so each side is one crisp device pixel.
+inline void paintHairline(QPainter& painter, const QRectF& rect, int sides, qreal radius,
+                          const QColor& colour = border()) {
+  if (sides == 0 || rect.isEmpty()) return;
+  const QRectF outer = snapToDevice(painter, rect, true);
+  const qreal w = hairlineWidth(painter);
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setBrush(Qt::NoBrush);
+  painter.setPen(QPen(colour, w, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+  const QRectF line = outer.adjusted(w / 2, w / 2, -w / 2, -w / 2);
+  if (sides == HairlineAll) {
+    if (radius > 0) painter.drawRoundedRect(line, qMax<qreal>(0, radius - w / 2), qMax<qreal>(0, radius - w / 2));
+    else painter.drawRect(line);
+  } else {
+    if (sides & HairlineTop) painter.drawLine(QPointF(outer.left(), line.top()), QPointF(outer.right(), line.top()));
+    if (sides & HairlineBottom) painter.drawLine(QPointF(outer.left(), line.bottom()), QPointF(outer.right(), line.bottom()));
+    if (sides & HairlineLeft) painter.drawLine(QPointF(line.left(), outer.top()), QPointF(line.left(), outer.bottom()));
+    if (sides & HairlineRight) painter.drawLine(QPointF(line.right(), outer.top()), QPointF(line.right(), outer.bottom()));
+  }
+  painter.restore();
+}
+
+// ---------------------------------------------------------------- Card shadow
+// The one shadow left in the app: --cds-panel-shadow's --cds-shadow-sm, under
+// cards only (dialogs, floating panels, settings cards). Menus, select lists,
+// popovers and tooltips have none. Self-painted, so it is the same everywhere.
+//   light: 0 1px 2px gray-900/6 %, 0 2px 8px gray-900/8 %
+//   dark:  0 1px 2px gray-900/8 %, 0 2px 8px rgba(0,0,0,.24)
+struct ShadowLayer {
+  qreal offsetY;
+  qreal blur;
+  QColor color;
+};
+inline QList<ShadowLayer> cardShadow() {
+  return isDark() ? QList<ShadowLayer>{{1, 2, QColor(11, 11, 11, 20)}, {2, 8, QColor(0, 0, 0, 61)}}
+                  : QList<ShadowLayer>{{1, 2, QColor(11, 11, 11, 15)}, {2, 8, QColor(11, 11, 11, 20)}};
+}
+// How far the card shadow reaches past the card on each side.
+inline QMargins cardShadowMargins() { return QMargins(4, 3, 4, 6); }
+// Paints the card shadow under the rounded rectangle `card`: each layer as a
+// stack of faint rounded rectangles stepping through its blur, the CSS box
+// shadow's soft edge without a blur pass.
+inline void paintCardShadow(QPainter& painter, const QRectF& card, qreal radius) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  for (const ShadowLayer& layer : cardShadow()) {
+    const int steps = qMax(2, qRound(layer.blur));
+    QColor step = layer.color;
+    step.setAlphaF(1.0 - std::pow(1.0 - layer.color.alphaF(), 1.0 / steps));
+    painter.setBrush(step);
+    for (int i = 0; i < steps; ++i) {
+      // From blur/2 outside the edge to blur/2 inside it.
+      const qreal grow = layer.blur / 2 - (i + 0.5) * layer.blur / steps;
+      const QRectF rect = card.translated(0, layer.offsetY).adjusted(-grow, -grow, grow, grow);
+      const qreal r = qMax<qreal>(0, radius + grow);
+      painter.drawRoundedRect(rect, r, r);
+    }
+  }
+  painter.restore();
+}
+
+// How far a surface sits above the page. A card gets the card shadow; every
+// other surface (menus, select lists, the settings page) gets none.
+enum class Elevation { None, Card };
+
+// ---------------------------------------------------------------- Motion
+// --cds-dur-*: fast 60 / snap 120 / base 200 / sheet 300 / slow 450 ms.
+constexpr int kDurFast = 60;
+constexpr int kDurSnap = 120;
+constexpr int kDurBase = 200;
+constexpr int kDurSheet = 300;
+constexpr int kDurSlow = 450;
+inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
+  QEasingCurve curve(QEasingCurve::BezierSpline);
+  curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1));
+  return curve;
+}
+inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cds-ease-out
+inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
+inline QEasingCurve easeOvershoot() { return bezier(.34, 1.3, .64, 1); } // --cds-ease-overshoot
+
+// Every pop-up menu in the app (document, source, file tree, export, and
+// Qt's own text field menus) on a see-through window. Only the geometry comes
+// from here: the card, its menuRadius() corners and hairline, and the items
+// (labels, shortcuts, hover rows, separators) are painted by styleMenu()
+// (motion.h), the same way on every platform. The 1px transparent border
+// keeps the hairline's room; an item's right padding is its inset plus the
+// least gap before the shortcut column, which QMenu adds after it.
 inline QString menuCss() {
   return QStringLiteral(
-             "QMenu { background: %1; border: 1px solid %2; border-radius: 8px; padding: 4px; color: %3; font-size: 13px; }"
-             "QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; background: transparent; }"
-             "QMenu::item:selected { background: %4; }"
-             "QMenu::item:disabled { color: %5; }"
-             "QMenu::item:disabled:selected { background: transparent; }"
-             "QMenu::separator { height: 1px; background: %2; margin: 4px 8px; }")
-      .arg(raised().name(), rgbaCss(border()), text().name(), rgbaCss(hover()), disabled().name());
+             "QMenu { background: transparent; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %1; font-size: 13px; }"
+             "QMenu::item { padding: 6px %2px 6px %3px; background: transparent; }"
+             "QMenu::separator { height: 1px; background: transparent; margin: 4px 8px; }")
+      .arg(text().name())
+      .arg(12 + 24)
+      .arg(12);
 }
 
 inline QString verticalScrollBarCss(bool zeroBorder = false) {
@@ -151,6 +394,14 @@ inline void onColorSchemeChanged(Receiver* receiver, Slot&& slot) {
   }
 }
 
+// The application becoming active or inactive (primaryFill() changes).
+template <typename Receiver, typename Slot>
+inline void onWindowActivityChanged(Receiver* receiver, Slot&& slot) {
+  if (auto* app = qobject_cast<QGuiApplication*>(QGuiApplication::instance())) {
+    QObject::connect(app, &QGuiApplication::applicationStateChanged, receiver, std::forward<Slot>(slot));
+  }
+}
+
 inline QPalette appPalette(QPalette palette = QPalette()) {
   const bool dark = isDark();
   const QColor window = bg(), base = raised(), fg = text(), dis = disabled();
@@ -164,7 +415,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
       {QPalette::ButtonText, fg},
       {QPalette::BrightText, searchCurrentText()},
       {QPalette::PlaceholderText, faint()},
-      {QPalette::ToolTipBase, base},
+      {QPalette::ToolTipBase, popover()},
       {QPalette::ToolTipText, fg},
       {QPalette::Link, accent()},
       {QPalette::LinkVisited, accent()},
@@ -180,9 +431,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
   return selectionPalette(palette);
 }
 
-inline int radiusControl() { return 8; }
 inline int toolbarHeight() { return 52; }
-inline int controlHeight() { return 32; }
 inline int searchWidth() { return 360; }
 // Settings > Reading width and Text size, kept on the application like the
 // theme mode. Without a choice: the designed 800 px column and 16 px body.
