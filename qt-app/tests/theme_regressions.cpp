@@ -182,7 +182,31 @@ class ThemeRegressions : public QObject {
     QVERIFY(countColour(docImage, theme::surface()) > 5000);
     QVERIFY(countColour(docImage, theme::codeBg()) > 200);
     QVERIFY2(countNearColour(docImage, theme::accent()) > 20, accentCounts(docImage).constData());
-    QVERIFY(countColour(docImage, theme::danger()) > 10);
+    // The missing image's chip. Its dark fill needs no font at all. Its label
+    // is checked against the same label drawn here in the same font and
+    // colour, so the check holds whatever fonts the machine has: Windows
+    // runs the suites on the offscreen platform, whose FreeType database may
+    // not load the system fonts ("FT_New_Face failed"), and then draws few or
+    // no glyph pixels in exactly the danger colour.
+    QVERIFY2(countColour(docImage, theme::dangerBg()) > 60,
+             QByteArray::number(countColour(docImage, theme::dangerBg())).constData());
+    QImage label(320, 40, QImage::Format_RGB32);
+    label.fill(theme::dangerBg());
+    {
+      QPainter painter(&label);
+      painter.setFont(theme::bodyFont(13));
+      painter.setPen(theme::danger());
+      painter.drawText(label.rect().adjusted(8, 4, -8, -4), Qt::AlignVCenter | Qt::TextSingleLine,
+                       QStringLiteral("图片缺失：nope.png"));
+    }
+    const int labelExact = countColour(label, theme::danger());
+    const int labelNear = countNearColour(label, theme::danger(), 60);
+    const QByteArray dangerCounts = QStringLiteral("document: %1 exact, %2 near; label alone: %3 exact, %4 near")
+                                        .arg(countColour(docImage, theme::danger()))
+                                        .arg(countNearColour(docImage, theme::danger(), 60))
+                                        .arg(labelExact).arg(labelNear).toUtf8();
+    QVERIFY2(countColour(docImage, theme::danger()) >= qMin(10, labelExact / 2), dangerCounts.constData());
+    QVERIFY2(countNearColour(docImage, theme::danger(), 60) >= labelNear / 2, dangerCounts.constData());
 
     const QImage toolbarImage = toolbar->grab().toImage();
     QVERIFY(countColour(toolbarImage, theme::bg()) > 1000);
