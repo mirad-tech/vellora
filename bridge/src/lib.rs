@@ -397,17 +397,24 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
         }
       }
       if let Block::RawSource(_) = &segment.block {
-        if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
-          map.insert("hidden".to_string(), json!(true));
+        if index == 0 && is_front_matter(&segment_source) {
+          // Leading YAML front matter gets no Markdown preview (that would draw
+          // `---` as a rule and the keys as a heading). The editor shows it as
+          // a key/value table, or as its own lines, edited in place.
+          map.insert("frontMatter".to_string(), json!(true));
+        } else {
+          if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
+            map.insert("hidden".to_string(), json!(true));
+          }
+          let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
+          for block in &preview.blocks {
+            collect_outline_headings(block, &mut headings, 0);
+          }
+          map.insert(
+            "preview".to_string(),
+            json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
+          );
         }
-        let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
-        for block in &preview.blocks {
-          collect_outline_headings(block, &mut headings, 0);
-        }
-        map.insert(
-          "preview".to_string(),
-          json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
-        );
       }
     }
     if !matches!(segment.block, Block::RawSource(_)) {
@@ -438,6 +445,11 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
       json!({ "level": level, "text": text, "sourceOffset": utf16 })
     })
     .collect()
+}
+
+fn is_front_matter(segment_source: &str) -> bool {
+  let lines: Vec<&str> = segment_source.split('\n').collect();
+  vellora_md::parse::is_yaml_frontmatter(&lines)
 }
 
 fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>, depth: usize) {
@@ -1123,6 +1135,72 @@ mod tests {
       let plan = plan_json(&vellora_md::parse(source));
       assert!(plan["blocks"].as_array().unwrap().iter().all(|b| b["hidden"] != true), "{source}: {plan}");
     }
+  }
+
+  #[test]
+  fn leading_front_matter_is_marked_and_gets_no_markdown_preview() {
+    for source in
+      ["---\nname: demo\ndescription: text\n---\n\n# Title\n", "\u{feff}---\r\nname: demo\r\n---\r\nbody\r\n"]
+    {
+      let plan = plan_json(&vellora_md::parse(source));
+      let first = &plan["blocks"][0];
+      assert_eq!(first["type"], "raw", "{plan}");
+      assert_eq!(first["frontMatter"], true, "{plan}");
+      assert!(first.get("preview").is_none(), "{plan}");
+      assert!(first["hidden"] != true, "{plan}");
+      assert!(first["text"].as_str().unwrap().starts_with("---\nname: demo"), "{plan}");
+      assert!(
+        plan["blocks"].as_array().unwrap().iter().skip(1).all(|b| b.get("frontMatter").is_none()),
+        "{plan}"
+      );
+      // Keys must not reach the outline as setext headings.
+      assert!(plan["outline"].as_array().unwrap().iter().all(|o| o["text"] != "name: demo"), "{plan}");
+    }
+    // Other raw blocks keep their Markdown preview.
+    let plan = plan_json(&vellora_md::parse("body\n\n<div>raw</div>\n"));
+    assert!(plan["blocks"].as_array().unwrap().iter().all(|b| b.get("frontMatter").is_none()), "{plan}");
+    assert!(plan["blocks"][1].get("preview").is_some(), "{plan}");
+  }
+
+  #[test]
+  fn yaml_shaped_front_matter_is_marked() {
+    for source in [
+      "---\ntitle: Demo\n---\nbody\n",
+      "---\n# a comment\ntitle: Demo\ntags:\n  - one\n- two\n\nempty:\nurl: https://example.com/a:b\n---\n",
+      "---\n\"quoted: key\": v\n'it''s': w\n\"\": empty\n...\nbody\n",
+      "\u{feff}---\r\ntitle: x\r\n---\r\n",
+    ] {
+      let plan = plan_json(&vellora_md::parse(source));
+      assert_eq!(plan["blocks"][0]["frontMatter"], true, "{source:?} {plan}");
+    }
+  }
+
+  #[test]
+  fn thematic_breaks_around_markdown_are_not_front_matter() {
+    for source in [
+      "---\n\n# Title\n\nBody\n\n---\n",
+      "---\n\ntitle: blank line first\n---\n",
+      "---\n# Title\n\nBody\n---\n",
+      "---\n> quote: text\n---\n",
+      "---\n* item: text\n---\n",
+      "---\n[link]: https://example.com\n---\n",
+      "---\n`code`: x\n---\n",
+      "---\n  indented: first\n---\n",
+      "---\n- item\n---\n",
+      "---\ntitle: ok\nplain sentence\n---\n",
+      "---\nhttps://example.com\n---\n",
+      "---\n'open: quote\n---\n",
+    ] {
+      let plan = plan_json(&vellora_md::parse(source));
+      let first = &plan["blocks"][0];
+      assert!(first.get("frontMatter").is_none(), "{source:?} {plan}");
+      assert!(first.get("preview").is_some(), "{source:?} {plan}");
+    }
+    // The heading between the breaks stays in the outline and the preview.
+    let plan = plan_json(&vellora_md::parse("---\n\n# Title\n\nBody\n\n---\n"));
+    assert!(plan["outline"].as_array().unwrap().iter().any(|o| o["text"] == "Title"), "{plan}");
+    let preview = plan["blocks"][0]["preview"]["blocks"].to_string();
+    assert!(preview.contains("Title") && preview.contains("Body"), "{plan}");
   }
 
   #[test]

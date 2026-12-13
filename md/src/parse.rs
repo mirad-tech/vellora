@@ -116,6 +116,89 @@ pub fn parse(source: &str) -> Document {
   Document { segments }
 }
 
+/// Whether the leading `---` block `frontmatter_end_line` finds is YAML front
+/// matter and not Markdown that merely starts and ends with a thematic break
+/// (`---\n\n# Title\n\nBody\n\n---`). The opening `---` must be followed
+/// directly by content, every line up to the closing `---`/`...` must look like
+/// YAML (a `key:`/`key: value` entry, an indented continuation or `- item`
+/// after a key, a blank line or a `#` comment) and at least one line must be a
+/// key. Lines opening with an unquoted Markdown marker (`>`, `*`, `[`, `` ` ``
+/// and the other YAML indicators) are not keys.
+pub fn is_yaml_frontmatter(lines: &[&str]) -> bool {
+  let end = frontmatter_end_line(lines);
+  if end < 3 || lines[1].trim().is_empty() {
+    return false;
+  }
+  let mut keys = 0usize;
+  for line in &lines[1..end - 1] {
+    let line = line.trim_end();
+    let content = line.trim_start();
+    if content.is_empty() || content.starts_with('#') {
+      continue;
+    }
+    if content.len() != line.len()
+      || content == "-"
+      || content.starts_with("- ")
+      || content.starts_with("-\t")
+    {
+      // Indented continuations and list items belong to a key above them.
+      if keys == 0 {
+        return false;
+      }
+      continue;
+    }
+    if !is_yaml_key_line(line) {
+      return false;
+    }
+    keys += 1;
+  }
+  keys > 0
+}
+
+/// A `key:` or `key: value` mapping entry with a plain or quoted key.
+fn is_yaml_key_line(line: &str) -> bool {
+  let Some(first) = line.chars().next() else {
+    return false;
+  };
+  let after_key = if first == '"' || first == '\'' {
+    let mut chars = line.char_indices().skip(1).peekable();
+    let mut close = None;
+    while let Some((index, c)) = chars.next() {
+      if first == '"' && c == '\\' {
+        chars.next();
+      } else if c == first {
+        if first == '\'' && chars.peek().is_some_and(|(_, next)| *next == '\'') {
+          chars.next();
+        } else {
+          close = Some(index + c.len_utf8());
+          break;
+        }
+      }
+    }
+    match close {
+      Some(close) => &line[close..],
+      None => return false,
+    }
+  } else {
+    if first.is_whitespace() || "#-[]{}?:,&*!|>%@`".contains(first) {
+      return false;
+    }
+    let bytes = line.as_bytes();
+    let Some(colon) = (0..bytes.len())
+      .find(|&i| bytes[i] == b':' && matches!(bytes.get(i + 1), None | Some(b' ') | Some(b'\t')))
+    else {
+      return false;
+    };
+    let key = &line[..colon];
+    if key.contains(" #") || key.contains("\t#") {
+      return false;
+    }
+    &line[colon..]
+  };
+  let mut rest = after_key.chars();
+  rest.next() == Some(':') && matches!(rest.next(), None | Some(' ') | Some('\t'))
+}
+
 /// Index of the first body line after a leading frontmatter block (0 when none).
 pub fn frontmatter_end_line(lines: &[&str]) -> usize {
   let Some(first) = lines.first() else {

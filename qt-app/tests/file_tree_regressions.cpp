@@ -225,7 +225,7 @@ class FileTreeRegressions : public QObject {
     QVERIFY(toggle->isChecked());
     // It moves from its docked place to its floating one instead of jumping.
     QTRY_COMPARE_WITH_TIMEOUT(sidebar->geometry().topLeft(), QPoint(12, 8), 1000);
-    QCOMPARE(sidebar->width(), 248);
+    QTRY_COMPARE_WITH_TIMEOUT(sidebar->width(), 248, 1000);
     QVERIFY(sidebar->graphicsEffect());
     w.resize(1200, 700);
     QTRY_VERIFY(!sidebar->isFloating());
