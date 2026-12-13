@@ -53,11 +53,25 @@ bool apply(QCoreApplication& app, Language language) {
   appliedLanguage = language;
   // Applying again replaces the previous choice, so tests can switch languages.
   const QString name = QStringLiteral("vellora-english");
-  if (auto* previous = app.findChild<QTranslator*>(name, Qt::FindDirectChildrenOnly)) {
-    QCoreApplication::removeTranslator(previous);
-    delete previous;
+  const QString qtName = QStringLiteral("qt-chinese");
+  for (const QString& old : {name, qtName}) {
+    if (auto* previous = app.findChild<QTranslator*>(old, Qt::FindDirectChildrenOnly)) {
+      QCoreApplication::removeTranslator(previous);
+      delete previous;
+    }
   }
-  if (language == Language::Chinese) return true;
+  if (language == Language::Chinese) {
+    // Qt's own widgets (the text-field context menu) speak English unless
+    // given its catalogue; vellora.pro embeds it under :/i18n. Builds without
+    // it (the test binaries) keep Qt's English, which is not an error here.
+    auto* qt = new QTranslator(&app);
+    qt->setObjectName(qtName);
+    if (qt->load(QStringLiteral(":/i18n/qtbase_zh_CN.qm")))
+      QCoreApplication::installTranslator(qt);
+    else
+      delete qt;
+    return true;
+  }
   // Embedded by vellora.pro (CONFIG += lrelease embed_translations).
   auto* translator = new QTranslator(&app);
   translator->setObjectName(name);

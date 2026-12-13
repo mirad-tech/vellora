@@ -27,4 +27,11 @@ inline QString trTrash(const char* source) {
 #endif
 }
 
+// The same words where a row has a fixed width: Chinese stays as it is, and
+// English takes a short form ("全部替换" -> "All") so both languages keep one
+// layout. The full English is the control's tooltip.
+inline QString trShort(const char* source) {
+  return QCoreApplication::translate(kContext, source, "short");
+}
+
 }  // namespace ui

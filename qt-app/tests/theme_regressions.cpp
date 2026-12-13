@@ -71,10 +71,14 @@ class ThemeRegressions : public QObject {
 
     setScheme(Qt::ColorScheme::Dark);
     QVERIFY(theme::isDark());
-    QCOMPARE(theme::bg(), QColor("#181817"));
-    QCOMPARE(theme::surface(), QColor("#1e1e1c"));
-    QCOMPARE(theme::raised(), QColor("#262624"));
+    QCOMPARE(theme::bg(), QColor("#0b0b0b"));
+    QCOMPARE(theme::surface(), QColor("#151515"));
+    QCOMPARE(theme::raised(), QColor("#1a1a19"));
     QCOMPARE(theme::text(), QColor("#ededeb"));
+    // The CDS dark ramp: surface-0/1/2 and the popover, secondary and muted text.
+    QCOMPARE(theme::popover(), QColor("#2c2c2a"));
+    QCOMPARE(theme::muted(), QColor("#c3c2b7"));
+    QCOMPARE(theme::faint(), QColor("#898781"));
     QVERIFY(theme::bg() != lightBg);
     QVERIFY(theme::surface() != lightSurface);
     QVERIFY(theme::raised() != lightRaised);
@@ -92,6 +96,65 @@ class ThemeRegressions : public QObject {
     QVERIFY(contrastRatio(theme::searchCurrentText(), theme::searchCurrentBg()) >= 4.5);
     QVERIFY(contrastRatio(theme::danger(), theme::dangerBg()) >= 4.5);
     QVERIFY(contrastRatio(theme::dangerText(), theme::dangerBg()) >= 4.5);
+  }
+
+  void primaryFillGreysOutWhileTheWindowIsInactive() {
+    // CDS window-inactive desaturation: primary fills go gray-450 / gray-400.
+    setScheme(Qt::ColorScheme::Light);
+    QCOMPARE(theme::primaryFill(), theme::text());
+    QCOMPARE(theme::primaryFillHover(), theme::primaryHover());
+    qApp->setProperty("velloraTestWindowInactive", true);
+    QCOMPARE(theme::primaryFill(), QColor("#7b7974"));
+    QCOMPARE(theme::primaryFillHover(), QColor("#898781"));
+    QVERIFY(theme::primaryFillCss(QStringLiteral("QPushButton")).contains(QStringLiteral("#7b7974")));
+    qApp->setProperty("velloraTestWindowInactive", QVariant());
+    QCOMPARE(theme::primaryFill(), theme::text());
+  }
+
+  void hairlinesAreOneDevicePixel() {
+    QCOMPARE(theme::hairlineWidth(1.0), 1.0);
+    QCOMPARE(theme::hairlineWidth(2.0), 0.5);
+    QCOMPARE(theme::hairlineWidth(1.25), 0.8);
+  }
+
+  // A table grid in a see-through colour is one shape: each line one device
+  // row or column on whole device pixels, and where a row line crosses a
+  // column line the pixel is no darker than the lines (stroking each line
+  // covered every crossing twice).
+  void tableGridCrossingsAreCoveredOnce() {
+    const QColor ink(0, 0, 0, 60);
+    const QList<QLineF> grid{QLineF(0, 20, 120, 20), QLineF(0, 53, 120, 53),
+                             QLineF(30, 0, 30, 80), QLineF(71, 0, 71, 80)};
+    for (const qreal ratio : {1.0, 1.25, 1.5, 2.0})
+      for (const qreal shift : {0.0, 0.5, 1.0}) {
+        QImage image((QSizeF(122, 82) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::white);
+        {
+          QPainter painter(&image);
+          painter.setRenderHint(QPainter::Antialiasing, true);
+          painter.translate(shift, shift);
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(ink);
+          painter.drawPath(theme::hairlineGridPath(painter, grid));
+        }
+        const QString at = QStringLiteral("x%1 shift %2").arg(ratio).arg(shift);
+        QSet<int> greys;
+        for (int y = 0; y < image.height(); ++y)
+          for (int x = 0; x < image.width(); ++x)
+            if (qGray(image.pixel(x, y)) != 255) greys.insert(qGray(image.pixel(x, y)));
+        // One shade only: no half-tone edge, no darker crossing.
+        QVERIFY2(greys.size() == 1, qPrintable(at + QStringLiteral(": %1 shades").arg(greys.size())));
+        // Down a column clear of the column lines: one device row per row line.
+        int rows = 0;
+        const int column = int((shift + 10) * ratio);
+        for (int y = 0; y < image.height(); ++y) rows += qGray(image.pixel(column, y)) != 255;
+        QVERIFY2(rows == 2, qPrintable(at + QStringLiteral(": %1 device rows for two lines").arg(rows)));
+        int columns = 0;
+        const int row = int((shift + 10) * ratio);
+        for (int x = 0; x < image.width(); ++x) columns += qGray(image.pixel(x, row)) != 255;
+        QVERIFY2(columns == 2, qPrintable(at + QStringLiteral(": %1 device columns for two lines").arg(columns)));
+      }
   }
 
   void darkColdStartRendersChromeAndViews() {
@@ -119,7 +182,31 @@ class ThemeRegressions : public QObject {
     QVERIFY(countColour(docImage, theme::surface()) > 5000);
     QVERIFY(countColour(docImage, theme::codeBg()) > 200);
     QVERIFY2(countNearColour(docImage, theme::accent()) > 20, accentCounts(docImage).constData());
-    QVERIFY(countColour(docImage, theme::danger()) > 10);
+    // The missing image's chip. Its dark fill needs no font at all. Its label
+    // is checked against the same label drawn here in the same font and
+    // colour, so the check holds whatever fonts the machine has: Windows
+    // runs the suites on the offscreen platform, whose FreeType database may
+    // not load the system fonts ("FT_New_Face failed"), and then draws few or
+    // no glyph pixels in exactly the danger colour.
+    QVERIFY2(countColour(docImage, theme::dangerBg()) > 60,
+             QByteArray::number(countColour(docImage, theme::dangerBg())).constData());
+    QImage label(320, 40, QImage::Format_RGB32);
+    label.fill(theme::dangerBg());
+    {
+      QPainter painter(&label);
+      painter.setFont(theme::bodyFont(13));
+      painter.setPen(theme::danger());
+      painter.drawText(label.rect().adjusted(8, 4, -8, -4), Qt::AlignVCenter | Qt::TextSingleLine,
+                       QStringLiteral("图片缺失：nope.png"));
+    }
+    const int labelExact = countColour(label, theme::danger());
+    const int labelNear = countNearColour(label, theme::danger(), 60);
+    const QByteArray dangerCounts = QStringLiteral("document: %1 exact, %2 near; label alone: %3 exact, %4 near")
+                                        .arg(countColour(docImage, theme::danger()))
+                                        .arg(countNearColour(docImage, theme::danger(), 60))
+                                        .arg(labelExact).arg(labelNear).toUtf8();
+    QVERIFY2(countColour(docImage, theme::danger()) >= qMin(10, labelExact / 2), dangerCounts.constData());
+    QVERIFY2(countNearColour(docImage, theme::danger(), 60) >= labelNear / 2, dangerCounts.constData());
 
     const QImage toolbarImage = toolbar->grab().toImage();
     QVERIFY(countColour(toolbarImage, theme::bg()) > 1000);
@@ -173,7 +260,7 @@ class ThemeRegressions : public QObject {
     // Switch Light -> Dark while editing.
     setScheme(Qt::ColorScheme::Dark);
     const QImage darkImage = view.viewport()->grab().toImage();
-    QVERIFY(countColour(darkImage, QColor("#1e1e1c")) > 5000);
+    QVERIFY(countColour(darkImage, QColor("#151515")) > 5000);
     QCOMPARE(countColour(darkImage, QColor("#fcfcfb")), 0);
     QVERIFY(countColour(darkImage, theme::codeBg()) > 200);
     QVERIFY2(countNearColour(darkImage, theme::accent()) > 15, accentCounts(darkImage).constData());
@@ -233,7 +320,7 @@ class ThemeRegressions : public QObject {
     // Live switch to Dark updates SourceView background and search ExtraSelections.
     setScheme(Qt::ColorScheme::Dark);
     const QImage darkSource = source->viewport()->grab().toImage();
-    QVERIFY(countColour(darkSource, QColor("#1e1e1c")) > 2000);
+    QVERIFY(countColour(darkSource, QColor("#151515")) > 2000);
     QVERIFY(countColour(darkSource, QColor("#a84f32")) > 30);
     QVERIFY(countColour(darkSource, QColor("#594a21")) > 30);
 
@@ -245,7 +332,7 @@ class ThemeRegressions : public QObject {
     QCoreApplication::processEvents();
     const QImage darkModal = dialog.grab().toImage();
     const qreal dpr = darkModal.devicePixelRatio();
-    QCOMPARE(darkModal.pixelColor(qRound(12 * dpr), qRound(40 * dpr)), QColor("#262624"));
+    QCOMPARE(darkModal.pixelColor(qRound(12 * dpr), qRound(40 * dpr)), QColor("#1a1a19"));
 
     setScheme(Qt::ColorScheme::Light);
     const QImage lightModal = dialog.grab().toImage();

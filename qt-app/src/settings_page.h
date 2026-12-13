@@ -14,6 +14,7 @@
 
 #include <QAbstractButton>
 #include <QFrame>
+#include <QPair>
 #include <QUrl>
 
 #include <functional>
@@ -152,6 +153,7 @@ class SettingsPage : public QWidget {
   void showCategory(Category category);
   void openCategory(Category category, bool focusContent);
   void focusContent();
+  static QPair<int, int> columnMargins(QWidget* holder, int side);
   QWidget* buildPage(Category category, QVBoxLayout** layoutOut, QWidget* headerAction = nullptr);
   // A titled group of rows on one card; rows are added with addRow().
   QWidget* section(QWidget* parent, QVBoxLayout* layout, const QString& title);

@@ -12,9 +12,13 @@
 #include <QVector>
 #include <QWidget>
 
+#include "motion.h"
+#include "theme.h"
 #include "ui_text.h"
 
+class QEasingCurve;
 class QGraphicsEffect;
+class QMenu;
 class QLabel;
 class QPropertyAnimation;
 class QVariantAnimation;
@@ -25,9 +29,18 @@ class QHBoxLayout;
 class QVBoxLayout;
 class QScrollArea;
 
-// The floating outline's surface: drop shadow plus the 200 ms enter motion,
-// which respects the system's reduced-motion setting. Shared by the sidebar.
+// A surface's elevation (a card gets the card shadow, nothing else has one)
+// plus its way in: each time it is shown
+// it fades in while travelling from `from` (pixels away from its place, the
+// side it comes from) and growing from `fromScale`.
+QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level,
+                                     QPointF from = QPointF(0, -4), qreal fromScale = 1.0);
+// The floating outline's surface: card shadow, in from just above.
 QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
+// Its way out, the reverse: a picture of `widget` stays where it was and
+// fades while travelling to `to` (and shrinking to `toScale`). Call it just
+// before hiding or deleting the widget, whose own state changes at once.
+void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale = 1.0);
 
 // The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
 // the settings page so its back buttons match the bar.
@@ -227,6 +240,15 @@ class ModalDialog : public QFrame {
   static int resolveConflict(QWidget* parent, QJsonObject conflict,
       const std::function<QJsonObject(bool, const QString&)>& resolve,
       const std::function<bool()>& current);
+
+  // The dialog that just closed on `parent`'s window is about to be followed
+  // by another a little later (keep editing a conflict, then the file
+  // watcher's "changed elsewhere"): its dimming holds where it is for up to
+  // kFollowUpGraceMs instead of fading, and the next dialog comes up on it.
+  // With none by then it fades as usual. Call it right after the session
+  // returns; a dialog that closes on its own is not held.
+  static constexpr int kFollowUpGraceMs = 1000;
+  static void holdDimmingForNext(QWidget* parent, int graceMs = kFollowUpGraceMs);
 
  signals:
   void finished();

@@ -106,7 +106,11 @@ QString loadFolder(const QSettings& settings, const QString& key) {
 QString storageLocation() {
   if (!iniFile.isEmpty()) return QDir::toNativeSeparators(iniFile);
   const QSettings settings;
-  return QDir::toNativeSeparators(settings.fileName());
+  QString location = QDir::toNativeSeparators(settings.fileName());
+  // The Windows registry: Qt names the key "\HKEY_CURRENT_USER\Software\...";
+  // shown as the key itself, without the leading separator.
+  if (location.startsWith(QStringLiteral("\\HKEY_"))) location.remove(0, 1);
+  return location;
 }
 
 namespace {

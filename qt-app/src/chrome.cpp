@@ -1,5 +1,8 @@
 #include "chrome.h"
 #include <QClipboard>
+#include <QCursor>
+#include <QMenu>
+#include <QOperatingSystemVersion>
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QGuiApplication>
@@ -14,7 +17,7 @@
 #include <QInputMethodEvent>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QGraphicsDropShadowEffect>
+#include <QGraphicsEffect>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -39,6 +42,7 @@
 #include <QVBoxLayout>
 
 #include "shortcuts.h"
+#include "hairline.h"
 #include "theme.h"
 #include "ui_text.h"
 
@@ -61,6 +65,41 @@ QLabel* makeWrappedLabel(const QString& text, QWidget* parent, const char* objec
   return label;
 }
 
+// Chinese text breaks between any two characters, so a paragraph can end on
+// a line holding one character and its full stop ("盖。"), or split the
+// phrase it ends on ("或确 / 认覆盖。"). Each paragraph's closing punctuation
+// and the four characters before it (two two-character words, "确认覆盖")
+// are joined with WORD JOINER (U+2060, invisible, no width), so its last line
+// always carries the whole phrase it ends on.
+static QString keepParagraphEndsTogether(const QString& text) {
+  QStringList lines = text.split(u'\n');
+  for (QString& line : lines) {
+    const QString trimmed = line.trimmed();
+    if (trimmed.size() < 6) continue;
+    bool cjk = false;
+    for (const QChar c : trimmed)
+      if (c.unicode() >= 0x2E80 && c.unicode() <= 0x9FFF) { cjk = true; break; }
+    if (!cjk) continue;
+    const int end = int(line.indexOf(trimmed) + trimmed.size());
+    QString tail;
+    int start = end;
+    // Closing punctuation (。！？」…) rides along without counting.
+    while (start > 0 && line.at(start - 1).unicode() >= 0x2E80 && line.at(start - 1).isPunct()) --start;
+    for (int taken = 0; start > 0 && taken < 4; ++taken) {
+      const QChar c = line.at(start - 1);
+      if (c.isSpace() || c.unicode() < 0x2E80 || c.isPunct()) break;
+      --start;
+    }
+    if (end - start < 2) continue;
+    for (int i = start; i < end; ++i) {
+      if (i > start) tail += QChar(0x2060);
+      tail += line.at(i);
+    }
+    line = line.left(start) + tail + line.mid(end);
+  }
+  return lines.join(u'\n');
+}
+
 int measureLabelHeight(QLabel* label, int width, int minHeight) {
   label->ensurePolished();
   label->setMinimumHeight(0);
@@ -70,39 +109,38 @@ int measureLabelHeight(QLabel* label, int width, int minHeight) {
   return required;
 }
 
-bool surfaceMotionEnabled() {
-#ifdef VELLORA_CHROME_UI_TEST_HOOKS
-  const QVariant override = qApp->property("velloraTestSurfaceMotion");
-  if (override.isValid()) return override.toBool();
-#endif
-#ifdef Q_OS_WIN
-  BOOL enabled = TRUE;
-  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return enabled;
-#endif
-  return true;
+// The radius a card surface rounds its card shadow to: its own, else the
+// card token.
+qreal cardRadius(const QWidget* widget) {
+  const QVariant radius = widget ? widget->property("velloraCardRadius") : QVariant();
+  return radius.isValid() ? radius.toReal() : theme::radiusCard();
 }
 
-QEasingCurve surfaceEasing() {
-  QEasingCurve curve(QEasingCurve::BezierSpline);
-  curve.addCubicBezierSegment(QPointF(.165, .84), QPointF(.44, 1), QPointF(1, 1));
-  return curve;
-}
-
-// CSS surface-enter: 200ms opacity + translateY(-4px), with immediate removal.
-// Animate the existing effect, not widget geometry or focus/hit-test state.
-class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
+// CSS surface-enter: --cds-dur-base opacity + travel from one side
+// (translateY(-4px) for the search box). Animate the effect, not widget
+// geometry or focus/hit-test state, so the widget is in its place the moment
+// it shows. A card also gets the card shadow under it; nothing else has one.
+class SurfaceEffect final : public QGraphicsEffect {
  public:
-  explicit SurfaceEnterEffect(QWidget* owner) : QGraphicsDropShadowEffect(owner), animation_(this) {
-    setBlurRadius(24); setOffset(0, 8);
-    setColor(theme::shadowColor());
+  SurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale, bool enterOnShow = true,
+                qreal radius = -1)
+      : QGraphicsEffect(owner), level_(level), from_(from), fromScale_(fromScale),
+        radius_(radius >= 0 ? radius : cardRadius(owner)), animation_(this) {
     animation_.setObjectName("surfaceEnterAnimation");
-    animation_.setDuration(200); animation_.setEasingCurve(surfaceEasing());
+    animation_.setDuration(kSurfaceMotionMs); animation_.setEasingCurve(surfaceEasing());
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       progress_ = value.toReal(); update();
     });
-    theme::onColorSchemeChanged(this, [this] { setColor(theme::shadowColor()); });
-    owner->installEventFilter(this);
+    theme::onColorSchemeChanged(this, [this] { update(); });
+    if (enterOnShow) owner->installEventFilter(this);
   }
+  // Runs the motion between two points: 0 is away (`from`, faded out), 1 is
+  // in place.
+  void play(qreal start, qreal end) {
+    animation_.stop(); progress_ = start; update();
+    animation_.setStartValue(start); animation_.setEndValue(end); animation_.start();
+  }
+  QVariantAnimation* animation() { return &animation_; }
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Show) {
@@ -112,19 +150,126 @@ class SurfaceEnterEffect final : public QGraphicsDropShadowEffect {
     } else if (event->type() == QEvent::Hide) {
       animation_.stop(); progress_ = 1; update();
     }
-    return QGraphicsDropShadowEffect::eventFilter(watched, event);
+    return QGraphicsEffect::eventFilter(watched, event);
   }
   QRectF boundingRectFor(const QRectF& rect) const override {
-    return QGraphicsDropShadowEffect::boundingRectFor(rect).adjusted(0, -4, 0, 0);
+    const QMargins reach = level_ == theme::Elevation::Card ? theme::cardShadowMargins() : QMargins();
+    const QRectF shadowed = rect.adjusted(-reach.left(), -reach.top(), reach.right(), reach.bottom());
+    // Room for the travel, on the side it comes from.
+    return shadowed.adjusted(qMin<qreal>(0, from_.x()), qMin<qreal>(0, from_.y()),
+                             qMax<qreal>(0, from_.x()), qMax<qreal>(0, from_.y()));
   }
   void draw(QPainter* painter) override {
-    painter->save(); painter->setOpacity(painter->opacity() * progress_);
-    painter->translate(0, -4 * (1 - progress_));
-    QGraphicsDropShadowEffect::draw(painter); painter->restore();
+    const bool still = progress_ >= 1;
+    painter->save();
+    // Through its picture at device resolution: drawn straight, the widget's
+    // later frames never reached the screen. The picture is taken before the
+    // motion is applied: Qt sizes a device-coordinate picture to the
+    // painter's transformed rectangle but renders the widget into it
+    // untransformed, so a picture taken mid-scale was smaller than the
+    // widget and cut its right and bottom edges off straight (the corners
+    // there square) until the scale reached 1.
+    QPoint offset;
+    const QPixmap picture = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+    const QTransform base = painter->worldTransform();
+    QTransform motion;
+    if (!still) {
+      painter->setOpacity(painter->opacity() * qMax<qreal>(0, progress_));
+      const qreal away = 1 - progress_;
+      motion.translate(from_.x() * away, from_.y() * away);
+      if (fromScale_ != 1.0) {
+        const qreal scale = 1 - (1 - fromScale_) * away;
+        const QPointF centre = sourceBoundingRect(Qt::LogicalCoordinates).center();
+        motion.translate(centre.x(), centre.y()); motion.scale(scale, scale); motion.translate(-centre.x(), -centre.y());
+      }
+    }
+    painter->setWorldTransform(motion * base);
+    if (level_ == theme::Elevation::Card)
+      theme::paintCardShadow(*painter, sourceBoundingRect(Qt::LogicalCoordinates), radius_);
+    if (!picture.isNull()) {
+      // The picture is in the painter's untransformed coordinates; the same
+      // motion, carried into them, moves and scales it with its shadow.
+      painter->setWorldTransform(still ? QTransform() : base.inverted() * motion * base);
+      if (!still) painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+      painter->drawPixmap(offset, picture);
+    }
+    painter->restore();
   }
  private:
+  theme::Elevation level_;
+  QPointF from_;
+  qreal fromScale_ = 1.0;
+  qreal radius_;
   QVariantAnimation animation_;
   qreal progress_ = 1;
+};
+
+// What is left of a surface on its way out: its picture, which the surface
+// effect moves and fades, then deletes. It never takes a click or focus.
+class SurfaceGhost final : public QWidget {
+ public:
+  SurfaceGhost(QWidget* parent, const QRect& geometry, const QPixmap& picture) : QWidget(parent), picture_(picture) {
+    setObjectName(QStringLiteral("surfaceGhost"));
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setFocusPolicy(Qt::NoFocus);
+    setGeometry(geometry);
+  }
+ protected:
+  void paintEvent(QPaintEvent*) override { QPainter(this).drawPixmap(rect(), picture_); }
+ private:
+  QPixmap picture_;
+};
+
+// What a surface paints of itself, on a clear picture. grab() would first fill
+// its rectangle with the palette's window colour, so a see-through part (a
+// select's shadow margin, the dimming over the window) would leave as an
+// opaque slab.
+QPixmap surfacePicture(QWidget* widget) {
+  const qreal ratio = widget->devicePixelRatioF();
+  QPixmap picture((QSizeF(widget->size()) * ratio).toSize());
+  picture.setDevicePixelRatio(ratio);
+  picture.fill(Qt::transparent);
+  widget->render(&picture, QPoint(), QRegion(), QWidget::DrawChildren);
+  return picture;
+}
+
+
+
+// A vertical hairline the height of the widget: one device pixel wide at
+// any scale, filled on exactly one whole device pixel column. A style sheet
+// background on a 1px widget is 1.5 device pixels at 150 % and comes out 2
+// wide; and a 1px widget can hold no whole device pixel at all (at 150 % a
+// widget on an even logical x covers 1.5 device pixels, the pixel a line
+// snapped to its middle lands on is clipped away, and nothing shows). So the
+// widget is kLineRoom wide, the line sits kLineX in (where a 1px rule's
+// middle was), and the column it is filled on is the device pixel holding
+// that x, moved if need be to one the widget covers whole, which a widget
+// at least two logical pixels wide always has.
+class VerticalHairline final : public QWidget {
+ public:
+  static constexpr int kLineRoom = 2;
+  static constexpr qreal kLineX = 0.5;
+  using QWidget::QWidget;
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    const QTransform& t = painter.deviceTransform();
+    if (t.type() > QTransform::TxScale || !t.isInvertible() || t.m11() <= 0 || t.m22() <= 0) {
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(QPen(theme::border(), theme::hairlineWidth(painter), Qt::SolidLine, Qt::FlatCap));
+      painter.drawLine(theme::snapLineToDevice(painter, QLineF(kLineX, 0, kLineX, height())));
+      return;
+    }
+    constexpr qreal e = 0.01;
+    const QRectF box = t.mapRect(QRectF(rect()));
+    const qreal first = std::ceil(box.left() - e), last = std::floor(box.right() + e) - 1;
+    qreal column = std::floor(t.map(QPointF(kLineX, 0)).x() + e);
+    if (first <= last) column = qBound(first, column, last);
+    const QRectF band(QPointF(column, std::round(box.top())), QPointF(column + 1, std::round(box.bottom())));
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.fillRect(t.inverted().mapRect(band), theme::border());
+  }
 };
 
 class CentredToolButton final : public QToolButton {
@@ -258,14 +403,57 @@ class ElidedOutlineButton final : public QPushButton {
 /// rather than opening a separate OS window.
 class Scrim : public QWidget {
  public:
-  explicit Scrim(QWidget* parent) : QWidget(parent) {
+  explicit Scrim(QWidget* parent) : QWidget(parent), fade_(this) {
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::ArrowCursor);
     if (parent) parent->installEventFilter(this);
     theme::onColorSchemeChanged(this, [this] { update(); });
+    // The dimming comes up with the dialog.
+    fade_.setDuration(kSurfaceMotionMs); fade_.setEasingCurve(surfaceEasing());
+    fade_.setStartValue(0.0); fade_.setEndValue(1.0);
+    connect(&fade_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { dim_ = value.toReal(); update(); });
   }
 
   std::function<void()> onDismiss;
+
+  // On its way out: the dimming fades off the window at the surface pace,
+  // taking no clicks, keys or focus, then goes. The window under it is drawn
+  // live the whole time.
+  // Whether it is fading out (leave()), and how dim it is now.
+  bool leaving() const { return leaving_; }
+  qreal dim() const { return dim_; }
+  // Comes up from `dim` instead of clear: it takes over from a dimming that
+  // was still fading out, so a dialog right after another never flashes.
+  void continueFrom(qreal dim) { startDim_ = qBound<qreal>(0, dim, 1); }
+
+  void leave() {
+    leaving_ = true;
+    onDismiss = {};
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setFocusPolicy(Qt::NoFocus);
+    if (hasFocus()) clearFocus();
+    fade_.stop();
+    fade_.setStartValue(dim_); fade_.setEndValue(0.0);
+    connect(&fade_, &QVariantAnimation::finished, this, &QObject::deleteLater);
+    fade_.start();
+  }
+
+  // While leaving: stays as dim as it is now for `graceMs` (a dialog that
+  // opens meanwhile takes it over), then fades out from there.
+  void hold(int graceMs) {
+    if (!leaving_) return;
+    fade_.stop();
+    dim_ = qMax(dim_, fade_.startValue().toReal());
+    update();
+    holding_ = true;
+    QTimer::singleShot(qMax(0, graceMs), this, [this] {
+      if (!holding_) return;
+      holding_ = false;
+      fade_.setStartValue(dim_); fade_.setEndValue(0.0);
+      fade_.start();
+    });
+  }
+  bool holding() const { return holding_; }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
@@ -277,8 +465,18 @@ class Scrim : public QWidget {
     }
     return QWidget::eventFilter(watched, event);
   }
+  void showEvent(QShowEvent* event) override {
+    QWidget::showEvent(event);
+    dim_ = 1;
+    if (surfaceMotionEnabled() && startDim_ < 1) {
+      dim_ = startDim_;
+      fade_.setStartValue(startDim_);
+      fade_.start();
+    }
+  }
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
+    painter.setOpacity(dim_);
     painter.fillRect(rect(), theme::scrim());
   }
 
@@ -297,6 +495,13 @@ class Scrim : public QWidget {
   void keyPressEvent(QKeyEvent* event) override {
     if (event->key() == Qt::Key_Escape && onDismiss) onDismiss();
   }
+
+ private:
+  QVariantAnimation fade_;
+  qreal dim_ = 1;
+  qreal startDim_ = 0;
+  bool leaving_ = false;
+  bool holding_ = false;
 };
 
 }  // namespace
@@ -353,8 +558,8 @@ SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
   }
   setFocusProxy(segments_[current_]);
   animation_ = new QPropertyAnimation(this, "slider", this);
-  animation_->setDuration(120);
-  animation_->setEasingCurve(QEasingCurve(QEasingCurve::OutCubic));
+  animation_->setDuration(theme::kDurSnap);
+  animation_->setEasingCurve(theme::easeSnap());
   theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
@@ -442,24 +647,19 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
   if (!isEnabled()) painter.setOpacity(0.4);
   painter.setRenderHint(QPainter::Antialiasing, true);
 
-  // Track: --control-hover on the toolbar surface, radius 8.
+  // The CDS pill: a rounded-full track with 1 px padding, and a thumb in the
+  // popover surface with a hairline, no shadow.
   painter.setPen(Qt::NoPen);
-  painter.setBrush(theme::hover());
-  painter.drawRoundedRect(QRectF(0, 0, width(), height()), theme::radiusControl(),
-                          theme::radiusControl());
+  painter.setBrush(theme::segmentedTrack());
+  const qreal trackRadius = height() / 2.0;
+  painter.drawRoundedRect(QRectF(0, 0, width(), height()), trackRadius, trackRadius);
 
   QRectF thumb = segmentRect(0);
   thumb.translate(slider_ * thumb.width(), 0);
-  const bool dark = theme::isDark();
-  painter.setBrush(QColor(0, 0, 0, dark ? 56 : 15));
-  painter.drawRoundedRect(thumb.adjusted(-0.5, 1.0, 0.5, 2.0), 7.5, 7.5);
-  painter.setBrush(QColor(0, 0, 0, dark ? 34 : 10));
-  painter.drawRoundedRect(thumb.adjusted(-1.0, 2.0, 1.0, 4.0), 8.0, 8.0);
-  painter.setBrush(theme::raised());
-  painter.drawRoundedRect(thumb, 7, 7);
-  painter.setBrush(Qt::NoBrush);
-  painter.setPen(QPen(theme::border(), 0.5));
-  painter.drawRoundedRect(thumb.adjusted(0.25, 0.25, -0.25, -0.25), 7, 7);
+  const qreal thumbRadius = thumb.height() / 2.0;
+  painter.setBrush(theme::segmentedThumb());
+  painter.drawRoundedRect(thumb, thumbRadius, thumbRadius);
+  theme::paintHairline(painter, thumb, theme::HairlineAll, thumbRadius);
 
 
   for (int i = 0; i < labels_.size(); ++i) {
@@ -523,7 +723,12 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
   prefixLayout->addWidget(replaceToggle_);
   setTabOrder(replaceToggle_, query_);  // Tab reaches the toggle before the field
+  // The magnifier sits over the down arrow below: its 20px column ends
+  // where the arrow's 24px button does, and its ink is centred in it.
   searchIcon_ = new QLabel(prefix);
+  searchIcon_->setObjectName(QStringLiteral("searchIcon"));
+  searchIcon_->setFixedWidth(20);
+  searchIcon_->setAlignment(Qt::AlignCenter);
   prefixLayout->addWidget(searchIcon_);
   prefixLayout->addStretch(1);
   closeButton_ = smallButton(fieldRow);
@@ -547,25 +752,38 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   navRow_->setObjectName("navigationRow");
   navRow_->setAttribute(Qt::WA_StyledBackground, true);
   auto* navLayout = new QHBoxLayout(navRow_);
+  // The arrows sit in the same columns as the chevron and the magnifier above
+  // (24px wide, 4px apart), and the count starts where the typed text starts
+  // (the field's own 2px text margin included), with or without replace.
   navLayout->setContentsMargins(8, 2, 12, 2);
   navLayout->setSpacing(4);
 
   auto* previous = previous_ = smallButton(navRow_);
   previous->setAccessibleName(ui::tr("上一个匹配项"));
   previous->setToolTip(ui::tr("上一个匹配项"));
+  previous->setFixedWidth(24);
   navLayout->addWidget(previous);
 
   auto* next = next_ = smallButton(navRow_);
   next->setAccessibleName(ui::tr("下一个匹配项"));
   next->setToolTip(ui::tr("下一个匹配项"));
+  next->setFixedWidth(24);
   navLayout->addWidget(next);
-
-  navLayout->addStretch(1);
 
   replaceOne_ = new QToolButton(navRow_);
   replaceOne_->setText(ui::tr("替换"));
   replaceAll_ = new QToolButton(navRow_);
-  replaceAll_->setText(ui::tr("全部替换"));
+  replaceAll_->setText(ui::trShort("全部替换"));
+  if (replaceAll_->text() != ui::tr("全部替换")) replaceAll_->setToolTip(ui::tr("全部替换"));
+  // A short hairline keeps the text actions apart from the count beside them.
+  auto* replaceRule = new VerticalHairline(navRow_);
+  replaceRule->setObjectName(QStringLiteral("replaceActionRule"));
+  // Its line is where a 1px rule's was; the extra logical pixel of room comes
+  // out of the spacing after it, so nothing beside it moves.
+  replaceRule->setFixedSize(VerticalHairline::kLineRoom, 16);
+  replaceRule->hide();
+  navLayout->addWidget(replaceRule);
+  navLayout->addSpacing(3 - VerticalHairline::kLineRoom);
   for (QToolButton* button : {replaceOne_, replaceAll_}) {
     button->setCursor(Qt::PointingHandCursor);
     button->setFixedHeight(28);
@@ -574,15 +792,19 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   }
 
   counter_ = new QLabel(navRow_);
-  counter_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  counter_->setMinimumWidth(48);
+  counter_->setContentsMargins(6, 0, 0, 0);
+  counter_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   navLayout->insertWidget(2, counter_);
   outer->addWidget(navRow_);
-  feedback_ = new QLabel(this);
-  feedback_->setWordWrap(true);
+  // The replace result ("已替换 2 处") sits in the action row, ahead of the
+  // hairline, rather than on a line of its own.
+  feedback_ = new QLabel(navRow_);
   feedback_->setTextFormat(Qt::PlainText);
+  feedback_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  feedback_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   feedback_->hide();
-  outer->addWidget(feedback_);
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule")))
+    navLayout->insertWidget(navLayout->indexOf(rule), feedback_, 100);
 
   replaceRow_->hide();
   navRow_->hide();
@@ -591,7 +813,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   auto makeRowAnimation = [this](const char* name, QWidget* row, auto onFinish) {
     auto* anim = new QVariantAnimation(this);
     anim->setObjectName(QString::fromLatin1(name));
-    anim->setDuration(200);
+    anim->setDuration(theme::kDurBase);
     anim->setEasingCurve(surfaceEasing());
     connect(anim, &QVariantAnimation::valueChanged, this, [this, row](const QVariant& value) {
       row->setFixedHeight(qRound(value.toReal()));
@@ -640,8 +862,12 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
     emit replaceToggled(!replaceMode_);
   });
 
-  auto* shadow = new SurfaceEnterEffect(this);
-  setGraphicsEffect(shadow);
+  // In from just above, under the bar's search button.
+  setProperty("velloraCardRadius", theme::radiusInput());
+  setGraphicsEffect(new SurfaceEffect(this, theme::Elevation::Card, QPointF(0, -4), 1.0));
+  hairline::set(this, theme::HairlineAll, theme::radiusInput());
+  hairline::set(replaceRow_, theme::HairlineTop);
+  hairline::set(navRow_, theme::HairlineTop);
 
   setFixedWidth(theme::searchWidth());
   applyTheme();
@@ -650,16 +876,16 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
 }
 
 void SearchPanel::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
   const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
-                    "#searchPanel { background: %1; border: 1px solid %2; border-radius: 14px; }"
-                    "#replacementRow, #navigationRow { background: transparent; border-top: 1px solid %2; }"
+                    "#searchPanel { background: %1; border: 1px solid transparent; border-radius: %6px; }"
+                    "#replacementRow, #navigationRow { background: transparent; border-top: 1px solid transparent; }"
                     "QLineEdit { border: 0; background: transparent; font-size: 14px; color: %3;"
                     "  selection-background-color: %4; selection-color: %5; padding: 0; }"
                     "QLineEdit:focus { outline: 0; }")
-                    .arg(theme::raised().name(), borderCss, theme::text().name(),
-                         theme::selectionBg().name(), theme::selectionText().name()));
+                    .arg(theme::raised().name(), theme::text().name(),
+                         theme::selectionBg().name(), theme::selectionText().name())
+                    .arg(theme::radiusInput()));
 
   const QPalette sel = theme::selectionPalette(palette());
   setPalette(sel);
@@ -679,27 +905,33 @@ void SearchPanel::applyTheme() {
   }
 
   updateReplaceToggleIcon();
-  searchIcon_->setPixmap(chromeStrokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>")
-                             .pixmap(15, 15));
+  // Drawn round its ink's centre (9.875, the handle reaches further than the
+  // lens), at the size and stroke it always had, so the lens and handle
+  // together sit in the middle of the 16px picture rather than to its left.
+  searchIcon_->setPixmap(chromeStrokeIcon("<g transform='translate(10 10) scale(0.9375) translate(-9.875 -9.875)'>"
+                                          "<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/></g>")
+                             .pixmap(16, 16));
   closeButton_->setIcon(chromeStrokeIcon("<path d='m5 5 6 6m0-6-6 6'/>", QColor(), 16));
   replaceIcon_->setPixmap(chromeStrokeIcon("<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>")
                               .pixmap(16, 16));
   previous_->setIcon(chromeStrokeIcon("<path d='M6 6l2-2 2 2M8 4v8'/>", QColor(), 16));
   next_->setIcon(chromeStrokeIcon("<path d='m6 10 2 2 2-2M8 12V4'/>", QColor(), 16));
 
+  // Quiet text actions: no fill until hovered, like the icon buttons beside them.
   const QString actionCss = QStringLiteral(
-      "QToolButton { border: 0px solid %1; border-radius: 8px;"
-      "  padding: 0 8px; color: %2; background: %3; font-size: 12px; }"
-      "QToolButton:hover:enabled { background: %4; }"
+      "QToolButton { border: 0; border-radius: %1px;"
+      "  padding: 0 8px; color: %2; background: transparent; font-size: 13px; }"
+      "QToolButton:hover:enabled { background: %3; color: %4; }"
       "QToolButton:disabled { color: %5; }"
       "QToolButton:focus { outline: 0; }")
-      .arg(borderCss, theme::text().name(), theme::raised().name(), hoverCss,
-           theme::disabled().name());
+      .arg(theme::radiusRow())
+      .arg(theme::muted().name(), hoverCss, theme::text().name(), theme::disabled().name());
   replaceOne_->setStyleSheet(actionCss);
   replaceAll_->setStyleSheet(actionCss);
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule"))) rule->update();
 
   counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
-  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 12px 8px;").arg(theme::muted().name()));
+  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px 0 0;").arg(theme::muted().name()));
   update();
 }
 
@@ -745,6 +977,8 @@ void SearchPanel::openWith(bool replaceMode, const QString& selection) {
 }
 
 void SearchPanel::closePanel() {
+  // Back up the way it came.
+  leaveSurface(this, QPointF(0, -4), theme::Elevation::Card);
   hide();
   animateRow(replaceRow_, replacementAnimation_, replaceMode_, 40);
   setNavigationVisible(hasNavigation());
@@ -755,6 +989,7 @@ QString SearchPanel::replacement() const { return replacement_->text(); }
 
 void SearchPanel::setFeedback(const QString& text) {
   feedback_->setText(text);
+  feedback_->setToolTip(text);
   feedback_->setVisible(!text.isEmpty());
   adjustSize();
 }
@@ -777,13 +1012,11 @@ void SearchPanel::setReplaceVisible(bool visible) {
   replaceMode_ = visible;
   replaceToggle_->setAccessibleName(visible ? ui::tr("收起替换") : ui::tr("展开替换"));
   replaceToggle_->setToolTip(replaceToggle_->accessibleName());
-  auto* navLayout = qobject_cast<QHBoxLayout*>(navRow_->layout());
-  navLayout->removeWidget(counter_);
-  navLayout->insertWidget(visible ? 2 : navLayout->count(), counter_);
   setNavigationVisible(hasNavigation());
   animateRow(replaceRow_, replacementAnimation_, visible, 40);
   replaceOne_->setVisible(visible);
   replaceAll_->setVisible(visible);
+  if (auto* rule = navRow_->findChild<QWidget*>(QStringLiteral("replaceActionRule"))) rule->setVisible(visible);
   updateReplaceToggleIcon();
   adjustSize();
 }
@@ -861,22 +1094,24 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QFrame(parent) {
 }
 
 void OutlinePanel::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
   const QString hoverCss = theme::rgbaCss(theme::hover());
   const QString panelRule = embedded_
       ? QStringLiteral("#outlinePanel { background: transparent; border: 0; }")
       : floating_
-      ? QStringLiteral("#outlinePanel { background: %1; border: 1px solid %2; border-radius: 12px; }")
-            .arg(theme::raised().name(), borderCss)
-      : QStringLiteral("#outlinePanel { background: %1; border: 0; border-right: 1px solid %2; border-radius: 0; }")
-            .arg(theme::bg().name(), borderCss);
+      ? QStringLiteral("#outlinePanel { background: %1; border: 1px solid transparent; border-radius: %2px; }")
+            .arg(theme::raised().name()).arg(theme::radiusCard())
+      : QStringLiteral("#outlinePanel { background: %1; border: 0; border-right: 1px solid transparent; border-radius: 0; }")
+            .arg(theme::bg().name());
+  hairline::set(this, embedded_ ? 0 : floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight),
+                floating_ ? theme::radiusCard() : 0);
   setStyleSheet(panelRule + QStringLiteral(
-      "QPushButton { border: 0; border-radius: 8px; text-align: left;"
+      "QPushButton { border: 0; border-radius: %4px; text-align: left;"
       "  padding: 0 8px; height: 32px; font-size: 13px; color: %1; background: transparent; }"
       "QPushButton:hover { background: %2; }"
       "QPushButton:focus { outline: 0; }"
       "QLabel#outlineEmpty { color: %3; font-size: 13px; padding: 8px 12px; }")
-      .arg(theme::text().name(), hoverCss, theme::muted().name()));
+      .arg(theme::text().name(), hoverCss, theme::muted().name())
+      .arg(theme::radiusRow()));
   titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
   closeButton_->setStyleSheet(QStringLiteral(
                                   "QToolButton { border: 0; border-radius: 6px; color: %1; font-size: 16px; }"
@@ -907,7 +1142,7 @@ void OutlinePanel::setFloating(bool floating) {
   floating_ = floating;
   setFixedWidth(floating ? 248 : 232);
   applyTheme();
-  setGraphicsEffect(floating ? new SurfaceEnterEffect(this) : nullptr);
+  setGraphicsEffect(floating ? createSurfaceEffect(this, theme::Elevation::Card, QPointF(-12, 0)) : nullptr);
 }
 
 void OutlinePanel::setEmbedded(bool embedded) {
@@ -1014,6 +1249,7 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
 
   applyTheme();
   theme::onColorSchemeChanged(this, &Toolbar::applyTheme);
+  theme::onWindowActivityChanged(this, &Toolbar::applyTheme);
   layoutControls();
   updateAvailability();
 }
@@ -1024,8 +1260,9 @@ void Toolbar::syncSaveIcon() {
 }
 
 void Toolbar::applyTheme() {
-  setStyleSheet(QStringLiteral("Toolbar { background: %1; border-bottom: 1px solid %2; }")
-                    .arg(theme::bg().name(), theme::rgbaCss(theme::border())));
+  setStyleSheet(QStringLiteral("Toolbar { background: %1; border-bottom: 1px solid transparent; }")
+                    .arg(theme::bg().name()));
+  hairline::set(this, theme::HairlineBottom);
 
   const QString buttonCss = chromeToolButtonStyle();
   const QString iconButtonCss = buttonCss + QStringLiteral("QToolButton { padding: 0; }");
@@ -1062,7 +1299,8 @@ void Toolbar::applyTheme() {
       "QToolButton[primary=\"true\"]:hover { background: %7; }")
       .arg(theme::muted().name(), theme::text().name(), theme::disabled().name(),
            theme::surface().name(), theme::rgbaCss(theme::hover()),
-           theme::rgbaCss(theme::pressed()), theme::primaryHover().name()));
+           theme::rgbaCss(theme::pressed()), theme::primaryHover().name()) +
+      theme::primaryFillCss(QStringLiteral("QToolButton[primary=\"true\"]")));
   syncSaveIcon();
   repolish(saveButton_);
 
@@ -1185,7 +1423,8 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   bodyTextLayout_ = new QVBoxLayout(bodyText_);
   bodyTextLayout_->setContentsMargins(0, 0, 0, 0);
   bodyTextLayout_->setSpacing(0);
-  messageLabel_ = makeWrappedLabel(message, bodyText_, "message", 22);
+  messageLabel_ = makeWrappedLabel(keepParagraphEndsTogether(message), bodyText_, "message", 22);
+  messageLabel_->setAccessibleName(message);
   bodyTextLayout_->addWidget(messageLabel_);
   bodyScroll_->setWidget(bodyText_);
   layout->addWidget(bodyScroll_);
@@ -1209,40 +1448,38 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
   buttonRow_->addWidget(primaryButton);
   layout->addLayout(buttonRow_);
 
-  auto* shadow = new QGraphicsDropShadowEffect(this);
-  shadow->setBlurRadius(48);
-  shadow->setOffset(0, 16);
-  setGraphicsEffect(shadow);
+  // In from the middle of the window: it grows into place as it fades in.
+  setProperty("velloraCardRadius", theme::radiusDialog());
+  setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Card, QPointF(0, 8), 0.96));
+  hairline::set(this, theme::HairlineAll, theme::radiusDialog());
   applyTheme();
   theme::onColorSchemeChanged(this, &ModalDialog::applyTheme);
+  theme::onWindowActivityChanged(this, &ModalDialog::applyTheme);
   fitToParent();
 }
 
 void ModalDialog::applyTheme() {
-  const QString borderCss = theme::rgbaCss(theme::border());
-  const QString hoverCss = theme::rgbaCss(theme::hover());
   setStyleSheet(QStringLiteral(
-                    "#modal, #conflictModal { background: %1; border: 1px solid %2; border-radius: 16px; }"
+                    "#modal, #conflictModal { background: %1; border: 1px solid transparent; border-radius: 16px; }"
                     "QLabel#title { color: %3; font-size: 16px; font-weight: 600; }"
                     "QLabel#message { color: %4; font-size: 14px; }"
-                    "QPushButton { border: 1px solid %2; border-radius: 8px; height: 32px; padding: 0 12px;"
-                    "  background: %1; color: %3; font-size: 13px; }"
-                    "QPushButton:hover { background: %5; }"
+                    // The buttons' fills are painted by paintButtonFill(), not
+                    // the style sheet: the sheet only sets their text and size.
+                    // No border: a transparent one would narrow the button's
+                    // padding box; the padding keeps the width.
+                    "QPushButton { border: 0; height: 32px; padding: 0 13px;"
+                    "  background: transparent; color: %3; font-size: 13px; }"
+                    // A hover rule, so the style repaints the button (and its
+                    // fill) as the pointer comes and goes.
+                    "QPushButton:hover { background: transparent; }"
                     "QPushButton:focus { outline: 0; }"
-                    "QPushButton[primary=\"true\"] { background: %3; color: %1; border-color: %3; }"
-                    "QPushButton[primary=\"true\"]:hover { background: %6; }"
-                    "QPushButton[destructive=\"true\"] { color: %7; background: %8; border-color: transparent; }"
-                    "QPushButton[destructive=\"true\"]:hover { background: %9; }")
-                    .arg(theme::raised().name(), borderCss, theme::text().name(),
-                         theme::muted().name(), hoverCss, theme::primaryHover().name(),
-                         theme::dangerText().name(), theme::dangerBg().name(),
-                         theme::dangerBgHover().name()));
+                    "QPushButton[primary=\"true\"] { color: %1; }"
+                    "QPushButton[destructive=\"true\"] { color: %2; }")
+                    .arg(theme::raised().name(), theme::dangerText().name(), theme::text().name(),
+                         theme::muted().name()));
   bodyScroll_->setStyleSheet(scrollAreaStyle(true));
   if (auto* feedback = findChild<QLabel*>(QStringLiteral("conflictError"))) {
     feedback->setStyleSheet(QStringLiteral("color: %1; margin-top: 12px;").arg(theme::dangerText().name()));
-  }
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(graphicsEffect())) {
-    shadow->setColor(theme::modalShadowColor());
   }
   update();
 }
@@ -1261,9 +1498,14 @@ void ModalDialog::fitToParent() {
   const int titleHeight = measureLabelHeight(titleLabel_, textWidth, 24);
   int buttonsWidth = 0, buttonsCount = 0;
   for (int i = 0; i < buttonRow_->count(); ++i) {
-    if (auto* widget = buttonRow_->itemAt(i)->widget(); widget && !widget->isHidden()) {
-      widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
+    if (auto* widget = buttonRow_->itemAt(i)->widget()) {
+      // Every button, shown or not, gets its fill (and the key routing)
+      // from this dialog; repaints on hover for the fill's hover tone.
+      widget->setAttribute(Qt::WA_Hover, true);
+      widget->removeEventFilter(this);
       widget->installEventFilter(this);
+      if (widget->isHidden()) continue;
+      widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
     }
   }
   const bool stacked = buttonsWidth + qMax(0, buttonsCount - 1) * buttonRow_->spacing() > textWidth;
@@ -1316,7 +1558,35 @@ bool ModalDialog::scrollBodyForKey(QKeyEvent* event) {
   return true;
 }
 
+// A dialog button's fill: secondary, primary (greyed while the window is
+// inactive) or destructive, a little stronger under the pointer, round
+// theme::radiusControl() on whole device pixels. A style sheet fill is drawn
+// from the button's logical rectangle, which at 150 % starts half a device
+// pixel into a pixel whenever the button sits at an odd logical position (as
+// the centred card's buttons do); the widget's clip then shaves that half
+// pixel off every side and the corners came out round 10 device pixels (6.7
+// logical) instead of 12. Moved in to whole pixels first, the corners keep
+// their full radius at any scale, as the toolbar's do.
+static void paintButtonFill(QPushButton* button) {
+  const bool hover = button->isEnabled() && button->underMouse();
+  QColor fill;
+  if (button->property("destructive").toBool()) fill = hover ? theme::dangerBgHover() : theme::dangerBg();
+  else if (button->property("primary").toBool()) fill = hover ? theme::primaryFillHover() : theme::primaryFill();
+  else fill = hover ? theme::secondaryFillHover() : theme::secondaryFill();
+  QPainter painter(button);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(fill);
+  const qreal radius = theme::radiusControl();
+  painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(button->rect()), true), radius, radius);
+}
+
 bool ModalDialog::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Paint) {
+    // Under the button's own painting (its text, from the style sheet).
+    if (auto* button = qobject_cast<QPushButton*>(watched); button && isAncestorOf(button)) paintButtonFill(button);
+    return QFrame::eventFilter(watched, event);
+  }
   // Buttons normally consume arrow keys to move focus. In a scrolling card,
   // route only these reading keys to its body and leave decisions untouched.
   if (event->type() == QEvent::KeyPress && scrollBodyForKey(static_cast<QKeyEvent*>(event))) return true;
@@ -1369,7 +1639,25 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
                     const std::function<bool()>& restoreFocus = {},
                     bool syncDelete = false) {
   QWidget* host = parent ? parent->window() : nullptr;
+  // A dialog right after another: the last one's leaving card and dimming go
+  // at once, so the two never show together half see-through (and leave no
+  // trace in the new one's first frames); the new dimming carries on from
+  // where the old one was.
+  qreal carriedDim = 0;
+  if (host) {
+    for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+      if (child->property("velloraDialogGhost").toBool()) {
+        child->hide();
+        child->deleteLater();
+      } else if (auto* old = dynamic_cast<Scrim*>(child); old && old->leaving()) {
+        carriedDim = qMax(carriedDim, old->dim());
+        old->hide();
+        old->deleteLater();
+      }
+    }
+  }
   auto* scrim = new Scrim(host);
+  scrim->continueFrom(carriedDim);
   if (host) scrim->setGeometry(host->rect());
   auto* dialog = new ModalDialog(scrim, title, message, primary, secondary, destructive);
   QPointer<QWidget> previousFocus = QApplication::focusWidget();
@@ -1380,9 +1668,45 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   scrim->onDismiss = {};
   if (afterLoop) afterLoop();
   const int result = dialog->result();
-  scrim->hide();
-  if (syncDelete) delete scrim;
-  else scrim->deleteLater();
+  // Out the way it came: the dialog and the dimming fade together. Only the
+  // card leaves as a picture (on a clear base, with its own modal shadow);
+  // the dimming fades on its own over the live window, so no frame ever
+  // shows a snapshot of the window, and a dialog that opens right after
+  // comes up over the document.
+  // `syncDelete`: the session's buttons and timers point into its caller's
+  // stack, so the dialog and everything on the backdrop are deleted before
+  // this returns; the dimming itself holds nothing of the caller's and
+  // fades like any other, so a dialog that opens right after (keep editing,
+  // then "changed elsewhere") carries it on instead of starting clear.
+  if (host && scrim->isVisible() && surfaceMotionEnabled()) {
+    // A button has closed the dialog by now, and its own effect draws
+    // nothing once it is hidden: the card alone.
+    QGraphicsEffect* own = dialog->graphicsEffect();
+    const bool ownEnabled = own && own->isEnabled();
+    if (own) own->setEnabled(false);
+    const QPixmap picture = surfacePicture(dialog);
+    if (own) own->setEnabled(ownEnabled);
+    auto* ghost = new SurfaceGhost(host, QRect(scrim->mapTo(host, dialog->pos()), dialog->size()), picture);
+    ghost->setProperty("velloraDialogGhost", true);
+    auto* effect = new SurfaceEffect(ghost, theme::Elevation::Card, QPointF(0, 0), 1.0, false, cardRadius(dialog));
+    ghost->setGraphicsEffect(effect);
+    ghost->show();
+    ghost->raise();
+    QObject::connect(effect->animation(), &QVariantAnimation::finished, ghost, &QObject::deleteLater);
+    effect->play(1.0, 0.0);
+    // The dialog and anything else the session put on the backdrop go now,
+    // as before; only the dimming stays for its fade.
+    for (QWidget* child : scrim->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+      child->hide();
+      if (syncDelete) delete child;
+      else child->deleteLater();
+    }
+    scrim->leave();
+  } else {
+    scrim->hide();
+    if (syncDelete) delete scrim;
+    else scrim->deleteLater();
+  }
   if (previousFocus && (!restoreFocus || restoreFocus())) previousFocus->setFocus(Qt::OtherFocusReason);
   return result;
 }
@@ -1446,9 +1770,11 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
         const auto choose = [dialog, feedback, confirm, reload, cancel, &step, &conflict](int next) {
           step = next;
           feedback->clear(); feedback->hide();
-          dialog->messageLabel_->setText(step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
+          const QString message = step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
               : step == 2 ? ui::tr("重新加载将放弃当前草稿，确认继续？")
-              : conflict.value("message").toString());
+              : conflict.value("message").toString();
+          dialog->messageLabel_->setText(keepParagraphEndsTogether(message));
+          dialog->messageLabel_->setAccessibleName(message);
           confirm->setText(step == 1 ? ui::tr("确认覆盖")
               : step == 2 ? ui::tr("放弃草稿并重新加载") : ui::tr("覆盖外部版本"));
           reload->setVisible(step == 0);
@@ -1499,7 +1825,38 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
       [&] { stale.stop(); }, current, true);
 }
 
-QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) { return new SurfaceEnterEffect(owner); }
+void ModalDialog::holdDimmingForNext(QWidget* parent, int graceMs) {
+  QWidget* host = parent ? parent->window() : nullptr;
+  if (!host) return;
+  for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+    if (auto* scrim = dynamic_cast<Scrim*>(child); scrim && scrim->leaving()) scrim->hold(graceMs);
+}
+
+QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale) {
+  return new SurfaceEffect(owner, level, from, fromScale);
+}
+
+QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner) {
+  return createSurfaceEffect(owner, theme::Elevation::Card);
+}
+
+void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale) {
+  if (!widget || widget->isWindow() || !widget->parentWidget() || !widget->isVisible() || !surfaceMotionEnabled()) return;
+  // The picture is the surface alone; the ghost draws its own shadow.
+  QGraphicsEffect* own = widget->graphicsEffect();
+  const bool ownEnabled = own && own->isEnabled();
+  if (own) own->setEnabled(false);
+  const QPixmap picture = surfacePicture(widget);
+  if (own) own->setEnabled(ownEnabled);
+  auto* ghost = new SurfaceGhost(widget->parentWidget(), widget->geometry(), picture);
+  auto* effect = new SurfaceEffect(ghost, level, to, toScale, false, cardRadius(widget));
+  ghost->setGraphicsEffect(effect);
+  ghost->stackUnder(widget);
+  ghost->show();
+  QObject::connect(effect->animation(), &QVariantAnimation::finished, ghost, &QObject::deleteLater);
+  effect->play(1.0, 0.0);
+}
+
 
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour, int extent) {
   const QString svg = QStringLiteral(

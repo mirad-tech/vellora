@@ -283,8 +283,8 @@ class I18nRegressions : public QObject {
     QCOMPARE(ui::tr("继续编辑"), QStringLiteral("Keep Editing"));
     QCOMPARE(ui::tr("知道了"), QStringLiteral("OK"));
     QCOMPARE(ui::tr("撤销"), QStringLiteral("Undo"));
-    QCOMPARE(ui::tr("已替换 %n 处", 1), QStringLiteral("Replaced 1 match"));
-    QCOMPARE(ui::tr("已替换 %n 处", 3), QStringLiteral("Replaced 3 matches"));
+    QCOMPARE(ui::tr("已替换 %n 处", 1), QStringLiteral("1 replaced"));
+    QCOMPARE(ui::tr("已替换 %n 处", 3), QStringLiteral("3 replaced"));
     QCOMPARE(ui::tr("、"), QStringLiteral(", "));
     // The open file deleted elsewhere: recreate it or save it as another file.
     QCOMPARE(ui::tr("文件已不存在"), QStringLiteral("File No Longer Exists"));
@@ -292,16 +292,15 @@ class I18nRegressions : public QObject {
     QCOMPARE(ui::tr("另存为…"), QStringLiteral("Save As…"));
     QCOMPARE(ui::tr("另存为"), QStringLiteral("Save As"));
     QCOMPARE(ui::tr("“%1”已被删除或移动，当前更改还没有保存。").arg(QStringLiteral("a.md")),
-             QStringLiteral("“a.md” was deleted or moved, and your changes aren't saved yet."));
+             QStringLiteral("\"a.md\" was deleted or moved, and your changes aren't saved yet."));
 #ifdef Q_OS_WIN
     const QString bin = QStringLiteral("Recycle Bin");
 #else
     const QString bin = QStringLiteral("Trash");
 #endif
     QCOMPARE(ui::trTrash("无法移到回收站"), QStringLiteral("Can't Move to ") + bin);
-    // Appended to a question, so it keeps its leading space.
-    QCOMPARE(ui::trTrash("之后可以从回收站还原。"),
-             QStringLiteral(" You can restore it from the %1 later.").arg(bin));
+    // Appended to a question that already names the bin, so English stays short.
+    QCOMPARE(ui::trTrash("之后可以从回收站还原。"), QStringLiteral(" You can restore it later."));
     QCOMPARE(ui::tr("\n\n当前打开的文档会被关闭。"),
              QStringLiteral("\n\nThe open document will be closed."));
     // The Rust core answers in the same language, with the same codes.
@@ -337,7 +336,7 @@ class I18nRegressions : public QObject {
     QVERIFY(named(side(w), QStringLiteral("Files")));
     QVERIFY(named(side(w), QStringLiteral("Outline")));
     QVERIFY(named(side(w), QStringLiteral("Close Sidebar")));
-    QVERIFY(named(panel(w), QStringLiteral("New Markdown File")));
+    QVERIFY(named(panel(w), QStringLiteral("New")));
     QVERIFY(named(panel(w), QStringLiteral("Open Folder")));
     QVERIFY(named(panel(w), QStringLiteral("Collapse All")));
     QStringList labels;
@@ -355,8 +354,10 @@ class I18nRegressions : public QObject {
     for (auto* button : search->findChildren<QToolButton*>()) {
       if (!button->text().isEmpty()) replaceButtons << button->text();
     }
-    QVERIFY2(replaceButtons.contains(QStringLiteral("Replace All")),
-             qPrintable(replaceButtons.join('|')));
+    // English takes the short form in the fixed-width row; the tooltip is whole.
+    QVERIFY2(replaceButtons.contains(QStringLiteral("All")), qPrintable(replaceButtons.join('|')));
+    for (auto* button : search->findChildren<QToolButton*>())
+      if (button->text() == QStringLiteral("All")) QCOMPARE(button->toolTip(), QStringLiteral("Replace All"));
     QVERIFY(replaceButtons.contains(QStringLiteral("Replace")));
   }
 
@@ -422,7 +423,7 @@ class I18nRegressions : public QObject {
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
     QCOMPARE(menuItems.size(), 4);
     if (Language(language) == Language::English) {
-      QCOMPARE(menuItems, (QStringList{"New Markdown File", "Rename", "Delete", "Copy Path"}));
+      QCOMPARE(menuItems, (QStringList{"New", "Rename", "Delete", "Copy Path"}));
     }
     side(w)->setCurrentTab(SidePanel::Files);
 
@@ -447,7 +448,7 @@ class I18nRegressions : public QObject {
     // buttons side by side and every label fits.
     answers_ = QStringList{QStringLiteral("取消"), QStringLiteral("Cancel")};
     for (auto* button : search->findChildren<QToolButton*>()) {
-      if (button->text() == ui::tr("全部替换")) button->click();
+      if (button->text() == ui::trShort("全部替换")) button->click();
     }
     QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 1, 5000);
     w.findChild<SearchPanel*>()->closePanel();
