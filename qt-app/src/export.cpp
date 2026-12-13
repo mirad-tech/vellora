@@ -48,7 +48,7 @@ QString em(qreal value) { return QString::number(value, 'f', 4) + QStringLiteral
 
 // The reading view's typography and colours as a style sheet, from the theme
 // in use. Local font names only: nothing is fetched.
-QString styleSheet() {
+QString styleSheet(bool includePrintRule = true) {
   const QFont body = theme::bodyFont(16);
   const QFont mono = theme::monoFont(14);
   const qreal bodyPx = body.pixelSize();
@@ -109,16 +109,46 @@ QString styleSheet() {
   s += QStringLiteral(".footnote-definition-label { margin-right: 0.5em; }\n");
   s += QStringLiteral(".math-display { display: block; margin: 8px 0; text-align: center; overflow-x: auto; }\n");
   s += QStringLiteral("svg.math { overflow: visible; }\n");
-  s += QStringLiteral("@media print { html, body { background: none; } main { max-width: none; padding: 0; } }\n");
+  if (includePrintRule) {
+    // A light page prints on plain paper; a dark one keeps its background
+    // (browsers drop backgrounds when printing unless told not to).
+    s += theme::isDark()
+        ? QStringLiteral("@media print { html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }"
+                         " main { max-width: none; padding: 0; } }\n")
+        : QStringLiteral("@media print { html, body { background: none; } main { max-width: none; padding: 0; } }\n");
+  }
+  return s;
+}
+
+// The style sheet of the page: the theme in use on screen, and on paper the
+// light theme, as the PDF export prints, so a dark page is not light grey
+// text on white. Formulas follow the text colour (currentColor) and code
+// tokens carry their light colour in --print. `printLight` off: a dark page
+// prints dark.
+QString printStyleSheet(bool printLight) {
+  if (!printLight || !theme::isDark()) return styleSheet(true);
+  QString s = styleSheet(false);
+  theme::LightScope light;
+  s += QStringLiteral("@media print {\n") + styleSheet(false);
+  s += QStringLiteral("html, body { background: none; }\nmain { max-width: none; padding: 0; }\n");
+  s += QStringLiteral("pre span { color: var(--print, inherit) !important; }\n}\n");
   return s;
 }
 
 QString escaped(const QString& text) { return text.toHtmlEscaped(); }
 
 // Code coloured with the reading view's lexers and the theme's colours.
-QString highlightedCode(const QString& text, const QString& language) {
+QString highlightedCode(const QString& text, const QString& language, bool printLight) {
   const QList<QTextLayout::FormatRange> ranges = codehighlight::ranges(text, language);
   if (ranges.isEmpty()) return escaped(text);
+  // A dark page prints light: each token also carries its light colour,
+  // which the print style sheet applies (see printStyleSheet()).
+  QList<QTextLayout::FormatRange> light;
+  if (printLight && theme::isDark()) {
+    theme::LightScope scope;
+    light = codehighlight::ranges(text, language);
+    if (light.size() != ranges.size()) light.clear();
+  }
   // Later ranges win, as QSyntaxHighlighter::setFormat applies them.
   QVector<int> owner(text.size(), -1);
   for (int index = 0; index < ranges.size(); ++index) {
@@ -137,8 +167,12 @@ QString highlightedCode(const QString& text, const QString& language) {
     } else {
       const QTextCharFormat& format = ranges.at(owner.at(start)).format;
       QStringList style;
-      if (format.hasProperty(QTextFormat::ForegroundBrush))
+      if (format.hasProperty(QTextFormat::ForegroundBrush)) {
         style << QStringLiteral("color: %1").arg(css(format.foreground().color()));
+        const int index = owner.at(start);
+        if (index < light.size() && light.at(index).format.hasProperty(QTextFormat::ForegroundBrush))
+          style << QStringLiteral("--print: %1").arg(css(light.at(index).format.foreground().color()));
+      }
       if (format.hasProperty(QTextFormat::FontWeight) && format.fontWeight() >= QFont::DemiBold)
         style << QStringLiteral("font-weight: 600");
       if (format.fontItalic()) style << QStringLiteral("font-style: italic");
@@ -260,6 +294,12 @@ QString mathSvg(const QString& tex, bool display) {
     math_render::paint(&painter, QPointF(0, metrics.ascent), tex, display, size, theme::text());
   }
   QString svg = QString::fromUtf8(buffer.data());
+  // The text colour as currentColor (both fills and stroked lines such as
+  // \boxed / \cancel), so a formula prints in the colour of the text around it
+  // (dark on paper from a dark page). \color{} stays.
+  const QString textColor = theme::text().name();
+  svg.replace(QStringLiteral("fill=\"%1\"").arg(textColor), QStringLiteral("fill=\"currentColor\""));
+  svg.replace(QStringLiteral("stroke=\"%1\"").arg(textColor), QStringLiteral("stroke=\"currentColor\""));
   const qsizetype open = svg.indexOf(QStringLiteral("<svg"));
   if (open < 0) return {};
   svg.remove(0, open);
@@ -295,13 +335,44 @@ bool pdfLinkAllowed(const QString& href) {
 }
 
 bool isRemoteOrInline(const QString& src) {
+  const QString trimmed = src.trimmed();
+  // Protocol-relative URL (e.g. //cdn.example.com/a.png), but not ///path or Windows UNC \\host.
+  if (trimmed.startsWith(QStringLiteral("//")) && !trimmed.startsWith(QStringLiteral("///"))) return true;
   static const QRegularExpression scheme(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*:"));
   // "C:/x.png" is a Windows path, not a scheme.
-  return scheme.match(src).hasMatch() && !QRegularExpression(QStringLiteral("^[A-Za-z]:[\\\\/]")).match(src).hasMatch();
+  return scheme.match(trimmed).hasMatch() &&
+         !QRegularExpression(QStringLiteral("^[A-Za-z]:[\\\\/]")).match(trimmed).hasMatch();
 }
 
+// Strips Windows extended-length path prefixes (`\\?\` / `\\?\UNC\`) returned by
+// Rust's fs::canonicalize so QDir::relativeFilePath sees the same drive root.
+QString stripExtendedPathPrefix(QString path) {
+  path = QDir::fromNativeSeparators(path);
+  if (path.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
+    path = QStringLiteral("//") + path.mid(8);
+  else if (path.startsWith(QStringLiteral("//?/")))
+    path = path.mid(4);
+  return path;
+}
+
+// The MIME type of an embedded image as browsers know it.
+QString imageMime(QString mime) {
+  mime = mime.trimmed().toLower();
+  if (!mime.startsWith(QStringLiteral("image/"))) return mime;
+  const QString kind = mime.mid(6);
+  if (kind == QStringLiteral("svg") || kind == QStringLiteral("svgz")) return QStringLiteral("image/svg+xml");
+  if (kind == QStringLiteral("jpg") || kind == QStringLiteral("pjpeg")) return QStringLiteral("image/jpeg");
+  if (kind == QStringLiteral("ico")) return QStringLiteral("image/x-icon");
+  if (kind == QStringLiteral("tif")) return QStringLiteral("image/tiff");
+  return mime;
+}
+
+// A source left out (unsafe, or a file that could not be read) is no src at
+// all rather than src="", which browsers resolve to the page itself.
 QString imageHtml(const QString& src, const QString& alt, const QString& title) {
-  QString out = QStringLiteral("<img src=\"%1\" alt=\"%2\"").arg(escaped(src), escaped(alt));
+  QString out = QStringLiteral("<img");
+  if (!src.isEmpty()) out += QStringLiteral(" src=\"%1\"").arg(escaped(src));
+  out += QStringLiteral(" alt=\"%1\"").arg(escaped(alt));
   if (!title.isEmpty()) out += QStringLiteral(" title=\"%1\"").arg(escaped(title));
   return out + QStringLiteral(" />");
 }
@@ -350,6 +421,7 @@ struct Job::Html {
   QString body;
   QString targetDir;
   QString documentDir;
+  bool dark = false;
   GlyphTable glyphs;
   QHash<QString, QString> formulas;  // the same formula drawn once
 };
@@ -384,7 +456,12 @@ Job::Job(Format format, const QString& markdown, const QString& documentPath, co
       target_(target),
       options_(options) {}
 
-Job::~Job() { cancel(); }
+Job::~Job() {
+  cancel();
+  // Wait for any in-flight Rust FFI parse worker before QObject destroys the watcher.
+  if (pdf_ && pdf_->parse && pdf_->parse->isRunning()) pdf_->parse->waitForFinished();
+  if (html_ && html_->parse && html_->parse->isRunning()) html_->parse->waitForFinished();
+}
 
 int Job::pageCount() const {
   if (!pdf_) return 0;
@@ -443,6 +520,7 @@ void Job::start() {
   connect(watcher, &QFutureWatcherBase::finished, this, [this] { schedule(); });
   if (format_ == Format::Html) {
     html_ = std::make_unique<Html>();
+    html_->dark = theme::isDark();
     html_->parse = watcher;
     watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportHtml(markdown); }));
   } else {
@@ -513,6 +591,8 @@ bool Job::stepHtml() {
     return true;
   }
 
+  // Keep the theme consistent across slices even if the user flips theme mid-export.
+  theme::ThemeScope themeSnapshot(h.dark);
   QElapsedTimer clock;
   clock.start();
   while (h.next < h.parts.size() && clock.elapsed() < kStepMilliseconds) {
@@ -523,7 +603,8 @@ bool Job::stepHtml() {
       const QString language = part.value(QStringLiteral("language")).toString();
       h.body += QStringLiteral("<pre><code");
       if (!language.isEmpty()) h.body += QStringLiteral(" class=\"language-%1\"").arg(escaped(language));
-      h.body += QLatin1Char('>') + highlightedCode(part.value(QStringLiteral("code")).toString(), language) +
+      h.body += QLatin1Char('>') +
+                highlightedCode(part.value(QStringLiteral("code")).toString(), language, options_.printLight) +
                 QStringLiteral("</code></pre>");
     } else if (part.contains(QStringLiteral("math"))) {
       const QString tex = part.value(QStringLiteral("math")).toString();
@@ -546,8 +627,7 @@ bool Job::stepHtml() {
       const QString alt = part.value(QStringLiteral("alt")).toString();
       const QString title = part.value(QStringLiteral("title")).toString();
       QString written = src;
-      if (!src.isEmpty() && !isRemoteOrInline(src) && !src.startsWith(QLatin1Char('#'))) {
-        bool embedded = false;
+      if (!src.isEmpty() && !isRemoteOrInline(src) && !src.trimmed().startsWith(QLatin1Char('#'))) {
         if (options_.embedImages) {
           const bridge::ImageReadResult image = bridge::readImage(documentPath_, src);
           if (image.ok() && image.size > 0) {
@@ -560,20 +640,41 @@ bool Job::stepHtml() {
               mime = format.isEmpty() ? QStringLiteral("application/octet-stream")
                                       : QStringLiteral("image/") + QString::fromLatin1(format);
             }
-            written = QStringLiteral("data:%1;base64,").arg(mime) + QString::fromLatin1(image.rawView().toBase64());
-            embedded = true;
+            written = QStringLiteral("data:%1;base64,").arg(imageMime(mime)) +
+                      QString::fromLatin1(image.rawView().toBase64());
           } else {
             ++skippedImages_;  // missing, unreadable, or a source the app does not open
+            written.clear();
           }
-        }
-        // A path relative to the document, written relative to the HTML file.
-        if (!embedded && QDir::cleanPath(h.targetDir) != QDir::cleanPath(h.documentDir)) {
+        } else {
+          // Validate local path containment before writing or rewriting a relative link.
           const QJsonObject resolved = bridge::resolveImage(documentPath_, src);
-          const QString absolute = resolved.value(QStringLiteral("ok")).toBool()
-              ? resolved.value(QStringLiteral("path")).toString()
-              : QDir(h.documentDir).absoluteFilePath(QUrl::fromPercentEncoding(src.toUtf8()));
-          written = QString::fromUtf8(
-              QUrl::toPercentEncoding(QDir::fromNativeSeparators(QDir(h.targetDir).relativeFilePath(absolute)), "/"));
+          const bool ok = resolved.value(QStringLiteral("ok")).toBool();
+          // IMAGE_NOT_FOUND is returned only after path containment passes:
+          // a missing relative image in linked mode is not read or skipped.
+          const bool missingButContained =
+              !ok && resolved.value(QStringLiteral("code")).toString() == QStringLiteral("IMAGE_NOT_FOUND");
+          if (!ok && !missingButContained) {
+            ++skippedImages_;
+            written.clear();
+          } else {
+            const QString targetDir = QDir::cleanPath(stripExtendedPathPrefix(h.targetDir));
+            const QString documentDir = QDir::cleanPath(stripExtendedPathPrefix(h.documentDir));
+            if (targetDir != documentDir) {
+              const QString absolute = ok
+                  ? stripExtendedPathPrefix(resolved.value(QStringLiteral("path")).toString())
+                  : QDir(documentDir).absoluteFilePath(QUrl::fromPercentEncoding(src.toUtf8()));
+              const QString relative = QDir::fromNativeSeparators(QDir(targetDir).relativeFilePath(absolute));
+              static const QRegularExpression driveAbsolute(QStringLiteral("^[A-Za-z]:/"));
+              if (QFileInfo(relative).isAbsolute() || driveAbsolute.match(relative).hasMatch()) {
+                // Different drive/root: cannot express as a portable relative path.
+                ++skippedImages_;
+                written.clear();
+              } else {
+                written = QString::fromUtf8(QUrl::toPercentEncoding(relative, "/"));
+              }
+            }
+          }
         }
       }
       h.body += imageHtml(written, alt, title);
@@ -593,7 +694,7 @@ bool Job::stepHtml() {
   page += QStringLiteral("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
   page += QStringLiteral("<meta name=\"generator\" content=\"Vellora\">\n");
   page += QStringLiteral("<title>%1</title>\n<style>\n").arg(escaped(h.title));
-  page += styleSheet();
+  page += printStyleSheet(options_.printLight);
   page += QStringLiteral("</style>\n</head>\n<body>\n<main>\n");
   page += h.body;
   if (!page.endsWith(QLatin1Char('\n'))) page += QLatin1Char('\n');
@@ -615,12 +716,16 @@ bool Job::stepHtml() {
 namespace {
 
 // Where to end a page that may run from `from` to `limit`: not inside any
-// span that fits on a page. `spans` is sorted by top.
-qreal pageEnd(const QVector<QPair<qreal, qreal>>& spans, qreal from, qreal limit, qreal pageHeight) {
+// span that fits on a page. `spans` is sorted by top. When `allowBreakAtFrom`
+// is true (continuing on a partially filled page), a span starting at `from`
+// that overflows the remaining space may push the whole span to the next page.
+qreal pageEnd(const QVector<QPair<qreal, qreal>>& spans, qreal from, qreal limit, qreal pageHeight,
+              bool allowBreakAtFrom = false) {
   qreal end = limit;
+  const qreal lower = allowBreakAtFrom ? (from - 0.01) : (from + 0.5);
   for (bool moved = true; moved;) {
     moved = false;
-    auto it = std::lower_bound(spans.cbegin(), spans.cend(), QPair<qreal, qreal>(from + 0.5, -1e300));
+    auto it = std::lower_bound(spans.cbegin(), spans.cend(), QPair<qreal, qreal>(lower, -1e300));
     for (; it != spans.cend() && it->first < end; ++it) {
       if (it->second > end + 0.01 && it->second - it->first <= pageHeight) {
         end = it->first;
@@ -714,11 +819,11 @@ bool Job::stepPdf() {
     const QVector<QPair<qreal, qreal>> spans = view.exportKeepTogether();
     const qreal total = view.exportHeight();
     // The space a block would have above it had the slices been one document.
-    if (p.used > 0) p.used += 16;
+    if (total > 0.5 && p.used > 0) p.used += 16;
     int heading = 0;
     for (qreal y = 0; y < total - 0.5;) {
       const qreal space = p.height - p.used;
-      qreal end = y + space >= total ? total : pageEnd(spans, y, y + space, p.height);
+      qreal end = y + space >= total ? total : pageEnd(spans, y, y + space, p.height, p.used > 0);
       if (end <= y + 0.5) {
         if (p.used > 0) {
           p.writer->newPage();
@@ -783,8 +888,9 @@ bool readXref(const QByteArray& pdf, qsizetype at, QVector<qint64>& offsets) {
     bool ok1 = false, ok2 = false;
     const int first = header.at(0).toInt(&ok1);
     const int count = header.at(1).toInt(&ok2);
-    if (!ok1 || !ok2 || count < 0) return false;
+    if (!ok1 || !ok2 || first < 0 || count < 0) return false;
     qsizetype entry = end + 1;
+    if (entry + qsizetype(count) * 20 > pdf.size()) return false;
     if (offsets.size() < first + count) offsets.resize(first + count);
     for (int i = 0; i < count; ++i, entry += 20) offsets[first + i] = pdf.mid(entry, 10).toLongLong();
     line = entry;
@@ -882,7 +988,9 @@ QByteArray unifiedCMap(const QByteArray& cmap, bool* changed) {
       } else {
         // <start> <end> <first>: consecutive code points; spelled out when
         // any of them is a radical or a ligature.
-        const QList<QByteArray> parts = t.split(' ');
+        QList<QByteArray> parts;
+        for (const QByteArray& token : t.simplified().split(' '))
+          if (!token.isEmpty()) parts.append(token);
         bool ok1 = false, ok2 = false, ok3 = false;
         const uint from = parts.value(0).mid(1, parts.value(0).size() - 2).toUInt(&ok1, 16);
         const uint to = parts.value(1).mid(1, parts.value(1).size() - 2).toUInt(&ok2, 16);

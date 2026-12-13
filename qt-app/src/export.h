@@ -31,6 +31,9 @@ struct Options {
   qreal marginMillimeters = 20;
   // HTML: local images as data: URIs. Off: their paths, relative to the HTML file.
   bool embedImages = true;
+  // HTML from a dark theme: printed (or saved as PDF by a browser) in the
+  // light theme. Off: printed dark, backgrounds included.
+  bool printLight = true;
 };
 
 // "notes.html" / "notes.pdf" beside "notes.md".

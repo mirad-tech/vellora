@@ -134,6 +134,7 @@ const QString kShortcutsGroup = QStringLiteral("shortcuts");
 const QString kExportPaperKey = QStringLiteral("export/paper");
 const QString kExportMarginKey = QStringLiteral("export/margin");
 const QString kExportEmbedImagesKey = QStringLiteral("export/embedImages");
+const QString kExportPrintLightKey = QStringLiteral("export/printLight");
 
 }  // namespace
 
@@ -200,6 +201,7 @@ Preferences loadPreferences(const QSettings& settings) {
   if (margin == QStringLiteral("narrow")) preferences.exportMargin = ExportMargin::Narrow;
   else if (margin == QStringLiteral("wide")) preferences.exportMargin = ExportMargin::Wide;
   preferences.exportEmbedImages = settings.value(kExportEmbedImagesKey, true).toBool();
+  preferences.exportPrintLight = settings.value(kExportPrintLightKey, true).toBool();
   // QSettings groups are not const; read the flat keys under "shortcuts/".
   const QString prefix = kShortcutsGroup + QLatin1Char('/');
   for (const QString& key : settings.allKeys()) {
@@ -242,6 +244,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kExportMarginKey, preferences.exportMargin == defaults.exportMargin,
         preferences.exportMargin == ExportMargin::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
   store(kExportEmbedImagesKey, preferences.exportEmbedImages == defaults.exportEmbedImages, false);
+  store(kExportPrintLightKey, preferences.exportPrintLight == defaults.exportPrintLight, false);
   settings.remove(kShortcutsGroup);
   for (auto it = preferences.shortcuts.constBegin(); it != preferences.shortcuts.constEnd(); ++it)
     settings.setValue(kShortcutsGroup + QLatin1Char('/') + it.key(), it.value());

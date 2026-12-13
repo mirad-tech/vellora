@@ -165,11 +165,24 @@ pub fn yaml_header_end_line(lines: &[&str]) -> usize {
 }
 
 /// `key:` or `key: value` (the first colon followed by white space or the end).
+/// Rejects obvious Markdown block/inline prefixes in unquoted keys so plain
+/// text between two `---` rules (e.g. `> Tip: ...` or `**Note:** ...`) is not
+/// mistaken for YAML front matter.
 fn is_yaml_key_line(line: &str) -> bool {
   let bytes = line.as_bytes();
-  bytes.iter().enumerate().any(|(index, byte)| {
-    *byte == b':' && index > 0 && bytes.get(index + 1).is_none_or(|next| *next == b' ' || *next == b'\t')
-  })
+  let Some(colon) = bytes.iter().enumerate().find_map(|(index, byte)| {
+    (*byte == b':' && index > 0 && bytes.get(index + 1).is_none_or(|next| *next == b' ' || *next == b'\t'))
+      .then_some(index)
+  }) else {
+    return false;
+  };
+  let key = line[..colon].trim();
+  if key.is_empty() {
+    return false;
+  }
+  let quoted = (key.starts_with('"') && key.ends_with('"') && key.len() >= 2)
+    || (key.starts_with('\'') && key.ends_with('\'') && key.len() >= 2);
+  quoted || !key.chars().any(|c| matches!(c, '>' | '*' | '[' | ']' | '`' | '!' | '#'))
 }
 
 fn byte_lines(body: &str, range: std::ops::Range<usize>, offsets: &[usize]) -> (usize, usize) {

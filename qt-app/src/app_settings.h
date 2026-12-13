@@ -96,6 +96,8 @@ struct Preferences {
   ExportPaper exportPaper = ExportPaper::A4;
   ExportMargin exportMargin = ExportMargin::Standard;
   bool exportEmbedImages = true;
+  // A dark-theme HTML export prints in the light theme. Off: it prints dark.
+  bool exportPrintLight = true;
 
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
@@ -105,7 +107,8 @@ struct Preferences {
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
            defaultView == other.defaultView && moveToTrash == other.moveToTrash &&
            shortcuts == other.shortcuts && exportPaper == other.exportPaper &&
-           exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages;
+           exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages &&
+           exportPrintLight == other.exportPrintLight;
   }
   bool operator!=(const Preferences& other) const { return !(*this == other); }
 };

@@ -1593,9 +1593,125 @@ class NativeRegressions : public QObject {
     exporting::Job plain(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/linked.html", linked);
     QCOMPARE(runExport(&plain), QString());
     QCOMPARE(plain.skippedImages(), 3);
+    // A dropped source is no src at all, not src="" (the page itself).
+    const QString embeddedHtml = QString::fromUtf8(read(dir + "/embedded.html"));
+    QVERIFY(!embeddedHtml.contains(QStringLiteral("src=\"\"")));
+    QVERIFY(embeddedHtml.contains(QStringLiteral("<img alt=\"drive\"")));
     exporting::Job clean(exporting::Format::Html, QStringLiteral("![ok](ok.png)\n"), path, dir + "/clean.html", {});
     QCOMPARE(runExport(&clean), QString());
     QCOMPARE(clean.skippedImages(), 0);
+  }
+
+  void exportHtmlNamesImageTypesAsBrowsersDo() {
+    const QString dir = files_.filePath(QStringLiteral("export-mime"));
+    QVERIFY(QDir().mkpath(dir));
+    QImage picture(3, 3, QImage::Format_RGB32);
+    picture.fill(Qt::darkGreen);
+    QVERIFY(picture.save(dir + "/photo.jpg", "JPG"));
+    const QString path = dir + "/doc.md";
+    const QByteArray markdown("![j](photo.jpg) ![j2](photo.JPG)\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job job(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/doc.html", {});
+    QCOMPARE(runExport(&job), QString());
+    const QString html = QString::fromUtf8(read(dir + "/doc.html"));
+    QVERIFY(html.contains(QStringLiteral("src=\"data:image/jpeg;base64,")));
+    QVERIFY(!html.contains(QStringLiteral("data:image/jpg;")));
+  }
+
+  void darkHtmlExportPrintsLight() {
+    const QString dir = files_.filePath(QStringLiteral("export-dark"));
+    QVERIFY(QDir().mkpath(dir));
+    const QString path = dir + "/dark.md";
+    const QByteArray markdown("# Dark\n\nText $x^2 + \\boxed{y}$\n\n```js\nconst a = 1; // note\n```\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    QString lightText;
+    {
+      theme::LightScope light;
+      lightText = theme::rgbaCss(theme::text());
+    }
+    theme::setMode(theme::Mode::Dark);
+    const QString darkText = theme::rgbaCss(theme::text());
+    exporting::Job job(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/dark.html", {});
+    const QString error = runExport(&job);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(error, QString());
+    const QString html = QString::fromUtf8(read(dir + "/dark.html"));
+    // On screen the dark theme; on paper the light one.
+    QVERIFY(html.contains(QStringLiteral("color-scheme: dark")));
+    const qsizetype print = html.indexOf(QStringLiteral("@media print {\n"));
+    QVERIFY(print > 0);
+    const QString paper = html.mid(print, html.indexOf(QStringLiteral("</style>")) - print);
+    QVERIFY(paper.contains(QStringLiteral("color-scheme: light")));
+    QVERIFY(!paper.mid(13).contains(QStringLiteral("@media print")));
+    QVERIFY2(paper.contains(QStringLiteral("color: %1;").arg(lightText)), qPrintable(lightText));
+    QVERIFY(lightText != darkText);
+    // Formulas take the text colour (both fills and strokes such as \boxed); code tokens carry their light colour.
+    QVERIFY(html.contains(QStringLiteral("fill=\"currentColor\"")));
+    QVERIFY(html.contains(QStringLiteral("stroke=\"currentColor\"")));
+    QVERIFY(html.contains(QStringLiteral("--print: ")));
+    QVERIFY(paper.contains(QStringLiteral("var(--print, inherit) !important")));
+    // Print light off: the page prints dark, backgrounds kept.
+    exporting::Options keepDark;
+    keepDark.printLight = false;
+    theme::setMode(theme::Mode::Dark);
+    exporting::Job dark(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/dark-kept.html", keepDark);
+    const QString keptError = runExport(&dark);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(keptError, QString());
+    const QString kept = QString::fromUtf8(read(dir + "/dark-kept.html"));
+    QVERIFY(!kept.contains(QStringLiteral("color-scheme: light")));
+    QVERIFY(!kept.contains(QStringLiteral("var(--print")));
+    QVERIFY(!kept.contains(QStringLiteral("--print:")));
+    QVERIFY(kept.contains(QStringLiteral("print-color-adjust: exact")));
+  }
+
+  void exportHtmlRelativeImagesStayPortableAndContained() {
+    const QString base = files_.filePath(QStringLiteral("export-rel"));
+    const QString dir = base + "/docdir";
+    const QString sub = dir + "/sub";
+    QVERIFY(QDir().mkpath(sub));
+    QImage picture(2, 2, QImage::Format_RGB32);
+    picture.fill(Qt::darkCyan);
+    QVERIFY(picture.save(dir + "/ok.png"));
+    QVERIFY(picture.save(base + "/outside.png"));
+    const QString path = dir + "/doc.md";
+    const QByteArray markdown("![ok](ok.png) ![esc](../outside.png) ![missing](missing.png)\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Options linked;
+    linked.embedImages = false;
+    exporting::Job out(exporting::Format::Html, QString::fromUtf8(markdown), path, sub + "/out.html", linked);
+    QCOMPARE(runExport(&out), QString());
+    QCOMPARE(out.skippedImages(), 1);
+    const QString html = QString::fromUtf8(read(sub + "/out.html"));
+    QVERIFY2(html.contains(QStringLiteral("src=\"../ok.png\"")), qPrintable(html));
+    QVERIFY(!html.contains(QStringLiteral("//%3F/")));
+    QVERIFY(!html.contains(QStringLiteral("outside.png")));
+    QVERIFY(html.contains(QStringLiteral("<img alt=\"esc\" />")));
+    // Embedded mode: missing image is counted and leaves no stale src.
+    exporting::Job emb(exporting::Format::Html, QString::fromUtf8(markdown), path, sub + "/emb.html", {});
+    QCOMPARE(runExport(&emb), QString());
+    QCOMPARE(emb.skippedImages(), 2);
+    const QString embHtml = QString::fromUtf8(read(sub + "/emb.html"));
+    QVERIFY(!embHtml.contains(QStringLiteral("missing.png")));
+    QVERIFY(embHtml.contains(QStringLiteral("<img alt=\"missing\" />")));
+  }
+
+  void pdfHeadingKeepsOnlyTheFirstLineWithIt() {
+    // A heading holds on to the first line after it, not the whole block:
+    // a long paragraph may still break across pages after its first line.
+    QByteArray body;
+    for (int i = 0; i < 40; ++i) body += "A sentence long enough to wrap the paragraph over many lines. ";
+    const auto path = fixture("# Heading\n\n" + body + "\n");
+    MainWindow w; show(w, path);
+    const auto spans = doc(w)->exportKeepTogether();
+    QVERIFY(spans.size() > 5);
+    const qreal headingTop = spans.first().first;
+    qreal together = 0, lastLineTop = 0;
+    for (const auto& span : spans) {
+      if (qAbs(span.first - headingTop) < 0.01) together = qMax(together, span.second);
+      lastLineTop = qMax(lastLineTop, span.first);
+    }
+    QVERIFY2(together < lastLineTop, qPrintable(QStringLiteral("%1 >= %2").arg(together).arg(lastLineTop)));
   }
 
   void exportRefusesItsOwnDocumentAndOtherExtensions() {
@@ -1881,9 +1997,11 @@ class NativeRegressions : public QObject {
     const QString path = fixture("# Title\n\nBody\n");
     MainWindow w; show(w, path);
     QStringList seen;
+    int radius = -1;
     QTimer::singleShot(200, this, [&] {
       if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
         seen << menu->objectName();
+        radius = menu->property("velloraMenuRadius").toInt();
         for (QAction* action : menu->actions()) seen << action->text();
         menu->close();
       }
@@ -1891,6 +2009,7 @@ class NativeRegressions : public QObject {
     QTest::keyClick(&w, Qt::Key_E, Qt::ControlModifier | Qt::ShiftModifier);
     QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
     QCOMPARE(seen.value(0), QStringLiteral("exportMenu"));
+    QCOMPARE(radius, theme::menuRadius());
     QVERIFY(seen.contains(ui::tr("导出为 HTML…")));
     QVERIFY(seen.contains(ui::tr("导出为 PDF…")));
     QCOMPARE(shortcuts::sequence(shortcuts::Action::Export), QKeySequence(QStringLiteral("Ctrl+Shift+E")));
@@ -1901,6 +2020,7 @@ class NativeRegressions : public QObject {
     chosen.exportPaper = app_settings::ExportPaper::Letter;
     chosen.exportMargin = app_settings::ExportMargin::Wide;
     chosen.exportEmbedImages = false;
+    chosen.exportPrintLight = false;
     app_settings::savePreferences(settings, chosen);
     QCOMPARE(app_settings::loadPreferences(settings), chosen);
     app_settings::savePreferences(settings, app_settings::Preferences());

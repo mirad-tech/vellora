@@ -231,6 +231,7 @@ class SettingsPage : public QWidget {
   SelectBox* exportPaper_ = nullptr;
   SelectBox* exportMargin_ = nullptr;
   ToggleSwitch* exportEmbedImages_ = nullptr;
+  ToggleSwitch* exportPrintLight_ = nullptr;
   QLabel* trashHint_ = nullptr;
   QLabel* defaultViewHint_ = nullptr;
   QAction* searchAction_ = nullptr;

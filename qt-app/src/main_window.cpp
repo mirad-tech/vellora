@@ -43,6 +43,7 @@
 #include "export.h"
 #include "file_tree_panel.h"
 #include "heap_trim.h"
+#include "motion.h"
 #include "settings_page.h"
 #include "source_view.h"
 #include "theme.h"
@@ -556,6 +557,10 @@ void MainWindow::resetSessionState() {
   dirty_ = false;
   savedFeedback_ = false;
   failure_.clear();
+  if (!exportJob_) {
+    ++exportNotice_;
+    exportStatus_.clear();
+  }
   documentMode_ = true;
   sourceVisited_ = false;
   sourceScroll_ = documentScroll_ = sourceSelectionStart_ = sourceSelectionEnd_ = 0;
@@ -784,8 +789,9 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
 void MainWindow::refreshIdentity() {
   const QString status = opening_ ? ui::tr("正在打开文件")
       : busy_ ? ui::tr("正在保存")
-      : !exportStatus_.isEmpty() ? exportStatus_
+      // A failed save outranks export progress: it needs the user.
       : !failure_.isEmpty() ? failure_
+      : !exportStatus_.isEmpty() ? exportStatus_
       : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
@@ -992,12 +998,16 @@ void MainWindow::showExportMenu() {
   if (documentPath_.isEmpty() || modalOpen_) return;
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("exportMenu"));
-  menu.setStyleSheet(theme::menuCss());
+  styleMenu(&menu);
   QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
   QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
   // Under the top bar's right-hand buttons, where Save is.
   const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
-  QAction* chosen = menu.exec(at);
+  QAction* chosen = nullptr;
+  {
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    chosen = menu.exec(at);
+  }
   if (chosen == html) exportDocument(0);
   else if (chosen == pdf) exportDocument(1);
 }
@@ -1009,7 +1019,7 @@ void MainWindow::exportDocument(int format) {
     return;
   }
   afterComposition([this, format] {
-    if (documentPath_.isEmpty() || isBusy() || !collectDraft()) return;
+    if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
     const bool pdf = format == 1;
     const QString path = documentPath_;
     const quint64 expectedSession = session_;
@@ -1039,6 +1049,7 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
                                                                                  : exporting::Paper::A4;
   options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
   options.embedImages = preferences_.exportEmbedImages;
+  options.printLight = preferences_.exportPrintLight;
   auto* job = new exporting::Job(pdf ? exporting::Format::Pdf : exporting::Format::Html, draftMarkdown_,
                                  documentPath_, target, options, this);
   exportJob_ = job;
@@ -1059,9 +1070,15 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
                       : ui::tr("已导出到 %1").arg(QFileInfo(job->target()).fileName());
     refreshIdentity();
     if (!ok) {
-      showError(error);
+      if (modalOpen_) {
+        pendingErrors_ << error;
+        runTreeWork(true);
+      } else {
+        showError(error);
+      }
       return;
     }
+    runTreeWork(true);
     // A warning stays up longer than the plain confirmation.
     QTimer::singleShot(skipped > 0 ? 12000 : 4000, this, [this, notice] {
       if (notice != exportNotice_ || exportJob_) return;
@@ -1522,7 +1539,7 @@ void MainWindow::renameFromTree(const QString& path, const QString& newName) {
 void MainWindow::runTreeWork(bool showErrors) {
   // A dialog, save, open or IME composition owns the session path right now.
   // Keep the names the user typed and retry when that work ends.
-  while (!pendingRenames_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !compositionActive()) {
+  while (!pendingRenames_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !exportJob_ && !compositionActive()) {
     const PendingRename next = pendingRenames_.takeFirst();
     const QJsonObject result = renameEntry(next.path, next.name);
     if (!result.value("ok").toBool()) pendingErrors_ << result.value("message").toString();
@@ -1533,11 +1550,11 @@ void MainWindow::runTreeWork(bool showErrors) {
     // A deletion asks first, so it runs outside the key or menu event that
     // requested it, after the renames and errors queued before it.
     if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !modalOpen_ &&
-        !busy_ && !isAsyncBusy() && !compositionActive()) {
+        !busy_ && !isAsyncBusy() && !exportJob_ && !compositionActive()) {
       deleteEntry(std::exchange(pendingDelete_, QString()));
     }
     if (!pendingMovePath_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() &&
-        pendingDelete_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !compositionActive()) {
+        pendingDelete_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !exportJob_ && !compositionActive()) {
       const QString directory = std::exchange(pendingMoveDirectory_, QString());
       moveEntry(std::exchange(pendingMovePath_, QString()), directory);
     }
@@ -2033,7 +2050,7 @@ void MainWindow::reloadFromDisk() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
   if (settingsPage_) closeSettings();
-  if(modalOpen_||busy_||isAsyncBusy()){event->ignore();return;}
+  if(modalOpen_||busy_||isAsyncBusy()||exportJob_){event->ignore();return;}
   if(compositionActive()) {
     event->ignore();
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}
@@ -2381,7 +2398,8 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   // notice up. Then the bar goes back into its place above the document.
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
-  if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
+  if (modalOpen_ || busy_ || isAsyncBusy() || exportJob_ || !exportStatus_.isEmpty() || settingsPage_ || updateNotice_)
+    return false;
   return true;
 }
 

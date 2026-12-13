@@ -41,24 +41,33 @@ inline Mode mode() {
   return value == 1 ? Mode::Light : value == 2 ? Mode::Dark : Mode::System;
 }
 
-// While a LightScope lives, isDark() is false whatever the theme: a PDF
-// export lays out and paints its pages in the light theme without touching the
-// user's choice. Only for synchronous work: nothing repaints meanwhile.
-inline int& forcedLightDepth() {
-  static int depth = 0;
-  return depth;
+// While a ThemeScope lives, isDark() returns its value whatever the app's
+// theme: an export lays out and paints consistently without touching the
+// user's choice. Only for synchronous work on the current thread.
+inline int& forcedDarkOverride() {
+  thread_local int state = -1;  // -1: follow theme, 0: light, 1: dark
+  return state;
 }
 
-class LightScope {
+class ThemeScope {
  public:
-  LightScope() { ++forcedLightDepth(); }
-  ~LightScope() { --forcedLightDepth(); }
-  LightScope(const LightScope&) = delete;
-  LightScope& operator=(const LightScope&) = delete;
+  explicit ThemeScope(bool dark) : previous_(forcedDarkOverride()) { forcedDarkOverride() = dark ? 1 : 0; }
+  ~ThemeScope() { forcedDarkOverride() = previous_; }
+  ThemeScope(const ThemeScope&) = delete;
+  ThemeScope& operator=(const ThemeScope&) = delete;
+
+ private:
+  int previous_;
+};
+
+class LightScope : public ThemeScope {
+ public:
+  LightScope() : ThemeScope(false) {}
 };
 
 inline bool isDark() {
-  if (QGuiApplication::instance() == nullptr || forcedLightDepth() > 0) return false;
+  if (QGuiApplication::instance() == nullptr) return false;
+  if (forcedDarkOverride() >= 0) return forcedDarkOverride() == 1;
 #ifdef VELLORA_THEME_TEST_HOOKS
   const QVariant override = QGuiApplication::instance()->property("velloraTestDark");
   if (override.isValid()) return override.toBool();

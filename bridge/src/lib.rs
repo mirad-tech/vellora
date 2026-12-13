@@ -546,7 +546,7 @@ pub unsafe extern "C" fn vellora_plan_n(content: *const u8, content_len: usize) 
 }
 
 /// Length-delimited HTML export of a whole document (Export as HTML):
-/// `{ok, title, parts}`. `title` is the first heading's text or null; `parts`
+/// `{ok, title, blockedImages, parts}`. `title` is the first heading's text or null; `parts`
 /// is the body in order, each one of `{html}`, `{math, display}`,
 /// `{code, language}` or `{image, alt, title}` (see `vellora_md::html::Part`).
 /// The shell draws formulas, colours code and embeds images itself.
@@ -588,8 +588,9 @@ pub unsafe extern "C" fn vellora_export_plan_n(content: *const u8, content_len: 
   guarded_with_plan(|| {
     let content = unsafe { from_c_len(content, content_len) }?;
     let front_matter = {
-      let body = content.strip_prefix('\u{feff}').unwrap_or(&content);
-      let lines: Vec<&str> = body.lines().collect();
+      let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+      let body = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+      let lines: Vec<&str> = body.split('\n').collect();
       vellora_md::parse::yaml_header_end_line(&lines) > 0
     };
     Ok((json!({ "ok": true, "frontMatter": front_matter }), Some(vellora_md::parse(&content))))
@@ -1221,6 +1222,7 @@ mod tests {
     for (text, expected) in [
       ("---\ntitle: x\n---\n# T\n", true),
       ("\u{feff}---\r\ntitle: x\r\n---\r\n# T\r\n", true),
+      ("---\rtitle: x\r---\r# T\r", true),
       ("---\n\ntitle: FM_B\n---\n# T\n", false),
       ("---\n# 不是元数据\n\n正文 PARA_C\n\n---\n\n后文\n", false),
       ("# T\n", false),

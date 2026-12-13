@@ -76,15 +76,22 @@ impl HtmlExport {
           out.push_str("</code></pre>");
         }
         Part::Image { src, alt, title } => {
-          out.push_str("<img src=\"");
-          escape_html(&mut out, src);
-          out.push_str("\" alt=\"");
-          escape_html(&mut out, alt);
-          if !title.is_empty() {
-            out.push_str("\" title=\"");
-            escape_html(&mut out, title);
+          // A blocked source is left out, not written as src="".
+          out.push_str("<img");
+          if !src.is_empty() {
+            out.push_str(" src=\"");
+            escape_html(&mut out, src);
+            out.push('"');
           }
-          out.push_str("\" />");
+          out.push_str(" alt=\"");
+          escape_html(&mut out, alt);
+          out.push('"');
+          if !title.is_empty() {
+            out.push_str(" title=\"");
+            escape_html(&mut out, title);
+            out.push('"');
+          }
+          out.push_str(" />");
         }
       }
     }
@@ -102,9 +109,17 @@ pub fn options() -> Options {
 }
 
 // Placeholders for the parts the shell finishes. Noncharacters: they never
-// stand for text, so any in the document are replaced before parsing.
+// stand for text, so any in the input or decoded from entities are replaced.
 const OPEN: char = '\u{FDD0}';
 const CLOSE: char = '\u{FDD1}';
+
+fn scrub_markers(value: CowStr<'_>) -> CowStr<'_> {
+  if value.contains([OPEN, CLOSE]) {
+    value.replace([OPEN, CLOSE], "\u{FFFD}").into()
+  } else {
+    value
+  }
+}
 
 /// Exports `source` (the document's text, any line endings), numbering its
 /// headings on its own.
@@ -156,7 +171,12 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
         let keep = safe_link(&dest_url);
         links.push(keep);
         if keep {
-          events.push(Event::Start(Tag::Link { link_type, dest_url, title, id }));
+          events.push(Event::Start(Tag::Link {
+            link_type,
+            dest_url: scrub_markers(dest_url),
+            title: scrub_markers(title),
+            id: scrub_markers(id),
+          }));
         }
       }
       Event::End(TagEnd::Link) => {
@@ -242,11 +262,25 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
         events.push(Event::InlineHtml(marker(&specials)));
         specials.push(Part::Math { tex: tex.to_string(), display });
       }
-      Event::Text(ref value) | Event::Code(ref value) => {
+      Event::Text(value) => {
+        let value = scrub_markers(value);
         if let Some((_, text)) = heading.as_mut() {
-          text.push_str(value);
+          text.push_str(&value);
         }
-        events.push(event);
+        events.push(Event::Text(value));
+      }
+      Event::Code(value) => {
+        let value = scrub_markers(value);
+        if let Some((_, text)) = heading.as_mut() {
+          text.push_str(&value);
+        }
+        events.push(Event::Code(value));
+      }
+      Event::FootnoteReference(name) => {
+        events.push(Event::FootnoteReference(scrub_markers(name)));
+      }
+      Event::Start(Tag::FootnoteDefinition(name)) => {
+        events.push(Event::Start(Tag::FootnoteDefinition(scrub_markers(name))));
       }
       Event::SoftBreak | Event::HardBreak => {
         if let Some((_, text)) = heading.as_mut() {
@@ -294,39 +328,62 @@ impl<'a> HeadingIds<'a> {
       None => self.anchors.claim(base),
     }
   }
+
+  /// Records an authored HTML heading id and advances past its matching
+  /// outline slot so later headings with the same text stay aligned.
+  fn consume_named(&mut self, id: &str, text: &str) {
+    if !id.is_empty() {
+      self.anchors.reserve(id);
+    }
+    let base = base_id(text);
+    if let Some(offset) = self.outline[self.next..].iter().position(|(candidate, _)| *candidate == base) {
+      self.next += offset + 1;
+    }
+  }
 }
 
 /// Cuts the rendered HTML at each placeholder and puts the part it stands for there.
 fn split_parts(html: &str, specials: Vec<Part>) -> Vec<Part> {
   let mut specials: Vec<Option<Part>> = specials.into_iter().map(Some).collect();
-  let mut parts = Vec::new();
+  let mut parts: Vec<Part> = Vec::new();
+  let mut pending_html = String::new();
   let mut rest = html;
   while let Some(start) = rest.find(OPEN) {
     let after = &rest[start + OPEN.len_utf8()..];
-    let Some(end) = after.find(CLOSE) else { break };
-    let Some(part) =
-      after[..end].parse::<usize>().ok().and_then(|i| specials.get_mut(i)).and_then(Option::take)
-    else {
-      break;
-    };
-    if start > 0 {
-      parts.push(Part::Html(rest[..start].to_string()));
+    let matched = after.find(CLOSE).and_then(|end| {
+      let part = after[..end].parse::<usize>().ok().and_then(|i| specials.get_mut(i)).and_then(Option::take)?;
+      Some((end, part))
+    });
+    if let Some((end, part)) = matched {
+      pending_html.push_str(&rest[..start]);
+      if !pending_html.is_empty() {
+        parts.push(Part::Html(std::mem::take(&mut pending_html)));
+      }
+      parts.push(part);
+      rest = &after[end + CLOSE.len_utf8()..];
+    } else {
+      // Never abort the rest of the document on a stray non-placeholder marker.
+      pending_html.push_str(&rest[..start]);
+      pending_html.push('\u{FFFD}');
+      rest = after;
     }
-    parts.push(part);
-    rest = &after[end + CLOSE.len_utf8()..];
   }
-  if !rest.is_empty() {
-    parts.push(Part::Html(rest.to_string()));
+  pending_html.push_str(rest);
+  if !pending_html.is_empty() {
+    parts.push(Part::Html(pending_html));
   }
   parts
+}
+
+fn cleaned_url(url: &str) -> String {
+  url.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
 }
 
 /// The scheme of a URL as a browser reads it (it ignores tabs and line breaks
 /// anywhere and leading spaces and control characters), lower case; `None`
 /// for a relative URL.
 fn scheme(url: &str) -> Option<String> {
-  let cleaned: String =
-    url.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+  let cleaned = cleaned_url(url);
   let colon = cleaned.find(':')?;
   let name = &cleaned[..colon];
   let mut chars = name.chars();
@@ -349,14 +406,15 @@ pub fn safe_image_source(url: &str) -> bool {
     None => true,
     Some(scheme) if scheme == "http" || scheme == "https" => true,
     Some(scheme) if scheme == "data" => {
-      url.trim_start().get(5..11).is_some_and(|kind| kind.eq_ignore_ascii_case("image/"))
+      cleaned_url(url).get(5..11).is_some_and(|kind| kind.eq_ignore_ascii_case("image/"))
     }
     Some(_) => false,
   }
 }
 
 /// Tags an exported page must not act on: what the reading view shows as
-/// source ([`crate::preview`]), plus those that load, redirect or rebase.
+/// source ([`crate::preview`]), plus those that load, redirect, rebase or
+/// close the outer export wrapper.
 fn blocked_tag(name: &str) -> bool {
   crate::preview::is_dangerous_html_tag(name)
     || matches!(
@@ -371,8 +429,35 @@ fn blocked_tag(name: &str) -> bool {
         | "link"
         | "param"
         | "portal"
+        | "html"
+        | "head"
+        | "body"
+        | "main"
     )
     || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Inline CSS without external resource fetches (`url(...)`, `@import`, legacy `expression(...)`).
+fn safe_style(value: &str) -> bool {
+  let mut stripped = String::with_capacity(value.len());
+  let bytes = value.as_bytes();
+  let mut i = 0;
+  while i < bytes.len() {
+    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+      i += 2;
+      while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+        i += 1;
+      }
+      i = (i + 2).min(bytes.len());
+      continue;
+    }
+    let b = bytes[i];
+    if !b.is_ascii_whitespace() && b != b'\\' {
+      stripped.push(b.to_ascii_lowercase() as char);
+    }
+    i += 1;
+  }
+  !stripped.contains("url(") && !stripped.contains("expression(") && !stripped.contains("@import")
 }
 
 /// Attributes that name an image to load.
@@ -397,6 +482,7 @@ fn keep_attribute(name: &str, value: &str) -> bool {
     }
     "href" | "xlink:href" | "action" | "formaction" | "cite" | "longdesc" | "ping" | "data" | "codebase"
     | "usemap" | "manifest" => safe_link(value),
+    "style" => safe_style(value),
     _ => true,
   }
 }
@@ -421,7 +507,7 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
     name: String,
     at: usize,
     text: String,
-    named: bool,
+    authored_id: Option<String>,
   }
   struct Cleaner<'s, 'o> {
     out: RefCell<String>,
@@ -465,13 +551,16 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
           }
           out.push('<');
           if end {
-            if heading.as_ref().is_some_and(|open| open.name == name) {
-              let open = heading.take().expect("open heading");
-              if let (false, Some(ids)) = (open.named, self.ids.borrow_mut().as_mut()) {
-                let mut attribute = String::from(" id=\"");
-                escape_html(&mut attribute, &ids.assign(open.text.trim()));
-                attribute.push('"');
-                out.insert_str(open.at, &attribute);
+            if let Some(open) = heading.take_if(|open| open.name == name) {
+              if let Some(ids) = self.ids.borrow_mut().as_mut() {
+                if let Some(authored) = open.authored_id {
+                  ids.consume_named(&authored, open.text.trim());
+                } else {
+                  let mut attribute = String::from(" id=\"");
+                  escape_html(&mut attribute, &ids.assign(open.text.trim()));
+                  attribute.push('"');
+                  out.insert_str(open.at, &attribute);
+                }
               }
             }
             out.push('/');
@@ -481,7 +570,7 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
           }
           out.push_str(name);
           let at = out.len();
-          let mut named = false;
+          let mut authored_id: Option<String> = None;
           let mut blocked = false;
           for attr in &tag.attrs {
             let key: &str = &attr.name.local;
@@ -489,7 +578,9 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
               blocked |= is_image_source_attribute(key);
               continue;
             }
-            named |= key == "id";
+            if key == "id" && authored_id.is_none() {
+              authored_id = Some(attr.value.to_string());
+            }
             out.push(' ');
             out.push_str(key);
             out.push_str("=\"");
@@ -502,7 +593,7 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
           out.push_str(if tag.self_closing { " />" } else { ">" });
           if heading.is_none() && !tag.self_closing && matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
           {
-            *heading = Some(Heading { name: name.to_string(), at, text: String::new(), named });
+            *heading = Some(Heading { name: name.to_string(), at, text: String::new(), authored_id });
           }
         }
         Token::CharacterTokens(text) => {
@@ -520,7 +611,11 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
             && !text.ends_with('-') =>
         {
           out.push_str("<!--");
-          out.push_str(&text);
+          if text.contains([OPEN, CLOSE]) {
+            out.push_str(&text.replace([OPEN, CLOSE], "\u{FFFD}"));
+          } else {
+            out.push_str(&text);
+          }
           out.push_str("-->");
         }
         _ => {}
@@ -552,6 +647,7 @@ pub fn escape_html(out: &mut String, text: &str) {
       '<' => out.push_str("&lt;"),
       '>' => out.push_str("&gt;"),
       '"' => out.push_str("&quot;"),
+      OPEN | CLOSE => out.push('\u{FFFD}'),
       _ => out.push(ch),
     }
   }
@@ -668,7 +764,8 @@ mod tests {
     assert!(html.contains("<a href=\"mailto:a@b.c\">mail</a>"));
     assert!(html.contains("<a href=\"#heading-x\">frag</a>"));
     assert!(html.contains("<a href=\"other.md\">rel</a>"));
-    assert!(html.contains("<img src=\"\" alt=\"img\" />"), "{html}");
+    assert!(html.contains("<img alt=\"img\" />"), "{html}");
+    assert!(!html.contains("src=\"\""), "{html}");
     assert!(html.contains("<!-- 注释 -->"));
   }
 
@@ -688,5 +785,46 @@ mod tests {
     let doc = export("x \u{FDD0}0\u{FDD1} $y$\n");
     assert_eq!(doc.parts.iter().filter(|p| matches!(p, Part::Math { .. })).count(), 1);
     assert!(!doc.to_html().contains('\u{FDD0}'));
+    // Character entities decoding to OPEN/CLOSE must not break later parts or inject into attributes.
+    let entity_doc = export("a &#xFDD0; b $y$\n\n<div title=\"&#xFDD0;0&#xFDD1;\">hi</div>\n\n![](<x onmouseover=alert(1)>)\n");
+    assert_eq!(entity_doc.parts.iter().filter(|p| matches!(p, Part::Math { .. })).count(), 1);
+    assert_eq!(entity_doc.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count(), 1);
+    let rendered = entity_doc.to_html();
+    assert!(!rendered.contains('\u{FDD0}') && !rendered.contains('\u{FDD1}'), "{rendered}");
+    assert!(!rendered.contains("<div title=\"<img"), "{rendered}");
+    assert!(rendered.contains("title=\"\u{FFFD}0\u{FFFD}\""), "{rendered}");
+  }
+
+  #[test]
+  fn style_urls_and_wrapper_tags_are_blocked() {
+    let html = export(concat!(
+      "<div style=\"background:url(file:///etc/passwd)\">a</div>\n\n",
+      "<span style=\"color: red\">b</span>\n\n",
+      "</main></body></html>\n",
+    ))
+    .to_html();
+    assert!(!html.contains("url("), "{html}");
+    assert!(html.contains("style=\"color: red\""), "{html}");
+    assert!(!html.contains("</main>"), "{html}");
+    assert!(html.contains("&lt;/main&gt;"), "{html}");
+  }
+
+  #[test]
+  fn authored_html_heading_id_keeps_following_outline_aligned() {
+    let outline = [
+      ("heading-a".to_string(), "heading-a".to_string()),
+      ("heading-a".to_string(), "heading-a-2".to_string()),
+    ];
+    let html = export_with_outline("<h1 id=\"own\">A</h1>\n\n# A\n", &outline).to_html();
+    assert!(html.contains("<h1 id=\"own\">A</h1>"), "{html}");
+    assert!(html.contains("<h1 id=\"heading-a-2\">A</h1>"), "{html}");
+  }
+
+  #[test]
+  fn markdown_between_rules_is_not_mistaken_for_yaml() {
+    let quote = export("---\n> Tip: keep me\n---\nBody\n").to_html();
+    assert!(quote.contains("Tip: keep me"), "{quote}");
+    let bold = export("---\n**Note:** keep me\n---\nBody\n").to_html();
+    assert!(bold.contains("Note:"), "{bold}");
   }
 }

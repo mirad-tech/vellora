@@ -1291,6 +1291,14 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>When off, only the images' relative paths are written; keep the HTML file next to the images.</translation>
     </message>
     <message>
+        <source>深色 HTML 打印为浅色</source>
+        <translation>Print dark HTML in light colors</translation>
+    </message>
+    <message>
+        <source>深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。</source>
+        <translation>HTML exported from the dark theme switches to light colors when printed or saved as PDF. When off, it stays dark.</translation>
+    </message>
+    <message>
         <source>正在导出 HTML… %1%</source>
         <translation>Exporting HTML… %1%</translation>
     </message>

@@ -1507,6 +1507,9 @@ void SettingsPage::buildEditing() {
   exportEmbedImages_ = addToggleRow(card, ui::tr("HTML 内嵌本地图片"),
                                     ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
                                     "exportEmbedImagesToggle", &app_settings::Preferences::exportEmbedImages);
+  exportPrintLight_ = addToggleRow(card, ui::tr("深色 HTML 打印为浅色"),
+                                   ui::tr("深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。"),
+                                   "exportPrintLightToggle", &app_settings::Preferences::exportPrintLight);
 }
 
 void SettingsPage::refreshEditingDescriptions() {
@@ -1840,6 +1843,7 @@ void SettingsPage::setPreferences(const app_settings::Preferences& preferences) 
   exportPaper_->setCurrent(static_cast<int>(preferences.exportPaper), false);
   exportMargin_->setCurrent(static_cast<int>(preferences.exportMargin), false);
   exportEmbedImages_->setChecked(preferences.exportEmbedImages);
+  exportPrintLight_->setChecked(preferences.exportPrintLight);
   updating_ = previous;
   refreshShortcuts();
   refreshEditingDescriptions();

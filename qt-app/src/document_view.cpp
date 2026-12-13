@@ -4867,7 +4867,7 @@ QImage DocumentView::decodedImage(const QString& path) {
   const QSize scaled = natural.scaled(qMin(natural.width(),qRound(qMax(160, contentWidth()) * ratio)),
                                      8192, Qt::KeepAspectRatio);
   if (scaled.width() < natural.width() || scaled.height() < natural.height()) reader.setScaledSize(scaled);
-  if (reader.supportsAnimation()) {
+  if (reader.supportsAnimation() && exportWidth_ <= 0) {
     const QByteArray owned = imageDecode::inputBytes(remote ? remoteBytes : result.ownedBytes());
     auto* animation = new AnimatedImage(owned);
     animation->movie.setCacheMode(QMovie::CacheNone);
@@ -5636,7 +5636,8 @@ QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
     }
     const QTextBlockFormat format = block.blockFormat();
     // A heading stays with the first line after it.
-    if (headingOpen) spans.append({headingTop, spans.constLast().first + lines->lineAt(0).height()});
+    if (headingOpen)
+      spans.append({headingTop, rect.top() + lines->lineAt(0).y() + lines->lineAt(0).height()});
     headingOpen = format.intProperty(RoleProperty) == RoleHeading;
     if (headingOpen) headingTop = rect.top() + lines->lineAt(0).y();
     // An HTML block's preview breaks between its own lines.
@@ -5685,9 +5686,17 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       }
       // The PDF writer takes a link as Latin-1: percent-encode it. A "#id"
       // link names the heading anchor itself, which may be any text.
-      const QString target = href.startsWith(QLatin1Char('#'))
-          ? QStringLiteral("#") + QUrl::fromPercentEncoding(href.mid(1).toUtf8())
-          : QString::fromLatin1(QUrl(href, QUrl::TolerantMode).toEncoded());
+      QString normalizedHref;
+      normalizedHref.reserve(href.size());
+      bool leading = true;
+      for (const QChar ch : href) {
+        if (leading && ch.unicode() <= 0x20) continue;
+        leading = false;
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r')) normalizedHref += ch;
+      }
+      const QString target = normalizedHref.startsWith(QLatin1Char('#'))
+          ? QStringLiteral("#") + QUrl::fromPercentEncoding(normalizedHref.mid(1).toUtf8())
+          : QString::fromLatin1(QUrl(normalizedHref, QUrl::TolerantMode).toEncoded());
       if (target == href) continue;
       format.setAnchorHref(target);
       changes.append({fragment.position(), fragment.length(), format});
@@ -5721,7 +5730,8 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       text = text.simplified();
     }
     if (text.isEmpty()) continue;
-    const int first = block.text().indexOf(QRegularExpression(QStringLiteral("[^\\x{FFFC}\\s]")));
+    int first = block.text().indexOf(QRegularExpression(QStringLiteral("[^\\x{FFFC}\\s]")));
+    if (first < 0 && !block.text().isEmpty()) first = 0;  // formula-only or image-only heading
     if (!anchor.id.isEmpty() && first >= 0) {
       QTextCharFormat name;
       name.setAnchorNames({anchor.id});
