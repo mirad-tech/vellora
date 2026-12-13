@@ -344,6 +344,193 @@ class FidelityRegressions : public QObject {
     QCOMPARE(save(v,source),QString(source).insert(source.indexOf("tags")+4,QLatin1Char('X')));
     QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
   }
+  void frontMatterTableNeverLocksTheDocument() {
+    const QString source="---\ntitle: Demo\nauthor: Ann\n---\n\n# Heading\n\nbody text\n";
+    const QString typed=QString(source).replace("title:","Qtitle:");
+    auto open=[&](DocumentView& v){test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();};
+    auto firstCell=[](DocumentView& v){return v.tableRefs_.first().table->cellAt(0,0).lastCursorPosition().block();};
+    auto undoAll=[&](DocumentView& v){for(int i=0;i<8&&save(v,source)!=source;++i)QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);};
+    // At (0,0), Left and Up keep the caret in the first cell, where typing saves.
+    for(const Qt::Key key:{Qt::Key_Left,Qt::Key_Up}){
+      DocumentView v;open(v);QCOMPARE(v.tableRefs_.size(),1);
+      QCOMPARE(v.cursor_.position(),firstCell(v).position());
+      for(int i=0;i<3;++i){QTest::keyClick(&v,key);QCOMPARE(v.cursor_.block(),firstCell(v));QCOMPARE(v.cursor_.position(),firstCell(v).position());}
+      QTest::keyClicks(&v,"Q");QCOMPARE(save(v,source),typed);undoAll(v);
+    }
+    // Ctrl+Home from the body lands in the first cell, never in the table's anchor.
+    {
+      DocumentView v;open(v);QVERIFY(v.revealText("body text"));
+      QTest::keyClick(&v,Qt::Key_Home,Qt::ControlModifier);
+      QCOMPARE(v.cursor_.block(),firstCell(v));QCOMPARE(v.cursor_.position(),firstCell(v).position());
+      QVERIFY(v.blockEditable(v.cursor_.block()));
+      QTest::keyClicks(&v,"Q");QCOMPARE(save(v,source),typed);undoAll(v);
+    }
+    // Ctrl+A then Backspace, or Ctrl+A then typing, leaves one editable paragraph that saves.
+    for(const bool backspace:{true,false}){
+      DocumentView v;open(v);
+      QTest::keyClick(&v,Qt::Key_A,Qt::ControlModifier);QVERIFY(v.cursor_.hasSelection());
+      QVERIFY(v.cursor_.selectionStart()<=firstCell(v).position());
+      if(backspace){QTest::keyClick(&v,Qt::Key_Backspace);QVERIFY(!v.cursor_.hasSelection());QVERIFY(v.blockEditable(v.cursor_.block()));}
+      QTest::keyClicks(&v,"fresh start");
+      QVERIFY(v.blockEditable(v.cursor_.block()));
+      QString saved=save(v,source);QCOMPARE(saved.trimmed(),QString("fresh start"));
+      const auto planned=blocks(saved);QCOMPARE(planned.size(),1);QCOMPARE(planned.first().toObject().value("type").toString(),QString("paragraph"));
+      QTest::keyClick(&v,Qt::Key_Home,Qt::ControlModifier);QTest::keyClicks(&v,"X");
+      QCOMPARE(save(v,source).trimmed(),QString("Xfresh start"));
+      QTest::keyClick(&v,Qt::Key_A,Qt::ControlModifier);QTest::keyClick(&v,Qt::Key_Backspace);QTest::keyClicks(&v,"again");
+      QCOMPARE(save(v,source).trimmed(),QString("again"));
+      undoAll(v);v.relayout();QCOMPARE(v.tableRefs_.size(),1);QCOMPARE(v.tableRefs_.first().table->rows(),2);
+    }
+  }
+  void frontMatterTypedTextSavesAsValidYaml_data() {
+    QTest::addColumn<QString>("line");QTest::addColumn<int>("column");QTest::addColumn<int>("mode");
+    QTest::addColumn<QString>("typed");QTest::addColumn<QString>("expectedLine");QTest::addColumn<QString>("shown");
+    enum { Append, Replace, Prepend };
+    // Harmless edits keep the authored quotes and spacing byte for byte.
+    QTest::newRow("double-plain-char")<<QString("title:  \"Quoted\"  ")<<1<<int(Append)<<QString("X")<<QString("title:  \"QuotedX\"  ")<<QString("QuotedX");
+    QTest::newRow("single-plain-char")<<QString("note: 'single'")<<1<<int(Append)<<QString(" x")<<QString("note: 'single x'")<<QString("single x");
+    QTest::newRow("plain-backslash")<<QString("path: C")<<1<<int(Append)<<QString(":\\dir")<<QString("path: C:\\dir")<<QString("C:\\dir");
+    QTest::newRow("plain-negative")<<QString("offset: 5")<<1<<int(Replace)<<QString("-6")<<QString("offset: -6")<<QString("-6");
+    // Quotes and backslashes inside quoted values are escaped in the line's own style.
+    QTest::newRow("double-quote-backslash")<<QString("title: \"Quoted\"")<<1<<int(Append)<<QString(" say \"hi\" \\o/")<<QString("title: \"Quoted say \\\"hi\\\" \\\\o/\"")<<QString("Quoted say \"hi\" \\o/");
+    QTest::newRow("single-apostrophe")<<QString("note: 'single'")<<1<<int(Append)<<QString(" it's")<<QString("note: 'single it''s'")<<QString("single it's");
+    // Plain values that YAML would read differently become double quoted.
+    QTest::newRow("plain-comment")<<QString("plain: value")<<1<<int(Append)<<QString(" # comment")<<QString("plain: \"value # comment\"")<<QString("value # comment");
+    QTest::newRow("plain-tab-comment")<<QString("plain: value")<<1<<int(Append)<<QString("\t#c")<<QString("plain: \"value\t#c\"")<<QString("value\t#c");
+    QTest::newRow("plain-mapping")<<QString("plain: value")<<1<<int(Append)<<QString(": more")<<QString("plain: \"value: more\"")<<QString("value: more");
+    QTest::newRow("plain-trailing-colon")<<QString("plain: value")<<1<<int(Append)<<QString(":")<<QString("plain: \"value:\"")<<QString("value:");
+    QTest::newRow("bare-mapping")<<QString("bare:")<<1<<int(Append)<<QString("a: b")<<QString("bare: \"a: b\"")<<QString("a: b");
+    QTest::newRow("plain-list-start")<<QString("plain: value")<<1<<int(Replace)<<QString("- item")<<QString("plain: \"- item\"")<<QString("- item");
+    QTest::newRow("plain-flow-start")<<QString("plain: value")<<1<<int(Replace)<<QString("[x]")<<QString("plain: \"[x]\"")<<QString("[x]");
+    QTest::newRow("plain-quote-start")<<QString("plain: value")<<1<<int(Replace)<<QString("\"q\" \\")<<QString("plain: \"\\\"q\\\" \\\\\"")<<QString("\"q\" \\");
+    QTest::newRow("plain-at-start")<<QString("plain: value")<<1<<int(Prepend)<<QString("@")<<QString("plain: \"@value\"")<<QString("@value");
+    // Keys never save as an empty, cut short or commented key: they are quoted.
+    QTest::newRow("key-empty")<<QString("title: value")<<0<<int(Replace)<<QString()<<QString("\"\": value")<<QString();
+    QTest::newRow("key-colon")<<QString("title: value")<<0<<int(Append)<<QString(": x")<<QString("\"title: x\": value")<<QString("title: x");
+    QTest::newRow("key-trailing-colon")<<QString("title: value")<<0<<int(Append)<<QString(":")<<QString("\"title:\": value")<<QString("title:");
+    QTest::newRow("key-leading-space")<<QString("title: value")<<0<<int(Prepend)<<QString(" ")<<QString("\" title\": value")<<QString(" title");
+    QTest::newRow("key-comment")<<QString("title: value")<<0<<int(Append)<<QString(" #c")<<QString("\"title #c\": value")<<QString("title #c");
+    QTest::newRow("key-quoted-stays")<<QString("\"my key\": value")<<0<<int(Append)<<QString("\"")<<QString("\"my key\\\"\": value")<<QString("my key\"");
+  }
+  void frontMatterTypedTextSavesAsValidYaml() {
+    QFETCH(QString,line);QFETCH(int,column);QFETCH(int,mode);QFETCH(QString,typed);QFETCH(QString,expectedLine);QFETCH(QString,shown);
+    const QString source="---\n"+line+"\nnext: kept\n---\n\nbody\n";
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();
+    QCOMPARE(v.tableRefs_.size(),1);QCOMPARE(v.tableRefs_.first().table->rows(),2);
+    const QTextBlock cell=v.tableRefs_.first().table->cellAt(0,column).lastCursorPosition().block();
+    QTextCursor caret(cell);
+    if(mode==0)caret.setPosition(cell.position()+cell.length()-1);
+    if(mode==1)caret.setPosition(cell.position()+cell.length()-1,QTextCursor::KeepAnchor);
+    v.cursor_=caret;
+    if(typed.isEmpty())QTest::keyClick(&v,Qt::Key_Backspace);else commit(v,typed);
+    const QString saved=save(v,source);
+    QCOMPARE(saved,"---\n"+expectedLine+"\nnext: kept\n---\n\nbody\n");
+    // The saved line reads back as what was typed, still as a table row, and
+    // saving the reopened table again changes only what is typed there.
+    QVERIFY(blocks(saved).first().toObject().value("frontMatter").toBool());
+    DocumentView reopened;test_helpers::loadDocument(reopened,saved,{},QSize(820,700));reopened.relayout();
+    QCOMPARE(reopened.tableRefs_.size(),1);QTextTable* again=reopened.tableRefs_.first().table;QCOMPARE(again->rows(),2);
+    QCOMPARE(again->cellAt(0,column).lastCursorPosition().block().text(),shown);
+    reopened.cursor_=again->cellAt(1,1).lastCursorPosition();commit(reopened,"Z");
+    QCOMPARE(save(reopened,saved),QString(saved).replace("next: kept","next: keptZ"));
+    // Undo restores the file byte for byte.
+    QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+  }
+  void frontMatterCellsKeepOneLineThroughReplaceAndDeletes() {
+    const QString source="---\ntitle: alpha one\nsummary: alpha two\n---\n\nbody text\n";
+    auto rowsOf=[](DocumentView& v){v.relayout();return v.tableRefs_.isEmpty()?-1:v.tableRefs_.first().table->rows();};
+    {
+      // Find and replace: a line break in the replacement becomes a space in a cell.
+      DocumentView v;load(v,source);const int blockCount=v.document()->blockCount();
+      v.setSearchQuery("alpha",true);
+      QVERIFY(v.replaceCurrent("new\nline"));
+      QCOMPARE(save(v,source),QString(source).replace("title: alpha one","title: new line one"));
+      QCOMPARE(v.replaceAll("x\r\ny"),1);
+      const QString saved=save(v,source);
+      QCOMPARE(saved,QString("---\ntitle: new line one\nsummary: x y two\n---\n\nbody text\n"));
+      QCOMPARE(rowsOf(v),2);QCOMPARE(v.document()->blockCount(),blockCount);
+      DocumentView reopened;load(reopened,saved);QCOMPARE(rowsOf(reopened),2);
+      QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+    }
+    {
+      DocumentView v;load(v,source);QTextTable* table=v.tableRefs_.first().table;
+      auto cell=[&](int r,int c){return table->cellAt(r,c).lastCursorPosition().block();};
+      auto end=[&](int r,int c){return table->cellAt(r,c).lastCursorPosition();};
+      const int blockCount=v.document()->blockCount();
+      // Backspace at a cell's start and Delete at its end never join cells.
+      v.cursor_=QTextCursor(cell(1,1));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=QTextCursor(cell(1,0));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=QTextCursor(cell(0,0));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=end(1,0);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=end(0,1);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=end(1,1);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=QTextCursor(cell(1,1));QTest::keyClick(&v,Qt::Key_Backspace,Qt::ControlModifier);
+      v.cursor_=end(0,1);QTest::keyClick(&v,Qt::Key_Delete,Qt::ControlModifier);
+      QCOMPARE(save(v,source),source);QCOMPARE(v.document()->blockCount(),blockCount);QCOMPARE(rowsOf(v),2);
+      table=v.tableRefs_.first().table;
+      // A selection across cells, or from a cell into the body, is neither
+      // deleted nor typed over.
+      QTextCursor across(cell(0,1));across.setPosition(cell(1,1).position()+3,QTextCursor::KeepAnchor);
+      QTextCursor intoBody(cell(1,1));intoBody.setPosition(v.document()->find("body").selectionEnd(),QTextCursor::KeepAnchor);
+      QTextCursor fromBody(v.document()->find("body").block());fromBody.setPosition(cell(1,0).position()+2,QTextCursor::KeepAnchor);
+      for(const QTextCursor& selection:{across,intoBody,fromBody}){
+        v.cursor_=selection;QTest::keyClick(&v,Qt::Key_Backspace);QCOMPARE(save(v,source),source);
+        v.cursor_=selection;QTest::keyClick(&v,Qt::Key_Delete);QCOMPARE(save(v,source),source);
+        v.cursor_=selection;commit(v,"typed");QCOMPARE(save(v,source),source);
+        QCOMPARE(v.document()->blockCount(),blockCount);QCOMPARE(rowsOf(v),2);table=v.tableRefs_.first().table;
+      }
+      // Inside one cell a selection is still deleted normally.
+      QTextCursor inside(cell(0,1));inside.setPosition(cell(0,1).position()+6,QTextCursor::KeepAnchor);
+      v.cursor_=inside;QTest::keyClick(&v,Qt::Key_Backspace);
+      QCOMPARE(save(v,source),QString(source).replace("title: alpha one","title: one"));QCOMPARE(rowsOf(v),2);
+      QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+    }
+  }
+  void frontMatterKeyColumnFitsNarrowWindows() {
+    const QString source="---\nshort: one\nan_unusually_long_front_matter_key_that_keeps_going: a value long enough to wrap in a narrow column\n---\n\nbody text\n";
+    auto keyWidth=[](DocumentView& view){return view.tableRefs_.first().table->format().columnWidthConstraints().first().rawValue();};
+    auto check=[&](DocumentView& view){
+      view.relayout();
+      QCOMPARE(view.tableRefs_.size(),1);QCOMPARE(view.tableBoxes_.size(),1);
+      const auto constraints=view.tableRefs_.first().table->format().columnWidthConstraints();
+      QCOMPARE(constraints.size(),2);QCOMPARE(constraints.first().type(),QTextLength::FixedLength);
+      const qreal width=view.contentWidth();
+      QVERIFY2(keyWidth(view)>0&&keyWidth(view)<=qMax(width*0.4,qMin(96.0,width*0.5))+0.5,qPrintable(QString("%1 of %2").arg(keyWidth(view)).arg(width)));
+      const auto& box=view.tableBoxes_.first();
+      QVERIFY2(box.rect.width()<=width+1,qPrintable(QString("table %1 > column %2").arg(box.rect.width()).arg(width)));
+      QCOMPARE(box.columns.size(),3);
+      for(int i=1;i<box.columns.size();++i)QVERIFY(box.columns.at(i)>=box.columns.at(i-1));
+      QVERIFY(box.columns.first()>=box.rect.left()-0.5);QVERIFY(box.columns.last()<=box.rect.right()+0.5);
+      QVERIFY2(box.columns.at(2)-box.columns.at(1)>0,qPrintable(QString::number(box.columns.at(2)-box.columns.at(1))));
+      for(const QLineF& line:box.grid){
+        QVERIFY(qMin(line.x1(),line.x2())>=box.rect.left()-0.5);QVERIFY(qMax(line.x1(),line.x2())<=box.rect.right()+0.5);
+      }
+      QTextTable* table=view.tableRefs_.first().table;
+      for(int row=0;row<table->rows();++row){
+        const QRectF value=view.document()->documentLayout()->blockBoundingRect(table->cellAt(row,1).lastCursorPosition().block());
+        QVERIFY2(value.width()>0&&value.right()<=box.rect.right()+11,qPrintable(QString("row %1: %2..%3 in %4").arg(row).arg(value.left()).arg(value.right()).arg(box.rect.right())));
+      }
+    };
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();
+    check(v);const qreal wide=keyWidth(v);
+    // Narrower windows and a narrower reading width shrink the key column.
+    v.resize(QSize(360,700));QApplication::processEvents();check(v);
+    QVERIFY2(keyWidth(v)<wide,qPrintable(QString("%1 vs %2").arg(keyWidth(v)).arg(wide)));
+    v.resize(QSize(220,700));QApplication::processEvents();check(v);
+    v.resize(QSize(820,700));QApplication::processEvents();check(v);QCOMPARE(keyWidth(v),wide);
+    const int reading=theme::documentMaxWidth();
+    theme::setDocumentMaxWidth(480);v.relayout();check(v);QVERIFY(keyWidth(v)<wide);
+    theme::setDocumentMaxWidth(reading);v.relayout();check(v);QCOMPARE(keyWidth(v),wide);
+    QCOMPARE(save(v,source),source);
+    // A key typed longer in place widens the column at once; Undo puts both back.
+    const QString small="---\na: one\nb: two\n---\n\nbody text\n";
+    DocumentView w;test_helpers::loadDocument(w,small,{},QSize(820,700));w.relayout();QApplication::processEvents();
+    check(w);const qreal before=keyWidth(w);
+    w.cursor_=w.tableRefs_.first().table->cellAt(0,0).lastCursorPosition();commit(w,"_much_longer_key_name");QApplication::processEvents();
+    QVERIFY2(keyWidth(w)>before,qPrintable(QString("%1 vs %2").arg(keyWidth(w)).arg(before)));check(w);
+    QTest::keyClick(&w,Qt::Key_Z,Qt::ControlModifier);QApplication::processEvents();check(w);
+    QCOMPARE(save(w,small),small);QCOMPARE(keyWidth(w),before);
+  }
   void nestedQuoteEnterKeepsAncestorOrder_data() {
     QTest::addColumn<QString>("source");
     QTest::newRow("list-quote")<<QString("- > quote\n");

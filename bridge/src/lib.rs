@@ -449,7 +449,7 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
 
 fn is_front_matter(segment_source: &str) -> bool {
   let lines: Vec<&str> = segment_source.split('\n').collect();
-  vellora_md::parse::frontmatter_end_line(&lines) > 0
+  vellora_md::parse::is_yaml_frontmatter(&lines)
 }
 
 fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>, depth: usize) {
@@ -1160,6 +1160,47 @@ mod tests {
     let plan = plan_json(&vellora_md::parse("body\n\n<div>raw</div>\n"));
     assert!(plan["blocks"].as_array().unwrap().iter().all(|b| b.get("frontMatter").is_none()), "{plan}");
     assert!(plan["blocks"][1].get("preview").is_some(), "{plan}");
+  }
+
+  #[test]
+  fn yaml_shaped_front_matter_is_marked() {
+    for source in [
+      "---\ntitle: Demo\n---\nbody\n",
+      "---\n# a comment\ntitle: Demo\ntags:\n  - one\n- two\n\nempty:\nurl: https://example.com/a:b\n---\n",
+      "---\n\"quoted: key\": v\n'it''s': w\n\"\": empty\n...\nbody\n",
+      "\u{feff}---\r\ntitle: x\r\n---\r\n",
+    ] {
+      let plan = plan_json(&vellora_md::parse(source));
+      assert_eq!(plan["blocks"][0]["frontMatter"], true, "{source:?} {plan}");
+    }
+  }
+
+  #[test]
+  fn thematic_breaks_around_markdown_are_not_front_matter() {
+    for source in [
+      "---\n\n# Title\n\nBody\n\n---\n",
+      "---\n\ntitle: blank line first\n---\n",
+      "---\n# Title\n\nBody\n---\n",
+      "---\n> quote: text\n---\n",
+      "---\n* item: text\n---\n",
+      "---\n[link]: https://example.com\n---\n",
+      "---\n`code`: x\n---\n",
+      "---\n  indented: first\n---\n",
+      "---\n- item\n---\n",
+      "---\ntitle: ok\nplain sentence\n---\n",
+      "---\nhttps://example.com\n---\n",
+      "---\n'open: quote\n---\n",
+    ] {
+      let plan = plan_json(&vellora_md::parse(source));
+      let first = &plan["blocks"][0];
+      assert!(first.get("frontMatter").is_none(), "{source:?} {plan}");
+      assert!(first.get("preview").is_some(), "{source:?} {plan}");
+    }
+    // The heading between the breaks stays in the outline and the preview.
+    let plan = plan_json(&vellora_md::parse("---\n\n# Title\n\nBody\n\n---\n"));
+    assert!(plan["outline"].as_array().unwrap().iter().any(|o| o["text"] == "Title"), "{plan}");
+    let preview = plan["blocks"][0]["preview"]["blocks"].to_string();
+    assert!(preview.contains("Title") && preview.contains("Body"), "{plan}");
   }
 
   #[test]

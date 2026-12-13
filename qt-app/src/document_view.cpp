@@ -195,6 +195,7 @@ constexpr int FrontMatterCloseProperty = QTextFormat::UserProperty + 50;
 constexpr int FrontMatterSeparatorProperty = QTextFormat::UserProperty + 51;
 constexpr int FrontMatterQuoteProperty = QTextFormat::UserProperty + 52;
 constexpr int FrontMatterTrailProperty = QTextFormat::UserProperty + 53;
+constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
@@ -574,28 +575,110 @@ bool isFrontMatterCell(const QTextBlock& block) {
 // One front matter line split into what the key/value table shows (key and
 // value) and what it keeps aside (separator, quotes, trailing blanks).
 struct FrontMatterLine {
-  QString key, separator, quote, value, trail;
+  QString keyQuote, key, separator, quote, value, trail;
 };
 
-// Only a plain one-line `key: value` mapping entry becomes a table row. Block
-// scalars, flow collections, lists, nesting, anchors, tags, comments and blank
-// lines return false, and the whole front matter stays as source lines.
+// YAML starts a plain scalar with `-`, `?` or `:` only when a non-blank
+// follows; every other indicator needs quotes.
+bool plainYamlStartSafe(const QString& text) {
+  const QChar first = text.at(0);
+  if (QStringLiteral("#[]{},&*!|>'\"%@`").contains(first)) return false;
+  if (QStringLiteral("-?:").contains(first))
+    return text.size() > 1 && text.at(1) != QLatin1Char(' ') && text.at(1) != QLatin1Char('\t');
+  return true;
+}
+
+// Plain text that reads back as itself after `key: `: no comment, no nested
+// mapping, no indicator up front and no blanks YAML would strip.
+bool plainYamlValueSafe(const QString& text) {
+  if (text.isEmpty()) return true;
+  if (text.front().isSpace() || text.back().isSpace() || !plainYamlStartSafe(text)) return false;
+  return !text.contains(QStringLiteral(": ")) && !text.contains(QStringLiteral(":\t")) &&
+         !text.endsWith(QLatin1Char(':')) && !text.contains(QStringLiteral(" #")) &&
+         !text.contains(QStringLiteral("\t#"));
+}
+
+// A key written without quotes: not empty, no blanks at either end, no `:`
+// that would end it early, no comment and no indicator up front.
+bool plainYamlKeySafe(const QString& key) {
+  return !key.isEmpty() && !key.front().isSpace() && !key.back().isSpace() &&
+         !QStringLiteral("#-[]{}?:,&*!|>'\"%@`").contains(key.front()) &&
+         !key.contains(QStringLiteral(": ")) && !key.contains(QStringLiteral(":\t")) &&
+         !key.endsWith(QLatin1Char(':')) && !key.contains(QStringLiteral(" #")) &&
+         !key.contains(QStringLiteral("\t#"));
+}
+
+// Reads the quoted YAML scalar whose opening quote is text[from]. Only the
+// escapes quoteYaml() writes are accepted: \" and \\ in double quotes, '' in
+// single quotes. Returns the index after the closing quote, or -1.
+int readQuotedYaml(const QString& text, int from, QString& out) {
+  const QChar quote = text.at(from);
+  out.clear();
+  for (int i = from + 1; i < text.size(); ++i) {
+    const QChar c = text.at(i);
+    if (quote == QLatin1Char('"') && c == QLatin1Char('\\')) {
+      if (i + 1 >= text.size() || (text.at(i + 1) != QLatin1Char('"') && text.at(i + 1) != QLatin1Char('\\'))) return -1;
+      out += text.at(++i);
+    } else if (c == quote) {
+      if (quote == QLatin1Char('\'') && i + 1 < text.size() && text.at(i + 1) == quote) {
+        out += quote;
+        ++i;
+        continue;
+      }
+      return i + 1;
+    } else {
+      out += c;
+    }
+  }
+  return -1;
+}
+
+QString quoteYaml(QString text, const QString& quote) {
+  if (quote == QStringLiteral("'")) {
+    text.replace(QLatin1Char('\''), QStringLiteral("''"));
+  } else {
+    text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    text.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+  }
+  return quote + text + quote;
+}
+
+// A front matter cell holds one YAML line: line breaks become spaces.
+QString singleYamlLine(QString text) {
+  text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+  for (const QChar breakChar : {QChar(u'\r'), QChar(u'\n'), QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator)})
+    text.replace(breakChar, QLatin1Char(' '));
+  return text;
+}
+
+// Only a plain one-line `key: value` mapping entry becomes a table row: its
+// key and value are plain text frontMatterMarkdown() writes back unchanged,
+// or quoted with only the escapes it writes. Block scalars, flow collections,
+// lists, nesting, anchors, tags, comments and blank lines return false, and
+// the whole front matter stays as source lines.
 bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterLine& out) {
   int end = line.size();
   while (end > 0 && (line.at(end - 1) == QLatin1Char(' ') || line.at(end - 1) == QLatin1Char('\t'))) --end;
   const QString body = line.left(end);
   out.trail = line.mid(end);
-  if (body.isEmpty() || body.at(0).isSpace() ||
-      QStringLiteral("#-[]{}?:,&*!|>'\"%@`").contains(body.at(0)))
-    return false;
+  out.keyQuote.clear();
+  if (body.isEmpty() || body.at(0).isSpace()) return false;
   int colon = -1;
-  for (int i = 0; i < body.size(); ++i) {
-    if (body.at(i) != QLatin1Char(':')) continue;
-    if (i + 1 == body.size() || body.at(i + 1) == QLatin1Char(' ') || body.at(i + 1) == QLatin1Char('\t')) { colon = i; break; }
+  if (body.at(0) == QLatin1Char('"') || body.at(0) == QLatin1Char('\'')) {
+    colon = readQuotedYaml(body, 0, out.key);
+    if (colon < 0 || colon >= body.size() || body.at(colon) != QLatin1Char(':') ||
+        (colon + 1 < body.size() && body.at(colon + 1) != QLatin1Char(' ') && body.at(colon + 1) != QLatin1Char('\t')))
+      return false;
+    out.keyQuote = body.at(0);
+  } else {
+    for (int i = 0; i < body.size(); ++i) {
+      if (body.at(i) != QLatin1Char(':')) continue;
+      if (i + 1 == body.size() || body.at(i + 1) == QLatin1Char(' ') || body.at(i + 1) == QLatin1Char('\t')) { colon = i; break; }
+    }
+    if (colon <= 0) return false;
+    out.key = body.left(colon);
+    if (!plainYamlKeySafe(out.key)) return false;
   }
-  if (colon <= 0) return false;
-  out.key = body.left(colon);
-  if (out.key.contains(QStringLiteral(" #")) || out.key.contains(QStringLiteral("\t#")) || out.key.back().isSpace()) return false;
   int value = colon + 1;
   while (value < body.size() && (body.at(value) == QLatin1Char(' ') || body.at(value) == QLatin1Char('\t'))) ++value;
   out.separator = body.mid(colon, value - colon);
@@ -607,16 +690,24 @@ bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterL
   }
   const QChar first = out.value.at(0);
   if (first == QLatin1Char('\'') || first == QLatin1Char('"')) {
-    const QString inner = out.value.mid(1, out.value.size() - 2);
-    if (out.value.size() < 2 || out.value.back() != first || inner.contains(first) ||
-        (first == QLatin1Char('"') && inner.contains(QLatin1Char('\\'))))
-      return false;
+    QString inner;
+    if (readQuotedYaml(out.value, 0, inner) != out.value.size()) return false;
     out.quote = first;
     out.value = inner;
     return true;
   }
-  if (QStringLiteral("#[]{}&*!|>%@`").contains(first)) return false;
-  return !out.value.contains(QStringLiteral(" #")) && !out.value.contains(QStringLiteral("\t#"));
+  return plainYamlValueSafe(out.value);
+}
+
+// The key column fits the longest bold key plus the cells' 10px padding each
+// side, at least 96px, and at most 40% of the reading column (half of a very
+// narrow one), so the value column always keeps room.
+qreal frontMatterKeyWidth(const QStringList& keys, qreal contentWidth) {
+  const QFontMetricsF boldMetrics(theme::bodyFont(kBody, QFont::Bold));
+  qreal keyWidth = 96.0;
+  for (const QString& key : keys) keyWidth = qMax(keyWidth, std::ceil(boldMetrics.horizontalAdvance(key)) + 1 + 20);
+  const qreal cap = qMax(qMin<qreal>(96.0, contentWidth * 0.5), contentWidth * 0.4);
+  return qMax<qreal>(0, qMin(keyWidth, cap));
 }
 
 QJsonObject findRawPreview(const QJsonArray& blocks, const QString& source) {
@@ -799,7 +890,9 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
       removed<blockSnapshot_[changedIndex].end-blockSnapshot_[changedIndex].start+1;
     if(segmentOf(changed)>=0)dirtySegments_.insert(segmentOf(changed));
     const bool fast=sameBlock && blockRectCache_.contains(changed.blockNumber()) &&
-      (role==RoleBody || role==RoleHeading || role==RoleListItem || role==RoleTable || (role==RoleCode && !format.boolProperty(RawProperty)));
+      (role==RoleBody || role==RoleHeading || role==RoleListItem || role==RoleTable || (role==RoleCode && !format.boolProperty(RawProperty))) &&
+      // A front matter key can change the width of its whole column.
+      !(isFrontMatterCell(changed) && format.intProperty(TableColumnProperty)==0);
     if(!fast || (pendingGeometryBlock_.isValid() && pendingGeometryBlock_!=changed))fullGeometryPending_=true;
     else pendingGeometryBlock_=changed;
     if(sameBlock) {
@@ -1492,11 +1585,9 @@ struct DocumentView::BuildContext {
     const QString open = lines.first();
     const QString closing = QLatin1Char('\n') + lines.mid(close).join(QLatin1Char('\n'));
 
-    QFontMetricsF boldMetrics(theme::bodyFont(kBody, QFont::Bold));
-    qreal keyWidth = 96.0;
-    for (const auto& entry : entries)
-      keyWidth = qMax(keyWidth, std::ceil(boldMetrics.horizontalAdvance(entry.key)) + 1 + 20);
-    keyWidth = qMin(keyWidth, qMax<qreal>(96.0, view.contentWidth() * 0.4));
+    QStringList keys;
+    for (const auto& entry : entries) keys.append(entry.key);
+    const qreal keyWidth = frontMatterKeyWidth(keys, view.contentWidth());
 
     QTextTableFormat tableFormat;
     tableFormat.setBorder(0);
@@ -1543,6 +1634,7 @@ struct DocumentView::BuildContext {
         pieces.setProperty(FrontMatterCloseProperty, closing);
         pieces.setProperty(FrontMatterSeparatorProperty, entry.separator);
         pieces.setProperty(FrontMatterQuoteProperty, entry.quote);
+        pieces.setProperty(FrontMatterKeyQuoteProperty, entry.keyQuote);
         pieces.setProperty(FrontMatterTrailProperty, entry.trail);
         cell.mergeBlockFormat(pieces);
       }
@@ -1981,6 +2073,7 @@ void DocumentView::relayout() {
     }
   };
   collectTables(document_->rootFrame());
+  fitFrontMatterKeyColumn();
 
   // Object intrinsic sizes follow viewport/image metadata without editing undo history.
   document_->markContentsDirty(0,document_->characterCount());
@@ -2041,6 +2134,42 @@ void DocumentView::relayout() {
   rebuildDecorations();
   layoutRawSurfaces();
   viewport()->update();
+}
+
+// A front matter table's key column follows the text size, the longest key
+// and the reading width, so a narrower window or column, or a longer key typed
+// in place, never pushes the value column off the page.
+void DocumentView::fitFrontMatterKeyColumn() {
+  for (const TableRef& ref : tableRefs_) {
+    QTextTable* table = ref.table;
+    if (table == nullptr || !table->format().boolProperty(FrontMatterProperty) || table->columns() != 2) continue;
+    QStringList keys;
+    for (int row = 0; row < table->rows(); ++row) keys.append(table->cellAt(row, 0).lastCursorPosition().block().text());
+    const qreal keyWidth = frontMatterKeyWidth(keys, contentWidth());
+    QTextTableFormat format = table->format();
+    const QList<QTextLength> current = format.columnWidthConstraints();
+    if (current.size() == 2 && current.first().type() == QTextLength::FixedLength &&
+        qAbs(current.first().rawValue() - keyWidth) < 0.5)
+      continue;
+    // Layout, not an edit: never its own undo step, and never at the cost of
+    // the redo history (the next relayout after an edit fits it then).
+    if (document_->isRedoAvailable()) continue;
+    format.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, keyWidth),
+                                      QTextLength(QTextLength::VariableLength, 0)});
+    const bool previous = suppressEdits_;
+    suppressEdits_ = true;
+    if (document_->isUndoAvailable()) {
+      QTextCursor transaction(document_);
+      transaction.joinPreviousEditBlock();
+      table->setFormat(format);
+      transaction.endEditBlock();
+    } else {
+      document_->setUndoRedoEnabled(false);
+      table->setFormat(format);
+      document_->setUndoRedoEnabled(true);
+    }
+    suppressEdits_ = previous;
+  }
 }
 
 void DocumentView::updateScrollRange() {
@@ -2256,10 +2385,13 @@ void DocumentView::rebuildDecorations() {
     const QList<QTextLength> constraints = tableFormat.columnWidthConstraints();
     for (int column = 0; column < columns; ++column) {
       colX.append(x);
-      // A variable column (front matter values) takes the rest of the frame.
-      const qreal columnWidth = column < constraints.size() && constraints.at(column).type() == QTextLength::FixedLength
-                                    ? constraints.at(column).rawValue()
-                                    : (rect.right() - x) / (columns - column);
+      // A variable column (front matter values) takes the rest of the frame,
+      // never less than nothing; front matter columns stay inside the frame.
+      qreal columnWidth = column < constraints.size() && constraints.at(column).type() == QTextLength::FixedLength
+                              ? constraints.at(column).rawValue()
+                              : (rect.right() - x) / (columns - column);
+      columnWidth = qMax<qreal>(0, columnWidth);
+      if (tableFormat.boolProperty(FrontMatterProperty)) columnWidth = qMin(columnWidth, qMax<qreal>(0, rect.right() - x));
       x += columnWidth;
     }
     colX.append(x);
@@ -2675,13 +2807,18 @@ void DocumentView::copyCodeText(int node, const QString& text) {
 }
 
 // The first block is the zero-height layout spacer inserted by
-// BuildContext::insertLeadingZeroHeightBlock; it has no segment. A caret or
-// selection end inside it lets an edit merge text into a block that belongs to no
-// segment, and that text is dropped on save. Returns 0 when there is no spacer.
+// BuildContext::insertLeadingZeroHeightBlock; it has no segment, and neither
+// have a leading front matter table's anchor block and its cells' spacers. A
+// caret or selection end inside one lets an edit merge text into a block that
+// belongs to no segment, and that text is dropped on save. Returns the first
+// block with a segment (where setPlan() puts the caret), or 0 when there is no
+// spacer.
 static int contentStartPosition(const QTextDocument* document) {
   const QTextBlock first = document->begin();
   const QTextBlock next = first.next();
   if (!next.isValid() || first.blockFormat().hasProperty(SegmentProperty)) return 0;
+  for (QTextBlock block = next; block.isValid(); block = block.next())
+    if (block.blockFormat().hasProperty(SegmentProperty)) return block.position();
   return next.position();
 }
 
@@ -3487,7 +3624,8 @@ bool DocumentView::handleClipboardAndHistoryKey(QKeyEvent* event, bool editable)
   }
   if (event->matches(QKeySequence::SelectAll)) {
     QTextCursor cursor(document_);
-    cursor.movePosition(QTextCursor::NextBlock);
+    const int start = contentStartPosition(document_);
+    if (start > 0) cursor.setPosition(start); else cursor.movePosition(QTextCursor::NextBlock);
     cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
     cursor_ = cursor;
     viewport()->update();
@@ -3527,7 +3665,8 @@ bool DocumentView::handleNavigationAndEditKey(QKeyEvent* event) {
         moveCursor(QTextCursor::StartOfLine, moveMode);
       } else {
         moveCursor(QTextCursor::Start, moveMode);
-        if (segmentOf(cursor_.block()) < 0) moveCursor(QTextCursor::NextBlock, moveMode);
+        while (segmentOf(cursor_.block()) < 0 && cursor_.block().next().isValid())
+          moveCursor(QTextCursor::NextBlock, moveMode);
       }
       return true;
     case Qt::Key_End:
@@ -3905,10 +4044,22 @@ QString DocumentView::frontMatterMarkdown(int segment) const {
     const auto format = pieces.value(it.key());
     QString separator = format.stringProperty(FrontMatterSeparatorProperty);
     const QString quote = format.stringProperty(FrontMatterQuoteProperty);
+    const QString keyQuote = format.stringProperty(FrontMatterKeyQuoteProperty);
+    const QString& key = it.value().first;
+    const QString& value = it.value().second;
+    // What the reader typed is written as YAML that reads back the same: in
+    // the line's own quotes (escaped where needed), as plain text where plain
+    // YAML keeps it, and in double quotes otherwise. Untouched rows and
+    // harmless edits keep every authored byte.
+    const QString keyText = !keyQuote.isEmpty()       ? quoteYaml(key, keyQuote)
+                            : plainYamlKeySafe(key)   ? key
+                                                      : quoteYaml(key, QStringLiteral("\""));
+    const QString valueText = !quote.isEmpty()           ? quoteYaml(value, quote)
+                              : plainYamlValueSafe(value) ? value
+                                                          : quoteYaml(value, QStringLiteral("\""));
     // A value typed after a bare `key:` needs the space YAML requires.
-    if (separator == QStringLiteral(":") && (!it.value().second.isEmpty() || !quote.isEmpty())) separator += QLatin1Char(' ');
-    lines.append(it.value().first + separator + quote + it.value().second + quote +
-                 format.stringProperty(FrontMatterTrailProperty));
+    if (separator == QStringLiteral(":") && !valueText.isEmpty()) separator += QLatin1Char(' ');
+    lines.append(keyText + separator + valueText + format.stringProperty(FrontMatterTrailProperty));
   }
   return lines.join(QLatin1Char('\n')) + close;
 }
@@ -3987,7 +4138,9 @@ static void intersectCharFormat(QTextCharFormat& target, const QTextCharFormat& 
   }
 }
 
-void DocumentView::replaceRange(QTextCursor& range, const QString& text) {
+void DocumentView::replaceRange(QTextCursor& range, const QString& replacement) {
+  // Like typing, a replacement never breaks a front matter cell's YAML line.
+  const QString text = isFrontMatterCell(document_->findBlock(range.selectionStart())) ? singleYamlLine(replacement) : replacement;
   QTextCharFormat format;
   bool first = true;
   for (int position = range.selectionStart(); position < range.selectionEnd(); ++position) {
@@ -4008,8 +4161,9 @@ bool DocumentView::replaceCurrent(const QString& replacement) {
   if (readOnly_ || isComposing() || activeMatch_ < 0 || activeMatch_ >= matches_.size()) return false;
   QTextCursor range = matches_.at(activeMatch_);
   if (replacesBlockStructure(range, replacement) && protectNestedStructure(range)) return false;
-  const bool changed = range.selectedText() != replacement;
-  const int delta = changed ? replacement.size() - (range.selectionEnd() - range.selectionStart()) : 0;
+  const QString text = isFrontMatterCell(range.block()) ? singleYamlLine(replacement) : replacement;
+  const bool changed = range.selectedText() != text;
+  const int delta = changed ? text.size() - (range.selectionEnd() - range.selectionStart()) : 0;
   QVector<QPair<int,int>> following;
   for (int i = activeMatch_ + 1; i < matches_.size(); ++i)
     following.append({matches_[i].selectionStart() + delta, matches_[i].selectionEnd() + delta});
@@ -4041,7 +4195,9 @@ int DocumentView::replaceAll(const QString& replacement) {
   if (changes == 0) return 0;
   QTextCursor transaction(document_); transaction.beginEditBlock();
   for (int i = ranges.size() - 1; i >= 0; --i) {
-    QTextCursor range = ranges.at(i); if (range.selectedText() != replacement) replaceRange(range, replacement);
+    QTextCursor range = ranges.at(i);
+    const QString text = isFrontMatterCell(range.block()) ? singleYamlLine(replacement) : replacement;
+    if (range.selectedText() != text) replaceRange(range, text);
   }
   transaction.endEditBlock();
   refreshAfterEdit();
@@ -4209,7 +4365,17 @@ static bool isPlaceholderBlock(const QTextBlock& block) {
 
 static bool selectsWholeDocument(const QTextDocument* document, int start, int end) {
   const QTextBlock firstContent = document->begin().next();
-  return firstContent.isValid() && start <= firstContent.position() && end >= document->characterCount() - 1;
+  // A leading front matter table puts blocks without a segment before the
+  // first text; Select All starts after them.
+  return firstContent.isValid() && start <= qMax(firstContent.position(), contentStartPosition(document)) &&
+         end >= document->characterCount() - 1;
+}
+
+// The front matter key/value table, which is always the document's first frame.
+static QTextTable* frontMatterTable(const QTextDocument* document) {
+  const QList<QTextFrame*> frames = document->rootFrame()->childFrames();
+  auto* table = frames.isEmpty() ? nullptr : qobject_cast<QTextTable*>(frames.first());
+  return table && table->format().boolProperty(FrontMatterProperty) ? table : nullptr;
 }
 
 static void setOrderedSelection(QTextCursor& range, int start, int end, bool backward) {
@@ -4280,6 +4446,15 @@ DocumentView::SelectionEdit DocumentView::prepareSelectionEdit(QTextCursor& rang
   const bool backward = range.position() < range.anchor();
   const int originalStart = range.selectionStart(), originalEnd = range.selectionEnd();
   if (selectsWholeDocument(document_, originalStart, originalEnd)) return SelectionEdit::Ready;
+  // Each front matter row is one YAML line. A selection reaching past one cell
+  // (into another cell, the table's anchor or the body) would clear cells or
+  // drop rows, so only a selection inside a single cell is edited there.
+  if (QTextTable* frontMatter = frontMatterTable(document_)) {
+    if (originalStart <= frontMatter->lastPosition() && originalEnd >= frontMatter->firstPosition()) {
+      const QTextBlock first = document_->findBlock(originalStart), last = document_->findBlock(originalEnd);
+      if (!sameCell(first, last) || QTextCursor(first).currentTable() != frontMatter) return SelectionEdit::Refused;
+    }
+  }
   int start = originalStart, end = originalEnd;
   // Trim leading and trailing edges so selections never start/end inside a
   // placeholder or cross a non-mergeable boundary.
@@ -4330,7 +4505,16 @@ bool DocumentView::removeSelectionForEdit(QTextCursor& range) {
   QTextCursor edit(document_);
   edit.beginEditBlock();
   if (selectsWholeDocument(document_, start, end)) {
-    const int firstSegment = segmentOf(document_->begin().next());
+    // The block after the spacer may own no segment (a front matter table's
+    // anchor), so the text left behind takes the first segment that exists.
+    int firstSegment = -1;
+    for (QTextBlock block = document_->begin(); block.isValid() && firstSegment < 0; block = block.next())
+      firstSegment = segmentOf(block);
+    if (firstSegment < 0)
+      for (int segment : editableSegments_)
+        if (firstSegment < 0 || segment < firstSegment) firstSegment = segment;
+    range.setPosition(qMin(start, document_->begin().next().position()));
+    range.setPosition(end, QTextCursor::KeepAnchor);
     range.removeSelectedText();
     if (firstSegment >= 0) {
       QTextBlockFormat format = bodyBlock();
