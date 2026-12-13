@@ -182,9 +182,19 @@ constexpr int MathObjectType = QTextFormat::UserObject + 4;
 constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
 constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
-// YAML front matter: a raw-source block (saved verbatim, edited in place) laid
-// out as ordinary body lines instead of a code surface with a Markdown preview.
+// YAML front matter (segment 0). Simple `key: value` lines are shown the way
+// GitHub renders them, as a two-column key/value table edited in place; the
+// cells hold the source text and save back through frontMatterMarkdown().
+// Anything else is shown as its own muted source lines (a raw-source block).
 constexpr int FrontMatterProperty = QTextFormat::UserProperty + 48;
+// Per table cell: the authored pieces of its line that are not shown, so the
+// line saves byte for byte: the delimiter lines, the `:` with its spacing, a
+// quote pair around the value, and trailing blanks.
+constexpr int FrontMatterOpenProperty = QTextFormat::UserProperty + 49;
+constexpr int FrontMatterCloseProperty = QTextFormat::UserProperty + 50;
+constexpr int FrontMatterSeparatorProperty = QTextFormat::UserProperty + 51;
+constexpr int FrontMatterQuoteProperty = QTextFormat::UserProperty + 52;
+constexpr int FrontMatterTrailProperty = QTextFormat::UserProperty + 53;
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
@@ -551,6 +561,62 @@ QTextCharFormat listMarkerFormat() {
 
 QString blockTextWithNewlines(const QTextBlock& block) {
   return block.text().replace(QChar::LineSeparator, QLatin1Char('\n'));
+}
+
+bool isFrontMatterBlock(const QTextBlock& block) {
+  return block.isValid() && block.blockFormat().boolProperty(FrontMatterProperty);
+}
+
+bool isFrontMatterCell(const QTextBlock& block) {
+  return isFrontMatterBlock(block) && block.blockFormat().hasProperty(TableRowProperty);
+}
+
+// One front matter line split into what the key/value table shows (key and
+// value) and what it keeps aside (separator, quotes, trailing blanks).
+struct FrontMatterLine {
+  QString key, separator, quote, value, trail;
+};
+
+// Only a plain one-line `key: value` mapping entry becomes a table row. Block
+// scalars, flow collections, lists, nesting, anchors, tags, comments and blank
+// lines return false, and the whole front matter stays as source lines.
+bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterLine& out) {
+  int end = line.size();
+  while (end > 0 && (line.at(end - 1) == QLatin1Char(' ') || line.at(end - 1) == QLatin1Char('\t'))) --end;
+  const QString body = line.left(end);
+  out.trail = line.mid(end);
+  if (body.isEmpty() || body.at(0).isSpace() ||
+      QStringLiteral("#-[]{}?:,&*!|>'\"%@`").contains(body.at(0)))
+    return false;
+  int colon = -1;
+  for (int i = 0; i < body.size(); ++i) {
+    if (body.at(i) != QLatin1Char(':')) continue;
+    if (i + 1 == body.size() || body.at(i + 1) == QLatin1Char(' ') || body.at(i + 1) == QLatin1Char('\t')) { colon = i; break; }
+  }
+  if (colon <= 0) return false;
+  out.key = body.left(colon);
+  if (out.key.contains(QStringLiteral(" #")) || out.key.contains(QStringLiteral("\t#")) || out.key.back().isSpace()) return false;
+  int value = colon + 1;
+  while (value < body.size() && (body.at(value) == QLatin1Char(' ') || body.at(value) == QLatin1Char('\t'))) ++value;
+  out.separator = body.mid(colon, value - colon);
+  out.value = body.mid(value);
+  out.quote.clear();
+  if (out.value.isEmpty()) {
+    // `key:` followed by an indented block or a list is a nested value.
+    return next.isEmpty() || !(next.at(0).isSpace() || next.startsWith(QLatin1Char('-')));
+  }
+  const QChar first = out.value.at(0);
+  if (first == QLatin1Char('\'') || first == QLatin1Char('"')) {
+    const QString inner = out.value.mid(1, out.value.size() - 2);
+    if (out.value.size() < 2 || out.value.back() != first || inner.contains(first) ||
+        (first == QLatin1Char('"') && inner.contains(QLatin1Char('\\'))))
+      return false;
+    out.quote = first;
+    out.value = inner;
+    return true;
+  }
+  if (QStringLiteral("#[]{}&*!|>%@`").contains(first)) return false;
+  return !out.value.contains(QStringLiteral(" #")) && !out.value.contains(QStringLiteral("\t#"));
 }
 
 QJsonObject findRawPreview(const QJsonArray& blocks, const QString& source) {
@@ -963,6 +1029,12 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   building_ = false;
   cursor_ = QTextCursor(document_);
   cursor_.movePosition(QTextCursor::NextBlock);
+  if (!cursor_.blockFormat().hasProperty(SegmentProperty)) {
+    // A document opening with its front matter table starts in the first cell.
+    QTextBlock next = cursor_.block().next();
+    while (next.isValid() && !next.blockFormat().hasProperty(SegmentProperty)) next = next.next();
+    if (isFrontMatterCell(next)) cursor_ = QTextCursor(next);
+  }
   relayout();
   verticalScrollBar()->setValue(0);
   if (!query_.isEmpty()) applySearchHighlight(query_);
@@ -1380,7 +1452,8 @@ struct DocumentView::BuildContext {
     insertRuns(cursor, block.value(QStringLiteral("runs")).toArray(), heading);
   }
 
-  // Front matter is source text the reader edits like any paragraph: body font,
+  // Front matter that is not a simple key/value list is source text the reader
+  // edits like any paragraph: body font,
   // body line box and wrapping, no code surface and no preview to swap with.
   // It keeps the raw-source role so it still saves verbatim and Return, Tab and
   // paste stay inside it as plain lines.
@@ -1397,9 +1470,92 @@ struct DocumentView::BuildContext {
     pendingInnerBottomPadding = 0;
   }
 
+  // Simple front matter looks the way GitHub renders it: a key/value table
+  // with the keys bold, edited in place like any table cell. The cells hold
+  // the source text; the line's other pieces ride on the cell blocks, so the
+  // segment saves verbatim except for what the reader typed.
+  bool insertFrontMatterTable(const QJsonObject& block, int segment) {
+    const QStringList lines = block.value(QStringLiteral("text")).toString().split(QLatin1Char('\n'));
+    int close = 1;
+    auto delimiter = [](QString line) {
+      while (!line.isEmpty() && line.back().isSpace()) line.chop(1);
+      return line == QStringLiteral("---") || line == QStringLiteral("...");
+    };
+    while (close < lines.size() && !delimiter(lines.at(close))) ++close;
+    if (close >= lines.size() || close < 2) return false;
+    QVector<FrontMatterLine> entries;
+    for (int line = 1; line < close; ++line) {
+      FrontMatterLine entry;
+      if (!parseFrontMatterLine(lines.at(line), line + 1 < close ? lines.at(line + 1) : QString(), entry)) return false;
+      entries.append(entry);
+    }
+    const QString open = lines.first();
+    const QString closing = QLatin1Char('\n') + lines.mid(close).join(QLatin1Char('\n'));
+
+    QFontMetricsF boldMetrics(theme::bodyFont(kBody, QFont::Bold));
+    qreal keyWidth = 96.0;
+    for (const auto& entry : entries)
+      keyWidth = qMax(keyWidth, std::ceil(boldMetrics.horizontalAdvance(entry.key)) + 1 + 20);
+    keyWidth = qMin(keyWidth, qMax<qreal>(96.0, view.contentWidth() * 0.4));
+
+    QTextTableFormat tableFormat;
+    tableFormat.setBorder(0);
+    tableFormat.setMargin(0);
+    tableFormat.setAlignment(Qt::AlignLeft);
+    tableFormat.setBorderBrush(Qt::NoBrush);
+    tableFormat.setCellSpacing(0);
+    tableFormat.setCellPadding(0);
+    // The full reading column, so long values wrap instead of scrolling.
+    tableFormat.setWidth(QTextLength(QTextLength::PercentageLength, 100));
+    tableFormat.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, keyWidth),
+                                           QTextLength(QTextLength::VariableLength, 0)});
+    tableFormat.setProperty(RoleProperty, RoleTable);
+    tableFormat.setProperty(NodeProperty, currentNode);
+    tableFormat.setProperty(SegmentProperty, segment);
+    tableFormat.setProperty(HeaderIsBodyProperty, true);
+    tableFormat.setProperty(FrontMatterProperty, true);
+
+    QTextBlockFormat format = bodyBlock();
+    format.setTopMargin(firstContent ? 0 : 16);
+    format.setBottomMargin(32);
+    // The table's anchor block owns no source: text typed there could not be
+    // saved, so it is not editable (the caret starts in the first cell).
+    openBlock(format, -1);
+    QTextTable* table = cursor.insertTable(entries.size(), 2, tableFormat);
+    view.tableRefs_.append({table});
+    for (int row = 0; row < entries.size(); ++row) {
+      const auto& entry = entries.at(row);
+      const QString texts[2] = {entry.key, entry.value};
+      for (int column = 0; column < 2; ++column) {
+        QJsonArray runs;
+        if (!texts[column].isEmpty())
+          runs.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")}, {QStringLiteral("text"), texts[column]}});
+        fillTableCell(table, row, column, runs, column == 0, segment, {}, {});
+        if (column == 0) {
+          auto cellFormat = table->cellAt(row, 0).format();
+          cellFormat.setProperty(CellScopeProperty, QStringLiteral("row"));
+          table->cellAt(row, 0).setFormat(cellFormat);
+        }
+        QTextCursor cell = table->cellAt(row, column).lastCursorPosition();
+        QTextBlockFormat pieces;
+        pieces.setProperty(FrontMatterProperty, true);
+        pieces.setProperty(FrontMatterOpenProperty, open);
+        pieces.setProperty(FrontMatterCloseProperty, closing);
+        pieces.setProperty(FrontMatterSeparatorProperty, entry.separator);
+        pieces.setProperty(FrontMatterQuoteProperty, entry.quote);
+        pieces.setProperty(FrontMatterTrailProperty, entry.trail);
+        cell.mergeBlockFormat(pieces);
+      }
+    }
+    cursor = table->lastCursorPosition();
+    cursor.movePosition(QTextCursor::NextBlock);
+    insertSpacerBlock(cursor, 16);
+    return true;
+  }
+
   void insertCodeOrRawBlock(const QJsonObject& block, bool raw, int segment) {
     if (raw && block.value(QStringLiteral("frontMatter")).toBool()) {
-      insertFrontMatterBlock(block, segment);
+      if (!insertFrontMatterTable(block, segment)) insertFrontMatterBlock(block, segment);
       return;
     }
     QTextBlockFormat format = bodyBlock();
@@ -2100,9 +2256,10 @@ void DocumentView::rebuildDecorations() {
     const QList<QTextLength> constraints = tableFormat.columnWidthConstraints();
     for (int column = 0; column < columns; ++column) {
       colX.append(x);
-      const qreal columnWidth = column < constraints.size()
+      // A variable column (front matter values) takes the rest of the frame.
+      const qreal columnWidth = column < constraints.size() && constraints.at(column).type() == QTextLength::FixedLength
                                     ? constraints.at(column).rawValue()
-                                    : rect.width() / columns;
+                                    : (rect.right() - x) / (columns - column);
       x += columnWidth;
     }
     colX.append(x);
@@ -3080,6 +3237,7 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   }
   const Action mark = shortcuts::matchAny(event, {Action::Bold, Action::Italic, Action::InlineCode, Action::Strike});
   if (mark == Action::Count) return false;
+  if (isFrontMatterBlock(cursor_.block())) return true;  // plain source text: no marks
 
   QTextCharFormat format;
   const int property = mark == Action::InlineCode ? InlineCodeProperty
@@ -3207,6 +3365,36 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
   const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
   const bool isReturn = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
   const bool isTab = event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab;
+
+  // A front matter value is one YAML line, so Return never breaks it: like a
+  // form, it moves to the end of the next row's value, and from the last row
+  // to the start of the document body. The file is not changed.
+  if (isReturn && isFrontMatterCell(cursor_.block())) {
+    QTextTable* table = cursor_.currentTable();
+    const int row = table ? table->cellAt(cursor_).row() : -1;
+    if (table && row + 1 < table->rows()) {
+      cursor_ = table->cellAt(row + 1, 1).lastCursorPosition();
+    } else if (table) {
+      QTextBlock next = table->lastCursorPosition().block().next();
+      while (next.isValid() && (!holdsEditableText(next) || segmentOf(next) == segmentOf(cursor_.block()))) next = next.next();
+      if (next.isValid()) cursor_ = QTextCursor(next);
+    }
+    typingContinuation_ = false;
+    finishCaretAction();
+    return true;
+  }
+  if (isTab && isFrontMatterCell(cursor_.block())) {
+    // Tab moves between cells but never adds a row the file has no line for.
+    QTextTable* table = cursor_.currentTable();
+    const auto cell = table ? table->cellAt(cursor_) : QTextTableCell();
+    const int index = cell.row() * 2 + cell.column() + (shift || event->key() == Qt::Key_Backtab ? -1 : 1);
+    if (table && index >= 0 && index < table->rows() * 2) {
+      cursor_ = table->cellAt(index / 2, index % 2).lastCursorPosition();
+      cursor_.movePosition(QTextCursor::StartOfBlock);
+    }
+    finishCaretAction();
+    return true;
+  }
 
   // Ctrl+Return (with or without Shift) leaves a code block; elsewhere it and Shift+Return break the line.
   if (isReturn && editable && (control ? cursor_.blockFormat().intProperty(RoleProperty) != RoleCode : shift)) {
@@ -3695,7 +3883,39 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
   return parts.join(QStringLiteral("\n\n"));
 }
 
+// The front matter table back to its source: each row is its line, the shown
+// key and value with the separator, quotes and trailing blanks kept aside.
+QString DocumentView::frontMatterMarkdown(int segment) const {
+  QMap<int, QPair<QString, QString>> cells;
+  QMap<int, QTextBlockFormat> pieces;
+  QString open, close;
+  for (const QTextBlock& block : segmentBlocks_.value(segment)) {
+    if (!isFrontMatterCell(block)) continue;
+    const auto format = block.blockFormat();
+    const int row = format.intProperty(TableRowProperty);
+    QString text = block.text();
+    text.replace(QChar::LineSeparator, QLatin1Char(' '));
+    (format.intProperty(TableColumnProperty) == 0 ? cells[row].first : cells[row].second) += text;
+    if (format.intProperty(TableColumnProperty) == 1 || !pieces.contains(row)) pieces[row] = format;
+    open = format.stringProperty(FrontMatterOpenProperty);
+    close = format.stringProperty(FrontMatterCloseProperty);
+  }
+  QStringList lines{open};
+  for (auto it = cells.cbegin(); it != cells.cend(); ++it) {
+    const auto format = pieces.value(it.key());
+    QString separator = format.stringProperty(FrontMatterSeparatorProperty);
+    const QString quote = format.stringProperty(FrontMatterQuoteProperty);
+    // A value typed after a bare `key:` needs the space YAML requires.
+    if (separator == QStringLiteral(":") && (!it.value().second.isEmpty() || !quote.isEmpty())) separator += QLatin1Char(' ');
+    lines.append(it.value().first + separator + quote + it.value().second + quote +
+                 format.stringProperty(FrontMatterTrailProperty));
+  }
+  return lines.join(QLatin1Char('\n')) + close;
+}
+
 QString DocumentView::serializeSegment(int segment) const {
+  for (const QTextBlock& block : segmentBlocks_.value(segment))
+    if (isFrontMatterCell(block)) return frontMatterMarkdown(segment);
   const QJsonObject model = segmentModels_.value(segment);
   if (model.value("type").toString() == "raw" && model.value("hidden").toBool()) {
     QString original = model.value("text").toString();
@@ -4199,7 +4419,9 @@ void DocumentView::insertTyped(const QString& text) {
   QString normalized = text;
   normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-  if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
+  if (isFrontMatterCell(cursor_.block()))
+    normalized.replace(QLatin1Char('\n'), QLatin1Char(' '));  // a value stays one YAML line
+  else if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
     normalized.replace(QLatin1Char('\n'), QChar::LineSeparator);
   cursor_.insertText(normalized, format);
   normalizeBlockImage(cursor_);
@@ -5456,7 +5678,7 @@ bool DocumentView::insertMath() {
   const QTextBlock block = cursor_.block();
   if (!blockEditable(block)) return false;
   const int role = block.blockFormat().intProperty(RoleProperty);
-  if (role == RoleCode || role == RoleRule || role == RoleImage) return false;
+  if (role == RoleCode || role == RoleRule || role == RoleImage || isFrontMatterBlock(block)) return false;
   if (cursor_.hasSelection()) {
     if (document_->findBlock(cursor_.selectionStart()) != document_->findBlock(cursor_.selectionEnd())) return false;
     QString selected = cursor_.selectedText();

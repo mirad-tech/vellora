@@ -254,6 +254,7 @@ class DocumentView : public QAbstractScrollArea {
   int segmentOf(const QTextBlock& block) const;
   bool blockEditable(const QTextBlock& block) const;
   QString serializeSegment(int segment) const;
+  QString frontMatterMarkdown(int segment) const;
   QString serializeNode(const QJsonObject& node) const;
   QString serializeFlatSegment(int segment) const;
   void changeListLevel(int delta, bool exitList = false);

@@ -398,8 +398,9 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
       }
       if let Block::RawSource(_) = &segment.block {
         if index == 0 && is_front_matter(&segment_source) {
-          // Leading YAML front matter is shown and edited as its own lines.
-          // A Markdown preview would draw `---` as a rule and keys as headings.
+          // Leading YAML front matter gets no Markdown preview (that would draw
+          // `---` as a rule and the keys as a heading). The editor shows it as
+          // a key/value table, or as its own lines, edited in place.
           map.insert("frontMatter".to_string(), json!(true));
         } else {
           if wrapper.is_some() || vellora_md::parse::is_nonvisual_source(&segment_source) {
