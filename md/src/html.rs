@@ -351,7 +351,8 @@ fn split_parts(html: &str, specials: Vec<Part>) -> Vec<Part> {
   while let Some(start) = rest.find(OPEN) {
     let after = &rest[start + OPEN.len_utf8()..];
     let matched = after.find(CLOSE).and_then(|end| {
-      let part = after[..end].parse::<usize>().ok().and_then(|i| specials.get_mut(i)).and_then(Option::take)?;
+      let part =
+        after[..end].parse::<usize>().ok().and_then(|i| specials.get_mut(i)).and_then(Option::take)?;
       Some((end, part))
     });
     if let Some((end, part)) = matched {
@@ -786,7 +787,9 @@ mod tests {
     assert_eq!(doc.parts.iter().filter(|p| matches!(p, Part::Math { .. })).count(), 1);
     assert!(!doc.to_html().contains('\u{FDD0}'));
     // Character entities decoding to OPEN/CLOSE must not break later parts or inject into attributes.
-    let entity_doc = export("a &#xFDD0; b $y$\n\n<div title=\"&#xFDD0;0&#xFDD1;\">hi</div>\n\n![](<x onmouseover=alert(1)>)\n");
+    let entity_doc = export(
+      "a &#xFDD0; b $y$\n\n<div title=\"&#xFDD0;0&#xFDD1;\">hi</div>\n\n![](<x onmouseover=alert(1)>)\n",
+    );
     assert_eq!(entity_doc.parts.iter().filter(|p| matches!(p, Part::Math { .. })).count(), 1);
     assert_eq!(entity_doc.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count(), 1);
     let rendered = entity_doc.to_html();
