@@ -182,6 +182,9 @@ constexpr int MathObjectType = QTextFormat::UserObject + 4;
 constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
 constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
+// YAML front matter: a raw-source block (saved verbatim, edited in place) laid
+// out as ordinary body lines instead of a code surface with a Markdown preview.
+constexpr int FrontMatterProperty = QTextFormat::UserProperty + 48;
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
@@ -1377,7 +1380,28 @@ struct DocumentView::BuildContext {
     insertRuns(cursor, block.value(QStringLiteral("runs")).toArray(), heading);
   }
 
+  // Front matter is source text the reader edits like any paragraph: body font,
+  // body line box and wrapping, no code surface and no preview to swap with.
+  // It keeps the raw-source role so it still saves verbatim and Return, Tab and
+  // paste stay inside it as plain lines.
+  void insertFrontMatterBlock(const QJsonObject& block, int segment) {
+    QTextBlockFormat format = bodyBlock();
+    format.setTopMargin(firstContent ? 0 : 16);
+    format.setProperty(RoleProperty, RoleCode);
+    format.setProperty(RawProperty, true);
+    format.setProperty(FrontMatterProperty, true);
+    openBlock(format, segment);
+    QString text = block.value(QStringLiteral("text")).toString();
+    text.replace(QLatin1Char('\n'), QChar::LineSeparator);
+    cursor.insertText(text, bodyFormat());
+    pendingInnerBottomPadding = 0;
+  }
+
   void insertCodeOrRawBlock(const QJsonObject& block, bool raw, int segment) {
+    if (raw && block.value(QStringLiteral("frontMatter")).toBool()) {
+      insertFrontMatterBlock(block, segment);
+      return;
+    }
     QTextBlockFormat format = bodyBlock();
     // 16px padding above/below plus the stylesheet's 16px margin.
     format.setTopMargin(firstContent ? 16 : 32);
@@ -1987,7 +2011,7 @@ void DocumentView::rebuildDecorations() {
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
 
-    if (role == RoleCode) {
+    if (role == RoleCode && !format.boolProperty(FrontMatterProperty)) {
       // blockBoundingRect starts at the document's left edge and already subtracts
       // the block's horizontal margins, so the surface is the full reading column
       // expanded by the 16px code padding.
@@ -5253,7 +5277,8 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
   // Refresh just this paragraph's inline pills; later paragraphs translate.
   for(int i=inlineBoxes_.size()-1;i>=0;--i){auto& box=inlineBoxes_[i];if(box.rect.center().y()>=old.top() && box.rect.center().y()<=old.bottom())inlineBoxes_.removeAt(i);else if(box.rect.top()>=old.bottom()-0.1)box.rect.translate(0,delta);}
   appendInlineCodeBoxes(block, rect);
-  if (block.blockFormat().intProperty(RoleProperty) == RoleCode) {
+  if (block.blockFormat().intProperty(RoleProperty) == RoleCode &&
+      !block.blockFormat().boolProperty(FrontMatterProperty)) {
     const QRectF textBounds = codeTextBounds(block, rect);
     for (auto& box : codeBoxes_) if (qAbs(box.rect.top() - (old.top() - 16)) < 0.5)
       box.rect = QRectF(0, textBounds.top() - 16, contentWidth(), textBounds.height() + 32);

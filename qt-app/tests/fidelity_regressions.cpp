@@ -264,6 +264,43 @@ class FidelityRegressions : public QObject {
   void unknownRawRemainsAccessible() {
     const QString source="---\ncustom: preserved\n---\n\nbody\n";DocumentView v;load(v,source);QVERIFY(!blocks(source).first().toObject().value("hidden").toBool());QVERIFY(v.revealText("custom: preserved"));QVERIFY(visibleText(v).contains("custom: preserved"));QCOMPARE(save(v,source),source);
   }
+  void frontMatterEditsInPlaceAsBodyText_data() {
+    QTest::addColumn<QString>("source");
+    QTest::newRow("lf")<<QString("---\nname: demo-skill\ndescription: Metadata the reader edits like any other line of the document.\n---\n\n# Title\n\nbody text\n");
+    QTest::newRow("crlf-bom")<<(QString(QChar(0xFEFF))+"---\r\nname: demo-skill\r\ndescription: kept\r\n---\r\n\r\nbody text\r\n");
+  }
+  void frontMatterEditsInPlaceAsBodyText() {
+    QFETCH(QString,source);DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();
+    // Reading view: the header is its own visible lines, never a rule, a heading or a preview child.
+    QVERIFY(v.rawSurfaces_.isEmpty());
+    QVERIFY(blocks(source).first().toObject().value("frontMatter").toBool());
+    for(auto b=v.document()->begin();b.isValid();b=b.next()){
+      if(!b.isVisible())continue;const auto f=b.blockFormat();
+      QVERIFY2(f.intProperty(QTextFormat::UserProperty+1)!=5,qPrintable(b.text()));
+      if(b.text().contains("name:")||b.text().contains("description:")){QCOMPARE(f.headingLevel(),0);QVERIFY(f.intProperty(QTextFormat::UserProperty+1)!=1);}
+    }
+    const QTextCursor found=v.document()->find("name: demo-skill");QVERIFY(!found.isNull());
+    const QTextBlock header=found.block();QVERIFY(header.isVisible());QVERIFY(header.text().startsWith(QStringLiteral("---")));
+    const QTextBlock body=v.document()->find("body text").block();
+    auto fontAt=[](const QTextBlock& b){return b.begin().fragment().charFormat().font();};
+    QCOMPARE(fontAt(header).family(),fontAt(body).family());QCOMPARE(fontAt(header).pixelSize(),fontAt(body).pixelSize());
+    QVERIFY(!header.blockFormat().nonBreakableLines());QVERIFY(v.codeBoxes_.isEmpty());
+    const QRectF before=v.document()->documentLayout()->blockBoundingRect(header);const QString shown=visibleText(v);const QFont fontBefore=fontAt(header);
+    // Click between "demo-" and "skill": the caret lands exactly there.
+    const int offset=found.selectionStart()-header.position()+int(QStringLiteral("name: demo-").size());
+    const QTextLine line=header.layout()->lineForTextPosition(offset);
+    const QPoint point(qRound(before.left()+line.cursorToX(offset)+v.contentLeft()+1),qRound(before.top()+line.y()+line.height()/2+v.topPadding()-v.scrollValue()));
+    QTest::mouseClick(v.viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();v.relayout();
+    QCOMPARE(v.cursor_.position(),header.position()+offset);
+    QVERIFY(v.rawSurfaces_.isEmpty());QCOMPARE(visibleText(v),shown);QCOMPARE(fontAt(header),fontBefore);
+    QCOMPARE(v.document()->documentLayout()->blockBoundingRect(header),before);
+    // Typing one character changes exactly that character of the saved file.
+    QTest::keyClicks(&v,"X");QApplication::processEvents();
+    QString expected=source;expected.insert(source.indexOf(QStringLiteral("demo-"))+5,QLatin1Char('X'));
+    QCOMPARE(save(v,source),expected);
+    QCOMPARE(fontAt(header).family(),fontBefore.family());QVERIFY(v.rawSurfaces_.isEmpty());
+    QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+  }
   void nestedQuoteEnterKeepsAncestorOrder_data() {
     QTest::addColumn<QString>("source");
     QTest::newRow("list-quote")<<QString("- > quote\n");
