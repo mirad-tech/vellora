@@ -271,7 +271,7 @@ class WikilinkRegressions : public QObject {
     QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser);
   }
 
-  void renameOnlyAndCancelLeaveLinksAlone() {
+  void cancelLeavesTheNoteAndLinksAlone() {
     const QString root = folder();
     const QString target = write(root + QStringLiteral("/target.md"), "x\n");
     const QString linker = write(root + QStringLiteral("/linker.md"), "[[target]]\n");
@@ -282,9 +282,7 @@ class WikilinkRegressions : public QObject {
     answering(w, {QStringLiteral("取消")}, [&] { result = w.renameWithLinks(target, QStringLiteral("b.md")); });
     QCOMPARE(result.value("code").toString(), QStringLiteral("CANCELLED"));
     QVERIFY(QFileInfo::exists(target));
-    answering(w, {QStringLiteral("仅重命名")}, [&] { result = w.renameWithLinks(target, QStringLiteral("b.md")); });
-    QVERIFY(result.value("ok").toBool());
-    QVERIFY(QFileInfo::exists(root + QStringLiteral("/b.md")));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/b.md")));
     QCOMPARE(read(linker), QStringLiteral("[[target]]\n"));
     QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[target]]\n"));
   }

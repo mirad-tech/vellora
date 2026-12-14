@@ -2641,8 +2641,7 @@ int MainWindow::confirmWikiRename(const WikiRename& plan, const QString& name, b
                           ui::tr("将更新 %1中的 %2：")
                               .arg(ui::tr("%n 个文件", int(plan.files.size())), ui::tr("%n 处引用", plan.count)) +
                           QStringLiteral("\n\n") + files.join(QLatin1Char('\n'));
-  return ask(move ? ui::tr("移动笔记") : ui::tr("重命名笔记"), message, ui::tr("更新链接"), ui::tr("取消"), false,
-             move ? ui::tr("仅移动") : ui::tr("仅重命名"));
+  return ask(move ? ui::tr("移动笔记") : ui::tr("重命名笔记"), message, ui::tr("更新链接"), ui::tr("取消"));
 }
 
 int MainWindow::retargetOpenDocument(const WikiRename& plan) {

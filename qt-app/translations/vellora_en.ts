@@ -1284,14 +1284,6 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Update Links</translation>
     </message>
     <message>
-        <source>仅移动</source>
-        <translation>Move Only</translation>
-    </message>
-    <message>
-        <source>仅重命名</source>
-        <translation>Rename Only</translation>
-    </message>
-    <message>
         <source>%1：%2</source>
         <translation>%1: %2</translation>
     </message>
