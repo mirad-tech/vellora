@@ -1230,5 +1230,104 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>公式有误</source>
         <translation>Invalid formula</translation>
     </message>
+    <message>
+        <source>链接补全</source>
+        <translation>Link suggestions</translation>
+    </message>
+    <message>
+        <source>反向链接</source>
+        <translation>Backlinks</translation>
+    </message>
+    <message>
+        <source>反向链接</source>
+        <comment>short</comment>
+        <translation>Links</translation>
+    </message>
+    <message>
+        <source>打开文档后可查看反向链接</source>
+        <translation>Open a document to see its backlinks</translation>
+    </message>
+    <message>
+        <source>打开文件夹后，这里会列出链接到当前笔记的其他笔记。</source>
+        <translation>Open a folder to see the notes that link here.</translation>
+    </message>
+    <message>
+        <source>正在建立链接索引…</source>
+        <translation>Indexing links…</translation>
+    </message>
+    <message>
+        <source>还没有其他笔记链接到这里。</source>
+        <translation>No other notes link here yet.</translation>
+    </message>
+    <message>
+        <source>文件夹里的笔记太多，只索引了前 20000 篇。</source>
+        <translation>This folder has too many notes. Only the first 20,000 are indexed.</translation>
+    </message>
+    <message>
+        <source>其他笔记里有指向“%1”的链接。</source>
+        <translation>Other notes link to “%1”.</translation>
+    </message>
+    <message>
+        <source>将更新 %1中的 %2：</source>
+        <translation>Update %2 in %1:</translation>
+    </message>
+    <message>
+        <source>移动笔记</source>
+        <translation>Move Note</translation>
+    </message>
+    <message>
+        <source>重命名笔记</source>
+        <translation>Rename Note</translation>
+    </message>
+    <message>
+        <source>更新链接</source>
+        <translation>Update Links</translation>
+    </message>
+    <message>
+        <source>仅移动</source>
+        <translation>Move Only</translation>
+    </message>
+    <message>
+        <source>仅重命名</source>
+        <translation>Rename Only</translation>
+    </message>
+    <message>
+        <source>%1：%2</source>
+        <translation>%1: %2</translation>
+    </message>
+    <message>
+        <source>部分链接没有更新</source>
+        <translation>Some Links Weren't Updated</translation>
+    </message>
+    <message>
+        <source>这些文件无法写入，里面的链接仍是原来的名称：</source>
+        <translation>These files couldn't be written, so their links still use the old name:</translation>
+    </message>
+    <message>
+        <source>正在建立链接索引，请稍后再试。</source>
+        <translation>Still indexing links. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>新建笔记</source>
+        <translation>New Note</translation>
+    </message>
+    <message>
+        <source>“%1”还不存在。要在“%2”里新建这篇笔记吗？</source>
+        <translation>“%1” doesn't exist yet. Create it in “%2”?</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用</source>
+        <translation>
+            <numerusform>%n link</numerusform>
+            <numerusform>%n links</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>%n file</numerusform>
+            <numerusform>%n files</numerusform>
+        </translation>
+    </message>
 </context>
 </TS>
