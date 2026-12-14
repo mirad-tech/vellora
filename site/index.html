@@ -18,6 +18,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/icon.png">
 <script>document.documentElement.classList.add('js')</script>
+<script>
+/* 主题：本地记住的优先，否则跟随系统；在样式前设好，避免闪一下 */
+(function(){
+  var r=document.documentElement, mq=matchMedia('(prefers-color-scheme: dark)'), saved=null;
+  try{saved=localStorage.getItem('theme')}catch(e){}
+  function set(t,remember){ r.dataset.theme=t; if(remember){ try{localStorage.setItem('theme',t)}catch(e){} }
+    document.dispatchEvent(new CustomEvent('vellora:theme',{detail:t})); }
+  window.velloraSetTheme=set;
+  r.dataset.theme=saved||(mq.matches?'dark':'light');
+  if(mq.addEventListener) mq.addEventListener('change',function(e){ var s=null; try{s=localStorage.getItem('theme')}catch(x){} if(!s) set(e.matches?'dark':'light',false); });
+})();
+</script>
+
 <style>
 /* 配色与软件 qt-app/src/theme.h 一致（暖灰底、低对比层级、细边框），版式与动效参考 Linear */
 :root{
@@ -39,8 +52,7 @@
   --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light dark;
 }
-@media (prefers-color-scheme: dark){
-  :root{
+:root[data-theme="dark"]{
     --bg:#121211; --surface:#1e1e1c; --raised:#1a1a19;
     --text:#ededeb; --muted:#a3a29e; --faint:#908f8a;
     --primary:#ededeb; --primary-hover:#d8d8d4; --primary-fg:#181817;
@@ -53,7 +65,6 @@
     --shadow-sm:0 1px 2px 0 rgba(0,0,0,.4),0 2px 8px 0 rgba(0,0,0,.4);
     --shadow-lg:0 4px 8px 0 rgba(0,0,0,.5),0 16px 36px -2px rgba(0,0,0,.4);
     --shadow-xl:0 2px 4px rgba(0,0,0,.4),0 30px 80px -10px rgba(0,0,0,.7);
-  }
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%;overflow-x:clip}
@@ -84,7 +95,7 @@ header .wrap{display:flex;align-items:center;height:56px;gap:4px}
 .seg button[aria-selected="true"],.seg button[aria-pressed="true"]{color:var(--text);font-weight:500}
 .seg .thumb{position:absolute;z-index:0;top:3px;bottom:3px;left:3px;border-radius:7px;background:var(--raised);
   box-shadow:0 0 0 .5px var(--border),0 1px 2px rgba(0,0,0,.08);transition:transform .24s var(--ease-pill),width .24s var(--ease-pill)}
-@media (prefers-color-scheme: dark){.seg .thumb{background:#2a2a28;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}}
+[data-theme="dark"] .seg .thumb{background:#2a2a28;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
 .seg.sm button{height:24px;padding:0 10px;font-size:12px}
 
 /* 按钮 */
@@ -134,7 +145,7 @@ header .wrap{display:flex;align-items:center;height:56px;gap:4px}
 .stage .window{transform-origin:50% 0;transform:rotateX(var(--tilt,14deg)) scale(var(--sc,.96));will-change:transform}
 .window img,.window video{display:block;width:100%;height:auto;aspect-ratio:1120/720}
 .window .dark{display:none}
-@media (prefers-color-scheme: dark){.window .light{display:none}.window .dark{display:block}}
+[data-theme="dark"] .window .light{display:none}[data-theme="dark"] .window .dark{display:block}
 html[lang="en"] .window .zh,html:not([lang="en"]) .window .en{display:none!important}
 .demo-hint{margin:18px auto 0;font-size:13px;color:var(--faint)}
 
@@ -203,7 +214,7 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:24px;padding:0 
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .os h3{font-size:17px;font-weight:600;display:flex;align-items:center;gap:8px}
 .badge{font:500 11px/1 var(--sans);padding:4px 8px;border-radius:999px;background:color-mix(in srgb,#d97757 16%,transparent);color:#a84f32}
-@media (prefers-color-scheme: dark){.badge{color:#e8a184}}
+[data-theme="dark"] .badge{color:#e8a184}
 .os ul{list-style:none;padding:0;margin:14px 0 22px}
 .os li{display:flex;gap:10px;color:var(--muted);font-size:14px;padding:8px 0;box-shadow:0 1px 0 var(--border)}
 .os li:last-child{box-shadow:none}
@@ -252,6 +263,128 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
   .stage .window{transform:none!important}
   .js [data-reveal]{opacity:1;transform:none;filter:none}
 }
+
+:root[data-theme="light"]{color-scheme:light}
+:root[data-theme="dark"]{color-scheme:dark}
+
+/* 深浅切换：View Transitions 圆形扩散 */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){z-index:2}
+.theme-btn{width:32px;padding:0;justify-content:center}
+.theme-btn .moon{display:none}
+[data-theme="dark"] .theme-btn .sun{display:none}
+[data-theme="dark"] .theme-btn .moon{display:block}
+
+/* 首屏滚动镜头 */
+.cam{position:relative;height:170vh;margin-top:24px}
+.cam-sticky{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;perspective:1600px;overflow:visible}
+.cam .stage{margin:0 auto;width:min(1000px,calc(100vw - 48px));perspective:none}
+.cam .window{transform-origin:50% 60%;transform:translateY(var(--ty,24px)) rotateX(var(--rx,14deg)) scale(var(--s,.94));will-change:transform}
+.cam .window .layer{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .6s var(--ease)}
+.cam .window .sizer{display:block;width:100%;aspect-ratio:1120/720}
+.cam .window video{opacity:0}
+.cam .window.playing video{opacity:1}
+.cam .window.playing .shot{opacity:0}
+.cam .demo-hint{text-align:center}
+
+/* 快捷键演示 */
+.kb{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:28px;margin-top:56px;align-items:center}
+.kb .keys{grid-template-columns:1fr 1fr;margin:0}
+.kb .key{cursor:pointer;text-align:left;border:0;font:inherit;font-size:14px}
+.kb .key.on{color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong)}
+kbd{transition:transform .12s var(--ease),box-shadow .12s var(--ease),background .12s}
+kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-strong),inset 0 0 0 var(--border);background:var(--hover)}
+.mini{position:relative;border-radius:14px;overflow:hidden;background:var(--surface);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);height:300px;display:flex;flex-direction:column}
+.mini .tb{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;box-shadow:0 1px 0 var(--border);font-size:12px;color:var(--faint);flex:none}
+.mini .tb .dots{display:flex;gap:6px}
+.mini .tb .dots i{width:9px;height:9px;border-radius:50%;background:var(--border-strong)}
+.mini .tb .mode{margin-left:auto;display:flex;padding:2px;border-radius:7px;background:var(--hover)}
+.mini .tb .mode span{padding:3px 8px;border-radius:5px;font-size:11px}
+.mini .tb .mode span.a{background:var(--raised);color:var(--text);box-shadow:0 0 0 .5px var(--border)}
+.mini .body{position:relative;flex:1;display:flex;min-height:0}
+.mini .side{width:0;overflow:hidden;flex:none;transition:width .35s var(--ease);box-shadow:1px 0 0 var(--border);background:color-mix(in srgb,var(--code) 40%,transparent)}
+.mini .side ul{list-style:none;margin:0;padding:12px 10px;width:150px;font-size:12px;color:var(--muted)}
+.mini .side li{padding:4px 8px;border-radius:6px;white-space:nowrap}
+.mini .side li.a{background:var(--hover);color:var(--text)}
+.mini.s-side .side{width:150px}
+.mini .page{position:relative;flex:1;min-width:0}
+.mini .doc,.mini .src{position:absolute;inset:0;padding:22px 26px;transition:opacity .3s var(--ease),transform .3s var(--ease)}
+.mini .doc h4{font-family:var(--serif);font-weight:400;font-size:22px;margin:0 0 10px}
+.mini .doc p{margin:0 0 10px;font-size:14px;line-height:1.75;color:var(--text)}
+.mini .src{font:12.5px/1.9 var(--mono);color:var(--muted);white-space:pre-wrap;opacity:0;transform:translateY(4px);pointer-events:none}
+.mini .src .mk{color:var(--warm)}
+.mini.s-source .doc{opacity:0;transform:translateY(-4px)}
+.mini.s-source .src{opacity:1;transform:none}
+.mini .w{border-radius:3px;transition:background .25s,font-weight .1s,box-shadow .25s}
+.mini.s-bold .w.sel,.mini.s-italic .w.sel,.mini.s-code .w.sel{background:var(--pressed)}
+.mini.s-bold .w.sel.fx{font-weight:700;background:transparent}
+.mini.s-italic .w.sel.fx{font-style:italic;font-family:var(--serif);background:transparent}
+.mini.s-code .w.sel.fx{font:12.5px var(--mono);background:var(--code);padding:1px 5px}
+.mini .w.hit{transition:background .2s}
+.mini.s-find .w.hit,.mini.s-replace .w.hit{background:var(--pressed)}
+.mini.s-find .w.hit.cur,.mini.s-replace .w.hit.cur{background:var(--primary);color:var(--primary-fg)}
+.mini .findbar{position:absolute;top:10px;right:12px;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--raised);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);transform:translateY(-12px);opacity:0;pointer-events:none;transition:opacity .25s var(--ease),transform .25s var(--ease);z-index:3}
+.mini .findbar .f{display:flex;align-items:center;gap:8px;width:220px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);font-size:12px;color:var(--text)}
+.mini .findbar .f em{margin-left:auto;font-style:normal;color:var(--faint);font-size:11px}
+.mini .findbar .r{display:none}
+.mini.s-find .findbar,.mini.s-replace .findbar{opacity:1;transform:none}
+.mini.s-replace .findbar .r{display:flex}
+.mini .sheet{position:absolute;inset:0;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(4px);opacity:0;pointer-events:none;transition:opacity .25s var(--ease);z-index:4}
+.mini .sheet .in{width:260px;padding:16px;border-radius:14px;background:var(--raised);box-shadow:0 0 0 1px var(--edge),var(--shadow-xl);font-size:12px;color:var(--muted);transform:scale(.96);transition:transform .3s var(--ease-pill)}
+.mini .sheet .in b{display:block;color:var(--text);font-size:14px;margin-bottom:10px}
+.mini .sheet .row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;box-shadow:0 1px 0 var(--border)}
+.mini .sheet .row:last-child{box-shadow:none}
+.mini .sheet .tg{width:26px;height:15px;border-radius:999px;background:var(--primary);position:relative}
+.mini .sheet .tg::after{content:"";position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:var(--primary-fg)}
+.mini.s-settings .sheet{opacity:1}
+.mini.s-settings .sheet .in{transform:none}
+
+/* 功能卡片：悬停浮起 + 错落进场 */
+.bento .card{transition:transform .35s var(--ease),box-shadow .35s var(--ease)}
+.bento .card:hover{transform:translateY(-2px);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.js .bento .card.pre{opacity:0;transform:translateY(12px)}
+
+/* 下载：三张平台卡，识别到的那张放大高亮 */
+.dl{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:56px;align-items:stretch}
+.os-card{position:relative;border-radius:20px;padding:26px;background:color-mix(in srgb,var(--raised) 80%,transparent);box-shadow:inset 0 0 0 1px var(--border);transition:transform .5s var(--ease),box-shadow .5s var(--ease),opacity .4s}
+.os-card h3{font-size:17px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.os-card .osico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:var(--hover);box-shadow:inset 0 0 0 1px var(--border);margin-bottom:16px}
+.os-card .osico svg{width:18px;height:18px}
+.os-card ul{list-style:none;padding:0;margin:12px 0 20px}
+.os-card li{display:flex;gap:10px;color:var(--muted);font-size:13.5px;padding:7px 0;box-shadow:0 1px 0 var(--border)}
+.os-card li:last-child{box-shadow:none}
+.os-card li svg{flex:none;width:15px;height:15px;margin-top:3px;color:var(--faint)}
+.os-card .row{display:flex;gap:8px;flex-wrap:wrap}
+.os-card .btn{height:38px;padding:0 16px;font-size:13px}
+.os-card .mine-tag{position:absolute;top:-11px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;font:500 11px/1 var(--sans);background:var(--primary);color:var(--primary-fg);white-space:nowrap}
+.dl.picked .os-card:not(.mine) .btn.primary{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
+.os-card.mine{transform:scale(1.03);z-index:1;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),var(--shadow-lg)}
+.os-card.mine .mine-tag{display:inline-flex}
+
+@media (max-width:860px){
+  .kb{grid-template-columns:1fr}
+  .dl{grid-template-columns:1fr;max-width:460px;margin-left:auto;margin-right:auto}
+  .os-card.mine{order:-1;transform:none}
+}
+@media (max-width:760px){
+  .cam{height:140vh}
+}
+@media (prefers-reduced-motion: reduce){
+  .cam{height:auto}
+  .cam-sticky{position:relative;height:auto;padding:40px 0}
+  .cam .window{transform:none!important}
+    .cam .demo-hint{opacity:1}
+  .js .bento .card.pre{opacity:1;transform:none}
+  .os-card.mine{transform:none}
+}
+
+/* 所见即所得卡片：左边逐字打出，右边同步排版 */
+.duo .src .cur{display:inline-block;width:1.5px;height:1.1em;vertical-align:-2px;background:var(--accent);margin-left:1px;animation:blink 1.1s steps(1) infinite}
+.duo .doc .math{font-family:"Latin Modern Math","STIX Two Math","Cambria Math",var(--serif);font-style:italic}
+.duo .doc .math sup{font-size:.68em;font-style:normal}
+.duo .doc .math .op{font-style:normal;padding:0 .15em}
+.duo .doc p{margin:4px 0 0}
+.duo .doc .t + .t{margin-top:2px}
 </style>
 </head>
 <body>
@@ -263,6 +396,10 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
   <a class="ghost" href="https://github.com/mirad-tech/vellora" aria-label="GitHub">
     <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
   </a>
+  <button type="button" class="ghost theme-btn" id="theme-btn" aria-label="切换深浅色 / Toggle theme">
+    <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg>
+    <svg class="moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z"/></svg>
+  </button>
   <div class="seg sm" id="langseg" role="group" aria-label="语言 / Language" style="margin-left:4px">
     <span class="thumb"></span>
     <button type="button" data-lang="zh" lang="zh-CN" aria-pressed="false">中文</button>
@@ -288,14 +425,21 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
     <a class="btn soft" href="https://github.com/mirad-tech/vellora"><span data-zh="查看源码" data-en="View source">查看源码</span><svg class="arr" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>
   </div>
   <div class="meta" data-reveal style="--d:.22s"><span data-zh="Windows、Linux · macOS 预览版 · MIT 开源" data-en="Windows, Linux · macOS preview · MIT licensed">Windows、Linux · macOS 预览版 · MIT 开源</span></div>
-  <div class="stage" data-reveal style="--d:.28s">
-    <div class="window">
-      <video id="hero-video" muted loop playsinline preload="auto" width="1120" height="720" aria-label="Vellora"></video>
-      <noscript><img src="assets/shot-light-zh.jpg" alt="Vellora" width="1120" height="720"></noscript>
-    </div>
-  </div>
-  <p class="demo-hint" data-zh="实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。" data-en="Vellora in action: add a task, switch to source, jump with the outline, search.">实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。</p>
 </div>
+
+<div class="cam" id="cam">
+  <div class="cam-sticky">
+    <div class="stage">
+      <div class="window" id="camwin">
+        <span class="sizer"></span>
+        <img class="layer shot" id="cam-shot" src="assets/poster-light-zh.jpg" alt="Vellora" width="1120" height="720">
+        <video class="layer" id="hero-video" muted loop playsinline preload="metadata" width="1120" height="720" aria-label="Vellora"></video>
+      </div>
+    </div>
+    <p class="demo-hint" data-zh="实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。" data-en="Vellora in action: add a task, switch to source, jump with the outline, search.">实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。</p>
+  </div>
+</div>
+
 
 <section id="features"><div class="wrap">
   <div class="head">
@@ -304,44 +448,27 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
     <p class="sub" data-reveal style="--d:.1s" data-zh="默认不联网，设置与系统一致，打开就能用。" data-en="Offline by default, follows your system settings, ready the moment it opens.">默认不联网，设置与系统一致，打开就能用。</p>
   </div>
   <div class="bento">
-    <div class="card wide" data-reveal style="--d:0s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h3l7-7-3-3-7 7z"/><path d="M8.5 4.5l3 3"/></svg></div>
+    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h3l7-7-3-3-7 7z"/><path d="M8.5 4.5l3 3"/></svg></div>
       <h3 data-zh="所见即所得" data-en="Edit in place">所见即所得</h3>
       <p data-zh="在渲染好的文档里直接编辑，需要时一键切到源码模式。" data-en="Edit the rendered document directly, and switch to source mode when you need it.">在渲染好的文档里直接编辑，需要时一键切到源码模式。</p>
-      <div class="duo zh-only" aria-hidden="true">
-        <div class="pane src"><b>#</b> 本周计划
-<b>-</b> [x] 写完第三章
-<b>-</b> [ ] 校对 <b>`</b>README<b>`</b>
-<b>-</b> [ ] 发布新版本</div>
+      <div class="duo" aria-hidden="true">
+        <div class="pane src"><span id="live-src"></span><span class="cur"></span></div>
         <div class="arrow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg></div>
-        <div class="pane doc"><h4>本周计划</h4>
-          <div class="t done"><i></i><span>写完第三章</span></div>
-          <div class="t"><i></i>校对 <code>README</code></div>
-          <div class="t"><i></i>发布新版本<span class="caret"></span></div></div>
-      </div>
-      <div class="duo en-only" aria-hidden="true">
-        <div class="pane src"><b>#</b> This week
-<b>-</b> [x] Finish chapter 3
-<b>-</b> [ ] Proofread <b>`</b>README<b>`</b>
-<b>-</b> [ ] Ship the release</div>
-        <div class="arrow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg></div>
-        <div class="pane doc"><h4>This week</h4>
-          <div class="t done"><i></i><span>Finish chapter 3</span></div>
-          <div class="t"><i></i>Proofread <code>README</code></div>
-          <div class="t"><i></i>Ship the release<span class="caret"></span></div></div>
+        <div class="pane doc" id="live-doc"></div>
       </div></div>
-    <div class="card" data-reveal style="--d:.06s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/></svg></div>
       <h3 data-zh="完整的 Markdown" data-en="Full Markdown">完整的 Markdown</h3>
       <p data-zh="标题、引用、列表、任务列表、表格、图片、代码块，还有 LaTeX 数学公式与化学式。" data-en="Headings, quotes, lists, task lists, tables, images, code blocks, plus LaTeX math and chemical formulas.">标题、引用、列表、任务列表、表格、图片、代码块，还有 LaTeX 数学公式与化学式。</p></div>
-    <div class="card" data-reveal style="--d:0s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h4l1.5 1.5H14v7H2z"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h4l1.5 1.5H14v7H2z"/></svg></div>
       <h3 data-zh="文件树与大纲" data-en="Files and outline">文件树与大纲</h3>
       <p data-zh="同一侧栏切换。新建、重命名、拖动移动、删除到回收站。" data-en="One sidebar, two views. Create, rename, drag to move, delete to trash.">同一侧栏切换。新建、重命名、拖动移动、删除到回收站。</p></div>
-    <div class="card wide" data-reveal style="--d:.06s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></div>
+    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></div>
       <h3 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h3>
       <p data-zh="主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。" data-en="Theme follows your system; adjust font size and reading width; the top bar can hide while you read.">主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。</p></div>
-    <div class="card" data-reveal style="--d:0s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></svg></div>
       <h3 data-zh="搜索替换" data-en="Find and replace">搜索替换</h3>
       <p data-zh="搜索替换、撤销重做，切换文件时可以先保存。" data-en="Find and replace, undo and redo, and save before switching files.">搜索替换、撤销重做，切换文件时可以先保存。</p></div>
-    <div class="card wide" data-reveal style="--d:.06s"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M8 4v9M4.5 7.5h7M4.5 10.5h7"/></svg></div>
+    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M8 4v9M4.5 7.5h7M4.5 10.5h7"/></svg></div>
       <h3 data-zh="为中文而做" data-en="Made for Chinese">为中文而做</h3>
       <p data-zh="中文输入顺畅，正文支持首行缩进，界面中英双语。" data-en="Smooth Chinese input, first-line indent for body text, bilingual interface.">中文输入顺畅，正文支持首行缩进，界面中英双语。</p></div>
   </div>
@@ -351,9 +478,50 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
   <div class="head">
     <div class="eyebrow" data-reveal data-zh="快捷键" data-en="SHORTCUTS">快捷键</div>
     <h2 data-reveal style="--d:.05s" data-zh="手不离键盘" data-en="Built for the keyboard">手不离键盘</h2>
-    <p class="sub" data-reveal style="--d:.1s" data-zh="常用操作都有快捷键，也可以在设置里改成你习惯的组合。" data-en="Every common action has a shortcut, and you can remap them in Settings.">常用操作都有快捷键，也可以在设置里改成你习惯的组合。</p>
+    <p class="sub" data-reveal style="--d:.1s" data-zh="常用操作都有快捷键，也可以在设置里改成你习惯的组合。点一下试试。" data-en="Every common action has a shortcut, and you can remap them in Settings. Click one to try it.">常用操作都有快捷键，也可以在设置里改成你习惯的组合。点一下试试。</p>
   </div>
-  <div class="keys"><div class="key" data-reveal style="--d:0.00s"><span data-zh="粗体" data-en="Bold">粗体</span><span><kbd class="mod">Ctrl</kbd><kbd>B</kbd></span></div><div class="key" data-reveal style="--d:0.04s"><span data-zh="斜体" data-en="Italic">斜体</span><span><kbd class="mod">Ctrl</kbd><kbd>I</kbd></span></div><div class="key" data-reveal style="--d:0.08s"><span data-zh="行内代码" data-en="Inline code">行内代码</span><span><kbd class="mod">Ctrl</kbd><kbd>E</kbd></span></div><div class="key" data-reveal style="--d:0.12s"><span data-zh="切换文档 / 源码" data-en="Document / source">切换文档 / 源码</span><span><kbd>F6</kbd></span></div><div class="key" data-reveal style="--d:0.16s"><span data-zh="查找" data-en="Find">查找</span><span><kbd class="mod">Ctrl</kbd><kbd>F</kbd></span></div><div class="key" data-reveal style="--d:0.20s"><span data-zh="替换" data-en="Replace">替换</span><span><kbd class="mod">Ctrl</kbd><kbd>H</kbd></span></div><div class="key" data-reveal style="--d:0.24s"><span data-zh="侧边栏" data-en="Sidebar">侧边栏</span><span><kbd class="mod">Ctrl</kbd><kbd>\</kbd></span></div><div class="key" data-reveal style="--d:0.28s"><span data-zh="设置" data-en="Settings">设置</span><span><kbd class="mod">Ctrl</kbd><kbd>,</kbd></span></div></div>
+  <div class="kb" data-reveal>
+    <div class="keys" id="kb-keys">
+      <button type="button" class="key" data-act="source"><span data-zh="切换文档 / 源码" data-en="Document / source">切换文档 / 源码</span><span><kbd>F6</kbd></span></button>
+      <button type="button" class="key" data-act="find"><span data-zh="查找" data-en="Find">查找</span><span><kbd class="mod">Ctrl</kbd><kbd>F</kbd></span></button>
+      <button type="button" class="key" data-act="bold"><span data-zh="粗体" data-en="Bold">粗体</span><span><kbd class="mod">Ctrl</kbd><kbd>B</kbd></span></button>
+      <button type="button" class="key" data-act="side"><span data-zh="侧边栏" data-en="Sidebar">侧边栏</span><span><kbd class="mod">Ctrl</kbd><kbd>\</kbd></span></button>
+      <button type="button" class="key" data-act="italic"><span data-zh="斜体" data-en="Italic">斜体</span><span><kbd class="mod">Ctrl</kbd><kbd>I</kbd></span></button>
+      <button type="button" class="key" data-act="code"><span data-zh="行内代码" data-en="Inline code">行内代码</span><span><kbd class="mod">Ctrl</kbd><kbd>E</kbd></span></button>
+      <button type="button" class="key" data-act="replace"><span data-zh="替换" data-en="Replace">替换</span><span><kbd class="mod">Ctrl</kbd><kbd>H</kbd></span></button>
+      <button type="button" class="key" data-act="settings"><span data-zh="设置" data-en="Settings">设置</span><span><kbd class="mod">Ctrl</kbd><kbd>,</kbd></span></button>
+    </div>
+    <div class="mini" id="kb-mini" aria-hidden="true">
+      <div class="tb"><span class="dots"><i></i><i></i><i></i></span><span data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span>
+        <span class="mode"><span class="m-doc a" data-zh="文档" data-en="Doc">文档</span><span class="m-src" data-zh="源码" data-en="Source">源码</span></span></div>
+      <div class="body">
+        <div class="side"><ul><li class="a" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</li><li data-zh="第三章.md" data-en="chapter-3.md">第三章.md</li><li data-zh="时间线.md" data-en="timeline.md">时间线.md</li><li data-zh="参考资料.md" data-en="sources.md">参考资料.md</li></ul></div>
+        <div class="page">
+          <div class="doc zh-only"><h4>读书笔记</h4>
+            <p>Vellora 把 <span class="w hit cur">Markdown</span> 排成<span class="w sel">干净的文档</span>，源码随时可以切换。</p>
+            <p>搜索 <span class="w hit">Markdown</span> 会高亮所有匹配，替换也只要一步。</p></div>
+          <div class="doc en-only"><h4>Reading notes</h4>
+            <p>Vellora turns <span class="w hit cur">Markdown</span> into a <span class="w sel">clean document</span>, with source one key away.</p>
+            <p>Search for <span class="w hit">Markdown</span> to highlight every match, and replace in one step.</p></div>
+          <div class="src zh-only"><span class="mk">#</span> 读书笔记
+
+Vellora 把 Markdown 排成<span class="mk">**</span>干净的文档<span class="mk">**</span>，源码随时可以切换。
+
+搜索 Markdown 会高亮所有匹配，替换也只要一步。</div>
+          <div class="src en-only"><span class="mk">#</span> Reading notes
+
+Vellora turns Markdown into a <span class="mk">**</span>clean document<span class="mk">**</span>, with source one key away.
+
+Search for Markdown to highlight every match, and replace in one step.</div>
+          <div class="findbar"><div class="f"><span>Markdown</span><em>1 / 2</em></div><div class="f r"><span data-zh="Markdown 文档" data-en="Markdown docs">Markdown 文档</span><em data-zh="全部替换" data-en="Replace all">全部替换</em></div></div>
+        </div>
+        <div class="sheet"><div class="in"><b data-zh="设置" data-en="Settings">设置</b>
+          <div class="row"><span data-zh="主题" data-en="Theme">主题</span><span data-zh="跟随系统" data-en="System">跟随系统</span></div>
+          <div class="row"><span data-zh="字号" data-en="Font size">字号</span><span>16 px</span></div>
+          <div class="row"><span data-zh="首行缩进" data-en="First-line indent">首行缩进</span><span class="tg"></span></div></div></div>
+      </div>
+    </div>
+  </div>
 </div></section>
 
 <section id="shots"><div class="wrap">
@@ -372,16 +540,9 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
   <div class="head"><div class="eyebrow" data-reveal data-zh="下载" data-en="DOWNLOAD">下载</div>
   <h2 data-reveal data-zh="下载 Vellora" data-en="Download Vellora">下载 Vellora</h2>
   <p class="sub" data-reveal data-zh="免费、开源。请只从官方发布页下载。" data-en="Free and open source. Download only from the official releases page.">免费、开源。请只从官方发布页下载。</p></div>
-  <div class="panel glowline" data-reveal>
-    <div class="top">
-      <div class="seg" id="osseg" role="tablist" aria-label="平台 / Platform">
-        <span class="thumb"></span>
-        <button type="button" role="tab" id="tab-win" aria-controls="panel-win" data-os="win">Windows</button>
-        <button type="button" role="tab" id="tab-mac" aria-controls="panel-mac" data-os="mac">macOS</button>
-        <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" data-os="linux">Linux</button>
-      </div>
-    </div>
-    <div class="os" data-os="win" id="panel-win" role="tabpanel" aria-labelledby="tab-win" tabindex="0">
+  <div class="dl" id="dl">
+    <div class="os-card" data-os="win"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 3.2 6.8 2.5v5H1.5zM7.6 2.4 14.5 1.5v6H7.6zM1.5 8.5h5.3v5L1.5 12.8zM7.6 8.5h6.9v6l-6.9-.9z"/></svg></div>
+
       <h3>Windows <span class="meta ver">0.4.1</span></h3>
       <ul>
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="Windows 10 / 11 64 位" data-en="Windows 10 / 11, 64-bit">Windows 10 / 11 64 位</span></li>
@@ -393,7 +554,8 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
         <a class="btn soft" data-asset="-portable-x64\.zip$" href="https://github.com/mirad-tech/vellora/releases/download/v0.4.1/Vellora-0.4.1-portable-x64.zip" data-zh="便携版" data-en="Portable">便携版</a>
       </div>
     </div>
-    <div class="os" data-os="mac" id="panel-mac" role="tabpanel" aria-labelledby="tab-mac" tabindex="0">
+    <div class="os-card" data-os="mac"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.2 8.5c0-1.6 1.3-2.4 1.4-2.5-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6s-1.3-.6-2.2-.6C4.4 4.7 3.3 5.4 2.7 6.5c-1.2 2.1-.3 5.2.9 6.9.6.8 1.2 1.7 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.9 2-1.7.6-.9.9-1.8.9-1.9 0 0-1.8-.7-1.8-3zM9.6 3.6c.5-.6.8-1.4.7-2.1-.7 0-1.5.5-2 1.1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-1.1z"/></svg></div>
+
       <h3>macOS <span class="badge" data-zh="预览版" data-en="Preview">预览版</span> <span class="meta ver">0.4.1</span></h3>
       <ul>
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="Apple 芯片与 Intel 通用" data-en="Apple silicon and Intel">Apple 芯片与 Intel 通用</span></li>
@@ -404,7 +566,8 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
         <a class="btn primary" data-asset="-macos\.dmg$" href="https://github.com/mirad-tech/vellora/releases/download/v0.4.1/Vellora-0.4.1-macos.dmg" data-zh="下载 .dmg" data-en="Download .dmg">下载 .dmg</a>
       </div>
     </div>
-    <div class="os" data-os="linux" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" tabindex="0">
+    <div class="os-card" data-os="linux"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8c-1.6 0-2.4 1.4-2.4 3.2 0 1.3-.6 2.1-1.4 3.4-.8 1.2-1.4 2.6-.9 3.9M8 1.8c1.6 0 2.4 1.4 2.4 3.2 0 1.3.6 2.1 1.4 3.4.8 1.2 1.4 2.6.9 3.9"/><path d="M3.3 12.3c.6 1.4 2.4 1.9 4.7 1.9s4.1-.5 4.7-1.9"/><circle cx="6.9" cy="5" r=".5" fill="currentColor"/><circle cx="9.1" cy="5" r=".5" fill="currentColor"/></svg></div>
+
       <h3>Linux <span class="meta ver">0.4.1</span></h3>
       <ul>
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg><span data-zh="AppImage，下载后加执行权限即可运行" data-en="AppImage: make it executable and run">AppImage，下载后加执行权限即可运行</span></li>
@@ -480,28 +643,21 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
     document.querySelector('meta[property="og:title"]').content = t;
     try{localStorage.setItem('lang',l)}catch(e){}
     document.dispatchEvent(new CustomEvent('vellora:lang',{detail:l}));
-    requestAnimationFrame(function(){ osSeg.relayout(); langSeg.relayout(); });
+    requestAnimationFrame(function(){ langSeg.relayout(); });
   }
-
-  // 平台
-  var osSeg=segInit(document.getElementById('osseg'), function(b){ showOS(b.dataset.os); });
-  function showOS(os){ document.querySelectorAll('.os').forEach(function(p){ var on=p.dataset.os===os; p.classList.toggle('on', on); p.hidden=!on; }); }
 
   var q=new URLSearchParams(location.search), saved=null;
   try{saved=localStorage.getItem('lang')}catch(e){}
   var lang=q.get('lang')||saved||(/^zh/i.test(navigator.language)?'zh':'en');
-  var ua=navigator.userAgent;
-  var os=q.get('os')||(/Mac/.test(ua)?'mac':(/Linux|X11/.test(ua)&&!/Android/.test(ua))?'linux':'win');
 
   langSeg.select(langSeg.btns.filter(function(b){return b.dataset.lang===lang})[0]||langSeg.btns[0], false);
-  osSeg.select(osSeg.btns.filter(function(b){return b.dataset.os===os})[0], false);
-  showOS(os); applyLang(lang);
-  addEventListener('resize', function(){ osSeg.relayout(); langSeg.relayout(); });
-  if(document.fonts) document.fonts.ready.then(function(){ osSeg.relayout(); langSeg.relayout(); });
+  applyLang(lang);
+  addEventListener('resize', function(){ langSeg.relayout(); });
+  if(document.fonts) document.fonts.ready.then(function(){ langSeg.relayout(); });
 })();
 </script>
 <script>
-/* 动效：滚动渐显、首屏窗口摆正、卡片聚光、顶栏、Mac 快捷键显示 ⌘ */
+/* 动效：滚动渐显、卡片聚光、顶栏、Mac 快捷键显示 ⌘ */
 (function(){
   var root=document.documentElement; root.classList.add('js');
   if(/Mac/.test(navigator.platform||navigator.userAgent)) document.querySelectorAll('kbd.mod').forEach(function(k){k.textContent='⌘'});
@@ -510,12 +666,11 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
     var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}})},{rootMargin:'0px 0px -8% 0px',threshold:.08});
     els.forEach(function(e){io.observe(e)});
   } else els.forEach(function(e){e.classList.add('in')});
-  var head=document.getElementById('top'), win=document.querySelector('.stage .window');
+  var head=document.getElementById('top');
   var still=matchMedia('(prefers-reduced-motion: reduce)').matches, ticking=false;
   function onScroll(){
     ticking=false; var y=scrollY;
     head.classList.toggle('scrolled', y>8);
-    if(win&&!still){ var p=Math.min(1,Math.max(0,y/420)); win.style.setProperty('--tilt',(14*(1-p)).toFixed(2)+'deg'); win.style.setProperty('--sc',(.96+.04*p).toFixed(4)); }
   }
   addEventListener('scroll',function(){ if(!ticking){ticking=true;requestAnimationFrame(onScroll);} },{passive:true});
   onScroll();
@@ -525,20 +680,196 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
 })();
 </script>
 <script>
-/* 首页短片：按界面语言和系统深浅色选择 */
+/* 新动效（原生 JS，无依赖）：滚动镜头、所见即所得打字、快捷键演示、主题扩散、卡片进场、下载卡 */
 (function(){
-  var v=document.getElementById('hero-video'); if(!v) return;
-  var mq=matchMedia('(prefers-color-scheme: dark)');
+  var root=document.documentElement;
   var still=matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function pick(){
-    var l=document.documentElement.lang==='en'?'en':'zh', t=mq.matches?'dark':'light', k=t+'-'+l;
-    if(v.dataset.k===k) return; v.dataset.k=k;
-    v.poster='assets/poster-'+k+'.jpg'; v.src='assets/demo-'+k+'.mp4';
-    if(still){ v.controls=true; } else { var p=v.play(); if(p&&p.catch) p.catch(function(){ v.controls=true; }); }
+  var EASE_OUT_QUAD='cubic-bezier(.25,.46,.45,.94)', EASE_OUT_EXPO='cubic-bezier(.16,1,.3,1)';
+  function fade(el,ms){ if(el.animate) el.animate([{opacity:0},{opacity:1}],{duration:ms,easing:EASE_OUT_QUAD}); }
+  function lang(){ return root.lang==='en'?'en':'zh'; }
+  function theme(){ return root.dataset.theme==='dark'?'dark':'light'; }
+  function clamp(x){ return x<0?0:x>1?1:x; }
+  function lerp(a,b,t){ return a+(b-a)*t; }
+  function ease(t){ return 1-Math.pow(1-t,3); }
+
+  /* ---------- 1. 首屏滚动镜头 ---------- */
+  var cam=document.getElementById('cam'), win=document.getElementById('camwin');
+  var shot=document.getElementById('cam-shot'), vid=document.getElementById('hero-video');
+  function media(){
+    var k=theme()+'-'+lang();
+    if(vid.dataset.k===k) return; vid.dataset.k=k;
+    shot.src='assets/poster-'+k+'.jpg';
+    vid.poster='assets/poster-'+k+'.jpg';
+    var playing=win.classList.contains('playing');
+    vid.src='assets/demo-'+k+'.mp4';
+    if(playing||still){ var p=vid.play(); if(p&&p.catch) p.catch(function(){}); }
   }
-  document.addEventListener('vellora:lang',pick);
-  if(mq.addEventListener) mq.addEventListener('change',pick);
-  pick();
+  function setPlaying(on){
+    if(win.classList.contains('playing')===on) return;
+    win.classList.toggle('playing',on);
+    if(on){ try{vid.currentTime=0}catch(e){} var p=vid.play(); if(p&&p.catch) p.catch(function(){ vid.controls=true; }); }
+    else vid.pause();
+  }
+  function camAt(p){
+    // 0 → 0.6：摆正、略微放大；之后接上视频
+    var t=ease(clamp(p/0.6));
+    win.style.setProperty('--rx',lerp(14,0,t).toFixed(2)+'deg');
+    win.style.setProperty('--s',lerp(.94,1,t).toFixed(4));
+    win.style.setProperty('--ty',lerp(24,0,t).toFixed(1)+'px');
+    setPlaying(p>=.6);
+  }
+  if(cam){
+    media();
+    document.addEventListener('vellora:lang',media);
+    document.addEventListener('vellora:theme',media);
+    if(still){ win.classList.add('playing'); vid.controls=true; }
+    else {
+      // 进度 0：镜头区顶部到视口 90% 处；进度 1：镜头区底部到视口底部
+      var tick=false;
+      function onScroll(){ if(tick) return; tick=true; requestAnimationFrame(function(){ tick=false;
+        var r=cam.getBoundingClientRect(), vh=innerHeight, start=vh*.9, len=r.height-vh+start;
+        camAt(clamp((start-r.top)/len)); }); }
+      addEventListener('scroll',onScroll,{passive:true});
+      addEventListener('resize',onScroll);
+      onScroll();
+    }
+  }
+
+  /* ---------- 2. 所见即所得卡片：左边逐字打出，右边同步排版 ---------- */
+  var SCRIPT={
+    zh:'# 本周计划\n- [x] 写完第三章\n- [ ] 校对 README\n能量 $E = mc^2$',
+    en:'# This week\n- [x] Finish chapter 3\n- [ ] Proofread README\nEnergy $E = mc^2$'
+  };
+  var srcEl=document.getElementById('live-src'), docEl=document.getElementById('live-doc');
+  function esc(s){ return s.replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]}); }
+  function srcHtml(s){
+    return s.split('\n').map(function(l){
+      return esc(l).replace(/^(#{1,6})( |$)/,'<b>$1</b>$2').replace(/^(-)( \[[ x]\])/,'<b>$1</b>$2').replace(/\$/g,'<b>$</b>');
+    }).join('\n');
+  }
+  function inline(l){
+    var out='', i=0;
+    while(true){
+      var a=l.indexOf('$',i); if(a<0){ out+=esc(l.slice(i)); break; }
+      var b=l.indexOf('$',a+1); if(b<0){ out+=esc(l.slice(i)); break; }
+      out+=esc(l.slice(i,a))+'<span class="math fresh" data-k="m">'+esc(l.slice(a+1,b)).replace(/\^(\d+)/g,'<sup>$1</sup>').replace(/ ([+=-]) /g,'<span class="op">$1</span>')+'</span>'; i=b+1;
+    }
+    return out;
+  }
+  var shown={};
+  function render(s){
+    var html='';
+    s.split('\n').forEach(function(l,n){
+      var m;
+      if((m=/^# (.+)$/.exec(l))) html+='<h4 class="fresh" data-k="h'+n+'">'+inline(m[1])+'</h4>';
+      else if((m=/^- \[( |x)\] (.*)$/.exec(l))) html+='<div class="t fresh'+(m[1]==='x'?' done':'')+'" data-k="t'+n+m[1]+'"><i></i><span>'+inline(m[2])+'</span></div>';
+      else if(l) html+='<p>'+inline(l)+'</p>';
+    });
+    docEl.innerHTML=html;
+    docEl.querySelectorAll('.fresh').forEach(function(e){
+      var k=e.dataset.k;
+      if(!shown[k]){ shown[k]=1; if(!still) fade(e,240); }
+    });
+  }
+  var liveRun=0, liveRaf=0;
+  function liveLoop(){
+    var run=++liveRun, text=SCRIPT[lang()];
+    cancelAnimationFrame(liveRaf);
+    shown={};
+    if(still){ srcEl.innerHTML=srcHtml(text); render(text); return; }
+    var t0=performance.now()+300, dur=text.length*75, last=-1;
+    srcEl.innerHTML=''; docEl.innerHTML='';
+    (function frame(now){
+      if(run!==liveRun) return;
+      var n=Math.floor(clamp((now-t0)/dur)*text.length);
+      if(n!==last){ last=n; var s=text.slice(0,n); srcEl.innerHTML=srcHtml(s); render(s); }
+      if(n<text.length) liveRaf=requestAnimationFrame(frame);
+      else setTimeout(function(){ if(run===liveRun) liveLoop(); },4000);
+    })(performance.now());
+  }
+  if(srcEl&&docEl){
+    var liveStarted=false;
+    new IntersectionObserver(function(es){ es.forEach(function(e){ if(e.isIntersecting&&!liveStarted){ liveStarted=true; liveLoop(); } }); },{threshold:.5}).observe(docEl);
+    document.addEventListener('vellora:lang',function(){ if(liveStarted) liveLoop(); });
+  }
+
+  /* ---------- 3. 快捷键：键帽依次按下，小窗口即时演示 ---------- */
+  var mini=document.getElementById('kb-mini'), keyBtns=[].slice.call(document.querySelectorAll('#kb-keys .key'));
+  var STATES=['s-source','s-find','s-bold','s-side','s-italic','s-code','s-replace','s-settings'];
+  var kbTimers=[], kbIdx=0, kbAuto=true, kbVisible=false, kbCycle=null;
+  function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; }
+  function later(f,ms){ kbTimers.push(setTimeout(f,ms)); }
+  function press(btn){
+    kbClear();
+    var act=btn.dataset.act;
+    keyBtns.forEach(function(b){ b.classList.toggle('on',b===btn); });
+    STATES.forEach(function(s){ mini.classList.remove(s); });
+    mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
+    mini.querySelector('.m-doc').classList.add('a'); mini.querySelector('.m-src').classList.remove('a');
+    var kbds=[].slice.call(btn.querySelectorAll('kbd'));
+    // 键帽依次按下
+    kbds.forEach(function(k,i){ later(function(){ k.classList.add('down'); },i*110); });
+    later(function(){ kbds.forEach(function(k){ k.classList.remove('down'); }); },kbds.length*110+260);
+    var at=kbds.length*110+80;
+    later(function(){
+      mini.classList.add('s-'+act);
+      if(act==='source'){ mini.querySelector('.m-doc').classList.remove('a'); mini.querySelector('.m-src').classList.add('a'); }
+      if(act==='bold'||act==='italic'||act==='code') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
+    },at);
+  }
+  function kbNext(){ if(!kbAuto||!kbVisible) return; press(keyBtns[kbIdx%4]); kbIdx++; }
+  if(mini){
+    keyBtns.forEach(function(b,i){ b.addEventListener('click',function(){ kbAuto=false; clearInterval(kbCycle); press(b); kbIdx=i<4?i+1:0;
+      // 点过之后 8 秒没操作，恢复自动演示
+      clearTimeout(b._r); b._r=setTimeout(function(){ kbAuto=true; },8000); }); });
+    if(!still){
+      new IntersectionObserver(function(es){ es.forEach(function(e){ kbVisible=e.isIntersecting; if(kbVisible&&!kbCycle){ kbNext(); kbCycle=setInterval(kbNext,3400); } if(!kbVisible){ clearInterval(kbCycle); kbCycle=null; } }); },{threshold:.4}).observe(mini);
+    } else press(keyBtns[0]);
+  }
+
+  /* ---------- 4. 深浅切换：从按钮处圆形扩散（View Transitions，不用库） ---------- */
+  var tbtn=document.getElementById('theme-btn');
+  if(tbtn) tbtn.addEventListener('click',function(e){
+    var next=theme()==='dark'?'light':'dark';
+    function apply(){ window.velloraSetTheme(next,true); }
+    if(!document.startViewTransition||still){ apply(); return; }
+    var r=tbtn.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
+    var R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
+    var vt=document.startViewTransition(apply);
+    vt.ready.then(function(){
+      root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},
+        {duration:700,easing:'cubic-bezier(.16,1,.3,1)',pseudoElement:'::view-transition-new(root)'});
+    });
+  });
+
+  /* ---------- 5. 功能卡片：错落进场（IntersectionObserver + Web Animations） ---------- */
+  var bento=document.querySelector('.bento');
+  if(bento&&!still&&'IntersectionObserver' in window&&bento.animate){
+    var cs=[].slice.call(bento.querySelectorAll('.card'));
+    cs.forEach(function(c){ c.classList.add('pre'); });
+    var io=new IntersectionObserver(function(es){
+      if(!es.some(function(e){return e.isIntersecting})) return;
+      io.disconnect();
+      cs.forEach(function(c,i){
+        setTimeout(function(){
+          c.classList.remove('pre');
+          c.animate([{opacity:0,transform:'translateY(12px)'},{opacity:1,transform:'none'}],{duration:600,easing:EASE_OUT_EXPO});
+        },i*60);
+      });
+    },{threshold:.15});
+    io.observe(bento);
+  }
+
+  /* ---------- 6. 下载：识别系统，对应卡片放大高亮 ---------- */
+  var dl=document.getElementById('dl');
+  if(dl){
+    var q=new URLSearchParams(location.search), ua=navigator.userAgent;
+    var os=q.get('os')||(/Mac/.test(ua)&&!/iPhone|iPad/.test(ua)?'mac':(/Linux|X11/.test(ua)&&!/Android/.test(ua))?'linux':/Win/.test(ua)?'win':'');
+    if(os){
+      var mine=dl.querySelector('.os-card[data-os="'+os+'"]');
+      if(mine){ dl.classList.add('picked'); mine.classList.add('mine'); }
+    }
+  }
 })();
 </script>
 <script>
