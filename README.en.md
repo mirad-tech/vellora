@@ -2,9 +2,14 @@
 
 [中文](README.md) | English
 
-A Markdown reader and editor for Windows and Linux, with a preview build for macOS.
+Vellora (two Ls) is an open-source, native Markdown editor: documents open fully rendered and you edit them right there, with `F6` to switch to the source. A C++ / Qt 6 interface on a Rust core, offline by default. Available for Windows and Linux, with a preview build for macOS.
 
-[Website](https://mirad-tech.github.io/vellora/)
+[Website](https://mirad-tech.github.io/vellora/) · [Download the latest release](https://github.com/mirad-tech/vellora/releases/latest)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-en.jpg">
+  <img src="site/assets/shot-light-en.jpg" alt="Vellora: a file tree on the left, a rendered document on the right" width="840">
+</picture>
 
 ## Features
 
