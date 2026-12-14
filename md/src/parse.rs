@@ -21,6 +21,45 @@ pub const MAX_NESTING_DEPTH: usize = 64;
 
 const BOM: char = '\u{feff}';
 
+/// The text pulldown-cmark reads for `source`: line endings normalized, a
+/// leading byte order mark dropped and front matter blanked line for line, so
+/// every offset maps to the same line of the original (see `parse`).
+pub(crate) fn body_text(source: &str) -> String {
+  let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+  let content = normalized.strip_prefix(BOM).unwrap_or(&normalized);
+  let lines: Vec<&str> = content.split('\n').collect();
+  masked_body(content, &lines, frontmatter_end_line(&lines))
+}
+
+fn masked_body(content: &str, lines: &[&str], frontmatter_end: usize) -> String {
+  if frontmatter_end == 0 {
+    return content.to_string();
+  }
+  // Mask the header so token maps keep their original line offsets. Its source
+  // must not become a horizontal rule or a setext heading when the body is edited.
+  let mut masked = String::with_capacity(content.len());
+  for (index, line) in lines.iter().enumerate() {
+    if index < frontmatter_end {
+      masked.push('\n');
+    } else {
+      masked.push_str(line);
+      if index + 1 < lines.len() {
+        masked.push('\n');
+      }
+    }
+  }
+  masked
+}
+
+pub(crate) fn options() -> Options {
+  let mut options = Options::empty();
+  options.insert(Options::ENABLE_TABLES);
+  options.insert(Options::ENABLE_STRIKETHROUGH);
+  options.insert(Options::ENABLE_TASKLISTS);
+  options.insert(Options::ENABLE_MATH);
+  options
+}
+
 pub fn parse(source: &str) -> Document {
   let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
   // A UTF-8 byte order mark is an encoding signature, not content. It stays in
@@ -31,33 +70,12 @@ pub fn parse(source: &str) -> Document {
   let lines: Vec<&str> = content.split('\n').collect();
 
   let frontmatter_end = frontmatter_end_line(&lines);
-  let body = if frontmatter_end > 0 {
-    // Mask the header so token maps keep their original line offsets. Its source
-    // must not become a horizontal rule or a setext heading when the body is edited.
-    let mut masked = String::with_capacity(normalized.len());
-    for (index, line) in lines.iter().enumerate() {
-      if index < frontmatter_end {
-        masked.push('\n');
-      } else {
-        masked.push_str(line);
-        if index + 1 < lines.len() {
-          masked.push('\n');
-        }
-      }
-    }
-    masked
-  } else {
-    content.to_string()
-  };
-
-  let mut options = Options::empty();
-  options.insert(Options::ENABLE_TABLES);
-  options.insert(Options::ENABLE_STRIKETHROUGH);
-  options.insert(Options::ENABLE_TASKLISTS);
-  options.insert(Options::ENABLE_MATH);
+  let body = masked_body(content, &lines, frontmatter_end);
 
   let events: Vec<(Event, std::ops::Range<usize>)> =
-    Parser::new_ext(&body, options).into_offset_iter().collect();
+    Parser::new_ext(&body, options()).into_offset_iter().collect();
+  // `[[...]]` spans that are wiki links (ordinary text, not code or a link).
+  let wiki_spans = crate::wikilink::spans(&body, &events);
 
   let ranges = top_level_ranges(&events);
   let body_offsets = line_offsets(&body);
@@ -77,7 +95,7 @@ pub fn parse(source: &str) -> Document {
     if !lines[cursor_line..start_line].join("\n").trim().is_empty() {
       entries.push((cursor_line, Block::RawSource(lines[cursor_line..start_line].join("\n"))));
     }
-    let block = convert_block(&events[start_idx..=end_idx], &body)
+    let block = convert_block(&events[start_idx..=end_idx], &body, &wiki_spans)
       .unwrap_or_else(|| Block::RawSource(lines[start_line..end_line].join("\n")));
     entries.push((start_line, block));
     cursor_line = end_line;
@@ -308,11 +326,22 @@ struct Builder {
   lost: bool,
 }
 
-fn convert_block(events: &[(Event, std::ops::Range<usize>)], source: &str) -> Option<Block> {
+fn convert_block(
+  events: &[(Event, std::ops::Range<usize>)],
+  source: &str,
+  wiki_spans: &[std::ops::Range<usize>],
+) -> Option<Block> {
   let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], depth: 0, lost: false };
   for (event, range) in events {
     let authored = &source[range.clone()];
     match event {
+      Event::Text(text)
+        if !matches!(builder.stack.last(), Some(Frame::CodeBlock { .. } | Frame::ImageAlt { .. }))
+          && touches_span(wiki_spans, range) =>
+      {
+        builder.push_wiki_text(text, range.clone(), source, wiki_spans)?;
+        continue;
+      }
       Event::InlineMath(tex) | Event::DisplayMath(tex)
         if !matches!(builder.stack.last(), Some(Frame::ImageAlt { .. })) =>
       {
@@ -731,6 +760,64 @@ impl Builder {
         }
       }
     }
+  }
+}
+
+fn touches_span(spans: &[std::ops::Range<usize>], range: &std::ops::Range<usize>) -> bool {
+  let index = spans.partition_point(|span| span.end <= range.start);
+  spans.get(index).is_some_and(|span| span.start < range.end)
+}
+
+impl Builder {
+  /// A text event that covers part of one or more wiki link spans: the text
+  /// outside them stays text, and each span that starts here becomes one link
+  /// run. Its reference keeps the authored inner text, so an unedited link is
+  /// written back as it was (see `document_view.cpp`).
+  fn push_wiki_text(
+    &mut self,
+    text: &str,
+    range: std::ops::Range<usize>,
+    source: &str,
+    spans: &[std::ops::Range<usize>],
+  ) -> Option<()> {
+    let literal = source.get(range.clone()) == Some(text);
+    let mut at = range.start;
+    let mut index = spans.partition_point(|span| span.end <= range.start);
+    while let Some(span) = spans.get(index) {
+      if span.start >= range.end {
+        break;
+      }
+      if span.start > at && literal {
+        self.push_text(&source[at..span.start]);
+      }
+      if span.start >= range.start {
+        let inner = &source[span.start + 2..span.end - 2];
+        if let Some(target) = crate::wikilink::parse_inner(inner) {
+          let label = target.label(inner);
+          let display = target.display(inner);
+          let link = Link {
+            href: format!("{}{}", crate::wikilink::WIKILINK_SCHEME, label),
+            title: None,
+            reference: Some(Reference {
+              kind: ReferenceKind::Wiki,
+              label,
+              text_source: inner.to_string(),
+              source_id: span.start,
+            }),
+          };
+          self.push_inline(|mut marks| {
+            marks.link = Some(link);
+            Inline::Text { text: display, marks }
+          })?;
+        }
+      }
+      at = span.end.min(range.end).max(at);
+      index += 1;
+    }
+    if at < range.end && literal {
+      self.push_text(&source[at..range.end]);
+    }
+    Some(())
   }
 }
 
