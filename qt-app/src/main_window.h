@@ -51,6 +51,11 @@ class MainWindow : public QMainWindow {
   // history, dirty state, scroll and selection are kept. Returns the bridge
   // result ({ok, path, name, isDir, sessionPath} or {ok: false, code, message}).
   QJsonObject renameEntry(const QString& path, const QString& newName);
+  // The file panel's rename and move: when wiki links in the open folder
+  // point at the note (or at notes in the folder), asks first whether to
+  // update them, then renames through renameEntry() and rewrites them. A
+  // cancelled rename returns {ok: false, code: "CANCELLED"} with no message.
+  QJsonObject renameWithLinks(const QString& path, const QString& newName);
   WikiIndex* wikiIndex() const { return wikiIndex_; }
   QString documentPath() const { return documentPath_; }
   // Shows a folder in the file panel and remembers it for the next launch.
@@ -221,6 +226,22 @@ class MainWindow : public QMainWindow {
   void showError(const QString& message);
   void showOpenError(const QString& message);
   void openLink(const QString& href);
+  // Wiki links: what renaming or moving notes does to the links at them.
+  struct WikiRename {
+    QVector<QPair<QString, QString>> moves;
+    // File (its path after the moves) -> [{id, note, target}].
+    QHash<QString, QJsonArray> edits;
+    QStringList files;
+    int count = 0;
+    // The open document's path before the moves, and its links' new notes.
+    QString document;
+    std::function<QString(const QString& note, const QString& fromPath)> retarget;
+  };
+  WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves);
+  // Asks about a plan with links: 2 update them, 3 only rename, 1 cancel.
+  int confirmWikiRename(const WikiRename& plan, const QString& name, bool move);
+  void applyWikiRename(const WikiRename& plan);
+  int retargetOpenDocument(const WikiRename& plan);
   void openWikiLink(const QString& label);
   void openBacklink(const WikiBacklink& backlink);
   void revealPendingWikiTarget(int attempt = 0);

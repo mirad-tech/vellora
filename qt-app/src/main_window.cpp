@@ -31,7 +31,9 @@
 #include <QStringDecoder>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <QSet>
 #include <QTextBlock>
+#include <memory>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -59,6 +61,23 @@ const QString kWikiLinkScheme = QStringLiteral("vellora-wikilink:");
 
 QString wikiPathKey(const QString& path) { return WikiIndex::normalizedPath(path).toCaseFolded(); }
 
+// Replaces only the part of `editor` that differs from `text`, as one undo
+// step, so the caret and the rest of the undo history stay where they were.
+void replaceChangedText(QPlainTextEdit* editor, const QString& text) {
+  const QString old = editor->toPlainText();
+  if (old == text) return;
+  int head = 0;
+  const int shortest = qMin(old.size(), text.size());
+  while (head < shortest && old.at(head) == text.at(head)) ++head;
+  int tail = 0;
+  while (tail < shortest - head && old.at(old.size() - 1 - tail) == text.at(text.size() - 1 - tail)) ++tail;
+  QTextCursor cursor(editor->document());
+  cursor.beginEditBlock();
+  cursor.setPosition(head);
+  cursor.setPosition(old.size() - tail, QTextCursor::KeepAnchor);
+  cursor.insertText(text.mid(head, text.size() - tail - head));
+  cursor.endEditBlock();
+}
 
 QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
@@ -1489,9 +1508,16 @@ void MainWindow::runTreeWork(bool showErrors) {
   // A dialog, save, open or IME composition owns the session path right now.
   // Keep the names the user typed and retry when that work ends.
   while (!pendingRenames_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !compositionActive()) {
-    const PendingRename next = pendingRenames_.takeFirst();
-    const QJsonObject result = renameEntry(next.path, next.name);
-    if (!result.value("ok").toBool()) pendingErrors_ << result.value("message").toString();
+    const PendingRename next = pendingRenames_.first();
+    // A rename that updates wiki links asks first: outside the input event.
+    if (!showErrors && !planWikiRename({{next.path, QFileInfo(FileTreePanel::normalizedPath(next.path)).absolutePath() +
+                                                         QLatin1Char('/') + next.name}})
+                             .files.isEmpty())
+      break;
+    pendingRenames_.removeFirst();
+    const QJsonObject result = renameWithLinks(next.path, next.name);
+    const QString message = result.value("message").toString();
+    if (!result.value("ok").toBool() && !message.isEmpty()) pendingErrors_ << message;
   }
   // ask() refuses to stack dialogs, so an error waits for any open one to close.
   if (showErrors) {
@@ -1563,6 +1589,14 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
             .arg(examples.join(ui::tr("、")), destination);
     if (ask(ui::tr("移动文件"), message, ui::tr("仍然移动"), ui::tr("取消")) != 2) return;
   }
+  const QString moved = FileTreePanel::normalizedPath(path);
+  const WikiRename plan = planWikiRename(
+      {{moved, FileTreePanel::normalizedPath(directory) + QLatin1Char('/') + QFileInfo(moved).fileName()}});
+  int answer = 3;
+  if (!plan.files.isEmpty()) {
+    answer = confirmWikiRename(plan, target.value("name").toString(), true);
+    if (answer == 1) return;
+  }
   // Windows refuses to move a folder the file panel is watching.
   const QJsonObject result = runTreeMutation(folder, path, [&] { return bridge::moveEntry(path, directory); });
   if (!result.value("ok").toBool()) {
@@ -1572,6 +1606,8 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // A new file the user moved is theirs to keep, as after a rename.
   pruneFreshFiles(path, target.value("path").toString());
   retargetSessionPath(result.value("sessionPath").toString());
+  wikiIndex_->applyMoves(plan.moves);
+  if (answer == 2) applyWikiRename(plan);
   wikiIndex_->refresh();
 }
 
@@ -2527,6 +2563,155 @@ QString MainWindow::folderRelative(const QString& path) const {
   if (!root.isEmpty() && normal.startsWith(root + QLatin1Char('/'), Qt::CaseInsensitive))
     return normal.mid(root.size() + 1);
   return QFileInfo(normal).fileName();
+}
+
+MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, QString>>& moves) {
+  WikiRename plan;
+  plan.moves = moves;
+  plan.document = documentPath_;
+  if (!wikiIndex_ || !wikiIndex_->ready()) return plan;
+  QSet<QString> oldKeys;
+  const QStringList paths = wikiIndex_->paths();
+  for (const QString& path : paths)
+    if (wikiPathKey(WikiIndex::movedPath(path, moves)) != wikiPathKey(path)) oldKeys.insert(wikiPathKey(path));
+  if (oldKeys.isEmpty()) return plan;
+  // The folder as it is, and as it will be: a link is updated only when what
+  // it names now moves, and it gets the shortest text that still names it.
+  auto before = std::make_shared<WikiIndex>();
+  before->copyFrom(*wikiIndex_);
+  auto after = std::make_shared<WikiIndex>();
+  after->copyFrom(*wikiIndex_);
+  after->applyMoves(moves);
+  plan.retarget = [before, after, moves, oldKeys](const QString& note, const QString& fromPath) -> QString {
+    const QString target = before->resolve(note, fromPath);
+    if (target.isEmpty() || !oldKeys.contains(wikiPathKey(target))) return {};
+    const QString newPath = WikiIndex::movedPath(target, moves);
+    const QString from = WikiIndex::movedPath(fromPath, moves);
+    QString written = note.trimmed();
+    written.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const int slash = written.lastIndexOf(QLatin1Char('/'));
+    const QString name = WikiIndex::noteName(newPath);
+    // Keep the folders the link was written with while they still lead there.
+    const QString kept = slash >= 0 ? written.left(slash + 1) + name : name;
+    const QString chosen = wikiPathKey(after->resolve(kept, from)) == wikiPathKey(newPath)
+        ? kept : after->targetFor(newPath, from);
+    if (chosen == written || chosen.contains(QLatin1Char('#')) || chosen.contains(QLatin1Char('|')) ||
+        chosen.contains(QLatin1Char('[')) || chosen.contains(QLatin1Char(']')))
+      return {};
+    return chosen;
+  };
+  const QString documentKey = documentPath_.isEmpty() ? QString() : wikiPathKey(documentPath_);
+  for (const QString& path : paths) {
+    // The open document's links are counted from what the editor holds.
+    if (wikiPathKey(path) == documentKey) continue;
+    const WikiNote* note = wikiIndex_->note(path);
+    if (!note) continue;
+    QJsonArray edits;
+    for (const WikiLinkRef& link : note->links) {
+      if (link.note.isEmpty()) continue;
+      const QString next = plan.retarget(link.note, path);
+      if (next.isEmpty()) continue;
+      edits.append(QJsonObject{{"id", link.id}, {"note", link.note}, {"target", next}});
+    }
+    if (edits.isEmpty()) continue;
+    const QString file = WikiIndex::movedPath(path, moves);
+    plan.edits.insert(file, edits);
+    plan.files << file;
+    plan.count += int(edits.size());
+  }
+  if (!documentKey.isEmpty() && wikiIndex_->isInside(documentPath_) && !compositionActive()) {
+    collectDraft(false);
+    int count = 0;
+    for (const WikiLinkRef& link : WikiIndex::linksFrom(bridge::wikiScan(currentMarkdown())))
+      if (!link.note.isEmpty() && !plan.retarget(link.note, documentPath_).isEmpty()) ++count;
+    if (count > 0) {
+      plan.files << WikiIndex::movedPath(documentPath_, moves);
+      plan.count += count;
+    }
+  }
+  std::sort(plan.files.begin(), plan.files.end(),
+            [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
+  return plan;
+}
+
+int MainWindow::confirmWikiRename(const WikiRename& plan, const QString& name, bool move) {
+  QStringList files;
+  for (const QString& file : plan.files) files << QStringLiteral("· ") + folderRelative(file);
+  const QString message = ui::tr("其他笔记里有指向“%1”的链接。").arg(name) + QLatin1Char('\n') +
+                          ui::tr("将更新 %1中的 %2：")
+                              .arg(ui::tr("%n 个文件", int(plan.files.size())), ui::tr("%n 处引用", plan.count)) +
+                          QStringLiteral("\n\n") + files.join(QLatin1Char('\n'));
+  return ask(move ? ui::tr("移动笔记") : ui::tr("重命名笔记"), message, ui::tr("更新链接"), ui::tr("取消"), false,
+             move ? ui::tr("仅移动") : ui::tr("仅重命名"));
+}
+
+int MainWindow::retargetOpenDocument(const WikiRename& plan) {
+  if (documentPath_.isEmpty() || !plan.retarget || plan.document.isEmpty() || compositionActive()) return 0;
+  collectDraft(false);
+  const bool wasDirty = dirty_;
+  const QString from = plan.document;
+  int changed = 0;
+  if (documentMode_) {
+    changed = documentView_->retargetWikiLinks([&](const QString& label) {
+      const QString note = WikiIndex::splitLabel(label).first;
+      return note.isEmpty() ? QString() : plan.retarget(note, from);
+    });
+  } else {
+    const QString text = sourceView_->toPlainText();
+    QJsonArray edits;
+    for (const WikiLinkRef& link : WikiIndex::linksFrom(bridge::wikiScan(text))) {
+      if (link.note.isEmpty()) continue;
+      const QString next = plan.retarget(link.note, from);
+      if (!next.isEmpty()) edits.append(QJsonObject{{"id", link.id}, {"note", link.note}, {"target", next}});
+    }
+    if (!edits.isEmpty()) {
+      const QJsonObject rewritten = bridge::wikiRewrite(text, edits);
+      changed = rewritten.value("changed").toInt();
+      if (changed > 0) replaceChangedText(sourceView_, rewritten.value("content").toString());
+    }
+  }
+  if (changed == 0) return 0;
+  collectDraft(false);
+  // A document without other changes is saved, so the folder matches;
+  // unsaved edits stay unsaved, with the links updated in them.
+  if (!wasDirty) save();
+  else noteDocumentEdited();
+  return changed;
+}
+
+void MainWindow::applyWikiRename(const WikiRename& plan) {
+  QStringList failures;
+  const QString documentKey = documentPath_.isEmpty() ? QString() : wikiPathKey(documentPath_);
+  for (const QString& file : plan.files) {
+    if (wikiPathKey(file) == documentKey) continue;
+    const QJsonObject result = bridge::wikiRewriteFile(file, plan.edits.value(file));
+    if (result.value("ok").toBool()) wikiIndex_->updateFile(file);
+    else failures << ui::tr("%1：%2").arg(folderRelative(file), result.value("message").toString());
+  }
+  retargetOpenDocument(plan);
+  if (!failures.isEmpty()) {
+    ask(ui::tr("部分链接没有更新"),
+        ui::tr("这些文件无法写入，里面的链接仍是原来的名称：") + QStringLiteral("\n\n") + failures.join(QLatin1Char('\n')),
+        ui::tr("知道了"), QString());
+  }
+}
+
+QJsonObject MainWindow::renameWithLinks(const QString& path, const QString& newName) {
+  if (isBusy()) return renameEntry(path, newName);
+  const QString normal = FileTreePanel::normalizedPath(path);
+  const WikiRename plan = planWikiRename({{normal, QFileInfo(normal).absolutePath() + QLatin1Char('/') + newName}});
+  int answer = 3;
+  if (!plan.files.isEmpty() && QFileInfo(normal).fileName() != newName) {
+    answer = confirmWikiRename(plan, QFileInfo(normal).fileName(), false);
+    if (answer == 1) return QJsonObject{{"ok", false}, {"code", "CANCELLED"}, {"message", QString()}};
+  }
+  const QJsonObject result = renameEntry(path, newName);
+  if (!result.value("ok").toBool()) return result;
+  wikiIndex_->applyMoves(plan.moves);
+  if (answer == 2) applyWikiRename(plan);
+  wikiIndex_->refresh();
+  refreshBacklinks();
+  return result;
 }
 
 void MainWindow::openWikiLink(const QString& label) {

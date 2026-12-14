@@ -126,6 +126,10 @@ class DocumentView : public QAbstractScrollArea {
   // Replaces the `typed` characters before the caret with a wiki link whose
   // inner text is `inner`, and puts the caret after it.
   bool completeWikiLink(int typed, const QString& inner);
+  // Points wiki links at other notes: `retarget(label)` returns the new note
+  // for a link's label, or an empty string to keep it. Shown text follows when
+  // it was the target; an alias stays. One undo step. Returns links changed.
+  int retargetWikiLinks(const std::function<QString(const QString& label)>& retarget);
   // Keys go here first while a completion list is open; true when taken.
   std::function<bool(QKeyEvent*)> keyInterceptor;
   bool editMathAt(int position);

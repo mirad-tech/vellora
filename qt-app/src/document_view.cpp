@@ -486,6 +486,19 @@ QString wikiLabel(const QString& inner) {
   const int at = wikiAliasSplit(inner);
   return (at >= 0 ? inner.left(at) : inner).trimmed();
 }
+// The inner text with its note part replaced, spacing, #heading and |alias kept.
+QString wikiRetarget(const QString& inner, const QString& note) {
+  const int aliasAt = wikiAliasSplit(inner);
+  const int targetEnd = aliasAt >= 0 ? aliasAt : int(inner.size());
+  int noteEnd = inner.left(targetEnd).indexOf(QLatin1Char('#'));
+  if (noteEnd < 0) noteEnd = targetEnd;
+  const QString part = inner.left(noteEnd);
+  int lead = 0;
+  while (lead < part.size() && part.at(lead).isSpace()) ++lead;
+  int tail = part.size();
+  while (tail > lead && part.at(tail - 1).isSpace()) --tail;
+  return part.left(lead) + note + part.mid(tail) + inner.mid(noteEnd);
+}
 bool validWikiInner(const QString& inner) {
   if (inner.contains(QLatin1Char('[')) || inner.contains(QLatin1Char(']')) || inner.contains(QLatin1Char('\n')) ||
       inner.contains(QChar::LineSeparator) || inner.contains(QChar::ParagraphSeparator) ||
@@ -6330,4 +6343,59 @@ void DocumentView::convertTypedWikiLink() {
   range.setPosition(block.position() + local, QTextCursor::KeepAnchor);
   range.insertText(wikiDisplay(inner), format);
   cursor_.setPosition(range.position());
+}
+
+int DocumentView::retargetWikiLinks(const std::function<QString(const QString& label)>& retarget) {
+  if (document_ == nullptr || empty_) return 0;
+  struct Change {
+    int start;
+    int end;
+    QTextCharFormat format;
+    QString text;
+  };
+  QVector<Change> changes;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd();) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !fragment.charFormat().hasProperty(WikiLinkProperty)) { ++it; continue; }
+      const QVariant identity = fragment.charFormat().property(LinkReferenceProperty);
+      const int start = fragment.position();
+      int end = start + fragment.length();
+      QString shown = fragment.text();
+      for (++it; !it.atEnd() && it.fragment().charFormat().property(LinkReferenceProperty) == identity; ++it) {
+        end = it.fragment().position() + it.fragment().length();
+        shown += it.fragment().text();
+      }
+      QVariantMap reference = identity.toMap();
+      const QString label = reference.value(QStringLiteral("label")).toString();
+      const QString note = retarget(label);
+      if (note.isEmpty()) continue;
+      const QString inner = reference.value(QStringLiteral("textSource")).toString();
+      const QString newInner = wikiRetarget(inner, note);
+      if (newInner == inner) continue;
+      QTextCharFormat format = fragment.charFormat();
+      const qlonglong id = reference.value(QStringLiteral("sourceId")).toLongLong();
+      setWikiLinkFormat(format, newInner, id);
+      // Shown text that was the old target follows the new one.
+      const QString text = shown == wikiDisplay(inner) ? wikiDisplay(newInner) : shown;
+      changes.append({start, end, format, text});
+    }
+  }
+  if (changes.isEmpty()) return 0;
+  const int caret = cursor_.position();
+  int shift = 0;
+  QTextCursor edit(document_);
+  edit.beginEditBlock();
+  for (int i = changes.size() - 1; i >= 0; --i) {
+    const Change& change = changes.at(i);
+    edit.setPosition(change.start);
+    edit.setPosition(change.end, QTextCursor::KeepAnchor);
+    edit.insertText(change.text, change.format);
+    if (change.end <= caret) shift += int(change.text.size()) - (change.end - change.start);
+  }
+  edit.endEditBlock();
+  cursor_ = QTextCursor(document_);
+  cursor_.setPosition(qBound(0, caret + shift, document_->characterCount() - 1));
+  viewport()->update();
+  return int(changes.size());
 }
