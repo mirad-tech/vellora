@@ -2,9 +2,14 @@
 
 中文 | [English](README.en.md)
 
-Markdown 阅读与编辑器，支持 Windows 和 Linux，另有 macOS 预览版。
+Vellora（双 L）是开源的原生 Markdown 编辑器：打开就是排版好的文档，直接在上面改，按 `F6` 切换源码。C++ / Qt 6 界面加 Rust 内核，默认不联网。支持 Windows 和 Linux，另有 macOS 预览版。
 
-[官网](https://mirad-tech.github.io/vellora/)
+[官网](https://mirad-tech.github.io/vellora/) · [下载最新版](https://github.com/mirad-tech/vellora/releases/latest)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-zh.jpg">
+  <img src="site/assets/shot-light-zh.jpg" alt="Vellora 界面：左侧文件树，右侧是排版好的文档" width="840">
+</picture>
 
 ## 功能
 
