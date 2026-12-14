@@ -176,6 +176,12 @@ class Toolbar : public QWidget {
  public:
   explicit Toolbar(QWidget* parent = nullptr);
   void setDocumentName(const QString& name, const QString& status, bool unsaved);
+  // "· N links" after the status line; 0 hides it.
+  void setBacklinkCount(int count);
+  int backlinkCount() const { return backlinkCount_; }
+  QToolButton* backlinksButton() const { return backlinksButton_; }
+  // Drawn pressed while the backlinks card is open.
+  void setBacklinksOpen(bool open);
   void setMode(int mode);
   void setBusy(bool busy);
   void setDocumentAvailable(bool available);
@@ -198,6 +204,7 @@ class Toolbar : public QWidget {
   void searchRequested();
   void sidebarRequested();
   void settingsRequested();
+  void backlinksRequested();
   void modeChanged(int mode);
 
  private:
@@ -213,6 +220,8 @@ class Toolbar : public QWidget {
   QToolButton* openButton_ = nullptr;
   QLabel* nameLabel_ = nullptr;
   QLabel* statusLabel_ = nullptr;
+  QToolButton* backlinksButton_ = nullptr;
+  int backlinkCount_ = 0;
   QToolButton* saveButton_ = nullptr;
   QIcon saveIconMuted_;
   QIcon saveIconLight_;

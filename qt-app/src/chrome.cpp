@@ -1217,6 +1217,14 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
   nameLabel_->setTextFormat(Qt::PlainText);
   statusLabel_ = new QLabel(ui::tr("未打开文件"), identity);
   statusLabel_->setTextFormat(Qt::PlainText);
+  // How many links in the folder point at this note; a click lists them.
+  backlinksButton_ = new QToolButton(identity);
+  backlinksButton_->setObjectName(QStringLiteral("backlinkCount"));
+  backlinksButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  backlinksButton_->setCursor(Qt::PointingHandCursor);
+  backlinksButton_->setFocusPolicy(Qt::TabFocus);
+  backlinksButton_->hide();
+  connect(backlinksButton_, &QToolButton::clicked, this, &Toolbar::backlinksRequested);
 
   // The stylesheet centres the switch in the toolbar's middle grid column, so it
   // is positioned manually instead of being part of the flex row.
@@ -1282,6 +1290,15 @@ void Toolbar::applyTheme() {
                                 .arg(theme::text().name()));
   statusLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;")
                                   .arg((statusMuted_ ? theme::muted() : theme::faint()).name()));
+  // Same colour and size as the status beside it; it lights up under the pointer.
+  backlinksButton_->setStyleSheet(QStringLiteral(
+      "QToolButton#backlinkCount { border: 0; border-radius: 4px; background: transparent; color: %1;"
+      "  font-size: 11px; padding: 0 4px; }"
+      "QToolButton#backlinkCount:hover, QToolButton#backlinkCount[open=\"true\"] { background: %2; color: %3; }"
+      "QToolButton#backlinkCount:pressed { background: %4; }"
+      "QToolButton#backlinkCount:focus { outline: 0; }")
+      .arg((statusMuted_ ? theme::muted() : theme::faint()).name(), theme::rgbaCss(theme::hover()),
+           theme::text().name(), theme::rgbaCss(theme::pressed())));
 
   const QString saveBody = QStringLiteral(
       "<path d='M5 3.5h8.5l3 3v8.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5Z'/>"
@@ -1345,17 +1362,29 @@ void Toolbar::layoutControls() {
   saveButton_->move(width() - 192, y);
   identity_->setGeometry(narrow ? QRect(20, 43, width() - 40, 28)
                                : QRect(88, 10, qMax(0, mode_->x() - 96), 32));
+  // "Markdown document · 3 links": the count follows the status text.
+  const bool counted = backlinkCount_ > 0;
+  const QString status = counted ? documentStatus_ + QStringLiteral(" ·") : documentStatus_;
+  backlinksButton_->ensurePolished();
+  const int countWidth = counted ? backlinksButton_->fontMetrics().horizontalAdvance(backlinksButton_->text()) + 8 : 0;
+  const int statusText = statusLabel_->fontMetrics().horizontalAdvance(status);
+  int countX = 0;
   if (narrow) {
-    const int statusWidth = qMin(identity_->width() * 45 / 100, statusLabel_->fontMetrics().horizontalAdvance(documentStatus_) + 6);
+    const int statusWidth = qMin(identity_->width() * 45 / 100, statusText + 6 + countWidth);
     const int nameWidth = qMin(identity_->width() - statusWidth - 8, nameLabel_->fontMetrics().horizontalAdvance(documentName_) + 6);
     nameLabel_->setGeometry(0, 0, qMax(0, nameWidth), 22);
-    statusLabel_->setGeometry(nameWidth + 8, 0, statusWidth, 22);
+    statusLabel_->setGeometry(nameWidth + 8, 0, qMax(0, statusWidth - countWidth), 22);
+    countX = statusLabel_->x() + qMin(statusLabel_->width(), statusText + 1);
+    backlinksButton_->setGeometry(countX, 3, countWidth, 16);
   } else {
     nameLabel_->setGeometry(0, 0, identity_->width(), 17);
-    statusLabel_->setGeometry(0, 18, identity_->width(), 14);
+    statusLabel_->setGeometry(0, 18, qMax(0, identity_->width() - countWidth), 14);
+    countX = qMin(statusLabel_->width(), statusText + 1);
+    backlinksButton_->setGeometry(countX, 16, countWidth, 17);
   }
+  backlinksButton_->setVisible(counted && countWidth <= identity_->width());
   nameLabel_->setText(nameLabel_->fontMetrics().elidedText(documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_, Qt::ElideRight, nameLabel_->width()));
-  statusLabel_->setText(statusLabel_->fontMetrics().elidedText(documentStatus_, Qt::ElideRight, statusLabel_->width()));
+  statusLabel_->setText(statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width()));
   mode_->raise();
 }
 
@@ -1370,6 +1399,23 @@ void Toolbar::setDocumentName(const QString& name, const QString& status, bool u
   saveButton_->setProperty("primary", unsaved);
   syncSaveIcon();
   repolish(saveButton_);
+}
+
+void Toolbar::setBacklinkCount(int count) {
+  count = qMax(0, count);
+  if (count == backlinkCount_) return;
+  backlinkCount_ = count;
+  const QString text = count > 0 ? ui::tr("%n 处引用", count) : QString();
+  backlinksButton_->setText(text);
+  backlinksButton_->setAccessibleName(text);
+  if (count == 0) setBacklinksOpen(false);
+  layoutControls();
+}
+
+void Toolbar::setBacklinksOpen(bool open) {
+  if (backlinksButton_->property("open").toBool() == open) return;
+  backlinksButton_->setProperty("open", open);
+  repolish(backlinksButton_);
 }
 
 void Toolbar::setMode(int mode) { mode_->setCurrent(mode, false); }
@@ -1961,4 +2007,5 @@ void Toolbar::refreshShortcutHints() {
   settingsButton_->setToolTip(withShortcut(ui::tr("设置"), shortcuts::Action::Settings));
   openButton_->setToolTip(withShortcut(openButton_->accessibleName(), shortcuts::Action::Open));
   saveButton_->setToolTip(withShortcut(saveButton_->accessibleName(), shortcuts::Action::Save));
+  backlinksButton_->setToolTip(withShortcut(ui::tr("查看反向链接"), shortcuts::Action::Backlinks));
 }

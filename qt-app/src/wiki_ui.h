@@ -1,5 +1,5 @@
 // Wiki link interface: the `[[` completion list shared by the document and
-// source views, and the backlinks list in the sidebar.
+// source views, and the backlinks card opened from the top bar.
 #pragma once
 
 #include <QFrame>
@@ -16,6 +16,7 @@ class QKeyEvent;
 class QLabel;
 class QScrollArea;
 class QVBoxLayout;
+class QVariantAnimation;
 
 // A card under the caret listing notes (or one note's headings). It never
 // takes the focus: the editor keeps typing and hands it the navigation keys.
@@ -96,7 +97,9 @@ class WikiCompleter : public QObject {
   QVector<QString> targets_;
 };
 
-// One backlink: the linking note's name and the line around the link.
+// One backlink: the linking note's name and the line around the link, the
+// link itself in the accent colour. Painted whole (fill included), so no
+// platform button look shows through.
 class BacklinkButton : public QPushButton {
   Q_OBJECT
  public:
@@ -105,6 +108,8 @@ class BacklinkButton : public QPushButton {
   bool hasHeightForWidth() const override { return true; }
   int heightForWidth(int width) const override;
   const WikiBacklink& backlink() const { return backlink_; }
+  void setCurrent(bool current);
+  bool isCurrent() const { return current_; }
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -113,27 +118,62 @@ class BacklinkButton : public QPushButton {
  private:
   int contextLines(int width) const;
   WikiBacklink backlink_;
+  bool current_ = false;
 };
 
-class BacklinksPanel : public QFrame {
+// The card under the top bar's "N links" count: who links to the open note.
+// A frameless pop-up window with its own rounded card and shadow; it holds the
+// keyboard while open, so Up, Down and Return choose a row. Esc, a click
+// anywhere else or the shortcut again close it.
+class BacklinksPopup : public QWidget {
   Q_OBJECT
  public:
-  enum class State { NoDocument, NoFolder, Building, Ready };
-  explicit BacklinksPanel(QWidget* parent = nullptr);
-  void setBacklinks(State state, const QVector<WikiBacklink>& backlinks, bool truncated = false);
+  explicit BacklinksPopup(QWidget* parent);
+  void setBacklinks(const QVector<WikiBacklink>& backlinks, bool truncated = false);
+  // Shows the card under `anchor`, left-aligned with it and kept inside the
+  // window `anchor` belongs to.
+  void open(QWidget* anchor);
+  void dismiss();
+  // Follows the anchor after the window or the top bar moved.
+  void reposition();
   int rowCount() const { return int(rows_.size()); }
   BacklinkButton* row(int index) const { return rows_.value(index); }
-  QString emptyText() const;
+  int current() const { return current_; }
+  void setCurrent(int index);
+  // The card itself, inside the room kept around it for its shadow.
+  QWidget* card() const { return card_; }
+  QRect cardGeometry() const;
+  // A press on the anchor just closed the card: that click must not open it
+  // again. Reading it clears it.
+  bool takeClosedByAnchorPress();
   void applyTheme();
 
  signals:
   void backlinkActivated(const WikiBacklink& backlink);
+  void visibilityChanged(bool visible);
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
+  void mousePressEvent(QMouseEvent* event) override;
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
 
  private:
-  QLabel* summary_ = nullptr;
-  QLabel* empty_ = nullptr;
+  void activate(int index);
+  void watch(bool on);
+  QPointer<QWidget> anchor_;
+  QVector<QPointer<QWidget>> watched_;
+  QFrame* card_ = nullptr;
   QLabel* note_ = nullptr;
   QScrollArea* scroll_ = nullptr;
   QVBoxLayout* list_ = nullptr;
   QVector<BacklinkButton*> rows_;
+  int current_ = -1;
+  qint64 anchorPressAt_ = -1;
+  QVariantAnimation* entrance_ = nullptr;
+  // Where reposition() put the window, and how far above it the entrance
+  // animation holds it for now.
+  QPoint placed_;
+  int entranceLift_ = 0;
 };

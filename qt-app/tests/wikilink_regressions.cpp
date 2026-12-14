@@ -396,27 +396,231 @@ class WikilinkRegressions : public QObject {
     QVERIFY(w.wikiIndex()->contains(root + QStringLiteral("/fresh.md")));
   }
 
-  void backlinksPanelListsAndOpensReferences() {
+  // The backlinks live in the top bar now: "Markdown 文档 · N 处引用" under the
+  // file name, and a card listing them under the count.
+  static Toolbar* toolbar(MainWindow& w) { return w.findChild<Toolbar*>(); }
+  static bool countShown(MainWindow& w) {
+    QToolButton* count = toolbar(w)->backlinksButton();
+    return toolbar(w)->backlinkCount() > 0 && count->isVisibleTo(toolbar(w));
+  }
+
+  void backlinkCountShowsUnderTheNameAndHidesAtZero() {
     const QString root = folder();
     const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
-    write(root + QStringLiteral("/a.md"), "one\n\ntwo [[target]] three\n");
+    write(root + QStringLiteral("/a.md"), "one [[target]] and [[target#T]]\n");
+    write(root + QStringLiteral("/b.md"), "two [[target|alias]]\n");
     const QString lonely = write(root + QStringLiteral("/lonely.md"), "x\n");
     MainWindow w;
     test_helpers::openWindowDoc(w, target, QSize(1200, 800));
     QVERIFY(waitIndex(w));
-    auto* side = w.findChild<SidePanel*>();
-    w.toggleSidebar();
-    side->setCurrentTab(SidePanel::Backlinks);
-    QTRY_VERIFY(side->backlinks()->isVisible());
-    QTRY_COMPARE(side->backlinks()->rowCount(), 1);
-    QCOMPARE(side->backlinks()->row(0)->backlink().name, QStringLiteral("a"));
-    side->backlinks()->row(0)->click();
-    waitIdle(w, 100);
-    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/a.md")), qPrintable(w.documentPath()));
+    QTRY_COMPARE(toolbar(w)->backlinkCount(), 3);
+    QVERIFY(countShown(w));
+    QToolButton* count = toolbar(w)->backlinksButton();
+    QCOMPARE(count->text(), QStringLiteral("3 处引用"));
+    QCOMPARE(count->cursor().shape(), Qt::PointingHandCursor);
+    QVERIFY2(count->toolTip().startsWith(QStringLiteral("查看反向链接 (")), qPrintable(count->toolTip()));
+    // It follows the status text on the same line, which ends in the separator.
+    QLabel* status = nullptr;
+    for (QLabel* label : toolbar(w)->findChildren<QLabel*>())
+      if (label->text().startsWith(QStringLiteral("Markdown 文档"))) status = label;
+    QVERIFY(status);
+    QCOMPARE(status->text(), QStringLiteral("Markdown 文档 ·"));
+    QVERIFY(qAbs(count->geometry().center().y() - status->geometry().center().y()) <= 2);
+    QVERIFY(count->x() >= status->x() + status->fontMetrics().horizontalAdvance(status->text()) - 2);
+    // The sidebar keeps two tabs: files and outline.
+    QStringList tabs;
+    for (QToolButton* tab : w.findChild<SidePanel*>()->findChildren<QToolButton*>(QStringLiteral("sideTab")))
+      tabs << tab->text();
+    QCOMPARE(tabs, (QStringList{QStringLiteral("文件"), QStringLiteral("大纲")}));
+    // Nothing links to this one: no count, and the status line as before.
     w.openPath(lonely);
     waitIdle(w, 50);
-    QTRY_COMPARE(side->backlinks()->rowCount(), 0);
-    QCOMPARE(side->backlinks()->emptyText(), QStringLiteral("还没有其他笔记链接到这里。"));
+    QTRY_COMPARE(toolbar(w)->backlinkCount(), 0);
+    QVERIFY(!count->isVisibleTo(toolbar(w)));
+    QVERIFY(status->text() == QStringLiteral("Markdown 文档"));
+    // Nor without a document.
+    MainWindow empty;
+    empty.resize(1000, 700);
+    empty.show();
+    QTest::qWait(20);
+    QCOMPARE(toolbar(empty)->backlinkCount(), 0);
+    QVERIFY(!toolbar(empty)->backlinksButton()->isVisibleTo(toolbar(empty)));
+    w.toggleBacklinks();
+    QVERIFY(!w.backlinksPopup()->isVisible());
+    // A new link elsewhere shows up without reopening the note.
+    write(root + QStringLiteral("/c.md"), "[[lonely]]\n");
+    w.wikiIndex()->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(toolbar(w)->backlinkCount(), 1, 5000);
+    QTRY_VERIFY(countShown(w));
+    QCOMPARE(count->text(), QStringLiteral("1 处引用"));
+  }
+
+  void clickingTheCountOpensTheCardAndARowOpensItsNote() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    write(root + QStringLiteral("/a.md"), "one\n\ntwo [[target]] three\n");
+    write(root + QStringLiteral("/b.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    BacklinksPopup* card = w.backlinksPopup();
+    QToolButton* count = toolbar(w)->backlinksButton();
+    QTest::mouseClick(count, Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
+    // No heading: the list starts at the card's top.
+    QVERIFY(card->card()->findChildren<QLabel*>().size() == 1);  // the truncation note, hidden
+    QVERIFY(card->row(0)->mapTo(card->card(), QPoint(0, 0)).y() <= 10);
+    QCOMPARE(card->rowCount(), 2);
+    QCOMPARE(card->row(0)->backlink().name, QStringLiteral("a"));
+    QCOMPARE(card->row(0)->backlink().link.context, QStringLiteral("two [[target]] three"));
+    QCOMPARE(QApplication::activePopupWidget(), card);
+    QVERIFY(card->isWindow());
+    QVERIFY(card->windowFlags() & Qt::FramelessWindowHint);
+    QVERIFY(card->testAttribute(Qt::WA_TranslucentBackground));
+    QVERIFY(count->property("open").toBool());
+    // Under the count and left-aligned with it, inside the window.
+    QTRY_VERIFY(card->windowOpacity() > 0.99);
+    // The entrance moves the window, never the card inside it (a card moved
+    // under its shadow effect left a stale strip along its top edge).
+    QCOMPARE(card->card()->pos(), QPoint(28, 18));
+    const QRect cardRect = card->cardGeometry();
+    const QPoint below = count->mapToGlobal(QPoint(0, count->height()));
+    QVERIFY(cardRect.top() >= below.y());
+    QVERIFY(cardRect.top() - below.y() < 16);
+    QCOMPARE(cardRect.left(), below.x());
+    QCOMPARE(cardRect.width(), 340);
+    QVERIFY(QRect(w.mapToGlobal(QPoint(0, 0)), w.size()).contains(cardRect));
+    // The rows use the interface font, never the platform dialog font.
+    QVERIFY(!card->row(0)->font().family().contains(QStringLiteral("MS Shell Dlg")));
+    // A second click on the count closes it again.
+    QTest::mouseClick(count, Qt::LeftButton);
+    QTRY_VERIFY(!card->isVisible());
+    QVERIFY(!count->property("open").toBool());
+    QTest::mouseClick(count, Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
+    card->row(1)->click();
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/b.md")), qPrintable(w.documentPath()));
+    QVERIFY(!card->isVisible());
+  }
+
+  void escAndClicksElsewhereCloseTheCard() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n\nbody\n");
+    write(root + QStringLiteral("/a.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    BacklinksPopup* card = w.backlinksPopup();
+    w.toggleBacklinks();
+    QVERIFY(card->isVisible());
+    QTest::keyClick(card, Qt::Key_Escape);
+    QTRY_VERIFY(!card->isVisible());
+    QVERIFY(same(w.documentPath(), target));
+    // Esc closes the card before an open search bar.
+    w.findChild<DocumentView*>()->setFocus();
+    QTest::keyClick(w.findChild<DocumentView*>(), Qt::Key_F, Qt::ControlModifier);
+    QWidget* search = w.findChild<SearchPanel*>();
+    QTRY_VERIFY(search && search->isVisible());
+    w.toggleBacklinks();
+    QVERIFY(card->isVisible());
+    QTest::keyClick(card, Qt::Key_Escape);
+    QTRY_VERIFY(!card->isVisible());
+    QVERIFY(search->isVisible());
+    // A press in the document closes it and leaves the document as it was.
+    w.toggleBacklinks();
+    QVERIFY(card->isVisible());
+    auto* view = w.findChild<DocumentView*>();
+    QTest::mousePress(view->viewport(), Qt::LeftButton, {}, QPoint(40, 60));
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, QPoint(40, 60));
+    QTRY_VERIFY(!card->isVisible());
+    QVERIFY(same(w.documentPath(), target));
+  }
+
+  void keysChooseARowAndReturnOpensIt() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    write(root + QStringLiteral("/a.md"), "[[target]]\n");
+    write(root + QStringLiteral("/b.md"), "[[target]]\n");
+    write(root + QStringLiteral("/c.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    BacklinksPopup* card = w.backlinksPopup();
+    w.toggleBacklinks();
+    QVERIFY(card->isVisible());
+    QCOMPARE(card->current(), 0);
+    QTest::keyClick(card, Qt::Key_Down);
+    QCOMPARE(card->current(), 1);
+    QVERIFY(card->row(1)->property("current").toBool());
+    QVERIFY(!card->row(0)->property("current").toBool());
+    QTest::keyClick(card, Qt::Key_Up);
+    QTest::keyClick(card, Qt::Key_Up);  // wraps to the last
+    QCOMPARE(card->current(), 2);
+    QTest::keyClick(card, Qt::Key_Return);
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/c.md")), qPrintable(w.documentPath()));
+    QVERIFY(!card->isVisible());
+  }
+
+  void shortcutTogglesTheCardInSourceModeToo() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    write(root + QStringLiteral("/a.md"), "x\n[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800), true);
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source->isVisible());
+    source->setFocus();
+    BacklinksPopup* card = w.backlinksPopup();
+    QTest::keyClick(source, Qt::Key_L, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(card->isVisible());
+    QCOMPARE(QApplication::activePopupWidget(), card);
+    QTest::keyClick(card, Qt::Key_L, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(!card->isVisible());
+    // Closing gives the editor its focus back, its text untouched.
+    QTRY_VERIFY(source->hasFocus());
+    QCOMPARE(source->toPlainText(), QStringLiteral("# T\n"));
+    QTest::keyClick(source, Qt::Key_L, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(card->isVisible());
+    QTest::keyClick(card, Qt::Key_Return);
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/a.md")), qPrintable(w.documentPath()));
+    // The source view selects the link the note was opened from.
+    QTRY_COMPARE(source->textCursor().selectedText(), QStringLiteral("[[target]]"));
+  }
+
+  void longListsScrollInsideASmallWindow() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    for (int i = 0; i < 30; ++i)
+      write(root + QStringLiteral("/n%1.md").arg(i, 2, 10, QLatin1Char('0')), "see [[target]] here\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_COMPARE(toolbar(w)->backlinkCount(), 30);
+    BacklinksPopup* card = w.backlinksPopup();
+    w.toggleBacklinks();
+    QVERIFY(card->isVisible());
+    QTRY_VERIFY(card->windowOpacity() > 0.99);
+    QVERIFY(card->card()->height() <= 420);
+    const auto inside = [&] { return QRect(w.mapToGlobal(QPoint(0, 0)), w.size()).adjusted(8, 8, -8, -8).contains(card->cardGeometry()); };
+    QVERIFY(inside());
+    auto* scroll = card->findChild<QScrollArea*>();
+    QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+    // The chosen row is scrolled into view.
+    QTest::keyClick(card, Qt::Key_End);
+    QCOMPARE(card->current(), 29);
+    QTRY_VERIFY(scroll->verticalScrollBar()->value() > 0);
+    // A smaller window keeps the card inside it.
+    w.resize(520, 380);
+    QTRY_VERIFY(card->isVisible());
+    QTRY_VERIFY(inside());
   }
 };
 

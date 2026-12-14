@@ -29,6 +29,7 @@
 #include <QFileSystemWatcher>
 #include <QFile>
 #include <QStringDecoder>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QtMath>
 #include <QSet>
@@ -101,7 +102,8 @@ QString findDropTarget(const QMimeData* mime, bool* isDir) {
 shortcuts::Action matchWindowShortcut(const QKeyEvent* event) {
   using shortcuts::Action;
   return shortcuts::matchAny(event, {Action::Settings, Action::Save, Action::Open, Action::Find, Action::Replace,
-                                     Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode});
+                                     Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode,
+                                     Action::Backlinks});
 }
 
 // Moves the result out of a finished watcher. watcher->result() returns a copy
@@ -229,7 +231,6 @@ void MainWindow::buildUi() {
   bodyLayout->addWidget(side_);
   fileTree_ = side_->files();
   outline_ = side_->outline();
-  backlinks_ = side_->backlinks();
   content_ = new QWidget(body);
   stack_ = new QStackedLayout(content_);
   stack_->setContentsMargins(0, 0, 0, 0);
@@ -344,7 +345,7 @@ void MainWindow::buildUi() {
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
 
   // Wiki links: the open folder's index, link state in the reading view,
-  // `[[` completion in both views and the backlinks tab.
+  // `[[` completion in both views and the backlinks card under the top bar.
   wikiIndex_ = new WikiIndex(this);
   connect(fileTree_, &FileTreePanel::rootPathChanged, this, [this](const QString& root) { wikiIndex_->setRoot(root); });
   wikiChangedTimer_.setSingleShot(true);
@@ -362,10 +363,13 @@ void MainWindow::buildUi() {
   wikiCompleter_ = new WikiCompleter(wikiIndex_, [this] { return documentPath_; }, this);
   wikiCompleter_->attach(documentView_);
   wikiCompleter_->attach(sourceView_);
-  connect(backlinks_, &BacklinksPanel::backlinkActivated, this, &MainWindow::openBacklink);
-  connect(side_, &SidePanel::currentTabChanged, this, [this](int tab) {
-    if (tab == SidePanel::Backlinks) refreshBacklinks();
+  backlinksPopup_ = new BacklinksPopup(this);
+  connect(backlinksPopup_, &BacklinksPopup::backlinkActivated, this, &MainWindow::openBacklink);
+  connect(backlinksPopup_, &BacklinksPopup::visibilityChanged, this, [this](bool open) {
+    toolbar_->setBacklinksOpen(open);
+    updateToolbarAutoHide();
   });
+  connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(); });
   // Changes other programs make to the folder: looked for when Vellora comes
   // back to the front, and every 15 seconds while it is there.
   wikiRefreshTimer_.setInterval(15000);
@@ -687,7 +691,10 @@ void MainWindow::applyDocument(QJsonObject payload) {
     if (FileTreePanel::samePath(real, documentPath_)) fileTree_->beginRename(created);
   }
   refreshBacklinks();
-  if (!wikiReveal_.path.isEmpty()) QTimer::singleShot(0, this, [this] { revealPendingWikiTarget(); });
+  // Two turns later: a document opened in the source view first places its
+  // caret at the reading position (queued by the switch), then the link.
+  if (!wikiReveal_.path.isEmpty())
+    QTimer::singleShot(0, this, [this] { QTimer::singleShot(0, this, [this] { revealPendingWikiTarget(); }); });
 }
 
 void MainWindow::showSourceMode() { setMode(kModeSource); }
@@ -850,6 +857,7 @@ void MainWindow::refreshIdentity() {
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
   toolbar_->setDocumentName(documentName_, status, dirty_);
+  refreshBacklinkCount();
   toolbar_->setDocumentAvailable(!documentPath_.isEmpty());
   toolbar_->setBusy(busy_ || isAsyncBusy());
   toolbar_->setSaveEnabled(!documentPath_.isEmpty() && dirty_ && !busy_ && !isAsyncBusy());
@@ -1448,7 +1456,6 @@ void MainWindow::finishSidebarMotion() {
 }
 
 void MainWindow::sidebarShown() {
-  refreshBacklinks();
   // The outline is only kept current while it is on screen.
   if (applying_ || !outline_->isVisible()) return;
   collectDraft(false);
@@ -1718,9 +1725,7 @@ void MainWindow::restoreWorkspace() {
   const QString folder = app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
   if (!folder.isEmpty() && QFileInfo(folder).isDir()) fileTree_->setRootPath(folder);
   const QString tab = settings->value(QStringLiteral("sidebar/tab")).toString();
-  side_->setCurrentTab(tab == QStringLiteral("outline")     ? SidePanel::Outline
-                       : tab == QStringLiteral("backlinks") ? SidePanel::Backlinks
-                                                            : SidePanel::Files);
+  side_->setCurrentTab(tab == QStringLiteral("outline") ? SidePanel::Outline : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
   lastFile_ = app_settings::loadLastFile(*settings);
   lastViewSource_ = app_settings::loadLastViewSource(*settings);
@@ -1786,9 +1791,7 @@ void MainWindow::saveWorkspace() {
   app_settings::saveFolder(*settings, QStringLiteral("sidebar/root"), fileTree_->rootPath());
   settings->setValue(QStringLiteral("sidebar/visible"), sidePreferred_);
   const SidePanel::Tab tab = side_->preferredTab();
-  settings->setValue(QStringLiteral("sidebar/tab"), tab == SidePanel::Outline     ? QStringLiteral("outline")
-                                                    : tab == SidePanel::Backlinks ? QStringLiteral("backlinks")
-                                                                                  : QStringLiteral("files"));
+  settings->setValue(QStringLiteral("sidebar/tab"), tab == SidePanel::Outline ? QStringLiteral("outline") : QStringLiteral("files"));
 }
 
 void MainWindow::positionSearchPanel() {
@@ -1885,6 +1888,8 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
   // Document shortcuts (open, find, mode, sidebar) leave the settings page first;
   // saving works from either.
   if(settingsPage_&&action!=Action::Count&&action!=Action::Settings&&action!=Action::Save)closeSettings();
+  // Any other window shortcut closes the backlinks card first.
+  if(action!=Action::Count&&action!=Action::Backlinks&&backlinksPopup_->isVisible())backlinksPopup_->dismiss();
   if(event->key()==Qt::Key_Escape&&event->modifiers()==Qt::NoModifier){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
   switch(action) {
     case Action::Open: chooseFile(); return;
@@ -1895,6 +1900,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::RevealFile: showFiles(true); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
+    case Action::Backlinks: toggleBacklinks(); return;
     default: break;
   }
   QMainWindow::keyPressEvent(event);
@@ -2389,6 +2395,7 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
   if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
+  if (backlinksPopup_ && backlinksPopup_->isVisible()) return false;
   return true;
 }
 
@@ -2772,7 +2779,6 @@ void MainWindow::openWikiLink(const QString& label) {
 
 void MainWindow::openBacklink(const WikiBacklink& backlink) {
   if (isAsyncBusy() || modalOpen_) return;
-  if (sideFloating_) setSidebarVisible(false, false);
   const QString label = backlink.link.heading.isEmpty()
       ? backlink.link.note : backlink.link.note + QLatin1Char('#') + backlink.link.heading;
   wikiReveal_ = WikiReveal{backlink.path, QString(), backlink.link.id, backlink.link.line, backlink.link.column, label};
@@ -2780,7 +2786,8 @@ void MainWindow::openBacklink(const WikiBacklink& backlink) {
     revealPendingWikiTarget();
     return;
   }
-  openPath(backlink.path, false, true);
+  // Opened from the source view, the note opens there too, its link selected.
+  openPath(backlink.path, !documentMode_, true);
 }
 
 void MainWindow::revealPendingWikiTarget(int attempt) {
@@ -2843,12 +2850,41 @@ bool MainWindow::revealHeadingNamed(const QString& heading) {
 }
 
 void MainWindow::refreshBacklinks() {
-  if (!backlinks_ || !wikiIndex_) return;
-  // Kept current only while it is on screen; showing the tab refreshes it.
-  if (!backlinks_->isVisible()) return;
-  using State = BacklinksPanel::State;
-  if (documentPath_.isEmpty()) backlinks_->setBacklinks(State::NoDocument, {});
-  else if (wikiIndex_->root().isEmpty()) backlinks_->setBacklinks(State::NoFolder, {});
-  else if (!wikiIndex_->ready()) backlinks_->setBacklinks(State::Building, {});
-  else backlinks_->setBacklinks(State::Ready, wikiIndex_->backlinks(documentPath_), wikiIndex_->truncated());
+  if (!backlinksPopup_ || !wikiIndex_) return;
+  // The top bar's count follows the index; so does the card while it is open.
+  QVector<WikiBacklink> backlinks;
+  if (!documentPath_.isEmpty() && !wikiIndex_->root().isEmpty() && wikiIndex_->ready())
+    backlinks = wikiIndex_->backlinks(documentPath_);
+  backlinkCount_ = int(backlinks.size());
+  backlinkCountPath_ = documentPath_;
+  if (backlinksPopup_->isVisible()) {
+    if (backlinks.isEmpty()) backlinksPopup_->dismiss();
+    else backlinksPopup_->setBacklinks(backlinks, wikiIndex_->truncated());
+  }
+  refreshBacklinkCount();
+}
+
+void MainWindow::refreshBacklinkCount() {
+  if (!toolbar_) return;
+  // Only beside the steady states ("Markdown document", unsaved, saved), for
+  // the document it was counted for; never while opening, saving or failing.
+  const bool steady = !opening_ && !busy_ && failure_.isEmpty() && !(dirty_ && autoSavePaused());
+  const bool current = !documentPath_.isEmpty() && backlinkCountPath_ == documentPath_;
+  toolbar_->setBacklinkCount(steady && current ? backlinkCount_ : 0);
+}
+
+void MainWindow::toggleBacklinks() {
+  if (backlinksPopup_->isVisible()) {
+    backlinksPopup_->dismiss();
+    return;
+  }
+  // The press on the count that just closed the card is not a new request.
+  if (backlinksPopup_->takeClosedByAnchorPress()) return;
+  if (modalOpen_ || isAsyncBusy() || documentPath_.isEmpty() || toolbar_->backlinkCount() == 0) return;
+  const QVector<WikiBacklink> backlinks = wikiIndex_->backlinks(documentPath_);
+  if (backlinks.isEmpty()) return;
+  // An auto-hidden top bar comes back to hold the count the card hangs from.
+  revealToolbar();
+  backlinksPopup_->setBacklinks(backlinks, wikiIndex_->truncated());
+  backlinksPopup_->open(toolbar_->backlinksButton());
 }

@@ -1239,25 +1239,8 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Backlinks</translation>
     </message>
     <message>
-        <source>反向链接</source>
-        <comment>short</comment>
-        <translation>Links</translation>
-    </message>
-    <message>
-        <source>打开文档后可查看反向链接</source>
-        <translation>Open a document to see its backlinks</translation>
-    </message>
-    <message>
-        <source>打开文件夹后，这里会列出链接到当前笔记的其他笔记。</source>
-        <translation>Open a folder to see the notes that link here.</translation>
-    </message>
-    <message>
-        <source>正在建立链接索引…</source>
-        <translation>Indexing links…</translation>
-    </message>
-    <message>
-        <source>还没有其他笔记链接到这里。</source>
-        <translation>No other notes link here yet.</translation>
+        <source>查看反向链接</source>
+        <translation>Show backlinks</translation>
     </message>
     <message>
         <source>文件夹里的笔记太多，只索引了前 20000 篇。</source>

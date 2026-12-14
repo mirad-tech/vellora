@@ -36,7 +36,7 @@ class SourceView;
 class Toolbar;
 class WikiIndex;
 class WikiCompleter;
-class BacklinksPanel;
+class BacklinksPopup;
 struct WikiBacklink;
 
 class MainWindow : public QMainWindow {
@@ -57,6 +57,10 @@ class MainWindow : public QMainWindow {
   // cancelled rename returns {ok: false, code: "CANCELLED"} with no message.
   QJsonObject renameWithLinks(const QString& path, const QString& newName);
   WikiIndex* wikiIndex() const { return wikiIndex_; }
+  BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
+  // The card listing the notes that link here, opened from the top bar's
+  // count (and its shortcut, Ctrl+Shift+L by default).
+  void toggleBacklinks();
   QString documentPath() const { return documentPath_; }
   // Shows a folder in the file panel and remembers it for the next launch.
   void openFolder(const QString& path);
@@ -247,6 +251,7 @@ class MainWindow : public QMainWindow {
   void revealPendingWikiTarget(int attempt = 0);
   bool revealHeadingNamed(const QString& heading);
   void refreshBacklinks();
+  void refreshBacklinkCount();
   QString folderRelative(const QString& path) const;
   QString currentMarkdown() const;
   QString sourceMarkdown() const;
@@ -385,7 +390,10 @@ class MainWindow : public QMainWindow {
 
   WikiIndex* wikiIndex_ = nullptr;
   WikiCompleter* wikiCompleter_ = nullptr;
-  BacklinksPanel* backlinks_ = nullptr;
+  BacklinksPopup* backlinksPopup_ = nullptr;
+  // Links to the open document, as last counted, and which document that was.
+  int backlinkCount_ = 0;
+  QString backlinkCountPath_;
   QTimer wikiChangedTimer_;
   QTimer wikiRefreshTimer_;
   // Where to go once a document opened from a wiki link or a backlink is shown.

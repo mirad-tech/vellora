@@ -41,7 +41,6 @@
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
-#include "wiki_ui.h"
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -973,9 +972,6 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   };
   filesTab_ = makeTab(Files, ui::tr("文件"));
   outlineTab_ = makeTab(Outline, ui::tr("大纲"));
-  // English shortens it to fit the row: "Links", "Backlinks" as its name.
-  backlinksTab_ = makeTab(Backlinks, ui::trShort("反向链接"));
-  backlinksTab_->setAccessibleName(ui::tr("反向链接"));
   row->addStretch(1);
   closeButton_ = headerButton(header, ui::tr("关闭侧边栏"), 26);
   closeButton_->setObjectName(QStringLiteral("sideClose"));
@@ -986,10 +982,8 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   files_ = new FileTreePanel(stack_);
   outline_ = new OutlinePanel(stack_);
   outline_->setEmbedded(true);
-  backlinks_ = new BacklinksPanel(stack_);
   stack_->addWidget(files_);
   stack_->addWidget(outline_);
-  stack_->addWidget(backlinks_);
   layout->addWidget(stack_, 1);
 
   connect(closeButton_, &QToolButton::clicked, this, &SidePanel::closeRequested);
@@ -1000,7 +994,6 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
 }
 
 SidePanel::Tab SidePanel::currentTab() const {
-  if (stack_->currentWidget() == backlinks_) return Backlinks;
   return stack_->currentWidget() == outline_ ? Outline : Files;
 }
 
@@ -1016,11 +1009,9 @@ void SidePanel::setOutlineAvailable(bool available) {
 }
 
 void SidePanel::showTab(Tab tab) {
-  const Tab shown = tab != Files && outlineAvailable_ ? tab : Files;
+  const Tab shown = tab == Outline && outlineAvailable_ ? Outline : Files;
   const bool changed = currentTab() != shown;
-  stack_->setCurrentWidget(shown == Outline     ? static_cast<QWidget*>(outline_)
-                           : shown == Backlinks ? static_cast<QWidget*>(backlinks_)
-                                                : files_);
+  stack_->setCurrentWidget(shown == Outline ? static_cast<QWidget*>(outline_) : files_);
   refreshTabs();
   if (changed) emit currentTabChanged(shown);
 }
@@ -1028,10 +1019,7 @@ void SidePanel::showTab(Tab tab) {
 void SidePanel::refreshTabs() {
   outlineTab_->setEnabled(outlineAvailable_);
   outlineTab_->setToolTip(outlineAvailable_ ? QString() : ui::tr("打开文档后可查看大纲"));
-  backlinksTab_->setEnabled(outlineAvailable_);
-  backlinksTab_->setToolTip(outlineAvailable_ ? ui::tr("反向链接") : ui::tr("打开文档后可查看反向链接"));
-  const Tab tab = currentTab();
-  (tab == Outline ? outlineTab_ : tab == Backlinks ? backlinksTab_ : filesTab_)->setChecked(true);
+  (currentTab() == Outline ? outlineTab_ : filesTab_)->setChecked(true);
 }
 
 void SidePanel::focusCurrent() {
@@ -1066,7 +1054,7 @@ void SidePanel::applyTheme() {
   hairline::set(this, floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight), floating_ ? theme::radiusCard() : 0);
   setStyleSheet(panel + QStringLiteral(
       "QToolButton#sideTab { border: 1px solid transparent; border-radius: 6px; background: transparent;"
-      "  color: %1; padding: 0 7px; font-size: 12px; }"
+      "  color: %1; padding: 0 10px; font-size: 12px; }"
       "QToolButton#sideTab:hover:enabled { background: %2; }"
       "QToolButton#sideTab:checked { background: %3; color: %4; font-weight: 500; }"
       "QToolButton#sideTab:disabled { color: %5; }"
