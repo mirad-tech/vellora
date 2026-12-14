@@ -803,6 +803,201 @@ pub unsafe extern "C" fn vellora_remove_empty_markdown(path: *const c_char) -> *
   })
 }
 
+// ------------------------------------------------------------- wiki links
+
+/// Characters of `text` in UTF-16 code units, the unit Qt strings count in.
+fn utf16_len(text: &str) -> usize {
+  text.encode_utf16().count()
+}
+
+/// The line around a link for the backlinks list: up to 30 characters before
+/// it and 60 after, trimmed, with `…` where the line was cut. Returns the text
+/// and where the link sits in it (UTF-16 start and length).
+fn link_context(line: &str, start: usize, end: usize) -> (String, usize, usize) {
+  let before: Vec<char> = line[..start].chars().collect();
+  let after: Vec<char> = line[end..].chars().collect();
+  let lead_cut = before.len() > 30;
+  let tail_cut = after.len() > 60;
+  let mut lead: String = before[before.len().saturating_sub(30)..].iter().collect();
+  let mut tail: String = after[..after.len().min(60)].iter().collect();
+  if lead_cut {
+    lead.insert(0, '…');
+  } else {
+    lead = lead.trim_start().to_string();
+  }
+  if tail_cut {
+    tail.push('…');
+  } else {
+    tail = tail.trim_end().to_string();
+  }
+  let link = &line[start..end];
+  (format!("{lead}{link}{tail}"), utf16_len(&lead), utf16_len(link))
+}
+
+fn wiki_scan_json(content: &str) -> Value {
+  let (occurrences, headings) = vellora_md::wikilink::scan(content);
+  let line_starts: Vec<usize> =
+    std::iter::once(0).chain(content.match_indices('\n').map(|(at, _)| at + 1)).collect();
+  let links: Vec<Value> = occurrences
+    .iter()
+    .map(|link| {
+      let line_start = line_starts.partition_point(|s| *s <= link.range.start).saturating_sub(1);
+      let from = line_starts[line_start];
+      let to = line_starts.get(line_start + 1).copied().unwrap_or(content.len());
+      let line = content[from..to].trim_end_matches(['\n', '\r']);
+      let start = link.range.start - from;
+      let end = (link.range.end - from).min(line.len());
+      let (context, context_start, context_length) = link_context(line, start, end);
+      json!({
+        "id": link.id,
+        "line": link.line,
+        "column": utf16_len(&line[..start]),
+        "note": link.target.note,
+        "heading": link.target.heading,
+        "alias": link.target.alias,
+        "display": link.target.display(&link.inner),
+        "context": context,
+        "contextStart": context_start,
+        "contextLength": context_length,
+      })
+    })
+    .collect();
+  json!({ "ok": true, "links": links, "headings": headings })
+}
+
+/// The wiki links and headings of a Markdown text (an open document's draft):
+/// `{ok, links: [{id, line, column, note, heading, alias, display, context,
+/// contextStart, contextLength}], headings}`.
+///
+/// # Safety
+///
+/// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_scan_n(content: *const u8, content_len: usize) -> *mut c_char {
+  guarded(|| {
+    let content = c_arg_len!(content, content_len);
+    wiki_scan_json(&content)
+  })
+}
+
+/// Every Markdown file under a folder for the wiki link index:
+/// `{ok, root, files: [{path, modifiedAt, size}], truncated}`.
+///
+/// # Safety
+///
+/// `root` must either be null or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_list(root: *const c_char) -> *mut c_char {
+  guarded(|| {
+    let root = c_arg!(root);
+    command_json(vellora_core::wiki_folder::list_markdown_files(&root))
+  })
+}
+
+/// Reads one file for the index: `{ok, path, modifiedAt, size, links, headings}`
+/// (the links as `vellora_wiki_scan_n` lists them; the text itself is not returned).
+///
+/// # Safety
+///
+/// `path` must either be null or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_read(path: *const c_char) -> *mut c_char {
+  guarded(|| {
+    let path = c_arg!(path);
+    match vellora_core::wiki_folder::read_text_file(&path) {
+      CommandResult::Ok { data, .. } => {
+        let mut reply = wiki_scan_json(&data.content);
+        reply["path"] = json!(data.path);
+        reply["modifiedAt"] = json!(data.modified_at);
+        reply["size"] = json!(data.size);
+        reply
+      }
+      CommandResult::Err { code, message, .. } => error_json(&code, &message),
+    }
+  })
+}
+
+/// `[{id, note, target}]`: point the link with this id, while it still names
+/// `note` (compared without case), at `target`.
+fn wiki_edits(content: &str, raw: &str) -> Result<Vec<(usize, String)>, Value> {
+  let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+    return Err(error_json("BAD_EDITS", "edits must be a JSON array"));
+  };
+  let (occurrences, _) = vellora_md::wikilink::scan(content);
+  let mut edits = Vec::with_capacity(items.len());
+  for item in &items {
+    let (Some(id), Some(note), Some(target)) = (
+      item.get("id").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()),
+      item.get("note").and_then(Value::as_str),
+      item.get("target").and_then(Value::as_str),
+    ) else {
+      return Err(error_json("BAD_EDITS", "each edit requires id, note and target"));
+    };
+    let current = occurrences.iter().find(|o| o.id == id);
+    if current.is_some_and(|o| o.target.note.to_lowercase() == note.to_lowercase()) {
+      edits.push((id, target.to_string()));
+    }
+  }
+  Ok(edits)
+}
+
+/// Rewrites wiki links in a text (the open document's draft):
+/// `{ok, content, changed}`.
+///
+/// # Safety
+///
+/// `content` must point to `content_len` readable bytes, or be null when
+/// `content_len` is 0. `edits` must either be null or point to a valid
+/// NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_rewrite_n(
+  content: *const u8,
+  content_len: usize,
+  edits: *const c_char,
+) -> *mut c_char {
+  guarded(|| {
+    let content = c_arg_len!(content, content_len);
+    let raw = c_arg!(edits);
+    let edits = match wiki_edits(&content, &raw) {
+      Ok(edits) => edits,
+      Err(error) => return error,
+    };
+    let (content, changed) = vellora_md::wikilink::rewrite(&content, &edits);
+    json!({ "ok": true, "content": content, "changed": changed })
+  })
+}
+
+/// Rewrites wiki links in a file on disk, replacing it only while it still
+/// holds the text just read: `{ok, changed}` or a failure naming why (read-only,
+/// in use, changed meanwhile).
+///
+/// # Safety
+///
+/// `path` and `edits` must each either be null or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_rewrite_file(path: *const c_char, edits: *const c_char) -> *mut c_char {
+  guarded(|| {
+    let path = c_arg!(path);
+    let raw = c_arg!(edits);
+    let original = match vellora_core::wiki_folder::read_text_file(&path) {
+      CommandResult::Ok { data, .. } => data.content,
+      CommandResult::Err { code, message, .. } => return error_json(&code, &message),
+    };
+    let edits = match wiki_edits(&original, &raw) {
+      Ok(edits) => edits,
+      Err(error) => return error,
+    };
+    let (content, changed) = vellora_md::wikilink::rewrite(&original, &edits);
+    if changed == 0 {
+      return json!({ "ok": true, "changed": 0 });
+    }
+    match vellora_core::wiki_folder::replace_text_file(&path, &original, &content) {
+      CommandResult::Ok { .. } => json!({ "ok": true, "changed": changed }),
+      CommandResult::Err { code, message, .. } => error_json(&code, &message),
+    }
+  })
+}
+
 /// A link or image target that resolves against the document's folder, so a
 /// moved document may no longer find it. Anchors, URLs with a scheme, drive and
 /// root paths stay valid wherever the document is.
@@ -1698,6 +1893,73 @@ mod length_delimited_tests {
     let spliced = read_result(unsafe { vellora_splice_text_n(text.as_ptr(), text.len(), edits.as_ptr()) });
     assert_eq!(spliced["ok"], true, "{spliced}");
     assert_eq!(spliced["content"], "first\0tail\n\nchanged\n");
+  }
+
+  #[test]
+  fn wiki_scan_lists_links_with_context_and_headings() {
+    let source = "# Top\n\nA long line before the link text here [[笔记#标题|别名]] and after.\n\n`[[no]]`\n";
+    let reply = wiki_scan_json(source);
+    let links = reply["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1);
+    let link = &links[0];
+    assert_eq!(link["note"], "笔记");
+    assert_eq!(link["heading"], "标题");
+    assert_eq!(link["alias"], "别名");
+    assert_eq!(link["display"], "别名");
+    assert_eq!(link["line"], 2);
+    let context: Vec<u16> = link["context"].as_str().unwrap().encode_utf16().collect();
+    let start = link["contextStart"].as_u64().unwrap() as usize;
+    let length = link["contextLength"].as_u64().unwrap() as usize;
+    assert_eq!(String::from_utf16(&context[start..start + length]).unwrap(), "[[笔记#标题|别名]]");
+    assert!(link["context"].as_str().unwrap().starts_with('…'));
+    assert_eq!(reply["headings"], json!(["Top"]));
+  }
+
+  #[test]
+  fn wiki_rewrite_changes_only_links_that_still_name_the_note() {
+    let source = "[[Old]] [[old|x]] [[other]]\n";
+    let ids: Vec<u64> =
+      wiki_scan_json(source)["links"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let edits = json!([
+      {"id": ids[0], "note": "old", "target": "New"},
+      {"id": ids[1], "note": "old", "target": "New"},
+      {"id": ids[2], "note": "old", "target": "New"},
+    ])
+    .to_string();
+    let reply = read_result(unsafe {
+      vellora_wiki_rewrite_n(source.as_ptr(), source.len(), CString::new(edits).unwrap().as_ptr())
+    });
+    assert_eq!(reply["content"], "[[New]] [[New|x]] [[other]]\n");
+    assert_eq!(reply["changed"], 2);
+  }
+
+  #[test]
+  fn wiki_rewrite_file_reports_read_only_files_and_leaves_them() {
+    let dir = unique_temp_path("vellora-wiki");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.md");
+    std::fs::write(&path, "[[old]]\n").unwrap();
+    let cpath = CString::new(path.to_str().unwrap()).unwrap();
+    let scanned = read_result(unsafe { vellora_wiki_read(cpath.as_ptr()) });
+    let id = scanned["links"][0]["id"].as_u64().unwrap();
+    let edits = CString::new(json!([{"id": id, "note": "old", "target": "new"}]).to_string()).unwrap();
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions.clone()).unwrap();
+    let refused = read_result(unsafe { vellora_wiki_rewrite_file(cpath.as_ptr(), edits.as_ptr()) });
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["code"], "READ_ONLY");
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[old]]\n");
+    let done = read_result(unsafe { vellora_wiki_rewrite_file(cpath.as_ptr(), edits.as_ptr()) });
+    assert_eq!(done["changed"], 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[new]]\n");
+    let listed =
+      read_result(unsafe { vellora_wiki_list(CString::new(dir.to_str().unwrap()).unwrap().as_ptr()) });
+    assert_eq!(listed["files"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
   }
 
   #[test]
