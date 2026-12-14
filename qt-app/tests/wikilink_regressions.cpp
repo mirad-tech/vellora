@@ -613,10 +613,38 @@ class WikilinkRegressions : public QObject {
     QVERIFY(inside());
     auto* scroll = card->findChild<QScrollArea*>();
     QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+    // The scroll bar is the app's own, along the card's right edge (just
+    // inside its 1 px border) and clear of the 10 px corners; the rows keep
+    // their right inset beside it.
+    QScrollBar* bar = scroll->verticalScrollBar();
+    QVERIFY(bar->isVisible());
+    QCOMPARE(bar->width(), 10);
+    const QRect barRect(bar->mapTo(card->card(), QPoint(0, 0)), bar->size());
+    QCOMPARE(barRect.right(), card->card()->width() - 2);
+    const auto slider = [bar] {
+      QStyleOptionSlider opt;
+      opt.initFrom(bar);
+      opt.subControls = QStyle::SC_All;
+      opt.orientation = Qt::Vertical;
+      opt.minimum = bar->minimum();
+      opt.maximum = bar->maximum();
+      opt.sliderPosition = bar->sliderPosition();
+      opt.sliderValue = bar->value();
+      opt.singleStep = bar->singleStep();
+      opt.pageStep = bar->pageStep();
+      return bar->style()->subControlRect(QStyle::CC_ScrollBar, &opt, QStyle::SC_ScrollBarSlider, bar);
+    };
+    QCOMPARE(bar->value(), 0);
+    QVERIFY2(barRect.top() + slider().top() >= 10, qPrintable(QString::number(barRect.top() + slider().top())));
+    const int rowRight = card->row(0)->mapTo(card->card(), QPoint(card->row(0)->width(), 0)).x();
+    QCOMPARE(rowRight, barRect.left() - 6);
     // The chosen row is scrolled into view.
     QTest::keyClick(card, Qt::Key_End);
     QCOMPARE(card->current(), 29);
     QTRY_VERIFY(scroll->verticalScrollBar()->value() > 0);
+    QCOMPARE(bar->value(), bar->maximum());
+    QVERIFY2(barRect.top() + slider().bottom() <= card->card()->height() - 11,
+             qPrintable(QString::number(barRect.top() + slider().bottom())));
     // A smaller window keeps the card inside it.
     w.resize(520, 380);
     QTRY_VERIFY(card->isVisible());

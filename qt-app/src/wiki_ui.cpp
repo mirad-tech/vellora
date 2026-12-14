@@ -426,6 +426,10 @@ constexpr int kCardMaxHeight = 420;
 constexpr int kCardRadius = 10;
 constexpr int kCardPadX = 14;   // text inset; rows reach 8 px further out
 constexpr int kCardPadY = 8;
+constexpr int kCardBorder = 1;
+// The scroll bar runs along the card's right edge like every other scroll bar
+// in the app, kept clear of the rounded corners at both ends.
+constexpr int kScrollBarInset = kCardRadius - kCardBorder;
 // Room around the card for its shadow (blur 40, 12 px down).
 constexpr int kShadowX = 28;
 constexpr int kShadowTop = 18;
@@ -583,7 +587,10 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   outer->addWidget(card_);
 
   auto* layout = new QVBoxLayout(card_);
-  layout->setContentsMargins(kCardPadX - kRowPadX, kCardPadY, kCardPadX - kRowPadX, kCardPadY);
+  // Only the left inset sits outside the scroll area: its right side (and so
+  // its scroll bar) reaches the card's edge, and the vertical padding scrolls
+  // with the rows.
+  layout->setContentsMargins(kCardPadX - kRowPadX, 0, 0, 0);
   layout->setSpacing(0);
   scroll_ = new QScrollArea(card_);
   scroll_->setObjectName(QStringLiteral("backlinksScroll"));
@@ -596,7 +603,8 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   contents->setObjectName(QStringLiteral("backlinksList"));
   contents->setAutoFillBackground(false);
   list_ = new QVBoxLayout(contents);
-  list_->setContentsMargins(0, 0, 0, 0);
+  // The right inset the rows had before the scroll area reached the edge.
+  list_->setContentsMargins(0, kCardPadY, kCardPadX - kRowPadX, kCardPadY);
   list_->setSpacing(0);
   list_->addStretch(1);
   scroll_->setWidget(contents);
@@ -605,7 +613,7 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   note_->setObjectName(QStringLiteral("backlinksNote"));
   note_->setFont(popupFont(12));
   note_->setWordWrap(true);
-  note_->setContentsMargins(kRowPadX, 6, kRowPadX, 0);
+  note_->setContentsMargins(kRowPadX, 0, kCardPadX, kCardPadY);
   note_->hide();
   layout->addWidget(note_);
 
@@ -646,7 +654,8 @@ void BacklinksPopup::applyTheme() {
           .arg(cardFill().name(), cardBorder().name())
           .arg(kCardRadius)
           .arg(dimText().name()) +
-      theme::verticalScrollBarCss(true));
+      theme::verticalScrollBarCss(true) +
+      QStringLiteral("QScrollArea#backlinksScroll QScrollBar:vertical { margin: %1px 0 %1px 0; }").arg(kScrollBarInset));
   if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(card_->graphicsEffect())) shadow->setColor(cardShadow());
   for (BacklinkButton* row : std::as_const(rows_)) row->update();
   update();
@@ -679,7 +688,7 @@ void BacklinksPopup::setCurrent(int index) {
   current_ = next;
   if (BacklinkButton* row = rows_.value(current_)) {
     row->setCurrent(true);
-    scroll_->ensureWidgetVisible(row, 0, 0);
+    scroll_->ensureWidgetVisible(row, 0, kCardPadY);
   }
 }
 
@@ -708,11 +717,12 @@ void BacklinksPopup::reposition() {
   const int width = qMin(kCardWidth, qMax(180, bounds.width() - 2 * kWindowEdge));
   // Without a scroll bar the rows get the card's whole inner width; when the
   // list is taller than the card can be, it scrolls anyway.
-  const int rowWidth = width - 2 * (kCardPadX - kRowPadX) - 2;
+  const int rowWidth = width - 2 * (kCardPadX - kRowPadX) - 2 * kCardBorder;
   int rowsHeight = 0;
   for (BacklinkButton* row : std::as_const(rows_)) rowsHeight += row->heightForWidth(rowWidth);
-  int wanted = 2 * kCardPadY + rowsHeight + 2;
-  if (!note_->isHidden()) wanted += note_->heightForWidth(width - 2 * kCardPadX) + 6;
+  int wanted = 2 * kCardPadY + rowsHeight + 2 * kCardBorder;
+  // The note's own margins hold its insets and the card's bottom padding.
+  if (!note_->isHidden()) wanted += note_->heightForWidth(width - 2 * kCardBorder - (kCardPadX - kRowPadX));
   const int top = below.y() + 6;
   // Never past the window's bottom: the list scrolls instead.
   const int room = qMax(2 * kCardPadY + 60, bounds.bottom() - kWindowEdge - top);
@@ -722,7 +732,7 @@ void BacklinksPopup::reposition() {
                           qMax(bounds.left() + kWindowEdge, bounds.right() - kWindowEdge - width));
   placed_ = QPoint(left - kShadowX, top - kShadowTop);
   setGeometry(placed_.x(), placed_.y() - entranceLift_, width + 2 * kShadowX, height + kShadowTop + kShadowBottom);
-  if (BacklinkButton* row = rows_.value(current_)) scroll_->ensureWidgetVisible(row, 0, 0);
+  if (BacklinkButton* row = rows_.value(current_)) scroll_->ensureWidgetVisible(row, 0, kCardPadY);
 }
 
 void BacklinksPopup::dismiss() {
