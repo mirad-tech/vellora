@@ -224,6 +224,7 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void SourceView::keyPressEvent(QKeyEvent* event) {
+  if (keyInterceptor && !composing_ && keyInterceptor(event)) return;
   if (!composing_ && event->matches(QKeySequence::MoveToStartOfDocument)) restoreTopInset(32);
   QPlainTextEdit::keyPressEvent(event);
 }

@@ -111,6 +111,23 @@ class DocumentView : public QAbstractScrollArea {
   static QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
                                     const QString& source, const QJsonObject& run = {});
   bool insertMath();
+
+  // Wiki links ([[note]]). The shell says which notes exist; a link to one that
+  // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
+  // them after the folder index changed.
+  void setWikiLinkResolver(std::function<bool(const QString& label)> resolves);
+  void refreshWikiLinks();
+  // Selects and shows the wiki link the core identified by `sourceId` (the
+  // index's link id), or the first link labelled `label` when ids moved.
+  bool revealWikiLink(int sourceId, const QString& label = QString());
+  // The text of the caret's paragraph before the caret, for `[[` completion:
+  // empty (and false) when the caret is not in editable text or has a selection.
+  bool wikiCompletionContext(QString* before, QRect* caretGlobal) const;
+  // Replaces the `typed` characters before the caret with a wiki link whose
+  // inner text is `inner`, and puts the caret after it.
+  bool completeWikiLink(int typed, const QString& inner);
+  // Keys go here first while a completion list is open; true when taken.
+  std::function<bool(QKeyEvent*)> keyInterceptor;
   bool editMathAt(int position);
   bool mathEditorOpen() const { return mathEditor_ != nullptr; }
   void setMathEditorText(const QString& tex);
@@ -278,6 +295,7 @@ class DocumentView : public QAbstractScrollArea {
   bool handleClipboardAndHistoryKey(QKeyEvent* event, bool editable);
   bool handleNavigationAndEditKey(QKeyEvent* event);
   void insertTyped(const QString& text);
+  void convertTypedWikiLink();
   void deleteBackward();
   void deleteForward();
   void splitBlockAtCursor();

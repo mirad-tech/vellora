@@ -48,6 +48,21 @@ QJsonObject inspectLink(const QString& documentPath, const QString& href);
 QJsonObject openLink(const QString& documentPath, const QString& href);
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits);
 QJsonObject sessionMatches(const QString& path);
+// Wiki links ([[note]]). Pure: the links and headings of a text, as
+// {ok, links: [{id, line, column, note, heading, alias, display, context,
+// contextStart, contextLength}], headings}.
+QJsonObject wikiScan(const QString& markdown);
+// The Markdown files under a folder: {ok, root, files: [{path, modifiedAt, size}], truncated}.
+QJsonObject wikiList(const QString& root);
+// One file read and scanned: wikiScan's reply plus {path, modifiedAt, size}.
+QJsonObject wikiRead(const QString& path);
+// Points links at other notes. `edits` is [{id, note, target}]: the link with
+// that id, while it still names `note`, gets `target` as its note; its
+// #heading and |alias stay. wikiRewrite returns {ok, content, changed};
+// wikiRewriteFile writes the file (only while it still holds what was read)
+// and returns {ok, changed} or {ok: false, code, message}.
+QJsonObject wikiRewrite(const QString& markdown, const QJsonArray& edits);
+QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits);
 // Renames a Markdown file or folder in place and moves the session with it.
 QJsonObject renameEntry(const QString& path, const QString& newName);
 // Creates an empty Markdown file; an empty name picks a free "未命名.md".

@@ -31,6 +31,7 @@
 #include <QStringDecoder>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <QTextBlock>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -45,6 +46,8 @@
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
+#include "wiki_index.h"
+#include "wiki_ui.h"
 
 #include "app_update.h"
 #include "remote_images.h"
@@ -52,6 +55,10 @@
 namespace {
 constexpr int kModeDocument = 0;
 constexpr int kModeSource = 1;
+const QString kWikiLinkScheme = QStringLiteral("vellora-wikilink:");
+
+QString wikiPathKey(const QString& path) { return WikiIndex::normalizedPath(path).toCaseFolded(); }
+
 
 QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
@@ -203,6 +210,7 @@ void MainWindow::buildUi() {
   bodyLayout->addWidget(side_);
   fileTree_ = side_->files();
   outline_ = side_->outline();
+  backlinks_ = side_->backlinks();
   content_ = new QWidget(body);
   stack_ = new QStackedLayout(content_);
   stack_->setContentsMargins(0, 0, 0, 0);
@@ -315,6 +323,40 @@ void MainWindow::buildUi() {
     }
   });
   connect(sourceView_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateActiveHeading(); });
+
+  // Wiki links: the open folder's index, link state in the reading view,
+  // `[[` completion in both views and the backlinks tab.
+  wikiIndex_ = new WikiIndex(this);
+  connect(fileTree_, &FileTreePanel::rootPathChanged, this, [this](const QString& root) { wikiIndex_->setRoot(root); });
+  wikiChangedTimer_.setSingleShot(true);
+  wikiChangedTimer_.setInterval(120);
+  connect(&wikiChangedTimer_, &QTimer::timeout, this, [this] {
+    documentView_->refreshWikiLinks();
+    refreshBacklinks();
+  });
+  connect(wikiIndex_, &WikiIndex::changed, this, [this] { wikiChangedTimer_.start(); });
+  documentView_->setWikiLinkResolver([this](const QString& label) {
+    const QString note = WikiIndex::splitLabel(label).first;
+    if (note.isEmpty() || documentPath_.isEmpty() || !wikiIndex_->ready()) return true;
+    return !wikiIndex_->resolve(note, documentPath_).isEmpty();
+  });
+  wikiCompleter_ = new WikiCompleter(wikiIndex_, [this] { return documentPath_; }, this);
+  wikiCompleter_->attach(documentView_);
+  wikiCompleter_->attach(sourceView_);
+  connect(backlinks_, &BacklinksPanel::backlinkActivated, this, &MainWindow::openBacklink);
+  connect(side_, &SidePanel::currentTabChanged, this, [this](int tab) {
+    if (tab == SidePanel::Backlinks) refreshBacklinks();
+  });
+  // Changes other programs make to the folder: looked for when Vellora comes
+  // back to the front, and every 15 seconds while it is there.
+  wikiRefreshTimer_.setInterval(15000);
+  connect(&wikiRefreshTimer_, &QTimer::timeout, this, [this] {
+    if (settingsEnabled_ && isActiveWindow()) wikiIndex_->refresh();
+  });
+  wikiRefreshTimer_.start();
+  connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+    if (settingsEnabled_ && state == Qt::ApplicationActive) wikiIndex_->refresh();
+  });
   refreshIdentity();
 }
 
@@ -473,6 +515,7 @@ void MainWindow::retargetSessionPath(const QString& sessionPath, const QString& 
   refreshIdentity();
   rememberLastFile();
   fileTree_->revealFile(sessionPath);
+  refreshBacklinks();
 }
 
 QJsonObject MainWindow::runTreeMutation(bool folder, const QString& rebaseFrom,
@@ -624,6 +667,8 @@ void MainWindow::applyDocument(QJsonObject payload) {
     // The tree lists the folder as the user opened it, links included.
     if (FileTreePanel::samePath(real, documentPath_)) fileTree_->beginRename(created);
   }
+  refreshBacklinks();
+  if (!wikiReveal_.path.isEmpty()) QTimer::singleShot(0, this, [this] { revealPendingWikiTarget(); });
 }
 
 void MainWindow::showSourceMode() { setMode(kModeSource); }
@@ -833,6 +878,7 @@ bool MainWindow::save(QString conflictToken) {
       } else {
         savedMarkdown_ = content;
         savedFeedback_ = true;
+        wikiIndex_->updateFile(path);
         freshFiles_.removeIf([this](const QString& fresh) { return FileTreePanel::samePath(fresh, documentPath_); });
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
@@ -986,6 +1032,10 @@ void MainWindow::openLink(const QString& href) {
   const quint64 initialRequest = openRequestId_;
   afterComposition([this, href, initialRequest] {
     if (documentPath_.isEmpty() || href.isEmpty()) return;
+    if (href.startsWith(kWikiLinkScheme)) {
+      openWikiLink(href.mid(kWikiLinkScheme.size()));
+      return;
+    }
     if (href.startsWith('#')) {
       collectDraft(false);
       refreshOutlineForDraft(true);
@@ -1379,6 +1429,7 @@ void MainWindow::finishSidebarMotion() {
 }
 
 void MainWindow::sidebarShown() {
+  refreshBacklinks();
   // The outline is only kept current while it is on screen.
   if (applying_ || !outline_->isVisible()) return;
   collectDraft(false);
@@ -1521,6 +1572,7 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // A new file the user moved is theirs to keep, as after a rename.
   pruneFreshFiles(path, target.value("path").toString());
   retargetSessionPath(result.value("sessionPath").toString());
+  wikiIndex_->refresh();
 }
 
 void MainWindow::deleteFromTree(const QString& path) {
@@ -1583,6 +1635,8 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   }
   if (!result.value("ok").toBool()) return result;
   pruneFreshFiles(path, result.value("path").toString());
+  wikiIndex_->removePath(path);
+  wikiIndex_->refresh();
   if (result.value("closedSession").toBool()) closeDeletedDocument();
   return result;
 }
@@ -1610,6 +1664,7 @@ void MainWindow::createFileIn(const QString& directory) {
     }
     const QString path = result.value("path").toString();
     const QString real = result.value("realPath").toString(path);
+    wikiIndex_->updateFile(real);
     // Removed again if it is left empty: switched away from, not opened, or closed.
     freshFiles_ << real;
     pendingTreeRename_ = path;
@@ -1626,9 +1681,10 @@ void MainWindow::restoreWorkspace() {
   restoreGeometry(settings->value(QStringLiteral("window/geometry")).toByteArray());
   const QString folder = app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
   if (!folder.isEmpty() && QFileInfo(folder).isDir()) fileTree_->setRootPath(folder);
-  side_->setCurrentTab(settings->value(QStringLiteral("sidebar/tab")).toString() == QStringLiteral("outline")
-                           ? SidePanel::Outline
-                           : SidePanel::Files);
+  const QString tab = settings->value(QStringLiteral("sidebar/tab")).toString();
+  side_->setCurrentTab(tab == QStringLiteral("outline")     ? SidePanel::Outline
+                       : tab == QStringLiteral("backlinks") ? SidePanel::Backlinks
+                                                            : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
   lastFile_ = app_settings::loadLastFile(*settings);
   lastViewSource_ = app_settings::loadLastViewSource(*settings);
@@ -1693,9 +1749,10 @@ void MainWindow::saveWorkspace() {
   settings->setValue(QStringLiteral("window/geometry"), saveGeometry());
   app_settings::saveFolder(*settings, QStringLiteral("sidebar/root"), fileTree_->rootPath());
   settings->setValue(QStringLiteral("sidebar/visible"), sidePreferred_);
-  settings->setValue(QStringLiteral("sidebar/tab"), side_->preferredTab() == SidePanel::Outline
-                                                        ? QStringLiteral("outline")
-                                                        : QStringLiteral("files"));
+  const SidePanel::Tab tab = side_->preferredTab();
+  settings->setValue(QStringLiteral("sidebar/tab"), tab == SidePanel::Outline     ? QStringLiteral("outline")
+                                                    : tab == SidePanel::Backlinks ? QStringLiteral("backlinks")
+                                                                                  : QStringLiteral("files"));
 }
 
 void MainWindow::positionSearchPanel() {
@@ -2460,4 +2517,154 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   });
   connect(fade, &QPropertyAnimation::finished, this, finish);
   fade->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+// ---------------------------------------------------------------- Wiki links
+
+QString MainWindow::folderRelative(const QString& path) const {
+  const QString normal = WikiIndex::normalizedPath(path);
+  const QString root = wikiIndex_ ? wikiIndex_->root() : QString();
+  if (!root.isEmpty() && normal.startsWith(root + QLatin1Char('/'), Qt::CaseInsensitive))
+    return normal.mid(root.size() + 1);
+  return QFileInfo(normal).fileName();
+}
+
+void MainWindow::openWikiLink(const QString& label) {
+  const auto parts = WikiIndex::splitLabel(label);
+  const QString note = parts.first;
+  const QString heading = parts.second;
+  if (note.isEmpty()) {
+    if (!heading.isEmpty()) revealHeadingNamed(heading);
+    return;
+  }
+  if (wikiIndex_->root().isEmpty() || !wikiIndex_->ready()) {
+    showError(ui::tr("正在建立链接索引，请稍后再试。"));
+    return;
+  }
+  const QString target = wikiIndex_->resolve(note, documentPath_);
+  if (!target.isEmpty() && FileTreePanel::samePath(target, documentPath_)) {
+    if (!heading.isEmpty()) revealHeadingNamed(heading);
+    return;
+  }
+  if (target.isEmpty()) {
+    // A note that does not exist yet: offer to create it beside this one, or
+    // in the folder the link names when there is one.
+    QString name = note;
+    name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    QString folder = QFileInfo(FileTreePanel::normalizedPath(documentPath_)).absolutePath();
+    const int slash = name.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0) {
+      const QString named = wikiIndex_->root() + QLatin1Char('/') + name.left(slash);
+      if (QFileInfo(named).isDir()) folder = named;
+      name = name.mid(slash + 1);
+    }
+    for (const QLatin1String extension : {QLatin1String(".markdown"), QLatin1String(".md")})
+      if (name.endsWith(extension, Qt::CaseInsensitive)) name.chop(extension.size());
+    name = name.trimmed();
+    if (name.isEmpty()) return;
+    const QString where = FileTreePanel::samePath(folder, wikiIndex_->root()) ? QFileInfo(folder).fileName()
+                                                                              : folderRelative(folder);
+    if (ask(ui::tr("新建笔记"), ui::tr("“%1”还不存在。要在“%2”里新建这篇笔记吗？").arg(name, where),
+            ui::tr("新建"), ui::tr("取消")) != 2)
+      return;
+    const QString fileName = name + QStringLiteral(".md");
+    afterConfirmedSwitch([this, folder, fileName, heading](quint64) {
+      const QJsonObject created = bridge::createMarkdown(folder, fileName);
+      if (!created.value("ok").toBool()) {
+        showError(created.value("message").toString());
+        return;
+      }
+      const QString path = created.value("path").toString();
+      wikiIndex_->updateFile(created.value("realPath").toString(path));
+      startOpen([path] { return bridge::openDocument(path); }, openSourceByDefault());
+    });
+    return;
+  }
+  wikiReveal_ = WikiReveal{target, heading, -1, -1, 0, QString()};
+  afterConfirmedSwitch([this, target](quint64) {
+    startOpen([target] { return bridge::openDocument(target); }, openSourceByDefault());
+  });
+}
+
+void MainWindow::openBacklink(const WikiBacklink& backlink) {
+  if (isAsyncBusy() || modalOpen_) return;
+  if (sideFloating_) setSidebarVisible(false, false);
+  const QString label = backlink.link.heading.isEmpty()
+      ? backlink.link.note : backlink.link.note + QLatin1Char('#') + backlink.link.heading;
+  wikiReveal_ = WikiReveal{backlink.path, QString(), backlink.link.id, backlink.link.line, backlink.link.column, label};
+  if (!documentPath_.isEmpty() && FileTreePanel::samePath(backlink.path, documentPath_)) {
+    revealPendingWikiTarget();
+    return;
+  }
+  openPath(backlink.path, false, true);
+}
+
+void MainWindow::revealPendingWikiTarget(int attempt) {
+  if (wikiReveal_.path.isEmpty()) return;
+  if (isAsyncBusy() || compositionActive()) {
+    if (attempt < 200) QTimer::singleShot(25, this, [this, attempt] { revealPendingWikiTarget(attempt + 1); });
+    else wikiReveal_ = WikiReveal();
+    return;
+  }
+  const WikiReveal reveal = std::exchange(wikiReveal_, WikiReveal());
+  if (documentPath_.isEmpty() || !FileTreePanel::samePath(reveal.path, documentPath_)) return;
+  if (!reveal.heading.isEmpty()) {
+    revealHeadingNamed(reveal.heading);
+    return;
+  }
+  if (reveal.line < 0) return;
+  if (documentMode_) {
+    documentView_->revealWikiLink(reveal.linkId, reveal.label);
+    documentView_->setFocus();
+    return;
+  }
+  const QTextBlock block = sourceView_->document()->findBlockByNumber(reveal.line);
+  if (!block.isValid()) return;
+  QTextCursor cursor(block);
+  const int start = qBound(0, reveal.column, qMax(0, block.length() - 1));
+  cursor.setPosition(block.position() + start);
+  const int close = block.text().indexOf(QStringLiteral("]]"), start);
+  if (close >= 0) cursor.setPosition(block.position() + close + 2, QTextCursor::KeepAnchor);
+  sourceView_->setTextCursor(cursor);
+  sourceView_->ensureCursorVisible();
+  sourceView_->setFocus();
+}
+
+bool MainWindow::revealHeadingNamed(const QString& heading) {
+  if (documentPath_.isEmpty()) return false;
+  collectDraft(false);
+  refreshOutlineForDraft(true);
+  const QString wanted = heading.simplified().toCaseFolded();
+  int found = -1;
+  for (int i = 0; i < headings_.size() && found < 0; ++i)
+    if (headings_[i].toObject().value("text").toString().simplified().toCaseFolded() == wanted) found = i;
+  // `#heading-id` spellings, as the outline's ids.
+  for (int i = 0; i < headings_.size() && found < 0; ++i) {
+    const QString id = headings_[i].toObject().value("id").toString();
+    if (id.compare(QStringLiteral("heading-") + wanted, Qt::CaseInsensitive) == 0) found = i;
+  }
+  if (found < 0) return false;
+  if (documentMode_) {
+    documentView_->revealHeading(found);
+    documentView_->setFocus();
+  } else if (found < sourceHeadingPositions_.size()) {
+    QTextCursor cursor(sourceView_->document());
+    cursor.setPosition(qBound(0, sourceHeadingPositions_.at(found), sourceView_->document()->characterCount() - 1));
+    sourceView_->setTextCursor(cursor);
+    sourceView_->ensureCursorVisible();
+    sourceView_->setFocus();
+  }
+  updateActiveHeading();
+  return true;
+}
+
+void MainWindow::refreshBacklinks() {
+  if (!backlinks_ || !wikiIndex_) return;
+  // Kept current only while it is on screen; showing the tab refreshes it.
+  if (!backlinks_->isVisible()) return;
+  using State = BacklinksPanel::State;
+  if (documentPath_.isEmpty()) backlinks_->setBacklinks(State::NoDocument, {});
+  else if (wikiIndex_->root().isEmpty()) backlinks_->setBacklinks(State::NoFolder, {});
+  else if (!wikiIndex_->ready()) backlinks_->setBacklinks(State::Building, {});
+  else backlinks_->setBacklinks(State::Ready, wikiIndex_->backlinks(documentPath_), wikiIndex_->truncated());
 }

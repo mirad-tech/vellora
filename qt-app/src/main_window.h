@@ -34,6 +34,10 @@ class QHBoxLayout;
 class SearchPanel;
 class SourceView;
 class Toolbar;
+class WikiIndex;
+class WikiCompleter;
+class BacklinksPanel;
+struct WikiBacklink;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -47,6 +51,7 @@ class MainWindow : public QMainWindow {
   // history, dirty state, scroll and selection are kept. Returns the bridge
   // result ({ok, path, name, isDir, sessionPath} or {ok: false, code, message}).
   QJsonObject renameEntry(const QString& path, const QString& newName);
+  WikiIndex* wikiIndex() const { return wikiIndex_; }
   QString documentPath() const { return documentPath_; }
   // Shows a folder in the file panel and remembers it for the next launch.
   void openFolder(const QString& path);
@@ -216,6 +221,12 @@ class MainWindow : public QMainWindow {
   void showError(const QString& message);
   void showOpenError(const QString& message);
   void openLink(const QString& href);
+  void openWikiLink(const QString& label);
+  void openBacklink(const WikiBacklink& backlink);
+  void revealPendingWikiTarget(int attempt = 0);
+  bool revealHeadingNamed(const QString& heading);
+  void refreshBacklinks();
+  QString folderRelative(const QString& path) const;
   QString currentMarkdown() const;
   QString sourceMarkdown() const;
   bool collectDraft(bool showFailure = true);
@@ -350,4 +361,19 @@ class MainWindow : public QMainWindow {
   QTimer pendingOpenTimer_;
   QVector<std::function<void()>> compositionActions_;
   QJsonArray headings_;
+
+  WikiIndex* wikiIndex_ = nullptr;
+  WikiCompleter* wikiCompleter_ = nullptr;
+  BacklinksPanel* backlinks_ = nullptr;
+  QTimer wikiChangedTimer_;
+  QTimer wikiRefreshTimer_;
+  // Where to go once a document opened from a wiki link or a backlink is shown.
+  struct WikiReveal {
+    QString path;
+    QString heading;
+    int linkId = -1;
+    int line = -1;
+    int column = 0;
+    QString label;
+  } wikiReveal_;
 };

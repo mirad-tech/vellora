@@ -11,6 +11,7 @@
 #include <QTimer>
 
 class OutlinePanel;
+class BacklinksPanel;
 class QAbstractFileIconProvider;
 class QStackedWidget;
 class QFileSystemModel;
@@ -90,6 +91,8 @@ class FileTreePanel : public QFrame {
   void deleteRequested(const QString& path);
   // A drop inside the panel. MainWindow checks it and moves the entry.
   void moveRequested(const QString& path, const QString& directory);
+  // The open folder changed (opened, followed a document, renamed).
+  void rootPathChanged(const QString& root);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -152,18 +155,21 @@ class FileTreePanel : public QFrame {
   QIcon glyphs_[3];
 };
 
-// The sidebar column: the file panel and the outline behind two tabs, opened by
-// a single toolbar toggle. Docked beside the document, or floating when narrow.
+// The sidebar column: the file panel, the outline and the backlinks behind
+// tabs, opened by a single toolbar toggle. Docked beside the document, or
+// floating when narrow.
 class SidePanel : public QFrame {
   Q_OBJECT
  public:
-  enum Tab { Files = 0, Outline = 1 };
+  enum Tab { Files = 0, Outline = 1, Backlinks = 2 };
   explicit SidePanel(QWidget* parent = nullptr);
 
   FileTreePanel* files() const { return files_; }
   OutlinePanel* outline() const { return outline_; }
+  BacklinksPanel* backlinks() const { return backlinks_; }
   Tab currentTab() const;
-  // The tab the user chose. The outline needs an open document, so until one
+  // The tab the user chose. The outline and the backlinks need an open
+  // document, so until one
   // is open the panel shows the files and returns to the outline afterwards.
   Tab preferredTab() const { return preferred_; }
   void setCurrentTab(Tab tab);
@@ -188,10 +194,12 @@ class SidePanel : public QFrame {
 
   QToolButton* filesTab_ = nullptr;
   QToolButton* outlineTab_ = nullptr;
+  QToolButton* backlinksTab_ = nullptr;
   QToolButton* closeButton_ = nullptr;
   QStackedWidget* stack_ = nullptr;
   FileTreePanel* files_ = nullptr;
   OutlinePanel* outline_ = nullptr;
+  BacklinksPanel* backlinks_ = nullptr;
   Tab preferred_ = Files;
   bool outlineAvailable_ = false;
   bool floating_ = false;
