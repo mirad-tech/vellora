@@ -36,6 +36,7 @@ char* vellora_inspect_link(const char* documentPath, const char* href);
 char* vellora_open_link(const char* documentPath, const char* href);
 char* vellora_session_matches(const char* path);
 char* vellora_rename(const char* path, const char* newName);
+char* vellora_inspect_rename(const char* path, const char* newName);
 char* vellora_create_markdown(const char* directory, const char* name);
 char* vellora_remove_empty_markdown(const char* path);
 char* vellora_inspect_move(const char* path, const char* directory, const uint8_t* draft, size_t draftLen,
@@ -285,6 +286,9 @@ QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits) {
 QJsonObject sessionMatches(const QString& path) { return consume(vellora_session_matches(utf8(path).constData())); }
 QJsonObject renameEntry(const QString& path, const QString& newName) {
   return consume(vellora_rename(utf8(path).constData(), utf8(newName).constData()));
+}
+QJsonObject inspectRename(const QString& path, const QString& newName) {
+  return consume(vellora_inspect_rename(utf8(path).constData(), utf8(newName).constData()));
 }
 QJsonObject createMarkdown(const QString& directory, const QString& name) {
   return consume(vellora_create_markdown(utf8(directory).constData(), utf8(name).constData()));

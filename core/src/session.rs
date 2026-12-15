@@ -20,7 +20,7 @@ use crate::reliable_save::SaveBaseline;
 use crate::rename;
 use crate::types::{
   CommandResult, DeletePayload, DeleteTargetPayload, DocumentPayload, EmptyPayload, LinkInspectData,
-  MarkdownDocument, MoveTargetPayload, RenamePayload,
+  MarkdownDocument, MoveTargetPayload, RenamePayload, RenameTargetPayload,
 };
 
 #[derive(Debug, Default)]
@@ -46,6 +46,18 @@ pub fn remember_opened(state: &SessionState, result: &CommandResult<DocumentPayl
   if let CommandResult::Ok { data, .. } = result {
     set_current_document(state, &data.document);
   }
+}
+
+/// Opens a Markdown file and makes it the session document. The read and the
+/// session switch hold `document_operation` (then `current_document`, the same
+/// order as every other session operation), so an operation that checked the
+/// open document under that lock, such as a wiki link rewrite of another file,
+/// finishes its write before this file can become the open document.
+pub fn open_document_session(state: &SessionState, path: &str) -> CommandResult<DocumentPayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let result = file_access::read_markdown_file(path);
+  remember_opened(state, &result);
+  result
 }
 
 pub fn require_session_document(
@@ -313,6 +325,137 @@ pub fn rename_entry_session(
 
   let target = parent.join(new_name);
   relocate_entry_session(state, &source, &target, is_dir, is_link, new_name.to_string(), rename_failure)
+}
+
+/// `a` and `b` name the same entry on disk (a case-only rename on a
+/// case-insensitive volume), without following links.
+fn same_entry(a: &Path, b: &Path) -> bool {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+      (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+      _ => false,
+    }
+  }
+  #[cfg(windows)]
+  {
+    // The volume serial and file index identify the entry itself, so a
+    // non-ASCII case change on NTFS (`Ü.md` -> `ü.md`) is the same entry, and
+    // two names in a case-sensitive folder are not.
+    match (windows_file_id(a), windows_file_id(b)) {
+      (Some(a), Some(b)) => a == b,
+      _ => path_policy::paths_equal(a, b),
+    }
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    path_policy::paths_equal(a, b)
+  }
+}
+
+/// `(volume serial, file index high, file index low)` of the entry at `path`,
+/// opened without access rights and without following a link or junction.
+#[cfg(windows)]
+fn windows_file_id(path: &Path) -> Option<(u32, u32, u32)> {
+  use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+  use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+  };
+  let wide = crate::reliable_save::wide_path(path);
+  // SAFETY: `wide` is NUL-terminated and outlives the call; no template handle.
+  let handle = unsafe {
+    CreateFileW(
+      wide.as_ptr(),
+      0,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      std::ptr::null(),
+      OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+      std::ptr::null_mut(),
+    )
+  };
+  if handle == INVALID_HANDLE_VALUE {
+    return None;
+  }
+  // SAFETY: plain-data struct; zero is a valid bit pattern.
+  let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+  // SAFETY: `handle` is a valid open handle and `info` is writable.
+  let read = unsafe { GetFileInformationByHandle(handle, &mut info) } != 0;
+  // SAFETY: `handle` was opened above and is closed exactly once.
+  unsafe { CloseHandle(handle) };
+  read.then_some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+/// Checks a rename without changing the disk or the session: the same entry,
+/// name and conflict rules as [`rename_entry_session`]. The entry, its folder
+/// and the target are reported in canonical form (the folder resolved, a link
+/// kept as the link), the same form [`inspect_move_session`] reports.
+pub fn inspect_rename_session(
+  state: &SessionState,
+  path: &str,
+  new_name: &str,
+) -> CommandResult<RenameTargetPayload> {
+  let ResolvedEntry { source, is_dir, is_link } = match resolve_tree_entry(
+    path,
+    false,
+    true,
+    text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
+    text(
+      "只能重命名 .md、.markdown 文件或文件夹。",
+      "Only .md and .markdown files or folders can be renamed.",
+    ),
+    rename_failure,
+  ) {
+    Ok(entry) => entry,
+    Err(failure) => return failure,
+  };
+  if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
+    return CommandResult::failure("INVALID_NAME", message);
+  }
+  let (Some(parent), Some(old_name)) = (source.parent(), source.file_name()) else {
+    return CommandResult::failure(
+      "INVALID_ARGUMENT",
+      text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
+    );
+  };
+  let target = parent.join(new_name);
+  if old_name != std::ffi::OsStr::new(new_name)
+    && fs::symlink_metadata(&target).is_ok()
+    && !same_entry(&source, &target)
+  {
+    return CommandResult::failure(
+      "TARGET_EXISTS",
+      text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
+    );
+  }
+  let current = lock_mutex(&state.current_document);
+  let contains_session = !is_link && session_contains(&current, &source, is_dir);
+  CommandResult::success(RenameTargetPayload {
+    path: source.to_string_lossy().into_owned(),
+    name: new_name.to_string(),
+    is_dir,
+    target: target.to_string_lossy().into_owned(),
+    parent: parent.to_string_lossy().into_owned(),
+    contains_session,
+  })
+}
+
+/// `path` (canonical) is the open document, under any spelling: compared as
+/// written and, when both exist, by their canonical forms, so a link, junction
+/// or other alias of the open file still counts. Callers that act on the
+/// answer hold `document_operation`.
+pub fn is_open_document(state: &SessionState, path: &Path) -> bool {
+  let current = lock_mutex(&state.current_document);
+  let Some(document) = current.as_deref() else { return false };
+  if path_policy::paths_equal(document, path) {
+    return true;
+  }
+  match (fs::canonicalize(document), fs::canonicalize(path)) {
+    (Ok(document), Ok(path)) => path_policy::paths_equal(&document, &path),
+    _ => false,
+  }
 }
 
 fn other_drive() -> &'static str {
@@ -1271,5 +1414,87 @@ mod tests {
     assert_eq!(fs::read_to_string(&doc).unwrap(), "body");
     save_document_session(&state, &session, "next", None).into_result().unwrap();
     assert_eq!(fs::read_to_string(&doc).unwrap(), "next");
+  }
+
+  #[test]
+  fn inspect_rename_reports_canonical_paths_and_refuses_bad_names_without_changes() {
+    let dir = tempdir().unwrap();
+    let state = SessionState::default();
+    let session = open_session(&state, &dir.path().join("a.md"), "# a\n");
+    fs::write(dir.path().join("b.md"), "b").unwrap();
+    let before = lock_mutex(&state.current_document).clone();
+    let data = inspect_rename_session(&state, &session, "c.md").into_result().unwrap();
+    let parent = fs::canonicalize(dir.path()).unwrap();
+    assert_eq!(PathBuf::from(&data.path), parent.join("a.md"));
+    assert_eq!(PathBuf::from(&data.parent), parent);
+    assert_eq!(PathBuf::from(&data.target), parent.join("c.md"));
+    assert!(data.contains_session && !data.is_dir);
+    assert_eq!(err_code(inspect_rename_session(&state, &session, "b.md")), "TARGET_EXISTS");
+    assert_eq!(err_code(inspect_rename_session(&state, &session, "bad|name.md")), "INVALID_NAME");
+    assert_eq!(err_code(inspect_rename_session(&state, &session, "a.txt")), "INVALID_NAME");
+    assert_eq!(
+      err_code(inspect_rename_session(&state, dir.path().join("gone.md").to_str().unwrap(), "x.md")),
+      "NOT_FOUND"
+    );
+    // A case-only rename of the same entry is not a conflict.
+    let same = inspect_rename_session(&state, &session, "A.md").into_result().unwrap();
+    assert_eq!(PathBuf::from(&same.target), parent.join("A.md"));
+    assert!(dir.path().join("a.md").exists() && !dir.path().join("c.md").exists());
+    assert_eq!(*lock_mutex(&state.current_document), before);
+    assert!(is_open_document(&state, &parent.join("a.md")));
+    assert!(!is_open_document(&state, &parent.join("b.md")));
+  }
+
+  #[test]
+  fn inspect_rename_tells_a_non_ascii_case_change_from_a_real_conflict() {
+    let dir = tempdir().unwrap();
+    let state = SessionState::default();
+    let upper = dir.path().join("\u{dc}.md");
+    fs::write(&upper, "u").unwrap();
+    let upper = upper.to_str().unwrap();
+    let case_insensitive = fs::symlink_metadata(dir.path().join("\u{fc}.md")).is_ok();
+    #[cfg(windows)]
+    assert!(case_insensitive, "NTFS folders are case-insensitive by default");
+    // `Ü.md` -> `ü.md` names the same entry where the volume folds case (NTFS),
+    // and a free name where it does not: neither is a conflict.
+    let same = inspect_rename_session(&state, upper, "\u{fc}.md").into_result().unwrap();
+    assert!(same.target.ends_with("\u{fc}.md"), "{}", same.target);
+    assert!(Path::new(upper).exists());
+    if !case_insensitive {
+      // A different entry whose name only differs in case is a real conflict.
+      fs::write(dir.path().join("\u{fc}.md"), "l").unwrap();
+      assert_eq!(err_code(inspect_rename_session(&state, upper, "\u{fc}.md")), "TARGET_EXISTS");
+    }
+    // Another entry under another name is always a conflict, whatever its case.
+    fs::write(dir.path().join("\u{e4}.md"), "a").unwrap();
+    assert_eq!(err_code(inspect_rename_session(&state, upper, "\u{e4}.md")), "TARGET_EXISTS");
+  }
+
+  #[test]
+  fn opening_waits_for_a_running_document_operation() {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("note.md");
+    fs::write(&path, "# note\n").unwrap();
+    let state = Arc::new(SessionState::default());
+    // Stands in for a wiki link rewrite that has checked this file is not the
+    // open document and has not written it yet.
+    let operation = lock_mutex(&state.document_operation);
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker_state = Arc::clone(&state);
+    let worker_path = path.to_str().unwrap().to_string();
+    let worker = std::thread::spawn(move || {
+      done_tx.send(open_document_session(&worker_state, &worker_path)).unwrap();
+    });
+    assert!(done_rx.recv_timeout(Duration::from_millis(300)).is_err(), "open must wait");
+    assert!(lock_mutex(&state.current_document).is_none());
+    fs::write(&path, "# rewritten\n").unwrap();
+    drop(operation);
+    let opened = done_rx.recv().unwrap().into_result().unwrap();
+    worker.join().unwrap();
+    // The open read the finished write, so its baseline is the rewritten text.
+    assert_eq!(opened.document.content, "# rewritten\n");
+    assert!(is_open_document(&state, Path::new(&opened.document.path)));
   }
 }

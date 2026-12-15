@@ -209,6 +209,7 @@ class Toolbar : public QWidget {
 
  private:
   void layoutControls();
+  void styleBacklinkCount();
   void updateAvailability();
   void syncSaveIcon();
   bool busy_ = false;

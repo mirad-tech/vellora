@@ -57,14 +57,25 @@ QJsonObject wikiList(const QString& root);
 // One file read and scanned: wikiScan's reply plus {path, modifiedAt, size}.
 QJsonObject wikiRead(const QString& path);
 // Points links at other notes. `edits` is [{id, note, target}]: the link with
-// that id, while it still names `note`, gets `target` as its note; its
-// #heading and |alias stay. wikiRewrite returns {ok, content, changed};
-// wikiRewriteFile writes the file (only while it still holds what was read)
-// and returns {ok, changed} or {ok: false, code, message}.
+// that id, while it still names `note` (compared without case, `\` as `/`),
+// gets `target` as its note; its #heading and |alias stay. A duplicate id or an
+// empty note fails with INVALID_ARGUMENT. wikiRewrite returns {ok, content,
+// changed, skipped, rejected}: `skipped` edits no longer matched, `rejected`
+// targets could not be written as a link. wikiRewriteFile writes the file
+// (only while it still holds what was read, through its canonical path) and
+// returns {ok, changed, skipped: 0, path}, or {ok: false, code, message}
+// having written nothing: FILE_CHANGED (with `skipped`) when an edit no longer
+// matches, INVALID_NAME (with `rejected`), DOCUMENT_OPEN for the open
+// document (rewrite its draft instead), FILE_TOO_LARGE, READ_ONLY, ...
 QJsonObject wikiRewrite(const QString& markdown, const QJsonArray& edits);
 QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits);
 // Renames a Markdown file or folder in place and moves the session with it.
 QJsonObject renameEntry(const QString& path, const QString& newName);
+// Checks a rename before it happens and changes nothing: {ok, path, name, isDir,
+// target, parent, containsSession}, with the entry, its folder and the new path
+// in the canonical form inspectMove reports; or INVALID_NAME, TARGET_EXISTS,
+// NOT_FOUND.
+QJsonObject inspectRename(const QString& path, const QString& newName);
 // Creates an empty Markdown file; an empty name picks a free "未命名.md".
 QJsonObject createMarkdown(const QString& directory, const QString& name);
 // Removes an abandoned new file, only while it is still empty.

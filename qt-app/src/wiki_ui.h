@@ -55,6 +55,8 @@ class WikiCompletionPopup : public QFrame {
   int current_ = -1;
   int hovered_ = -1;
   int first_ = 0;
+  // Touchpads scroll in small steps: they add up to whole rows.
+  int wheelRemainder_ = 0;
 };
 
 // Watches the two editors and opens the list when `[[` (or `[[note#`) is
@@ -63,8 +65,12 @@ class WikiCompleter : public QObject {
   Q_OBJECT
  public:
   WikiCompleter(WikiIndex* index, std::function<QString()> documentPath, QWidget* window);
+  ~WikiCompleter() override;
   void attach(DocumentView* view);
   void attach(SourceView* view);
+  // The open note's headings as the editor holds them now, for [[# (and
+  // [[its name#); unset, the index's saved copy is used.
+  void setCurrentHeadings(std::function<QStringList()> headings) { currentHeadings_ = std::move(headings); }
   // The editor's text or caret changed; `edited` when text was typed.
   void refresh(bool edited);
   void dismiss();
@@ -87,9 +93,12 @@ class WikiCompleter : public QObject {
   bool handleKey(QKeyEvent* event);
   Context context() const;
   void choose(int index);
+  bool composing() const;
 
   WikiIndex* index_;
   std::function<QString()> documentPath_;
+  std::function<QStringList()> currentHeadings_;
+  QPointer<QWidget> window_;
   QPointer<DocumentView> documentView_;
   QPointer<SourceView> sourceView_;
   WikiCompletionPopup* popup_;

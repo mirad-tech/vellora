@@ -525,8 +525,9 @@ pub unsafe extern "C" fn vellora_free(pointer: *mut c_char) {
 pub unsafe extern "C" fn vellora_open(path: *const c_char) -> *mut c_char {
   guarded_with_plan(|| {
     let path = unsafe { from_c(path) }?;
-    let result = file_access::read_markdown_file(&path);
-    session::remember_opened(state(), &result);
+    // Under `document_operation`, like every other session switch, so a wiki
+    // link rewrite that found this file closed finishes before it opens.
+    let result = session::open_document_session(state(), &path);
     Ok(document_plan_response(result))
   })
 }
@@ -814,12 +815,14 @@ fn utf16_len(text: &str) -> usize {
 /// it and 60 after, trimmed, with `…` where the line was cut. Returns the text
 /// and where the link sits in it (UTF-16 start and length).
 fn link_context(line: &str, start: usize, end: usize) -> (String, usize, usize) {
-  let before: Vec<char> = line[..start].chars().collect();
-  let after: Vec<char> = line[end..].chars().collect();
+  // Only the characters shown are walked, never the whole line.
+  let mut before: Vec<char> = line[..start].chars().rev().take(31).collect();
   let lead_cut = before.len() > 30;
-  let tail_cut = after.len() > 60;
-  let mut lead: String = before[before.len().saturating_sub(30)..].iter().collect();
-  let mut tail: String = after[..after.len().min(60)].iter().collect();
+  before.truncate(30);
+  let mut lead: String = before.into_iter().rev().collect();
+  let mut after = line[end..].chars().take(61);
+  let mut tail: String = after.by_ref().take(60).collect();
+  let tail_cut = after.next().is_some();
   if lead_cut {
     lead.insert(0, '…');
   } else {
@@ -836,14 +839,18 @@ fn link_context(line: &str, start: usize, end: usize) -> (String, usize, usize) 
 
 fn wiki_scan_json(content: &str) -> Value {
   let (occurrences, headings) = vellora_md::wikilink::scan(content);
-  let line_starts: Vec<usize> =
-    std::iter::once(0).chain(content.match_indices('\n').map(|(at, _)| at + 1)).collect();
+  // Lines end at `\r\n`, `\r` or `\n`, as the scanner counts them.
+  let line_starts = vellora_md::wikilink::line_starts(content);
   let links: Vec<Value> = occurrences
     .iter()
     .map(|link| {
       let line_start = line_starts.partition_point(|s| *s <= link.range.start).saturating_sub(1);
-      let from = line_starts[line_start];
+      let mut from = line_starts[line_start];
       let to = line_starts.get(line_start + 1).copied().unwrap_or(content.len());
+      // A byte order mark is not text of the first line.
+      if from == 0 && content.starts_with('\u{feff}') {
+        from = '\u{feff}'.len_utf8();
+      }
       let line = content[from..to].trim_end_matches(['\n', '\r']);
       let start = link.range.start - from;
       let end = (link.range.end - from).min(line.len());
@@ -917,14 +924,43 @@ pub unsafe extern "C" fn vellora_wiki_read(path: *const c_char) -> *mut c_char {
   })
 }
 
+/// A note name as links are matched: trimmed, `\` read as `/`, and lower-cased
+/// character by character with final sigma folded to `σ`, which agrees with
+/// `QString::toCaseFolded` for the names a folder holds.
+fn note_key(note: &str) -> String {
+  note
+    .trim()
+    .chars()
+    .flat_map(char::to_lowercase)
+    .map(|c| match c {
+      '\\' => '/',
+      'ς' => 'σ',
+      other => other,
+    })
+    .collect()
+}
+
+/// Edits checked against the links of a text.
+struct WikiEdits {
+  occurrences: Vec<vellora_md::wikilink::Occurrence>,
+  /// (id, target) for links that still name the edit's `note`.
+  edits: Vec<(usize, String)>,
+  /// Edits whose id is no link any more, or a link to another note.
+  skipped: usize,
+}
+
 /// `[{id, note, target}]`: point the link with this id, while it still names
-/// `note` (compared without case), at `target`.
-fn wiki_edits(content: &str, raw: &str) -> Result<Vec<(usize, String)>, Value> {
+/// `note` (see [`note_key`]), at `target`. A duplicate id or an empty note is
+/// refused; edits that no longer match are counted in `skipped`.
+fn wiki_edits(content: &str, raw: &str) -> Result<WikiEdits, Value> {
+  if raw.is_empty() {
+    return Err(error_json("INVALID_ARGUMENT", "edits are required"));
+  }
   let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
     return Err(error_json("BAD_EDITS", "edits must be a JSON array"));
   };
-  let (occurrences, _) = vellora_md::wikilink::scan(content);
-  let mut edits = Vec::with_capacity(items.len());
+  let mut wanted = Vec::with_capacity(items.len());
+  let mut ids = std::collections::HashSet::with_capacity(items.len());
   for item in &items {
     let (Some(id), Some(note), Some(target)) = (
       item.get("id").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()),
@@ -933,12 +969,27 @@ fn wiki_edits(content: &str, raw: &str) -> Result<Vec<(usize, String)>, Value> {
     ) else {
       return Err(error_json("BAD_EDITS", "each edit requires id, note and target"));
     };
-    let current = occurrences.iter().find(|o| o.id == id);
-    if current.is_some_and(|o| o.target.note.to_lowercase() == note.to_lowercase()) {
+    if note.trim().is_empty() {
+      return Err(error_json("INVALID_ARGUMENT", "an edit has an empty note"));
+    }
+    if !ids.insert(id) {
+      return Err(error_json("INVALID_ARGUMENT", "an edit id appears twice"));
+    }
+    wanted.push((id, note_key(note), target));
+  }
+  let (occurrences, _) = vellora_md::wikilink::scan(content);
+  let notes: std::collections::HashMap<usize, String> =
+    occurrences.iter().map(|o| (o.id, note_key(&o.target.note))).collect();
+  let mut edits = Vec::with_capacity(wanted.len());
+  let mut skipped = 0;
+  for (id, note, target) in wanted {
+    if notes.get(&id) == Some(&note) {
       edits.push((id, target.to_string()));
+    } else {
+      skipped += 1;
     }
   }
-  Ok(edits)
+  Ok(WikiEdits { occurrences, edits, skipped })
 }
 
 /// Rewrites wiki links in a text (the open document's draft):
@@ -958,18 +1009,94 @@ pub unsafe extern "C" fn vellora_wiki_rewrite_n(
   guarded(|| {
     let content = c_arg_len!(content, content_len);
     let raw = c_arg!(edits);
-    let edits = match wiki_edits(&content, &raw) {
-      Ok(edits) => edits,
+    let checked = match wiki_edits(&content, &raw) {
+      Ok(checked) => checked,
       Err(error) => return error,
     };
-    let (content, changed) = vellora_md::wikilink::rewrite(&content, &edits);
-    json!({ "ok": true, "content": content, "changed": changed })
+    let done = vellora_md::wikilink::rewrite_scanned(&content, &checked.occurrences, &checked.edits);
+    json!({
+      "ok": true,
+      "content": done.content,
+      "changed": done.changed,
+      "skipped": checked.skipped,
+      "rejected": done.rejected,
+    })
   })
 }
 
+/// [`vellora_wiki_rewrite_file`] against a given session.
+fn wiki_rewrite_file_in(state: &SessionState, path: &str, raw: &str) -> Value {
+  if path.trim().is_empty() {
+    return error_json("INVALID_ARGUMENT", "a file path is required");
+  }
+  if raw.is_empty() {
+    return error_json("INVALID_ARGUMENT", "edits are required");
+  }
+  // Held from the read to the write, so the open document cannot become this
+  // file, or be saved, in between.
+  let _operation = session::lock_mutex(&state.document_operation);
+  let file = match vellora_core::wiki_folder::read_text_file(path) {
+    CommandResult::Ok { data, .. } => data,
+    CommandResult::Err { code, message, .. } => return error_json(&code, &message),
+  };
+  // The open document's text is the editor's draft; writing the file would
+  // lose unsaved edits, whatever path spelling reached it.
+  if session::is_open_document(state, std::path::Path::new(&file.path)) {
+    return error_json(
+      "DOCUMENT_OPEN",
+      i18n::text(
+        "这是当前打开的文档，请在编辑器中更新它的链接。",
+        "This is the open document; update its links in the editor.",
+      ),
+    );
+  }
+  let checked = match wiki_edits(&file.content, raw) {
+    Ok(checked) => checked,
+    Err(error) => return error,
+  };
+  if checked.skipped > 0 {
+    let mut reply = error_json(
+      "FILE_CHANGED",
+      i18n::text(
+        "文件中的链接已变化，未写入。",
+        "The links in this file changed since it was scanned; nothing was written.",
+      ),
+    );
+    reply["skipped"] = json!(checked.skipped);
+    return reply;
+  }
+  let done = vellora_md::wikilink::rewrite_scanned(&file.content, &checked.occurrences, &checked.edits);
+  if done.rejected > 0 {
+    let mut reply = error_json(
+      "INVALID_NAME",
+      i18n::text(
+        "新名称无法写成有效的双链，未写入。",
+        "The new name can't be written as a valid wiki link; nothing was written.",
+      ),
+    );
+    reply["rejected"] = json!(done.rejected);
+    reply["skipped"] = json!(0);
+    return reply;
+  }
+  if done.changed == 0 {
+    return json!({ "ok": true, "changed": 0, "skipped": 0, "path": file.path });
+  }
+  // Written through the canonical path the read reported, so a link to the
+  // file stays a link and its target is replaced.
+  match vellora_core::wiki_folder::replace_text_file(&file.path, &file.content, &done.content) {
+    CommandResult::Ok { .. } => {
+      json!({ "ok": true, "changed": done.changed, "skipped": 0, "path": file.path })
+    }
+    CommandResult::Err { code, message, .. } => error_json(&code, &message),
+  }
+}
+
 /// Rewrites wiki links in a file on disk, replacing it only while it still
-/// holds the text just read: `{ok, changed}` or a failure naming why (read-only,
-/// in use, changed meanwhile).
+/// holds the text just read: `{ok, changed, skipped, path}`. Refused, writing
+/// nothing, with `FILE_CHANGED` (and `skipped`) when an edit no longer matches,
+/// `INVALID_NAME` (and `rejected`) when a target cannot be written as a link,
+/// `DOCUMENT_OPEN` for the open document, `INVALID_ARGUMENT` for a null path or
+/// edits, a duplicate id or an empty note, and the read/write failures.
 ///
 /// # Safety
 ///
@@ -979,28 +1106,27 @@ pub unsafe extern "C" fn vellora_wiki_rewrite_file(path: *const c_char, edits: *
   guarded(|| {
     let path = c_arg!(path);
     let raw = c_arg!(edits);
-    let original = match vellora_core::wiki_folder::read_text_file(&path) {
-      CommandResult::Ok { data, .. } => data.content,
-      CommandResult::Err { code, message, .. } => return error_json(&code, &message),
-    };
-    let edits = match wiki_edits(&original, &raw) {
-      Ok(edits) => edits,
-      Err(error) => return error,
-    };
-    let (content, changed) = vellora_md::wikilink::rewrite(&original, &edits);
-    if changed == 0 {
-      return json!({ "ok": true, "changed": 0 });
-    }
-    match vellora_core::wiki_folder::replace_text_file(&path, &original, &content) {
-      CommandResult::Ok { .. } => json!({ "ok": true, "changed": changed }),
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
-    }
+    wiki_rewrite_file_in(state(), &path, &raw)
   })
 }
 
-/// A link or image target that resolves against the document's folder, so a
-/// moved document may no longer find it. Anchors, URLs with a scheme, drive and
-/// root paths stay valid wherever the document is.
+/// Checks a rename before it happens and changes nothing: `{ok, path, name,
+/// isDir, target, parent, containsSession}` with the entry, its folder and the
+/// new path in canonical form (as [`vellora_inspect_move`] reports them), or
+/// `INVALID_NAME`, `TARGET_EXISTS`, `NOT_FOUND`.
+///
+/// # Safety
+///
+/// `path` and `new_name` must each either be null or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_inspect_rename(path: *const c_char, new_name: *const c_char) -> *mut c_char {
+  guarded(|| {
+    let path = c_arg!(path);
+    let new_name = c_arg!(new_name);
+    command_json(session::inspect_rename_session(state(), &path, &new_name))
+  })
+}
+
 fn is_scheme_char(c: char) -> bool {
   c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
 }
@@ -1959,6 +2085,252 @@ mod length_delimited_tests {
     let listed =
       read_result(unsafe { vellora_wiki_list(CString::new(dir.to_str().unwrap()).unwrap().as_ptr()) });
     assert_eq!(listed["files"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+  }
+
+  fn link_at(reply: &Value, index: usize) -> (u64, u64, String, String) {
+    let link = &reply["links"][index];
+    let context: Vec<u16> = link["context"].as_str().unwrap().encode_utf16().collect();
+    let start = link["contextStart"].as_u64().unwrap() as usize;
+    let length = link["contextLength"].as_u64().unwrap() as usize;
+    (
+      link["line"].as_u64().unwrap(),
+      link["column"].as_u64().unwrap(),
+      String::from_utf16(&context[start..start + length]).unwrap(),
+      link["context"].as_str().unwrap().to_string(),
+    )
+  }
+
+  #[test]
+  fn wiki_scan_offsets_follow_cr_crlf_lf_and_a_leading_bom() {
+    let reply = wiki_scan_json("a\rbb [[x]] c\r\nd [[y]]\ne\r[[z]]");
+    assert_eq!(link_at(&reply, 0), (1, 3, "[[x]]".into(), "bb [[x]] c".into()));
+    assert_eq!(link_at(&reply, 1), (2, 2, "[[y]]".into(), "d [[y]]".into()));
+    assert_eq!(link_at(&reply, 2), (4, 0, "[[z]]".into(), "[[z]]".into()));
+    let reply = wiki_scan_json("\u{feff}ab [[x]]\rnext");
+    assert_eq!(link_at(&reply, 0), (0, 3, "[[x]]".into(), "ab [[x]]".into()));
+    let reply = wiki_scan_json("\u{feff}[[x]] tail");
+    assert_eq!(link_at(&reply, 0), (0, 0, "[[x]]".into(), "[[x]] tail".into()));
+  }
+
+  #[test]
+  fn wiki_scan_context_is_cut_by_characters_and_headings_show_link_text() {
+    let line = format!("{}[[n]]{}", "前".repeat(40), "后".repeat(70));
+    let reply = wiki_scan_json(&format!("# Go to [[n|N]]\n\n{line}\n"));
+    let (_, column, link, context) = link_at(&reply, 1);
+    assert_eq!(column, 40);
+    assert_eq!(link, "[[n]]");
+    assert_eq!(context, format!("…{}[[n]]{}…", "前".repeat(30), "后".repeat(60)));
+    assert_eq!(reply["headings"], json!(["Go to N"]));
+    // Exactly 30 before and 60 after is not cut.
+    let line = format!("{}[[n]]{}", "前".repeat(30), "后".repeat(60));
+    assert_eq!(link_at(&wiki_scan_json(&line), 0).3, line);
+  }
+
+  fn temp_note(name: &str, text: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = unique_temp_path("vellora-wiki");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    (dir, path)
+  }
+
+  fn ids_of(path: &std::path::Path) -> Vec<u64> {
+    let scanned = read_result(unsafe { vellora_wiki_read(c(path.to_str().unwrap()).as_ptr()) });
+    scanned["links"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect()
+  }
+
+  #[test]
+  fn wiki_rewrite_file_refuses_stale_ids_and_writes_nothing() {
+    let (dir, path) = temp_note("a.md", "[[old]] and [[old|x]]\n");
+    let ids = ids_of(&path);
+    let file = path.to_str().unwrap();
+    let state = SessionState::default();
+    // The file changed since it was scanned: the second id is gone.
+    std::fs::write(&path, "[[old]]\n").unwrap();
+    let edits = json!([
+      {"id": ids[0], "note": "old", "target": "new"},
+      {"id": ids[1], "note": "old", "target": "new"},
+    ])
+    .to_string();
+    let reply = wiki_rewrite_file_in(&state, file, &edits);
+    assert_eq!(
+      (reply["ok"].clone(), reply["code"].clone(), reply["skipped"].clone()),
+      (json!(false), json!("FILE_CHANGED"), json!(1))
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[old]]\n");
+    // A link that names another note now is stale too.
+    std::fs::write(&path, "[[other]] and [[old|x]]\n").unwrap();
+    let reply = wiki_rewrite_file_in(&state, file, &edits);
+    assert_eq!(reply["code"], "FILE_CHANGED");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[other]] and [[old|x]]\n");
+    // Duplicate ids and empty notes are refused before anything is read.
+    std::fs::write(&path, "[[old]] and [[old|x]]\n").unwrap();
+    let duplicate = json!([
+      {"id": ids[0], "note": "old", "target": "new"},
+      {"id": ids[0], "note": "old", "target": "new2"},
+    ])
+    .to_string();
+    assert_eq!(wiki_rewrite_file_in(&state, file, &duplicate)["code"], "INVALID_ARGUMENT");
+    let empty = json!([{"id": ids[0], "note": " ", "target": "new"}]).to_string();
+    assert_eq!(wiki_rewrite_file_in(&state, file, &empty)["code"], "INVALID_ARGUMENT");
+    // A target that cannot be a link is refused as a whole.
+    let broken =
+      json!([{"id": ids[0], "note": "old", "target": "$x$"}, {"id": ids[1], "note": "old", "target": "ok"}])
+        .to_string();
+    let reply = wiki_rewrite_file_in(&state, file, &broken);
+    assert_eq!((reply["code"].clone(), reply["rejected"].clone()), (json!("INVALID_NAME"), json!(1)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[old]] and [[old|x]]\n");
+    // Matching edits are written, and the reply names the canonical path.
+    let reply = wiki_rewrite_file_in(&state, file, &edits);
+    assert_eq!(
+      (reply["ok"].clone(), reply["changed"].clone(), reply["skipped"].clone()),
+      (json!(true), json!(2), json!(0))
+    );
+    assert_eq!(
+      std::path::PathBuf::from(reply["path"].as_str().unwrap()),
+      std::fs::canonicalize(&path).unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[new]] and [[new|x]]\n");
+    // Nothing asked to change: ok without a write.
+    let same = json!([{"id": ids[0], "note": "new", "target": "new"}]).to_string();
+    assert_eq!(wiki_rewrite_file_in(&state, file, &same)["changed"], 0);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn wiki_edit_notes_match_across_slashes_and_case() {
+    let source = "[[Dir\\Ünïcode]] [[ΟΔΟΣ]] [[a/b]]\n";
+    let ids: Vec<u64> =
+      wiki_scan_json(source)["links"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let edits = json!([
+      {"id": ids[0], "note": "dir/ünïcode", "target": "x"},
+      {"id": ids[1], "note": "οδος", "target": "y"},
+      {"id": ids[2], "note": "A\\B", "target": "z"},
+    ])
+    .to_string();
+    let reply =
+      read_result(unsafe { vellora_wiki_rewrite_n(source.as_ptr(), source.len(), c(&edits).as_ptr()) });
+    assert_eq!(reply["content"], "[[x]] [[y]] [[z]]\n", "{reply}");
+    assert_eq!((reply["changed"].clone(), reply["skipped"].clone()), (json!(3), json!(0)));
+    assert_eq!(note_key("ΟΔΟΣ"), note_key("οδος"));
+    assert_eq!(note_key("ΟΔΟΣ"), note_key("οδοσ"));
+  }
+
+  #[test]
+  fn wiki_rewrite_file_never_writes_the_open_document() {
+    let (dir, path) = temp_note("open.md", "[[old]]\n");
+    let ids = ids_of(&path);
+    let state = SessionState::default();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    // The session holds another spelling of the same file.
+    *session::lock_mutex(&state.current_document) = Some(dir.join("sub").join("..").join("open.md"));
+    let edits = json!([{"id": ids[0], "note": "old", "target": "new"}]).to_string();
+    let reply = wiki_rewrite_file_in(&state, path.to_str().unwrap(), &edits);
+    assert_eq!(reply["code"], "DOCUMENT_OPEN", "{reply}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[old]]\n");
+    *session::lock_mutex(&state.current_document) = Some(dir.join("elsewhere.md"));
+    assert_eq!(wiki_rewrite_file_in(&state, path.to_str().unwrap(), &edits)["changed"], 1);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn wiki_rewrite_file_keeps_a_linked_note_a_link() {
+    let (dir, real) = temp_note("real.md", "[[old]]\n");
+    let link = dir.join("link.md");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let ids = ids_of(&link);
+    let edits = json!([{"id": ids[0], "note": "old", "target": "new"}]).to_string();
+    let reply = wiki_rewrite_file_in(&SessionState::default(), link.to_str().unwrap(), &edits);
+    assert_eq!(reply["changed"], 1, "{reply}");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "[[new]]\n");
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn wiki_c_abi_refuses_null_and_non_utf8_arguments() {
+    let null = std::ptr::null();
+    let edits = c("[]");
+    let path = c("x.md");
+    let bad = CString::new(vec![b'a', 0xff, b'.', b'm', b'd']).unwrap();
+    for reply in [
+      read_result(unsafe { vellora_wiki_rewrite_file(null, edits.as_ptr()) }),
+      read_result(unsafe { vellora_wiki_rewrite_file(path.as_ptr(), null) }),
+      read_result(unsafe { vellora_wiki_rewrite_file(bad.as_ptr(), edits.as_ptr()) }),
+      read_result(unsafe { vellora_wiki_rewrite_file(path.as_ptr(), bad.as_ptr()) }),
+      read_result(unsafe { vellora_wiki_read(null) }),
+      read_result(unsafe { vellora_wiki_read(bad.as_ptr()) }),
+      read_result(unsafe { vellora_wiki_list(null) }),
+      read_result(unsafe { vellora_wiki_list(bad.as_ptr()) }),
+      read_result(unsafe { vellora_inspect_rename(null, path.as_ptr()) }),
+      read_result(unsafe { vellora_inspect_rename(bad.as_ptr(), path.as_ptr()) }),
+      read_result(unsafe { vellora_inspect_rename(path.as_ptr(), bad.as_ptr()) }),
+      read_result(unsafe { vellora_wiki_scan_n(std::ptr::null(), 3) }),
+      read_result(unsafe { vellora_wiki_scan_n([0xffu8, 0xfe].as_ptr(), 2) }),
+      read_result(unsafe { vellora_wiki_rewrite_n(b"[[a]]".as_ptr(), 5, null) }),
+      read_result(unsafe { vellora_wiki_rewrite_n([0xffu8].as_ptr(), 1, edits.as_ptr()) }),
+    ] {
+      assert_eq!(
+        (reply["ok"].clone(), reply["code"].clone()),
+        (json!(false), json!("INVALID_ARGUMENT")),
+        "{reply}"
+      );
+    }
+    // Null text with length 0 is an empty document.
+    let empty = read_result(unsafe { vellora_wiki_scan_n(std::ptr::null(), 0) });
+    assert_eq!((empty["ok"].clone(), empty["links"].clone()), (json!(true), json!([])));
+  }
+
+  #[test]
+  fn wiki_read_and_list_refuse_oversized_and_hidden_notes() {
+    let (dir, path) = temp_note("a.md", "[[x]]\n");
+    std::fs::write(dir.join(".vellora-save-backup-1.md"), "[[x]]\n").unwrap();
+    let big = dir.join("big.md");
+    std::fs::File::create(&big).unwrap().set_len(vellora_core::wiki_folder::MAX_TEXT_FILE_BYTES + 1).unwrap();
+    let read = read_result(unsafe { vellora_wiki_read(c(big.to_str().unwrap()).as_ptr()) });
+    assert_eq!(read["code"], "FILE_TOO_LARGE");
+    let listed = read_result(unsafe { vellora_wiki_list(c(dir.to_str().unwrap()).as_ptr()) });
+    let names: Vec<String> = listed["files"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|f| {
+        std::path::Path::new(f["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()
+      })
+      .collect();
+    assert_eq!(names, ["a.md", "big.md"]);
+    assert_eq!(read_result(unsafe { vellora_wiki_read(c(path.to_str().unwrap()).as_ptr()) })["ok"], true);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn inspect_rename_reports_canonical_paths_and_changes_nothing() {
+    let (dir, path) = temp_note("a.md", "x");
+    std::fs::write(dir.join("b.md"), "y").unwrap();
+    let canonical = std::fs::canonicalize(&dir).unwrap();
+    let reply =
+      read_result(unsafe { vellora_inspect_rename(c(path.to_str().unwrap()).as_ptr(), c("c.md").as_ptr()) });
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(std::path::PathBuf::from(reply["path"].as_str().unwrap()), canonical.join("a.md"));
+    assert_eq!(std::path::PathBuf::from(reply["target"].as_str().unwrap()), canonical.join("c.md"));
+    assert_eq!(std::path::PathBuf::from(reply["parent"].as_str().unwrap()), canonical);
+    assert_eq!(reply["isDir"], false);
+    for (name, code) in [("b.md", "TARGET_EXISTS"), ("a|b.md", "INVALID_NAME"), ("", "INVALID_NAME")] {
+      let reply =
+        read_result(unsafe { vellora_inspect_rename(c(path.to_str().unwrap()).as_ptr(), c(name).as_ptr()) });
+      assert_eq!(reply["code"], code, "{name}: {reply}");
+    }
+    let gone = read_result(unsafe {
+      vellora_inspect_rename(c(dir.join("gone.md").to_str().unwrap()).as_ptr(), c("x.md").as_ptr())
+    });
+    assert_eq!(gone["code"], "NOT_FOUND");
+    assert!(path.exists() && !dir.join("c.md").exists());
     std::fs::remove_dir_all(&dir).ok();
   }
 

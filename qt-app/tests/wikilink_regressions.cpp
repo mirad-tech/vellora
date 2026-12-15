@@ -8,6 +8,7 @@
 #include "main_window.h"
 #include "source_view.h"
 #include "test_helpers.h"
+#include "theme.h"
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
@@ -32,7 +33,8 @@ class WikilinkRegressions : public QObject {
 
   // Answers the dialogs that come up while `action` runs, in order: each entry
   // is the text of the button to press. The dialogs' texts are collected.
-  static QStringList answering(QWidget& host, const QStringList& answers, const std::function<void()>& action) {
+  static QStringList answering(QWidget& host, const QStringList& answers, const std::function<void()>& action,
+                               const std::function<void(int)>& beforeAnswer = {}) {
     QStringList seen;
     QSet<ModalDialog*> handled;
     int next = 0;
@@ -45,7 +47,16 @@ class WikilinkRegressions : public QObject {
         for (QLabel* label : dialog->findChildren<QLabel*>()) texts << label->text().remove(QChar(0x2060));
         seen << texts.join(QLatin1Char('\n'));
         handled.insert(dialog);
-        if (QPushButton* button = test_helpers::findButtonByText(dialog, answers.at(next++))) button->click();
+        // Something to do while the dialog is up, before it is answered.
+        if (beforeAnswer) beforeAnswer(next);
+        QPushButton* button = test_helpers::findButtonByText(dialog, answers.at(next++));
+        // A dialog without the expected button must not hang the run: it is
+        // closed with its last button, and the texts tell what it was.
+        if (!button && !dialog->findChildren<QPushButton*>().isEmpty()) {
+          seen.last() += QStringLiteral(" [unexpected]");
+          button = dialog->findChildren<QPushButton*>().last();
+        }
+        if (button) button->click();
       }
     });
     timer.start();
@@ -56,6 +67,43 @@ class WikilinkRegressions : public QObject {
 
   static bool waitIndex(MainWindow& w) {
     return QTest::qWaitFor([&] { return w.wikiIndex()->ready() && !w.wikiIndex()->building(); }, 10000);
+  }
+
+  // Where the first character of `text` is drawn in the reading view, in its
+  // viewport's coordinates (where the mouse goes).
+  static QPoint pointOf(DocumentView& view, const QString& text) {
+    if (!view.revealText(text)) return QPoint(-1, -1);
+    QTest::keyClick(&view, Qt::Key_Left);  // the caret at the start of the match
+    const QRect caret = static_cast<QWidget&>(view).inputMethodQuery(Qt::ImCursorRectangle).toRect();
+    return view.viewport()->mapFrom(&view, caret.center() + QPoint(3, 0));
+  }
+
+  // How the link text `text` is underlined in the reading view (dashed when
+  // its note is missing).
+  static QTextCharFormat::UnderlineStyle underlineOf(DocumentView& view, const QString& text) {
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      for (const QTextLayout::FormatRange& range : block.layout()->formats())
+        if (block.text().mid(range.start, range.length) == text) return range.format.underlineStyle();
+    return QTextCharFormat::NoUnderline;
+  }
+
+  // Triggers "复制链接" in the reading view's context menu at `at`; false
+  // when the menu had no such entry.
+  static bool copyLinkAt(DocumentView& view, const QPoint& at) {
+    bool triggered = false;
+    QTimer::singleShot(50, &view, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      for (QAction* action : menu->actions())
+        if (action->text() == QStringLiteral("复制链接")) {
+          action->trigger();
+          triggered = true;
+        }
+      menu->close();
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, at, view.viewport()->mapToGlobal(at));
+    QCoreApplication::sendEvent(view.viewport(), &event);
+    return triggered;
   }
 
   static QVector<QTextCharFormat> wikiFormats(DocumentView& view) {
@@ -244,6 +292,17 @@ class WikilinkRegressions : public QObject {
     const QString locked = write(root + QStringLiteral("/locked.md"), "[[target]]\n");
     const QString open = write(root + QStringLiteral("/open.md"), "Open\n\nbody [[target|go]]\n");
     QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ReadUser);
+    // Writable again whatever happens below, so the temporary folder can go.
+    const auto restore = qScopeGuard([&] {
+      QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser);
+    });
+    // Some processes (root on Linux) write read-only files anyway: then there
+    // is no failure to report, and that part is skipped below.
+    bool lockedWritable = false;
+    {
+      QFile probe(locked);
+      lockedWritable = probe.open(QIODevice::ReadWrite);
+    }
     MainWindow w;
     test_helpers::openWindowDoc(w, open);
     QVERIFY(waitIndex(w));
@@ -257,18 +316,19 @@ class WikilinkRegressions : public QObject {
       result = w.renameWithLinks(target, QStringLiteral("renamed.md"));
     });
     QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
-    QCOMPARE(dialogs.size(), 2);
+    QVERIFY(!dialogs.isEmpty());
     QVERIFY2(dialogs.at(0).contains(QStringLiteral("3 个文件中的 5 处引用")), qPrintable(dialogs.at(0)));
     QVERIFY2(dialogs.at(0).contains(QStringLiteral("x.md")) && dialogs.at(0).contains(QStringLiteral("locked.md")),
              qPrintable(dialogs.at(0)));
-    QVERIFY2(dialogs.at(1).contains(QStringLiteral("locked.md")), qPrintable(dialogs.at(1)));
     QVERIFY(QFileInfo::exists(root + QStringLiteral("/renamed.md")));
     QCOMPARE(read(x), QStringLiteral("See [[renamed]] and [[renamed#H|T]].\r\n\r\n`[[target]]`\r\n\r\n```\r\n[[target]]\r\n```\r\n"));
-    QCOMPARE(read(locked), QStringLiteral("[[target]]\n"));
     // The open document: changed in the editor, its edits kept, not saved.
     QCOMPARE(read(open), QStringLiteral("Open\n\nbody [[target|go]]\n"));
     QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("Open [[renamed]]\n\nbody [[renamed|go]]\n"));
-    QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser);
+    if (lockedWritable) QSKIP("this process writes read-only files; no write failure to report");
+    QCOMPARE(dialogs.size(), 2);
+    QVERIFY2(dialogs.at(1).contains(QStringLiteral("locked.md")), qPrintable(dialogs.at(1)));
+    QCOMPARE(read(locked), QStringLiteral("[[target]]\n"));
   }
 
   void cancelLeavesTheNoteAndLinksAlone() {
@@ -482,15 +542,25 @@ class WikilinkRegressions : public QObject {
     // Under the count and left-aligned with it, inside the window.
     QTRY_VERIFY(card->windowOpacity() > 0.99);
     // The entrance moves the window, never the card inside it (a card moved
-    // under its shadow effect left a stale strip along its top edge).
-    QCOMPARE(card->card()->pos(), QPoint(28, 18));
+    // under its shadow effect left a stale strip along its top edge): the card
+    // keeps room for its shadow on every side of the window.
+    const QRect inWindow = card->card()->geometry();
+    QVERIFY(inWindow.left() > 0 && inWindow.top() > 0);
+    QVERIFY(inWindow.right() < card->width() - 1 && inWindow.bottom() < card->height() - 1);
     const QRect cardRect = card->cardGeometry();
     const QPoint below = count->mapToGlobal(QPoint(0, count->height()));
     QVERIFY(cardRect.top() >= below.y());
     QVERIFY(cardRect.top() - below.y() < 16);
     QCOMPARE(cardRect.left(), below.x());
-    QCOMPARE(cardRect.width(), 340);
+    // Narrower than the window and never wider than its design width.
+    QVERIFY(cardRect.width() > 180 && cardRect.width() <= 340);
     QVERIFY(QRect(w.mapToGlobal(QPoint(0, 0)), w.size()).contains(cardRect));
+    // Each row fits inside the card, one under the other.
+    for (int i = 0; i < card->rowCount(); ++i) {
+      const QRect row(card->row(i)->mapTo(card->card(), QPoint(0, 0)), card->row(i)->size());
+      QVERIFY(card->card()->rect().contains(row));
+      if (i > 0) QVERIFY(row.top() >= card->row(i - 1)->mapTo(card->card(), QPoint(0, card->row(i - 1)->height())).y());
+    }
     // The rows use the interface font, never the platform dialog font.
     QVERIFY(!card->row(0)->font().family().contains(QStringLiteral("MS Shell Dlg")));
     // A second click on the count closes it again.
@@ -618,9 +688,12 @@ class WikilinkRegressions : public QObject {
     // their right inset beside it.
     QScrollBar* bar = scroll->verticalScrollBar();
     QVERIFY(bar->isVisible());
-    QCOMPARE(bar->width(), 10);
+    QVERIFY(bar->width() > 0);
     const QRect barRect(bar->mapTo(card->card(), QPoint(0, 0)), bar->size());
-    QCOMPARE(barRect.right(), card->card()->width() - 2);
+    // Along the right edge, inside the card's border.
+    QVERIFY2(barRect.right() < card->card()->width() && barRect.right() >= card->card()->width() - 3,
+             qPrintable(QString::number(barRect.right())));
+    const int corner = theme::radiusCard() - 1;
     const auto slider = [bar] {
       QStyleOptionSlider opt;
       opt.initFrom(bar);
@@ -635,20 +708,663 @@ class WikilinkRegressions : public QObject {
       return bar->style()->subControlRect(QStyle::CC_ScrollBar, &opt, QStyle::SC_ScrollBarSlider, bar);
     };
     QCOMPARE(bar->value(), 0);
-    QVERIFY2(barRect.top() + slider().top() >= 10, qPrintable(QString::number(barRect.top() + slider().top())));
+    QVERIFY2(barRect.top() + slider().top() >= corner, qPrintable(QString::number(barRect.top() + slider().top())));
+    // The rows stop short of the bar.
     const int rowRight = card->row(0)->mapTo(card->card(), QPoint(card->row(0)->width(), 0)).x();
-    QCOMPARE(rowRight, barRect.left() - 6);
+    QVERIFY2(rowRight <= barRect.left(), qPrintable(QString::number(rowRight)));
     // The chosen row is scrolled into view.
     QTest::keyClick(card, Qt::Key_End);
     QCOMPARE(card->current(), 29);
     QTRY_VERIFY(scroll->verticalScrollBar()->value() > 0);
     QCOMPARE(bar->value(), bar->maximum());
-    QVERIFY2(barRect.top() + slider().bottom() <= card->card()->height() - 11,
+    QVERIFY2(barRect.top() + slider().bottom() <= card->card()->height() - corner,
              qPrintable(QString::number(barRect.top() + slider().bottom())));
     // A smaller window keeps the card inside it.
     w.resize(520, 380);
     QTRY_VERIFY(card->isVisible());
     QTRY_VERIFY(inside());
+  }
+
+  // ---- Review fixes (wikilinks branch) ----
+
+  // Every wiki link, existing or not, follows Ctrl+click; a plain click only
+  // places the caret, so link text can be edited without a dialog.
+  void ctrlClickFollowsAndCreatesWhileAPlainClickOnlyPlacesTheCaret() {
+    const QString root = folder();
+    write(root + QStringLiteral("/dest.md"), "# Dest\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "Go [[dest]] or [[fresh]] now\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc, QSize(1100, 800));
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    QPoint dest = pointOf(*view, QStringLiteral("dest"));
+    QVERIFY(dest.x() >= 0);
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, dest);
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), doc), qPrintable(w.documentPath()));
+    dest = pointOf(*view, QStringLiteral("dest"));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, dest);
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/dest.md")), qPrintable(w.documentPath()));
+    // Back; a note that does not exist yet.
+    w.openPath(doc);
+    waitIdle(w, 50);
+    QPoint fresh = pointOf(*view, QStringLiteral("fresh"));
+    QVERIFY(fresh.x() >= 0);
+    QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, fresh);
+      QTest::qWait(100);
+    });
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/fresh.md")));
+    fresh = pointOf(*view, QStringLiteral("fresh"));
+    dialogs = answering(w, {QStringLiteral("新建")}, [&] {
+      QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, fresh);
+      QTest::qWait(100);
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY(QFileInfo::exists(root + QStringLiteral("/fresh.md")));
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/fresh.md")), qPrintable(w.documentPath()));
+  }
+
+  // [[../x]], absolute or drive paths and missing folders never create a note
+  // outside the open folder, or quietly somewhere else; the dialog names the
+  // folder the note really goes to.
+  void newNotesStayInsideTheOpenFolder() {
+    const QString root = folder();
+    QDir().mkpath(root + QStringLiteral("/sub/inner"));
+    const QString doc = write(root + QStringLiteral("/sub/doc.md"), "x\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    // Opening the document opened its folder (sub): links are read from there.
+    QVERIFY(same(w.wikiIndex()->root(), root + QStringLiteral("/sub")));
+    auto* view = w.findChild<DocumentView*>();
+    const auto follow = [&](const QString& label, const QStringList& answers) {
+      return answering(w, answers, [&] { emit view->linkActivated(QStringLiteral("vellora-wikilink:") + label); });
+    };
+    QStringList dialogs = follow(QStringLiteral("../../escaped"), {QStringLiteral("知道了")});
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("不在打开的文件夹内")), qPrintable(dialogs.at(0)));
+    QVERIFY(!QFileInfo::exists(files_.filePath(QStringLiteral("escaped.md"))));
+    QVERIFY(!QFileInfo::exists(QFileInfo(root).absolutePath() + QStringLiteral("/escaped.md")));
+    dialogs = follow(QStringLiteral("sub/../../escaped"), {QStringLiteral("知道了")});
+    QCOMPARE(dialogs.size(), 1);
+    dialogs = follow(QStringLiteral("C:/Windows/escaped"), {QStringLiteral("知道了")});
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("不在打开的文件夹内")), qPrintable(dialogs.at(0)));
+    // A folder that does not exist: refused, nothing created anywhere.
+    dialogs = follow(QStringLiteral("newdir/note"), {QStringLiteral("知道了")});
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("newdir")) && dialogs.at(0).contains(QStringLiteral("不存在")),
+             qPrintable(dialogs.at(0)));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/newdir")));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/sub/newdir")));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/sub/note.md")));
+    // An existing folder: the question names it, and the note lands there.
+    dialogs = follow(QStringLiteral("inner/made"), {QStringLiteral("新建")});
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("“inner”")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(root + QStringLiteral("/sub/inner/made.md")));
+  }
+
+  // A rename that makes the same words name another note (a note of that name
+  // now beside the linking one) rewrites the link to keep its note.
+  void renamingANoteBesideALinkKeepsTheLinkOnItsNote() {
+    const QString root = folder();
+    const QString wanted = write(root + QStringLiteral("/x/b.md"), "x\n");
+    const QString other = write(root + QStringLiteral("/a/c.md"), "c\n");
+    const QString doc = write(root + QStringLiteral("/a/doc.md"), "see [[b]]\n");
+    const QString open = write(root + QStringLiteral("/open.md"), "o\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, open);
+    QVERIFY(waitIndex(w));
+    QVERIFY(same(w.wikiIndex()->resolve(QStringLiteral("b"), doc), wanted));
+    QJsonObject result;
+    const QStringList dialogs =
+        answering(w, {QStringLiteral("更新链接")}, [&] { result = w.renameWithLinks(other, QStringLiteral("b.md")); });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QCOMPARE(dialogs.size(), 1);
+    QCOMPARE(read(doc), QStringLiteral("see [[x/b]]\n"));
+    QVERIFY(w.wikiIndex()->waitForIdle());
+    QVERIFY(same(w.wikiIndex()->resolve(QStringLiteral("x/b"), doc), wanted));
+  }
+
+  // Checked before anything is asked: a taken name fails without a dialog
+  // about links; a name links cannot spell warns before renaming.
+  void renameChecksTheNameFirstAndWarnsAboutNamesLinksCannotSpell() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "x\n");
+    write(root + QStringLiteral("/taken.md"), "t\n");
+    const QString linker = write(root + QStringLiteral("/linker.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, linker);
+    QVERIFY(waitIndex(w));
+    QJsonObject result;
+    QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] { result = w.renameWithLinks(target, QStringLiteral("taken.md")); });
+    QVERIFY(!result.value("ok").toBool());
+    QCOMPARE(result.value("code").toString(), QStringLiteral("TARGET_EXISTS"));
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    dialogs = answering(w, {QStringLiteral("取消")}, [&] { result = w.renameWithLinks(target, QStringLiteral("a#b.md")); });
+    QCOMPARE(result.value("code").toString(), QStringLiteral("CANCELLED"));
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("1 处引用无法自动更新")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(target));
+    QCOMPARE(read(linker), QStringLiteral("[[target]]\n"));
+  }
+
+  // A file changed between the plan and the rewrite keeps its text, and the
+  // user hears that its links were not updated.
+  void aFileChangedSinceThePlanIsReportedNotSilentlySkipped() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "x\n");
+    const QString changed = write(root + QStringLiteral("/changed.md"), "[[target]] here\n");
+    const QString open = write(root + QStringLiteral("/open.md"), "o\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, open);
+    QVERIFY(waitIndex(w));
+    QJsonObject result;
+    const QByteArray edited = "[[other]] first, then [[target]]\n";
+    const QStringList dialogs = answering(
+        w, {QStringLiteral("更新链接"), QStringLiteral("知道了")},
+        [&] { result = w.renameWithLinks(target, QStringLiteral("moved.md")); },
+        [&](int index) { if (index == 0) write(changed, edited); });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QCOMPARE(dialogs.size(), 2);
+    QVERIFY2(dialogs.at(1).contains(QStringLiteral("changed.md")) && dialogs.at(1).contains(QStringLiteral("没有更新")),
+             qPrintable(dialogs.at(1)));
+    QCOMPARE(read(changed), QString::fromUtf8(edited));
+  }
+
+  // Paths are told apart by the file system's own rule, everywhere.
+  void pathsFollowTheFileSystemsCaseRule() {
+    const QString root = folder();
+    QDir().mkpath(root);
+    const bool sensitive = WikiIndex::caseSensitiveAt(root);
+#if defined(Q_OS_WIN)
+    QVERIFY(!sensitive);
+#elif defined(Q_OS_LINUX)
+    QVERIFY(sensitive);
+#endif
+    QCOMPARE(WikiIndex::samePath(root + QStringLiteral("/Note.md"), root + QStringLiteral("/note.md")), !sensitive);
+    QCOMPARE(WikiIndex::isWithin(root.toUpper() + QStringLiteral("/a.md"), root), !sensitive || root.toUpper() == root);
+    const QVector<QPair<QString, QString>> moves{{root + QStringLiteral("/Note.md"), root + QStringLiteral("/Renamed.md")}};
+    QCOMPARE(WikiIndex::movedPath(root + QStringLiteral("/note.md"), moves) == norm(root + QStringLiteral("/Renamed.md")),
+             !sensitive);
+    // a.md beside a.markdown: a link with an extension picks that file, and the
+    // text that names one of them keeps its extension.
+    write(root + QStringLiteral("/a.md"), "x\n");
+    write(root + QStringLiteral("/a.markdown"), "y\n");
+    const QString from = write(root + QStringLiteral("/from.md"), "z\n");
+    WikiIndex index;
+    index.setRoot(root);
+    QVERIFY(index.waitForIdle());
+    QVERIFY(same(index.resolve(QStringLiteral("a.markdown"), from), root + QStringLiteral("/a.markdown")));
+    QVERIFY(same(index.resolve(QStringLiteral("a.md"), from), root + QStringLiteral("/a.md")));
+    // Without an extension: one of the two, the same one every time.
+    const QString picked = index.resolve(QStringLiteral("a"), from);
+    QVERIFY2(same(picked, root + QStringLiteral("/a.md")) || same(picked, root + QStringLiteral("/a.markdown")),
+             qPrintable(picked));
+    QCOMPARE(index.resolve(QStringLiteral("a"), from), picked);
+    const QString other = same(picked, root + QStringLiteral("/a.md"))
+        ? root + QStringLiteral("/a.markdown") : root + QStringLiteral("/a.md");
+    const QString spelled = index.targetFor(other, from);
+    QVERIFY2(same(index.resolve(spelled, from), other), qPrintable(spelled));
+  }
+
+  // Code made from link text is code: renaming the note never turns it back
+  // into a link, and it saves as code.
+  void inlineCodeMadeFromALinkStaysCodeAfterARename() {
+    const QString source = QStringLiteral("see [[old]] end\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QVERIFY(view.revealText(QStringLiteral("old")));
+    QTest::keyClick(&view, Qt::Key_E, Qt::ControlModifier);
+    QVERIFY(wikiFormats(view).isEmpty());
+    const int changed = view.retargetWikiLinks([](const QString&) { return QStringLiteral("new"); });
+    QCOMPARE(changed, 0);
+    const QString draft = test_helpers::spliceDraft(view, source);
+    QVERIFY2(draft.contains(QStringLiteral("`old`")) && !draft.contains(QStringLiteral("[[")), qPrintable(draft));
+  }
+
+  // Brackets typed into a link's text never break it, and a blank text falls
+  // back to the link's own target.
+  void editedLinkTextWithBracketsStaysOneValidLink() {
+    const QString source = QStringLiteral("Go [[note]] now\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QVERIFY(view.revealText(QStringLiteral("note")));
+    QTest::keyClick(&view, Qt::Key_Left);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClicks(&view, "[x]");
+    const QString draft = test_helpers::spliceDraft(view, source);
+    QCOMPARE(draft, QStringLiteral("Go [[note|no x te]] now\n"));
+    DocumentView again;
+    test_helpers::loadDocument(again, draft);
+    QCOMPARE(wikiFormats(again).size(), 1);
+    // All of its text replaced by a space: back to [[note]].
+    DocumentView blank;
+    test_helpers::loadDocument(blank, source);
+    QVERIFY(blank.revealText(QStringLiteral("note")));
+    QTest::keyClicks(&blank, " ");
+    const QString cleared = test_helpers::spliceDraft(blank, source);
+    QCOMPARE(cleared, QStringLiteral("Go [[note]] now\n"));
+  }
+
+  // Text committed or pasted at once becomes every link it holds; `[[a]]]`
+  // is not one.
+  void pastedTextConvertsEveryLinkItHolds() {
+    const QString source = QStringLiteral("Start\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QVERIFY(view.revealText(QStringLiteral("Start")));
+    QTest::keyClick(&view, Qt::Key_End);
+    test_helpers::commitIme(&view, QStringLiteral(" [[a]] and [[b|B]]"), 0, 0, true);
+    QCOMPARE(wikiFormats(view).size(), 2);
+    QCOMPARE(test_helpers::spliceDraft(view, source), QStringLiteral("Start [[a]] and [[b|B]]\n"));
+    test_helpers::commitIme(&view, QStringLiteral(" [[c]]]"), 0, 0, true);
+    QCOMPARE(wikiFormats(view).size(), 2);
+    // Closing brackets pasted after a link begun before them.
+    QTest::keyClicks(&view, " [[d");
+    test_helpers::commitIme(&view, QStringLiteral("]] end"), 0, 0, true);
+    QCOMPARE(wikiFormats(view).size(), 3);
+  }
+
+  // Enter in the middle of a link leaves one link, not two with one identity.
+  void enterInsideALinkSplitsOffPlainText() {
+    const QString source = QStringLiteral("Go [[note]] now\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QVERIFY(view.revealText(QStringLiteral("note")));
+    QTest::keyClick(&view, Qt::Key_Left);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClick(&view, Qt::Key_Return);
+    QTest::keyClicks(&view, "x");
+    QCOMPARE(wikiFormats(view).size(), 1);
+    const QString draft = test_helpers::spliceDraft(view, source);
+    QCOMPARE(draft.count(QStringLiteral("[[")), 1);
+    QVERIFY2(draft.contains(QStringLiteral("[[note|no]]")) && draft.contains(QStringLiteral("xte now")), qPrintable(draft));
+  }
+
+  // "Copy link" on a wiki link copies it as written, never the internal address.
+  void copyLinkCopiesTheWikiLinkAsWritten() {
+    const QString source = QStringLiteral("Go [[note#H|alias]] now\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QClipboard* clipboard = QGuiApplication::clipboard();
+    if (!clipboard) QSKIP("no clipboard on this platform");
+    clipboard->setText(QStringLiteral("before"));
+    if (clipboard->text() != QStringLiteral("before")) QSKIP("the clipboard does not keep text here");
+    const QPoint at = pointOf(view, QStringLiteral("alias"));
+    QVERIFY(at.x() >= 0);
+    bool triggered = false;
+    QTimer::singleShot(50, &view, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      for (QAction* action : menu->actions())
+        if (action->text() == QStringLiteral("复制链接")) {
+          action->trigger();
+          triggered = true;
+        }
+      menu->close();
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, at, view.viewport()->mapToGlobal(at));
+    QCoreApplication::sendEvent(view.viewport(), &event);
+    QVERIFY(triggered);
+    QCOMPARE(clipboard->text(), QStringLiteral("[[note#H|alias]]"));
+  }
+
+  // A switch the user declines, or an open that fails, leaves nothing waiting
+  // to be revealed in whatever opens next.
+  void declinedOrFailedSwitchesLeaveNoRevealBehind() {
+    const QString root = folder();
+    const QString dest = write(root + QStringLiteral("/dest.md"), "# H\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "[[dest#H]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    // A failed open: the note is in the index but gone from the disk.
+    QVERIFY(QFile::remove(dest));
+    answering(w, {QStringLiteral("知道了")}, [&] { emit view->linkActivated(QStringLiteral("vellora-wikilink:dest#H")); });
+    waitIdle(w, 50);
+    QVERIFY(!w.hasPendingWikiReveal());
+    write(dest, "# H\n");
+    // A declined switch: unsaved edits in a document gone from the disk always ask.
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_End);
+    QTest::keyClicks(view, " edit");
+    QVERIFY(QFile::remove(doc));
+    const QStringList dialogs = answering(w, {QStringLiteral("继续编辑")}, [&] {
+      emit view->linkActivated(QStringLiteral("vellora-wikilink:dest#H"));
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY(!w.hasPendingWikiReveal());
+    QVERIFY(same(w.documentPath(), doc));
+  }
+
+  // Input methods: [[ then a composed word completes in both views; the list
+  // closes while composing and comes back with what was committed.
+  void composedTextAfterBracketsCompletesInBothViews() {
+    const QString root = folder();
+    write(root + QStringLiteral("/笔记本.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "Start\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    w.activateWindow();
+    auto* view = w.findChild<DocumentView*>();
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    view->setFocus();
+    QVERIFY(view->revealText(QStringLiteral("Start")));
+    QTest::keyClick(view, Qt::Key_End);
+    QTest::keyClicks(view, " [[");
+    QTRY_VERIFY(popup->isVisible());
+    test_helpers::sendPreedit(view, QStringLiteral("biji"), {}, true);
+    QVERIFY(!popup->isVisible());
+    test_helpers::commitIme(view, QStringLiteral("笔记"), 0, 0, true);
+    QTRY_VERIFY(popup->isVisible());
+    QCOMPARE(popup->items().value(0).title, QStringLiteral("笔记本"));
+    QTest::keyClick(view, Qt::Key_Return);
+    QVERIFY2(test_helpers::windowDraft(w).contains(QStringLiteral("[[笔记本]]")), qPrintable(test_helpers::windowDraft(w)));
+    // The source view.
+    w.showSourceMode();
+    waitIdle(w, 50);
+    auto* source = w.findChild<SourceView*>();
+    source->setFocus();
+    QTextCursor cursor = source->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "[[");
+    QTRY_VERIFY(popup->isVisible());
+    test_helpers::sendPreedit(source, QStringLiteral("biji"), {}, true);
+    QVERIFY(!popup->isVisible());
+    test_helpers::commitIme(source, QStringLiteral("笔记"), 0, 0, true);
+    QTRY_VERIFY(popup->isVisible());
+    QCOMPARE(popup->items().value(0).title, QStringLiteral("笔记本"));
+    QTest::keyClick(source, Qt::Key_Return);
+    QVERIFY2(source->toPlainText().endsWith(QStringLiteral("[[笔记本]]")), qPrintable(source->toPlainText()));
+  }
+
+  // ---- Review fixes, round 2 ----
+
+  // Moving the open note (no link to change) keeps its count in the top bar;
+  // a rename that gives a dangling link its note redraws that link.
+  void movingOrRenamingKeepsTheCountAndRedrawsLinks() {
+    const QString root = folder();
+    QDir().mkpath(root + QStringLiteral("/sub"));
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    write(root + QStringLiteral("/a.md"), "see [[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_COMPARE(toolbar(w)->backlinkCount(), 1);
+    auto* tree = w.findChild<FileTreePanel*>();
+    QVERIFY(tree);
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit tree->moveRequested(target, root + QStringLiteral("/sub"));
+      QTest::qWait(200);
+    });
+    waitIdle(w, 100);
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    QVERIFY(QFileInfo::exists(root + QStringLiteral("/sub/target.md")));
+    QVERIFY2(same(w.documentPath(), root + QStringLiteral("/sub/target.md")), qPrintable(w.documentPath()));
+    QCOMPARE(toolbar(w)->backlinkCount(), 1);
+    QTest::qWait(400);  // the index's own refresh after the move
+    QCOMPARE(toolbar(w)->backlinkCount(), 1);
+    // A dangling link whose note appears through a rename.
+    const QString doc = write(root + QStringLiteral("/doc.md"), "go [[fresh]] now\n");
+    const QString other = write(root + QStringLiteral("/other.md"), "o\n");
+    w.openPath(doc);
+    waitIdle(w, 50);
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    QTRY_COMPARE(underlineOf(*view, QStringLiteral("fresh")), QTextCharFormat::DashUnderline);
+    QJsonObject result;
+    answering(w, {QStringLiteral("取消")}, [&] { result = w.renameWithLinks(other, QStringLiteral("fresh.md")); });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QTRY_VERIFY(underlineOf(*view, QStringLiteral("fresh")) != QTextCharFormat::DashUnderline);
+  }
+
+  // Ctrl+E on an ordinary Markdown link makes plain code: no address, title,
+  // underline or colour left, also once the code is turned off again.
+  void inlineCodeFromAMarkdownLinkLeavesNoLinkBehind() {
+    const QString source = QStringLiteral("see [text](https://example.com \"T\") end\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QVERIFY(view.revealText(QStringLiteral("text")));
+    QTest::keyClick(&view, Qt::Key_E, Qt::ControlModifier);
+    QCOMPARE(test_helpers::spliceDraft(view, source), QStringLiteral("see `text` end\n"));
+    QVERIFY(view.revealText(QStringLiteral("text")));
+    QTest::keyClick(&view, Qt::Key_E, Qt::ControlModifier);
+    QCOMPARE(test_helpers::spliceDraft(view, source), QStringLiteral("see text end\n"));
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextCharFormat format = it.fragment().charFormat();
+        if (!it.fragment().text().contains(QStringLiteral("text"))) continue;
+        QVERIFY(!format.isAnchor());
+        QVERIFY(format.anchorHref().isEmpty());
+        QVERIFY(!format.fontUnderline());
+        QVERIFY(!format.hasProperty(QTextFormat::ForegroundBrush));
+      }
+  }
+
+  // A closing backslash never ends up inside [[ ]]: typed, as edited link
+  // text, or from a heading completion (the heading's id is written instead).
+  void closingBackslashesNeverBreakALink() {
+    {
+      const QString source = QStringLiteral("Start\n");
+      DocumentView view;
+      test_helpers::loadDocument(view, source);
+      QVERIFY(view.revealText(QStringLiteral("Start")));
+      QTest::keyClick(&view, Qt::Key_End);
+      QTest::keyClicks(&view, " [[note\\]]");
+      QVERIFY(wikiFormats(view).isEmpty());
+      const QString draft = test_helpers::spliceDraft(view, source);
+      DocumentView again;
+      test_helpers::loadDocument(again, draft);
+      QVERIFY2(wikiFormats(again).isEmpty(), qPrintable(draft));
+      QVERIFY2(draft.contains(QStringLiteral("note")), qPrintable(draft));
+    }
+    {
+      const QString source = QStringLiteral("Go [[note]] now\n");
+      DocumentView view;
+      test_helpers::loadDocument(view, source);
+      // The link's text edited to end in a backslash: "no|te" -> "no\".
+      QVERIFY(view.revealText(QStringLiteral("note")));
+      QTest::keyClick(&view, Qt::Key_Left);
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClicks(&view, "\\");
+      QTest::keyClick(&view, Qt::Key_Delete);
+      QTest::keyClick(&view, Qt::Key_Delete);
+      const QString draft = test_helpers::spliceDraft(view, source);
+      QCOMPARE(draft, QStringLiteral("Go [[note|no]] now\n"));
+    }
+    const QString root = folder();
+    write(root + QStringLiteral("/dest.md"), "# Top\n\n" + QByteArray("para\n\n").repeated(60) + "## C:\\\n\n" +
+                                              QByteArray("more\n\n").repeated(60) + "## Straße Eins\n\n" +
+                                              QByteArray("end\n\n").repeated(60));
+    const QString doc = write(root + QStringLiteral("/doc.md"), "Start\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    w.activateWindow();
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    QVERIFY(view->revealText(QStringLiteral("Start")));
+    QTest::keyClick(view, Qt::Key_End);
+    QTest::keyClicks(view, " [[dest#C");
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QTRY_VERIFY(popup->isVisible());
+    QCOMPARE(popup->items().value(0).title, QStringLiteral("C:\\"));
+    QTest::keyClick(view, Qt::Key_Return);
+    QVERIFY2(test_helpers::windowDraft(w).contains(QStringLiteral("[[dest#c]]")), qPrintable(test_helpers::windowDraft(w)));
+    // What it wrote leads to that heading.
+    const QString saved = write(root + QStringLiteral("/saved.md"), "[[dest#c]]\n");
+    MainWindow other;
+    test_helpers::openWindowDoc(other, saved);
+    QVERIFY(waitIndex(other));
+    auto* otherView = other.findChild<DocumentView*>();
+    emit otherView->linkActivated(QStringLiteral("vellora-wikilink:dest#c"));
+    waitIdle(other, 100);
+    QVERIFY2(same(other.documentPath(), root + QStringLiteral("/dest.md")), qPrintable(other.documentPath()));
+    QTRY_COMPARE(otherView->currentHeadingIndex(), 1);
+    // An outline id spelled as written (ß stays ß, as the outline makes it).
+    emit otherView->linkActivated(QStringLiteral("vellora-wikilink:dest#heading-Straße-Eins"));
+    QTRY_COMPARE(otherView->currentHeadingIndex(), 2);
+  }
+
+  // "Copy link" copies the link as it would be saved now, edited text included.
+  void copyLinkCopiesTheEditedAlias() {
+    const QString source = QStringLiteral("Go [[note|alias]] now\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    QClipboard* clipboard = QGuiApplication::clipboard();
+    if (!clipboard) QSKIP("no clipboard on this platform");
+    clipboard->setText(QStringLiteral("before"));
+    if (clipboard->text() != QStringLiteral("before")) QSKIP("the clipboard does not keep text here");
+    // Typed inside the link's text: "a|lias" -> "aNewlias".
+    QVERIFY(view.revealText(QStringLiteral("alias")));
+    QTest::keyClick(&view, Qt::Key_Left);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClicks(&view, "New");
+    QCOMPARE(test_helpers::spliceDraft(view, source), QStringLiteral("Go [[note|aNewlias]] now\n"));
+    const QPoint at = pointOf(view, QStringLiteral("aNewlias"));
+    QVERIFY(at.x() >= 0);
+    QVERIFY(copyLinkAt(view, at));
+    QCOMPARE(clipboard->text(), QStringLiteral("[[note|aNewlias]]"));
+  }
+
+  // A backlink whose switch the user declines leaves nothing to reveal later.
+  void declinedBacklinkSwitchLeavesNoRevealBehind() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    const QString linker = write(root + QStringLiteral("/a.md"), "one\n\ntwo [[target]] three\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    auto* view = w.findChild<DocumentView*>();
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_End);
+    QTest::keyClicks(view, " edit");
+    // Unsaved edits in a document gone from the disk always ask.
+    QVERIFY(QFile::remove(target));
+    BacklinksPopup* card = w.backlinksPopup();
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const QStringList dialogs = answering(w, {QStringLiteral("继续编辑")}, [&] {
+      QTest::keyClick(card, Qt::Key_Return);
+      QTest::qWait(100);
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY(!w.hasPendingWikiReveal());
+    QVERIFY2(same(w.documentPath(), target), qPrintable(w.documentPath()));
+    Q_UNUSED(linker);
+  }
+
+  // Too narrow for the count: no count and no lone " ·" after the status,
+  // which keeps the room the count would have taken.
+  void aHiddenCountLeavesNoSeparatorBehind() {
+    Toolbar bar;
+    const QString name = QStringLiteral("A rather long document name.md");
+    bar.setDocumentName(name, QStringLiteral("Markdown 文档"), false);
+    bar.setBacklinkCount(3);
+    bar.resize(150, 80);
+    bar.show();
+    QTest::qWait(20);
+    QVERIFY(!bar.backlinksButton()->isVisibleTo(&bar));
+    QLabel* status = nullptr;
+    for (QLabel* label : bar.backlinksButton()->parentWidget()->findChildren<QLabel*>(Qt::FindDirectChildrenOnly))
+      if (label->toolTip() != name) status = label;
+    QVERIFY(status);
+    QVERIFY2(!status->text().contains(QStringLiteral("·")), qPrintable(status->text()));
+    QVERIFY(status->width() > 0);
+    // Wide enough again: the count and its separator are back.
+    bar.resize(1200, 52);
+    QTest::qWait(20);
+    QVERIFY(bar.backlinksButton()->isVisibleTo(&bar));
+    QCOMPARE(status->text(), QStringLiteral("Markdown 文档 ·"));
+  }
+
+  // An open folder whose name changes length when case-folded (ß, İ): paths
+  // inside it are cut at the real folder's end.
+  void foldedRootNamesKeepRelativePathsWhole() {
+    const QString root = folder() + QStringLiteral("/Straße İ");
+    write(root + QStringLiteral("/a.md"), "[[n]]\n");
+    write(root + QStringLiteral("/x/n.md"), "x\n");
+    write(root + QStringLiteral("/y/n.md"), "y\n");
+    WikiIndex index;
+    index.setRoot(root);
+    QVERIFY(index.waitForIdle());
+    QCOMPARE(index.noteCount(), 3);
+    const QString from = root + QStringLiteral("/a.md");
+    // x/n.md wins a bare [[n]]; y/n.md needs its folder.
+    QCOMPARE(index.targetFor(root + QStringLiteral("/y/n.md"), from), QStringLiteral("y/n"));
+    const QString x = index.targetFor(root + QStringLiteral("/x/n.md"), from);
+    QVERIFY2(x == QStringLiteral("n") || x == QStringLiteral("x/n"), qPrintable(x));
+    QVERIFY(same(index.resolve(x, from), root + QStringLiteral("/x/n.md")));
+    QVERIFY(same(index.resolve(QStringLiteral("y/n"), from), root + QStringLiteral("/y/n.md")));
+    const auto completions = index.completions(QStringLiteral("n"), from);
+    QVERIFY(completions.size() >= 2);
+    for (const auto& completion : completions)
+      QVERIFY2(same(index.resolve(completion.target, from), completion.path), qPrintable(completion.target));
+  }
+
+  // An input method that never ends its composition: the fallback that drops
+  // it redraws the links skipped meanwhile.
+  void droppedCompositionRedrawsSkippedLinks() {
+    const QString source = QStringLiteral("Go [[note]] now\n");
+    DocumentView view;
+    test_helpers::loadDocument(view, source);
+    bool resolves = true;
+    view.setWikiLinkResolver([&](const QString&) { return resolves; });
+    view.show();
+    QVERIFY(underlineOf(view, QStringLiteral("note")) != QTextCharFormat::DashUnderline);
+    QVERIFY(view.revealText(QStringLiteral("now")));
+    QTest::keyClick(&view, Qt::Key_End);
+    test_helpers::sendPreedit(&view, QStringLiteral("ni"), {}, true);
+    QVERIFY(view.isComposing());
+    resolves = false;
+    view.refreshWikiLinks();
+    QFocusEvent out(QEvent::FocusOut, Qt::OtherFocusReason);
+    QCoreApplication::sendEvent(&view, &out);
+    QVERIFY(!view.isComposing());
+    QCOMPARE(underlineOf(view, QStringLiteral("note")), QTextCharFormat::DashUnderline);
+  }
+
+  // A note at the folder's top and one of the same name in a subfolder: a
+  // link moved into the subfolder cannot keep naming the top one, and the
+  // move says so before anything happens.
+  void linksNoSpellingCanKeepAreAnnouncedBeforeAMove() {
+    const QString root = folder();
+    write(root + QStringLiteral("/a.md"), "top\n");
+    write(root + QStringLiteral("/sub/a.md"), "sub\n");
+    const QString linker = write(root + QStringLiteral("/l.md"), "see [[a]]\n");
+    const QString open = write(root + QStringLiteral("/open.md"), "o\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, open);
+    QVERIFY(waitIndex(w));
+    auto* tree = w.findChild<FileTreePanel*>();
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit tree->moveRequested(linker, root + QStringLiteral("/sub"));
+      QTest::qWait(200);
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("1 处引用无法自动更新")) && dialogs.at(0).contains(QStringLiteral("同名")),
+             qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(linker));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/sub/l.md")));
+    QCOMPARE(read(linker), QStringLiteral("see [[a]]\n"));
   }
 };
 

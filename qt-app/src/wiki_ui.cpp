@@ -6,12 +6,15 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QGraphicsDropShadowEffect>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegion>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextBlock>
@@ -19,6 +22,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
+#include <QtMath>
 
 #include "chrome.h"
 #include "document_view.h"
@@ -49,6 +53,21 @@ int headingScore(const QString& heading, const QString& query) {
     ++position;
   }
   return 2;
+}
+
+// What may stand between [[ and ]]: the parser's rule (and the reading view's
+// validWikiInner), checked before completion writes a link.
+bool writableInner(const QString& inner) {
+  if (inner.contains(QLatin1Char('[')) || inner.contains(QLatin1Char(']')) || inner.contains(QLatin1Char('\n')) ||
+      inner.contains(QLatin1Char('\r')) || inner.contains(QChar::LineSeparator) ||
+      inner.contains(QChar::ParagraphSeparator) || inner.contains(QChar::ObjectReplacementCharacter) ||
+      inner.endsWith(QLatin1Char('\\')))
+    return false;
+  const int bar = inner.indexOf(QLatin1Char('|'));
+  const QString label = (bar < 0 ? inner : inner.left(bar)).trimmed();
+  const int hash = label.indexOf(QLatin1Char('#'));
+  return !(hash < 0 ? label : label.left(hash)).trimmed().isEmpty() ||
+         (hash >= 0 && !label.mid(hash + 1).trimmed().isEmpty());
 }
 
 // Inside a fenced code block, counting fences from the top of the document.
@@ -104,8 +123,14 @@ int WikiCompletionPopup::rowAt(const QPoint& position) const {
 
 void WikiCompletionPopup::showItems(const QVector<Item>& items, const QRect& caretGlobal) {
   const bool wasVisible = isVisible();
+  // The same list again (another keystroke that matched the same notes):
+  // it stays scrolled where it was, within the rows it has.
+  bool same = wasVisible && items_.size() == items.size();
+  for (int i = 0; same && i < items.size(); ++i)
+    same = items_.at(i).title == items.at(i).title && items_.at(i).detail == items.at(i).detail;
   items_ = items;
-  first_ = 0;
+  first_ = same ? qBound(0, first_, qMax(0, int(items_.size()) - kMaxRows)) : 0;
+  if (!same) wheelRemainder_ = 0;
   hovered_ = -1;
   current_ = items_.isEmpty() ? -1 : 0;
   QWidget* host = parentWidget();
@@ -129,6 +154,8 @@ void WikiCompletionPopup::showItems(const QVector<Item>& items, const QRect& car
 void WikiCompletionPopup::dismiss() {
   items_.clear();
   current_ = -1;
+  hovered_ = -1;
+  wheelRemainder_ = 0;
   hide();
 }
 
@@ -205,9 +232,14 @@ void WikiCompletionPopup::mousePressEvent(QMouseEvent* event) {
 }
 
 void WikiCompletionPopup::wheelEvent(QWheelEvent* event) {
-  const int steps = event->angleDelta().y() / 120;
+  // Small touchpad deltas add up to whole rows instead of being dropped.
+  wheelRemainder_ += event->angleDelta().y();
+  const int steps = wheelRemainder_ / 120;
+  wheelRemainder_ -= steps * 120;
   if (steps != 0 && items_.size() > kMaxRows) {
     first_ = qBound(0, first_ - steps, int(items_.size()) - kMaxRows);
+    // The rows moved under a still pointer: so does the hover.
+    hovered_ = rowAt(event->position().toPoint());
     update();
   }
   event->accept();
@@ -216,9 +248,17 @@ void WikiCompletionPopup::wheelEvent(QWheelEvent* event) {
 // ---------------------------------------------------------------- completer
 
 WikiCompleter::WikiCompleter(WikiIndex* index, std::function<QString()> documentPath, QWidget* window)
-    : QObject(window), index_(index), documentPath_(std::move(documentPath)),
+    : QObject(window), index_(index), documentPath_(std::move(documentPath)), window_(window),
       popup_(new WikiCompletionPopup(window)) {
   connect(popup_, &WikiCompletionPopup::chosen, this, &WikiCompleter::choose);
+  // The list follows the caret when the window is resized or moved.
+  if (window) window->installEventFilter(this);
+}
+
+// The views may outlive the completer: they must not call into it then.
+WikiCompleter::~WikiCompleter() {
+  if (documentView_) documentView_->keyInterceptor = nullptr;
+  if (sourceView_) sourceView_->keyInterceptor = nullptr;
 }
 
 void WikiCompleter::attach(DocumentView* view) {
@@ -234,6 +274,12 @@ void WikiCompleter::attach(SourceView* view) {
   sourceView_ = view;
   view->keyInterceptor = [this](QKeyEvent* event) { return handleKey(event); };
   connect(view, &QPlainTextEdit::textChanged, this, [this] { refresh(true); });
+  // Text an input method commits arrives while the view still counts as
+  // composing; look again once the composition has ended.
+  connect(view, &SourceView::compositionStateChanged, this, [this](bool composing) {
+    if (composing) dismiss();
+    else refresh(true);
+  });
   connect(view, &QPlainTextEdit::cursorPositionChanged, this, [this] {
     QTimer::singleShot(0, this, [this] { if (isOpen()) refresh(false); });
   });
@@ -244,14 +290,34 @@ void WikiCompleter::attach(SourceView* view) {
 
 bool WikiCompleter::isOpen() const { return popup_->isVisible(); }
 
+bool WikiCompleter::composing() const {
+  return (documentView_ && documentView_->isComposing()) || (sourceView_ && sourceView_->isComposing());
+}
+
 bool WikiCompleter::eventFilter(QObject* watched, QEvent* event) {
-  // Tab would move the focus before the editor saw it.
-  if (isOpen() && event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Tab &&
+  if (!isOpen()) return QObject::eventFilter(watched, event);
+  // The window moved or changed size: the list follows the caret, or closes
+  // once the caret is out of sight.
+  if (watched == window_) {
+    if (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+      QTimer::singleShot(0, this, [this] { if (isOpen()) refresh(false); });
+    return QObject::eventFilter(watched, event);
+  }
+  // An input method starts composing: its own candidate window takes the
+  // keys, so the list closes and opens again with what it commits.
+  if (event->type() == QEvent::InputMethod && !static_cast<QInputMethodEvent*>(event)->preeditString().isEmpty()) {
+    dismiss();
+    return QObject::eventFilter(watched, event);
+  }
+  // Tab would move the focus before the editor saw it; while composing it
+  // belongs to the input method.
+  if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Tab && !composing() &&
       handleKey(static_cast<QKeyEvent*>(event)))
     return true;
+  if (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+    QTimer::singleShot(0, this, [this] { if (isOpen()) refresh(false); });
   // Clicking elsewhere in the text, or leaving it, closes the list.
-  if (isOpen() && (event->type() == QEvent::FocusOut || event->type() == QEvent::MouseButtonPress ||
-                   event->type() == QEvent::Hide))
+  if (event->type() == QEvent::FocusOut || event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Hide)
     dismiss();
   return QObject::eventFilter(watched, event);
 }
@@ -268,6 +334,9 @@ WikiCompleter::Context WikiCompleter::context() const {
   const bool documentMode = documentView_ && documentView_->isVisible();
   if (documentMode) {
     if (!documentView_->hasFocus() || !documentView_->wikiCompletionContext(&before, &context.caret)) return context;
+    // Scrolled out of sight: nothing to hang the list from.
+    const QRect visible(documentView_->viewport()->mapToGlobal(QPoint(0, 0)), documentView_->viewport()->size());
+    if (!visible.intersects(context.caret.adjusted(0, 0, 1, 1))) return context;
   } else if (sourceView_ && sourceView_->isVisible() && sourceView_->hasFocus() && !sourceView_->isReadOnly() &&
              !sourceView_->isComposing()) {
     const QTextCursor cursor = sourceView_->textCursor();
@@ -277,6 +346,7 @@ WikiCompleter::Context WikiCompleter::context() const {
     if (before.count(QLatin1Char('`')) % 2 == 1) return context;
     if (before.contains(QStringLiteral("[[")) && insideFence(cursor.block())) return context;
     const QRect local = sourceView_->cursorRect(cursor);
+    if (!sourceView_->viewport()->rect().intersects(local.adjusted(0, 0, 1, 1))) return context;
     context.caret = QRect(sourceView_->viewport()->mapToGlobal(local.topLeft()), local.size());
   } else {
     return context;
@@ -327,9 +397,12 @@ void WikiCompleter::refresh(bool edited) {
   } else {
     const QString note = next.note.trimmed();
     const QString path = note.isEmpty() ? from : index_->resolve(note, from);
+    // The open note: the headings it has now, unsaved ones included.
+    const bool current = currentHeadings_ && !from.isEmpty() && WikiIndex::samePath(path, from);
+    const QStringList headings = current ? currentHeadings_() : index_->headings(path);
     QVector<QPair<int, QString>> ranked;
     QStringList seen;
-    for (const QString& heading : index_->headings(path)) {
+    for (const QString& heading : headings) {
       const int score = headingScore(heading, next.query);
       if (score < 0 || seen.contains(heading)) continue;
       seen << heading;
@@ -339,7 +412,11 @@ void WikiCompleter::refresh(bool edited) {
                      [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& heading : ranked) {
       items.append({heading.second, QString()});
-      targets_.append(heading.second);
+      // A heading a link cannot spell ([, ], |, a line break or a closing
+      // backslash) is named by its outline id; the list still shows its text.
+      const bool awkward =
+          heading.second.contains(QLatin1Char('|')) || !writableInner(QStringLiteral("#") + heading.second);
+      targets_.append(awkward ? WikiIndex::headingSlug(heading.second) : heading.second);
     }
   }
   if (items.isEmpty()) {
@@ -347,7 +424,10 @@ void WikiCompleter::refresh(bool edited) {
     return;
   }
   // Same entries: keep the highlighted one.
-  const int keep = isOpen() && popup_->items().size() == items.size() ? popup_->current() : 0;
+  bool same = isOpen() && popup_->items().size() == items.size();
+  for (int i = 0; same && i < items.size(); ++i)
+    same = popup_->items().at(i).title == items.at(i).title && popup_->items().at(i).detail == items.at(i).detail;
+  const int keep = same ? popup_->current() : 0;
   open_ = next;
   popup_->showItems(items, next.caret);
   popup_->setCurrent(keep);
@@ -395,12 +475,16 @@ void WikiCompleter::choose(int index) {
   const QString inner =
       context.kind == Kind::Notes ? chosen : context.note.trimmed() + QLatin1Char('#') + chosen;
   dismiss();
+  // Never write a link the parser would not read back as one.
+  if (!writableInner(inner)) return;
   if (context.document) {
     if (documentView_) documentView_->completeWikiLink(context.typed, inner);
     return;
   }
-  if (!sourceView_) return;
+  if (!sourceView_ || sourceView_->isReadOnly() || sourceView_->isComposing()) return;
   QTextCursor cursor = sourceView_->textCursor();
+  // Only over what was typed after [[, still where the list opened for it.
+  if (cursor.hasSelection() || context.typed < 0 || context.typed > cursor.positionInBlock()) return;
   const QString after = cursor.block().text().mid(cursor.positionInBlock());
   cursor.beginEditBlock();
   cursor.setPosition(cursor.position() - context.typed, QTextCursor::KeepAnchor);
@@ -417,19 +501,15 @@ void WikiCompleter::choose(int index) {
 namespace {
 constexpr int kRowPadX = 8;
 constexpr int kRowPadY = 7;
-constexpr int kNameHeight = 21;
-constexpr int kContextLine = 19;
-constexpr int kRowRadius = 6;
 
 constexpr int kCardWidth = 340;
 constexpr int kCardMaxHeight = 420;
-constexpr int kCardRadius = 10;
 constexpr int kCardPadX = 14;   // text inset; rows reach 8 px further out
 constexpr int kCardPadY = 8;
 constexpr int kCardBorder = 1;
 // The scroll bar runs along the card's right edge like every other scroll bar
 // in the app, kept clear of the rounded corners at both ends.
-constexpr int kScrollBarInset = kCardRadius - kCardBorder;
+int scrollBarInset() { return theme::radiusCard() - kCardBorder; }
 // Room around the card for its shadow (blur 40, 12 px down).
 constexpr int kShadowX = 28;
 constexpr int kShadowTop = 18;
@@ -437,20 +517,20 @@ constexpr int kShadowBottom = 42;
 constexpr int kWindowEdge = 8;  // the card keeps this far inside the window
 constexpr int kEntranceMs = 120;
 
-// The fonts at their designed CSS pixel sizes (13.5 px and 12.5 px), in the
-// interface family.
-QFont popupFont(qreal pixels, int weight = QFont::Normal) {
-  QFont font = theme::uiFont(14, weight);
-  font.setPointSizeF(pixels * 72.0 / 96.0);
-  return font;
+// The interface family at pixel sizes, so the card measures the same at any
+// screen DPI; row heights follow from the fonts' own metrics.
+QFont nameFont() { return theme::uiFont(13, QFont::Medium); }
+QFont contextFont() { return theme::uiFont(12); }
+int nameHeight() { return QFontMetrics(nameFont()).height() + 4; }
+int contextLine() { return QFontMetrics(contextFont()).lineSpacing() + 3; }
+
+QTextOption contextOption() {
+  QTextOption option;
+  // A long line without spaces (a URL, CJK text) wraps instead of running out.
+  option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  return option;
 }
 
-QColor cardFill() { return theme::pick(QColor("#ffffff"), QColor("#232323")); }
-QColor cardBorder() { return theme::pick(QColor("#e3e2dd"), QColor("#3a3a3a")); }
-QColor rowHover() { return theme::pick(QColor("#f1f0ec"), QColor("#2d2d2d")); }
-QColor rowPressed() { return theme::pick(QColor("#e9e8e3"), QColor("#343434")); }
-QColor dimText() { return theme::pick(QColor("#6b6a66"), QColor("#9a9a9a")); }
-QColor linkText() { return theme::pick(QColor("#1f6fd1"), QColor("#5aa9ff")); }
 QColor cardShadow() { return theme::pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 140)); }
 }  // namespace
 
@@ -481,7 +561,8 @@ void BacklinkButton::setCurrent(bool current) {
 int BacklinkButton::contextLines(int width) const {
   if (backlink_.link.context.isEmpty()) return 0;
   // Measured on this widget, as it is painted: the same font resolution.
-  QTextLayout layout(backlink_.link.context, popupFont(12.5), const_cast<BacklinkButton*>(this));
+  QTextLayout layout(backlink_.link.context, contextFont(), const_cast<BacklinkButton*>(this));
+  layout.setTextOption(contextOption());
   layout.beginLayout();
   int lines = 0;
   while (lines < 2) {
@@ -495,7 +576,7 @@ int BacklinkButton::contextLines(int width) const {
 }
 
 int BacklinkButton::heightForWidth(int width) const {
-  return 2 * kRowPadY + kNameHeight + contextLines(width) * kContextLine;
+  return 2 * kRowPadY + nameHeight() + contextLines(width) * contextLine();
 }
 
 QSize BacklinkButton::sizeHint() const { return QSize(300, heightForWidth(width() > 0 ? width() : 300)); }
@@ -512,23 +593,26 @@ void BacklinkButton::paintEvent(QPaintEvent*) {
   const bool hovered = underMouse() || testAttribute(Qt::WA_UnderMouse);
   if (isDown() || hovered || current_) {
     painter.setPen(Qt::NoPen);
-    painter.setBrush(isDown() ? rowPressed() : rowHover());
-    painter.drawRoundedRect(QRectF(rect()), kRowRadius, kRowRadius);
+    painter.setBrush(isDown() ? theme::pressed() : theme::hover());
+    painter.drawRoundedRect(QRectF(rect()), theme::radiusRow(), theme::radiusRow());
   }
   const int textWidth = qMax(20, width() - 2 * kRowPadX);
+  const int kNameHeight = nameHeight();
+  const int kContextLine = contextLine();
   // The linking note's name.
-  const QFont nameFont = popupFont(13.5);
-  painter.setFont(nameFont);
+  const QFont titleFont = nameFont();
+  painter.setFont(titleFont);
   painter.setPen(theme::text());
   painter.drawText(QRect(kRowPadX, kRowPadY, textWidth, kNameHeight), Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetrics(nameFont).elidedText(backlink_.name, Qt::ElideRight, textWidth));
+                   QFontMetrics(titleFont).elidedText(backlink_.name, Qt::ElideRight, textWidth));
   // Its line, the link in the accent colour: two lines at most.
   const QString context = backlink_.link.context;
   if (context.isEmpty()) return;
-  const QFont contextFont = popupFont(12.5);
+  const QFont contextFont = ::contextFont();
   QTextLayout layout(context, contextFont, this);
+  layout.setTextOption(contextOption());
   QTextCharFormat link;
-  link.setForeground(linkText());
+  link.setForeground(theme::accent());
   QTextLayout::FormatRange range;
   range.start = backlink_.link.contextStart;
   range.length = backlink_.link.contextLength;
@@ -551,19 +635,32 @@ void BacklinkButton::paintEvent(QPaintEvent*) {
   if (lines.size() == 2) {
     QTextLine& last = lines.last();
     if (last.textStart() + last.textLength() < context.size()) {
-      last.setLineWidth(textWidth - ellipsisWidth);
+      last.setLineWidth(qMax<qreal>(0.0, textWidth - ellipsisWidth));
       cut = true;
     }
   }
   layout.endLayout();
-  painter.setPen(dimText());
+  painter.setPen(theme::muted());
   const QPointF origin(kRowPadX, kRowPadY + kNameHeight + (kContextLine - QFontMetricsF(contextFont).height()) / 2);
+  // Right after the cut line's text, and never past the row's right edge or
+  // left of its start; the text never runs under it.
+  const qreal ellipsisX =
+      cut ? origin.x() + qBound<qreal>(0.0, lines.last().naturalTextWidth(), qMax<qreal>(0.0, textWidth - ellipsisWidth))
+          : 0.0;
+  painter.save();
+  QRegion clip(QRect(kRowPadX, 0, textWidth, height()));
+  if (cut) {
+    const QTextLine& last = lines.last();
+    clip -= QRect(qFloor(ellipsisX), qFloor(origin.y() + last.y()), width(), qCeil(last.height()) + 1);
+  }
+  painter.setClipRegion(clip);
   layout.draw(&painter, origin);
+  painter.restore();
   if (cut) {
     painter.setFont(contextFont);
-    painter.setPen(dimText());
+    painter.setPen(theme::muted());
     const QTextLine& last = lines.last();
-    painter.drawText(QPointF(origin.x() + last.naturalTextWidth(), origin.y() + last.y() + last.ascent()), ellipsis);
+    painter.drawText(QPointF(ellipsisX, origin.y() + last.y() + last.ascent()), ellipsis);
   }
 }
 
@@ -611,7 +708,7 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   layout->addWidget(scroll_, 1);
   note_ = new QLabel(card_);
   note_->setObjectName(QStringLiteral("backlinksNote"));
-  note_->setFont(popupFont(12));
+  note_->setFont(contextFont());
   note_->setWordWrap(true);
   note_->setContentsMargins(kRowPadX, 0, kCardPadX, kCardPadY);
   note_->hide();
@@ -645,17 +742,19 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
 QRect BacklinksPopup::cardGeometry() const { return QRect(mapToGlobal(card_->pos()), card_->size()); }
 
 void BacklinksPopup::applyTheme() {
+  // The popover surface, radius and hairline every other card uses.
   card_->setStyleSheet(
-      QStringLiteral("#backlinksCard { background: %1; border: 1px solid %2; border-radius: %3px; }"
-                     "QLabel#backlinksNote { color: %4; background: transparent; border: 0; }"
+      QStringLiteral("#backlinksCard { background: %1; border: 1px solid transparent; border-radius: %2px; }"
+                     "QLabel#backlinksNote { color: %3; background: transparent; border: 0; }"
                      "QScrollArea#backlinksScroll, QWidget#backlinksList { background: transparent; border: 0; }"
                      "QScrollArea#backlinksScroll > QWidget { background: transparent; }"
                      "QScrollArea::corner { background: transparent; border: 0; }")
-          .arg(cardFill().name(), cardBorder().name())
-          .arg(kCardRadius)
-          .arg(dimText().name()) +
+          .arg(theme::popover().name())
+          .arg(theme::radiusCard())
+          .arg(theme::muted().name()) +
       theme::verticalScrollBarCss(true) +
-      QStringLiteral("QScrollArea#backlinksScroll QScrollBar:vertical { margin: %1px 0 %1px 0; }").arg(kScrollBarInset));
+      QStringLiteral("QScrollArea#backlinksScroll QScrollBar:vertical { margin: %1px 0 %1px 0; }").arg(scrollBarInset()));
+  hairline::set(card_, theme::HairlineAll, theme::radiusCard());
   if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(card_->graphicsEffect())) shadow->setColor(cardShadow());
   for (BacklinkButton* row : std::as_const(rows_)) row->update();
   update();
@@ -663,10 +762,13 @@ void BacklinksPopup::applyTheme() {
 
 void BacklinksPopup::setBacklinks(const QVector<WikiBacklink>& backlinks, bool truncated) {
   for (BacklinkButton* row : std::as_const(rows_)) {
+    // Out of sight at once: deleteLater leaves it painted until then.
+    row->hide();
     list_->removeWidget(row);
     row->deleteLater();
   }
   rows_.clear();
+  scroll_->verticalScrollBar()->setValue(0);
   setAccessibleDescription(ui::tr("%n 处引用", int(backlinks.size())));
   for (const WikiBacklink& backlink : backlinks) {
     auto* row = new BacklinkButton(backlink, list_->parentWidget());
@@ -712,7 +814,12 @@ void BacklinksPopup::open(QWidget* anchor) {
 void BacklinksPopup::reposition() {
   if (!anchor_) return;
   QWidget* host = anchor_->window();
-  const QRect bounds(host->mapToGlobal(QPoint(0, 0)), host->size());
+  QRect bounds(host->mapToGlobal(QPoint(0, 0)), host->size());
+  // Never off the screen either, where the window reaches past its edge.
+  if (QScreen* screen = host->screen()) {
+    const QRect visible = bounds.intersected(screen->availableGeometry());
+    if (!visible.isEmpty()) bounds = visible;
+  }
   const QPoint below = anchor_->mapToGlobal(QPoint(0, anchor_->height()));
   const int width = qMin(kCardWidth, qMax(180, bounds.width() - 2 * kWindowEdge));
   // Without a scroll bar the rows get the card's whole inner width; when the

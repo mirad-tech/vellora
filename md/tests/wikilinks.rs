@@ -112,3 +112,61 @@ fn untouched_documents_round_trip_byte_for_byte() {
     assert_eq!(splice_markdown(source, &[]).unwrap(), source);
   }
 }
+
+/// The display text of a heading block, as the outline shows it.
+fn heading_text(block: &Block) -> String {
+  match block {
+    Block::Heading { content, .. } => content.iter().map(Inline::plain).collect(),
+    other => panic!("not a heading: {other:?}"),
+  }
+}
+
+#[test]
+fn scanned_headings_match_the_parsed_outline_text() {
+  let source = "# See [[note|alias]] and [[other#part]]\n\n## Plain\n";
+  let doc = parse(source);
+  let (_, headings) = scan(source);
+  assert_eq!(headings, ["See alias and other#part", "Plain"]);
+  assert_eq!(heading_text(&doc.segments[0].block), headings[0]);
+  assert_eq!(heading_text(&doc.segments[1].block), headings[1]);
+}
+
+#[test]
+fn inline_html_and_escapes_agree_between_parse_and_scan() {
+  for source in [
+    "a <code>[[c]]</code> b\n",
+    "a <span>[[s]]</span> b\n",
+    "a <a href=\"u\">[[l]]</a> b\n",
+    "<span><br></br>[[a]]</span>\n",
+    "<code>a</span>[[b]]</code>\n",
+    "- <span>open [[hidden]]\n  - x\n",
+    "[[note\\]]\n",
+    "[[a\\*b]]\n",
+    "[[a&amp;b]]\n",
+  ] {
+    let doc = parse(source);
+    for segment in &doc.segments {
+      if let Block::Paragraph(runs) = &segment.block {
+        assert!(wiki_runs(runs).is_empty(), "{source:?}: {runs:?}");
+      }
+    }
+    assert!(scan(source).0.is_empty(), "{source:?}");
+  }
+  let doc = parse("\\\\[[note]]\n");
+  assert_eq!(wiki_runs(runs(&doc.segments[0].block)), [("note".into(), "note".into(), "note".into())]);
+  assert_eq!(scan("\\\\[[note]]\n").0.len(), 1);
+}
+
+#[test]
+fn rewritten_links_parse_back_to_the_new_note() {
+  use vellora_md::wikilink::rewrite;
+  let source = "Go [[old#h|A]] and [[old]].\n";
+  let edits: Vec<(usize, String)> = scan(source).0.iter().map(|o| (o.id, "a`b c".to_string())).collect();
+  let (out, changed) = rewrite(source, &edits[..1]);
+  assert_eq!((out.as_str(), changed), ("Go [[a`b c#h|A]] and [[old]].\n", 1));
+  let doc = parse(&out);
+  let labels: Vec<String> = wiki_runs(runs(&doc.segments[0].block)).into_iter().map(|r| r.1).collect();
+  assert_eq!(labels, ["a`b c#h", "old"]);
+  // Both at once would pair the backticks into a code span: nothing is written.
+  assert_eq!(rewrite(source, &edits), (source.to_string(), 0));
+}

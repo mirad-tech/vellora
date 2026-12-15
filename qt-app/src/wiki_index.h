@@ -12,10 +12,20 @@
 // name, one in the linking note's own folder wins, then the one with the
 // shortest path inside the open folder (fewest folders, then fewest
 // characters, then alphabetical). A link may name folders too ([[a/b]]); then
-// only files whose path ends that way match.
+// only files whose path ends that way match. A link written with an extension
+// prefers the file with that extension, and a spelling that matches a path
+// exactly (case included) wins a remaining tie; the path with its extension
+// decides the rest, so the choice never depends on listing order.
+//
+// Paths themselves (which file is which) follow the file system: compared
+// without case on Windows, with case on Linux, and as the volume says on macOS.
+// pathKey()/samePath() are that one rule, for the index and the window alike.
 #pragma once
 
 #include <QFuture>
+#include <QSet>
+#include <atomic>
+#include <memory>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -23,7 +33,7 @@
 #include <QVector>
 
 struct WikiLinkRef {
-  int id = -1;
+  qint64 id = -1;
   int line = 0;
   int column = 0;
   QString note;
@@ -67,6 +77,17 @@ class WikiIndex : public QObject {
   ~WikiIndex() override;
 
   static QString normalizedPath(QString path);
+  // Whether the file system holding `path` tells names apart by case.
+  static bool caseSensitiveAt(const QString& path);
+  // The one comparison key for paths: normalized, and case-folded only where
+  // the file system ignores case. Equal keys name the same entry.
+  static QString pathKey(const QString& path);
+  static bool samePath(const QString& a, const QString& b);
+  // `path` is `root` itself or inside it (both compared by pathKey).
+  static bool isWithin(const QString& path, const QString& root);
+  // The outline's id of a heading, without its "heading-" prefix: what a
+  // [[note#...]] link may name when the heading's own text cannot be written.
+  static QString headingSlug(const QString& text);
   static QString noteName(const QString& path);
   static QVector<WikiLinkRef> linksFrom(const QJsonObject& scan);
   // `note` of a label (`note#heading`) and its heading.
@@ -101,6 +122,8 @@ class WikiIndex : public QObject {
   // The new path of `path` after `moves`, or `path` itself.
   static QString movedPath(const QString& path, const QVector<QPair<QString, QString>>& moves);
 
+  // Counts every change to the entries: equal values mean the same index.
+  quint64 revision() const { return revision_; }
   // Re-reads one file now (after Vellora wrote or created it).
   void updateFile(const QString& path);
   // A file or a folder is gone.
@@ -123,21 +146,36 @@ class WikiIndex : public QObject {
     QStringList removed;
   };
   static WikiNote readNote(const QString& path);
-  static Scan scanFolder(quint64 generation, const QString& root, QHash<QString, QPair<double, qint64>> known);
+  static Scan scanFolder(quint64 generation, const QString& root, bool caseSensitive,
+                         QHash<QString, QPair<double, qint64>> known, std::shared_ptr<std::atomic_bool> cancel);
+  static QString keyFor(const QString& normal, bool caseSensitive);
   QString key(const QString& path) const;
   QString relative(const QString& keyedPath) const;
+  // `path` (normalized) inside the open folder, as written on disk, or empty.
+  QString inside(const QString& normal) const;
+  void setRootPath(const QString& normal);
   void put(WikiNote note);
   void drop(const QString& keyed);
+  // An entry the window changed itself while a scan was running: the scan's
+  // older view of it must not replace it.
+  void touch(const QString& keyed);
+  void cancelScan();
   void start(bool full);
   void finished(const Scan& scan);
 
   QString root_;
   QString rootKey_;
+  // rootKey_ followed by exactly one '/' ("C:/" and "/" already end in one).
+  QString rootPrefix_;
+  bool caseSensitive_ = true;
   QHash<QString, WikiNote> notes_;
   QHash<QString, QStringList> byName_;
   quint64 generation_ = 0;
+  quint64 revision_ = 0;
   bool ready_ = false;
   bool building_ = false;
   bool truncated_ = false;
   bool refreshQueued_ = false;
+  QSet<QString> touchedDuringScan_;
+  std::shared_ptr<std::atomic_bool> cancel_;
 };

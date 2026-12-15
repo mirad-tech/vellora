@@ -1275,8 +1275,8 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Some Links Weren't Updated</translation>
     </message>
     <message>
-        <source>这些文件无法写入，里面的链接仍是原来的名称：</source>
-        <translation>These files couldn't be written, so their links still use the old name:</translation>
+        <source>这些文件里的链接没有更新，仍是原来的名称：</source>
+        <translation>The links in these files weren't updated and still use the old name:</translation>
     </message>
     <message>
         <source>正在建立链接索引，请稍后再试。</source>
@@ -1303,6 +1303,55 @@ You can recreate the file where it was, or save it as another file.</translation
             <numerusform>%n file</numerusform>
             <numerusform>%n files</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>“%1”含有 #、[、] 或 |，链接里写不出这个名称。</source>
+        <translation>“%1” contains #, [, ] or |, which a link can't spell.</translation>
+    </message>
+    <message numerus="yes">
+        <source>指向它的 %n 处引用无法自动更新，之后会找不到这篇笔记。</source>
+        <translation>
+            <numerusform>%n link to it can't be updated automatically and won't find this note afterwards.</numerusform>
+            <numerusform>%n links to it can't be updated automatically and won't find this note afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>文件夹顶层和子文件夹里有同名笔记，链接写不出只指向“%1”的名称。</source>
+        <translation>A note with the same name is at the top of the folder and in a subfolder, so a link can't name only “%1”.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用无法自动更新，之后会指向另一篇同名笔记。</source>
+        <translation>
+            <numerusform>%n link can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+            <numerusform>%n links can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>仍要继续吗？</source>
+        <translation>Continue anyway?</translation>
+    </message>
+    <message>
+        <source>仍然重命名</source>
+        <translation>Rename Anyway</translation>
+    </message>
+    <message numerus="yes">
+        <source>文件在此期间被修改，%n 处引用没有更新</source>
+        <translation>
+            <numerusform>the file changed in the meantime, so %n link wasn't updated</numerusform>
+            <numerusform>the file changed in the meantime, so %n links weren't updated</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>链接里的文件夹“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>The folder “%1” in the link isn't inside the open folder, so a note can't be created there.</translation>
+    </message>
+    <message>
+        <source>文件夹“%1”不存在。请先在文件列表里新建这个文件夹，再按住 Ctrl 点击链接新建笔记。</source>
+        <translation>The folder “%1” doesn't exist. Create it in the file list first, then Ctrl+click the link again to create the note.</translation>
+    </message>
+    <message>
+        <source>“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>“%1” isn't inside the open folder, so a note can't be created there.</translation>
     </message>
 </context>
 </TS>

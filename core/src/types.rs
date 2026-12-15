@@ -123,6 +123,23 @@ pub struct RenamePayload {
   pub session_path: Option<String>,
 }
 
+/// A rename checked before it happens (see `session::inspect_rename_session`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameTargetPayload {
+  /// The entry as it is now, canonical (a link stays the link).
+  pub path: String,
+  /// The new name.
+  pub name: String,
+  pub is_dir: bool,
+  /// Where the entry would be after the rename: `parent` joined with `name`.
+  pub target: String,
+  /// The canonical folder holding the entry.
+  pub parent: String,
+  /// The open document would move with the entry.
+  pub contains_session: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveTargetPayload {

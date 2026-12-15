@@ -23,7 +23,6 @@ class OutlinePanel;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
 class QVariantAnimation;
-#include <functional>
 class SettingsPage;
 class UpdateNotice;
 namespace app_update {
@@ -57,6 +56,8 @@ class MainWindow : public QMainWindow {
   // cancelled rename returns {ok: false, code: "CANCELLED"} with no message.
   QJsonObject renameWithLinks(const QString& path, const QString& newName);
   WikiIndex* wikiIndex() const { return wikiIndex_; }
+  // Tests: a place to go once a switched-to note opens is still waiting.
+  bool hasPendingWikiReveal() const { return !wikiReveal_.path.isEmpty(); }
   BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
   // The card listing the notes that link here, opened from the top bar's
   // count (and its shortcut, Ctrl+Shift+L by default).
@@ -237,13 +238,28 @@ class MainWindow : public QMainWindow {
     QHash<QString, QJsonArray> edits;
     QStringList files;
     int count = 0;
+    // Links that would need the new name written in them but cannot, as it
+    // holds # [ ] or |.
+    int blocked = 0;
+    // Links no spelling keeps on their note (a same-named note at the folder's
+    // top and in the linking note's folder): left as written.
+    int unreachable = 0;
     // The open document's path before the moves, and its links' new notes.
     QString document;
     std::function<QString(const QString& note, const QString& fromPath)> retarget;
   };
   WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves);
-  // Asks about a plan with links: 2 update them, 3 only rename, 1 cancel.
-  int confirmWikiRename(const WikiRename& plan, const QString& name, bool move);
+  // The move an inspectRename()/inspectMove() reply describes, in the core's
+  // canonical form (the index's own).
+  static QVector<QPair<QString, QString>> renameMoves(const QJsonObject& inspected);
+  // Asks whether to update the links a plan found: true to update them,
+  // false when the user cancels.
+  bool confirmWikiRename(const WikiRename& plan, const QString& name, bool move);
+  // Everything a plan needs asked before renaming or moving: a new name links
+  // cannot spell, then the links to update. False when the user cancels;
+  // `update` says whether to rewrite the links afterwards.
+  bool confirmWikiPlan(const WikiRename& plan, const QString& name, const QString& newName, bool move, bool* update);
+  QJsonObject renameWithPlan(const QString& path, const QString& newName, const WikiRename& plan);
   void applyWikiRename(const WikiRename& plan);
   int retargetOpenDocument(const WikiRename& plan);
   void openWikiLink(const QString& label);
@@ -290,6 +306,12 @@ class MainWindow : public QMainWindow {
   struct PendingRename {
     QString path;
     QString name;
+    // The plan made while it waited for its input event to end, and what it
+    // was made from (index revision, open document).
+    WikiRename plan;
+    bool planned = false;
+    quint64 revision = 0;
+    QString document;
   };
   // Renames typed in the file panel wait for busy work instead of being dropped.
   QVector<PendingRename> pendingRenames_;
@@ -400,7 +422,7 @@ class MainWindow : public QMainWindow {
   struct WikiReveal {
     QString path;
     QString heading;
-    int linkId = -1;
+    qint64 linkId = -1;
     int line = -1;
     int column = 0;
     QString label;
