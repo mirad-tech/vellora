@@ -160,7 +160,10 @@ fn candidates(body: &str) -> Vec<Range<usize>> {
 /// or a container that holds the whole span. Text events that end or start
 /// inside a span must be the literal source there, so escapes such as `\[`
 /// next to the span disqualify it.
-pub(crate) fn spans(body: &str, events: &[(Event, Range<usize>)]) -> Vec<Range<usize>> {
+pub(crate) fn spans<'a, E>(body: &str, events: impl IntoIterator<Item = E>) -> Vec<Range<usize>>
+where
+  E: std::borrow::Borrow<(Event<'a>, Range<usize>)>,
+{
   let candidates = candidates(body);
   if candidates.is_empty() {
     return candidates;
@@ -177,7 +180,8 @@ pub(crate) fn spans(body: &str, events: &[(Event, Range<usize>)]) -> Vec<Range<u
   // the current block: their content is raw HTML, as `parse` keeps it, so no
   // link there. A block container starts a new block with none open.
   let mut html_open: Vec<String> = Vec::new();
-  for (event, range) in events {
+  for item in events {
+    let (event, range): &(Event, Range<usize>) = item.borrow();
     let range = range.clone();
     match event {
       Event::Start(tag) => {
@@ -389,57 +393,105 @@ pub fn line_starts(text: &str) -> Vec<usize> {
 /// Every wiki link of a Markdown document, in source order, plus its headings'
 /// text (for `[[note#` completion and heading jumps).
 pub fn scan(source: &str) -> (Vec<Occurrence>, Vec<String>) {
+  scan_parts(source, true, true)
+}
+
+/// The wiki links of a Markdown document, as [`scan`] lists them, for the
+/// folder index. A text without `[[` has none, so it is not parsed at all.
+pub fn scan_links(source: &str) -> Vec<Occurrence> {
+  if !source.contains("[[") {
+    return Vec::new();
+  }
+  scan_parts(source, true, false).0
+}
+
+/// Every heading's text in a Markdown document, with any wiki links inside
+/// headings expanded to their display text (as in [`scan`]).
+pub fn scan_headings(source: &str) -> Vec<String> {
+  scan_parts(source, false, true).1
+}
+
+fn scan_parts(source: &str, want_links: bool, want_headings: bool) -> (Vec<Occurrence>, Vec<String>) {
   let body = Body::new(source);
-  let events: Vec<(Event, Range<usize>)> =
-    Parser::new_ext(&body.text, crate::parse::options()).into_offset_iter().collect();
-  let spans = spans(&body.text, &events);
+  // The parser's events stream through `spans` and are never collected: for a
+  // long note they take many times its size, and the folder index scans every
+  // note in the folder. Only the events of headings are kept when headings are
+  // requested, to be read once the link spans are known.
+  let mut heading_events: Vec<(Event, Range<usize>)> = Vec::new();
+  let mut in_heading = false;
+  let mut events =
+    Parser::new_ext(&body.text, crate::parse::options()).into_offset_iter().inspect(|(event, range)| {
+      if !want_headings {
+        return;
+      }
+      if let Event::Start(Tag::Heading { .. }) = event {
+        in_heading = true;
+      }
+      if in_heading {
+        heading_events.push((event.clone(), range.clone()));
+      }
+      if let Event::End(TagEnd::Heading(_)) = event {
+        in_heading = false;
+      }
+    });
+  let spans = spans(&body.text, events.by_ref());
+  // `spans` stops early in a text without `[[`; headings are still wanted when asked.
+  if want_headings {
+    events.for_each(drop);
+  }
   let mut headings = Vec::new();
-  let mut heading: Option<String> = None;
-  for (event, range) in &events {
-    match event {
-      Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
-      Event::End(TagEnd::Heading(_)) => {
-        if let Some(text) = heading.take() {
-          let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-          if !text.is_empty() {
-            headings.push(text);
+  if want_headings {
+    let mut heading: Option<String> = None;
+    for (event, range) in &heading_events {
+      match event {
+        Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+        Event::End(TagEnd::Heading(_)) => {
+          if let Some(text) = heading.take() {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+              headings.push(text);
+            }
           }
         }
-      }
-      Event::Text(text) => {
-        if let Some(current) = heading.as_mut() {
-          // A link in a heading reads as its display text, as in the outline.
-          push_heading_text(current, text, range.clone(), &body.text, &spans);
+        Event::Text(text) => {
+          if let Some(current) = heading.as_mut() {
+            // A link in a heading reads as its display text, as in the outline.
+            push_heading_text(current, text, range.clone(), &body.text, &spans);
+          }
         }
-      }
-      Event::Code(text) | Event::InlineMath(text) => {
-        if let Some(current) = heading.as_mut() {
-          current.push_str(text);
+        Event::Code(text) | Event::InlineMath(text) => {
+          if let Some(current) = heading.as_mut() {
+            current.push_str(text);
+          }
         }
-      }
-      Event::SoftBreak | Event::HardBreak => {
-        if let Some(current) = heading.as_mut() {
-          current.push(' ');
+        Event::SoftBreak | Event::HardBreak => {
+          if let Some(current) = heading.as_mut() {
+            current.push(' ');
+          }
         }
+        _ => {}
       }
-      _ => {}
     }
   }
-  let occurrences = spans
-    .into_iter()
-    .filter_map(|span| {
-      let inner = body.text[span.start + 2..span.end - 2].to_string();
-      let target = parse_inner(&inner)?;
-      let start = body.source_offset(span.start);
-      Some(Occurrence {
-        id: span.start,
-        range: start..start + (span.end - span.start),
-        line: body.line_of(span.start),
-        inner,
-        target,
+  let occurrences = if want_links {
+    spans
+      .into_iter()
+      .filter_map(|span| {
+        let inner = body.text[span.start + 2..span.end - 2].to_string();
+        let target = parse_inner(&inner)?;
+        let start = body.source_offset(span.start);
+        Some(Occurrence {
+          id: span.start,
+          range: start..start + (span.end - span.start),
+          line: body.line_of(span.start),
+          inner,
+          target,
+        })
       })
-    })
-    .collect();
+      .collect()
+  } else {
+    Vec::new()
+  };
   (occurrences, headings)
 }
 

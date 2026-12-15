@@ -231,12 +231,25 @@ QStringList WikiIndex::paths() const {
 
 QStringList WikiIndex::headings(const QString& path) const {
   const WikiNote* found = note(path);
-  return found ? found->headings : QStringList();
+  if (!found) return {};
+  // Read when asked ([[note# completion), not for every note while indexing;
+  // the last note's stay until it changes. Failed reads are never cached.
+  const QString k = key(found->path);
+  if (headingsCache_.key != k || headingsCache_.modifiedAt != found->modifiedAt ||
+      headingsCache_.size != found->size) {
+    const QJsonObject read = bridge::wikiHeadings(found->path);
+    if (!read.value(QStringLiteral("ok")).toBool()) return {};
+    QStringList headings;
+    for (const auto& heading : read.value(QStringLiteral("headings")).toArray()) headings << heading.toString();
+    headingsCache_ = {k, found->modifiedAt, found->size, headings};
+  }
+  return headingsCache_.headings;
 }
 
 void WikiIndex::put(WikiNote note) {
   const QString k = key(note.path);
   drop(k);
+  if (headingsCache_.key == k) headingsCache_ = HeadingsCache();
   byName_[note.name.toCaseFolded()].append(k);
   notes_.insert(k, std::move(note));
   ++revision_;
@@ -247,6 +260,7 @@ void WikiIndex::touch(const QString& keyed) {
 }
 
 void WikiIndex::drop(const QString& keyed) {
+  if (headingsCache_.key == keyed) headingsCache_ = HeadingsCache();
   const auto found = notes_.find(keyed);
   if (found == notes_.end()) return;
   const QString name = found->name.toCaseFolded();
@@ -382,7 +396,6 @@ WikiNote WikiIndex::readNote(const QString& path) {
   note.modifiedAt = read.value(QStringLiteral("modifiedAt")).toDouble();
   note.size = qint64(read.value(QStringLiteral("size")).toDouble(-1));
   note.links = linksFrom(read);
-  for (const auto& heading : read.value(QStringLiteral("headings")).toArray()) note.headings << heading.toString();
   return note;
 }
 
@@ -435,6 +448,7 @@ void WikiIndex::setRoot(const QString& root) {
   ++revision_;
   notes_.clear();
   byName_.clear();
+  headingsCache_ = HeadingsCache();
   touchedDuringScan_.clear();
   ready_ = false;
   truncated_ = false;
@@ -485,6 +499,7 @@ void WikiIndex::finished(const Scan& scan) {
         if (const auto found = notes_.constFind(k); found != notes_.cend()) kept.append(found.value());
       notes_.clear();
       byName_.clear();
+      headingsCache_ = HeadingsCache();
     }
     // The core reports the folder with links resolved; documents opened from
     // it report the same form.
@@ -517,6 +532,7 @@ void WikiIndex::copyFrom(const WikiIndex& other) {
   ++revision_;
   notes_ = other.notes_;
   byName_ = other.byName_;
+  headingsCache_ = HeadingsCache();
   ready_ = other.ready_;
   truncated_ = other.truncated_;
 }

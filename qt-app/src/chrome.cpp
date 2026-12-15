@@ -1380,7 +1380,9 @@ void Toolbar::layoutControls() {
       countX = qMin(statusLabel_->width(), statusText + 1);
       backlinksButton_->setGeometry(countX, 16, countWidth, 17);
     }
-    return counted && countWidth > 0 && countX >= 0 && countX + countWidth <= identity_->width();
+    // The whole status, not an elided one, and the count after it.
+    return counted && countWidth > 0 && statusText <= statusLabel_->width() && countX >= 0 &&
+           countX + countWidth <= identity_->width();
   };
   const bool fits = backlinkCount_ > 0 && place(true);
   if (!fits) place(false);

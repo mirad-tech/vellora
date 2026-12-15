@@ -839,9 +839,17 @@ fn link_context(line: &str, start: usize, end: usize) -> (String, usize, usize) 
 
 fn wiki_scan_json(content: &str) -> Value {
   let (occurrences, headings) = vellora_md::wikilink::scan(content);
+  json!({ "ok": true, "links": wiki_links_json(content, &occurrences), "headings": headings })
+}
+
+/// The links of `content` as `vellora_wiki_scan_n` lists them.
+fn wiki_links_json(content: &str, occurrences: &[vellora_md::wikilink::Occurrence]) -> Vec<Value> {
+  if occurrences.is_empty() {
+    return Vec::new();
+  }
   // Lines end at `\r\n`, `\r` or `\n`, as the scanner counts them.
   let line_starts = vellora_md::wikilink::line_starts(content);
-  let links: Vec<Value> = occurrences
+  occurrences
     .iter()
     .map(|link| {
       let line_start = line_starts.partition_point(|s| *s <= link.range.start).saturating_sub(1);
@@ -868,8 +876,7 @@ fn wiki_scan_json(content: &str) -> Value {
         "contextLength": context_length,
       })
     })
-    .collect();
-  json!({ "ok": true, "links": links, "headings": headings })
+    .collect()
 }
 
 /// The wiki links and headings of a Markdown text (an open document's draft):
@@ -901,8 +908,11 @@ pub unsafe extern "C" fn vellora_wiki_list(root: *const c_char) -> *mut c_char {
   })
 }
 
-/// Reads one file for the index: `{ok, path, modifiedAt, size, links, headings}`
-/// (the links as `vellora_wiki_scan_n` lists them; the text itself is not returned).
+/// Reads one file for the index: `{ok, path, modifiedAt, size, links}` (the
+/// links as `vellora_wiki_scan_n` lists them; the text itself is not returned).
+/// Headings are not listed: the index scans every note in the folder, and a
+/// note without `[[` is then not parsed at all. `vellora_wiki_headings` reads
+/// one note's headings when they are wanted.
 ///
 /// # Safety
 ///
@@ -913,11 +923,33 @@ pub unsafe extern "C" fn vellora_wiki_read(path: *const c_char) -> *mut c_char {
     let path = c_arg!(path);
     match vellora_core::wiki_folder::read_text_file(&path) {
       CommandResult::Ok { data, .. } => {
-        let mut reply = wiki_scan_json(&data.content);
-        reply["path"] = json!(data.path);
-        reply["modifiedAt"] = json!(data.modified_at);
-        reply["size"] = json!(data.size);
-        reply
+        let occurrences = vellora_md::wikilink::scan_links(&data.content);
+        json!({
+          "ok": true,
+          "path": data.path,
+          "modifiedAt": data.modified_at,
+          "size": data.size,
+          "links": wiki_links_json(&data.content, &occurrences),
+        })
+      }
+      CommandResult::Err { code, message, .. } => error_json(&code, &message),
+    }
+  })
+}
+
+/// One file's heading texts, for `[[note#` completion: `{ok, path, headings}`.
+///
+/// # Safety
+///
+/// `path` must either be null or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_wiki_headings(path: *const c_char) -> *mut c_char {
+  guarded(|| {
+    let path = c_arg!(path);
+    match vellora_core::wiki_folder::read_text_file(&path) {
+      CommandResult::Ok { data, .. } => {
+        let headings = vellora_md::wikilink::scan_headings(&data.content);
+        json!({ "ok": true, "path": data.path, "headings": headings })
       }
       CommandResult::Err { code, message, .. } => error_json(&code, &message),
     }
@@ -2306,6 +2338,29 @@ mod length_delimited_tests {
       .collect();
     assert_eq!(names, ["a.md", "big.md"]);
     assert_eq!(read_result(unsafe { vellora_wiki_read(c(path.to_str().unwrap()).as_ptr()) })["ok"], true);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
+  #[test]
+  fn wiki_read_lists_links_and_headings_are_read_on_request() {
+    let (dir, path) = temp_note("a.md", "# Top\n\nsee [[b#Part]]\n\n## Second\n");
+    let p = c(path.to_str().unwrap());
+    let read = read_result(unsafe { vellora_wiki_read(p.as_ptr()) });
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["links"][0]["note"], "b");
+    assert_eq!(read["links"][0]["heading"], "Part");
+    // The index reads every note; headings are fetched for one note at a time.
+    assert!(read.get("headings").is_none(), "{read}");
+    let headings = read_result(unsafe { vellora_wiki_headings(p.as_ptr()) });
+    assert_eq!(headings["headings"], json!(["Top", "Second"]), "{headings}");
+    assert_eq!(headings["path"], read["path"]);
+    std::fs::write(&path, "# Only a heading\n").unwrap();
+    assert_eq!(read_result(unsafe { vellora_wiki_read(p.as_ptr()) })["links"], json!([]));
+    assert_eq!(
+      read_result(unsafe { vellora_wiki_headings(p.as_ptr()) })["headings"],
+      json!(["Only a heading"])
+    );
+    assert_eq!(read_result(unsafe { vellora_wiki_headings(std::ptr::null()) })["ok"], false);
     std::fs::remove_dir_all(&dir).ok();
   }
 

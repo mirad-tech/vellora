@@ -665,7 +665,17 @@ class WikilinkRegressions : public QObject {
     QTRY_COMPARE(source->textCursor().selectedText(), QStringLiteral("[[target]]"));
   }
 
+  void longListsScrollInsideASmallWindow_data() {
+    QTest::addColumn<bool>("motion");
+    QTest::newRow("animated") << true;
+    // Windows with animations turned off (CI runners) opens the card at once.
+    QTest::newRow("still") << false;
+  }
+
   void longListsScrollInsideASmallWindow() {
+    QFETCH(bool, motion);
+    qApp->setProperty("velloraTestSurfaceMotion", motion);
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
     const QString root = folder();
     const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
     for (int i = 0; i < 30; ++i)
@@ -687,7 +697,9 @@ class WikilinkRegressions : public QObject {
     // inside its 1 px border) and clear of the 10 px corners; the rows keep
     // their right inset beside it.
     QScrollBar* bar = scroll->verticalScrollBar();
-    QVERIFY(bar->isVisible());
+    // The scroll area shows its bar from a queued call once the range is set:
+    // without the entrance animation nothing else has run the event loop yet.
+    QTRY_VERIFY(bar->isVisible());
     QVERIFY(bar->width() > 0);
     const QRect barRect(bar->mapTo(card->card(), QPoint(0, 0)), bar->size());
     // Along the right edge, inside the card's border.
@@ -1272,7 +1284,8 @@ class WikilinkRegressions : public QObject {
   }
 
   // Too narrow for the count: no count and no lone " ·" after the status,
-  // which keeps the room the count would have taken.
+  // which keeps the room the count would have taken. The status is never cut
+  // short to make room for the count, whatever the fonts measure.
   void aHiddenCountLeavesNoSeparatorBehind() {
     Toolbar bar;
     const QString name = QStringLiteral("A rather long document name.md");
@@ -1288,7 +1301,17 @@ class WikilinkRegressions : public QObject {
     QVERIFY(status);
     QVERIFY2(!status->text().contains(QStringLiteral("·")), qPrintable(status->text()));
     QVERIFY(status->width() > 0);
+    // Room for the count, but not for the whole status before it: still no
+    // count, and the status is not elided to fit one in.
+    const QString longStatus = QStringLiteral("Markdown 文档 ").repeated(12).trimmed();
+    bar.setDocumentName(name, longStatus, false);
+    bar.resize(700, 80);
+    QTest::qWait(20);
+    QVERIFY(status->fontMetrics().horizontalAdvance(longStatus) > status->width());
+    QVERIFY(!bar.backlinksButton()->isVisibleTo(&bar));
+    QVERIFY2(!status->text().contains(QStringLiteral("·")), qPrintable(status->text()));
     // Wide enough again: the count and its separator are back.
+    bar.setDocumentName(name, QStringLiteral("Markdown 文档"), false);
     bar.resize(1200, 52);
     QTest::qWait(20);
     QVERIFY(bar.backlinksButton()->isVisibleTo(&bar));
@@ -1365,6 +1388,27 @@ class WikilinkRegressions : public QObject {
     QVERIFY(QFileInfo::exists(linker));
     QVERIFY(!QFileInfo::exists(root + QStringLiteral("/sub/l.md")));
     QCOMPARE(read(linker), QStringLiteral("see [[a]]\n"));
+  }
+
+  // On-demand heading reads: a transient failure is never cached as empty,
+  // and updating a note clears its cached headings even when size matches.
+  void headingsCacheRecoversAfterFailureAndClearsOnUpdate() {
+    const QString root = folder();
+    const QString path = write(root + QStringLiteral("/a.md"), "# One\n");
+    WikiIndex index;
+    index.setRoot(root);
+    QVERIFY(index.waitForIdle());
+
+    // Temporarily missing on disk while still indexed: returns empty, not cached.
+    QVERIFY(QFile::remove(path));
+    QVERIFY(index.headings(path).isEmpty());
+    write(path, "# One\n");
+    QCOMPARE(index.headings(path), QStringList{QStringLiteral("One")});
+
+    // Same-length rewrite + updateFile: cached headings are invalidated.
+    write(path, "# Two\n");
+    index.updateFile(path);
+    QCOMPARE(index.headings(path), QStringList{QStringLiteral("Two")});
   }
 };
 

@@ -50,6 +50,7 @@ char* vellora_splice_text_n(const uint8_t* content, size_t contentLen, const cha
 char* vellora_wiki_scan_n(const uint8_t* content, size_t contentLen);
 char* vellora_wiki_list(const char* root);
 char* vellora_wiki_read(const char* path);
+char* vellora_wiki_headings(const char* path);
 char* vellora_wiki_rewrite_n(const uint8_t* content, size_t contentLen, const char* edits);
 char* vellora_wiki_rewrite_file(const char* path, const char* edits);
 void vellora_free(char* pointer);
@@ -273,6 +274,7 @@ QJsonObject wikiScan(const QString& markdown) {
 }
 QJsonObject wikiList(const QString& root) { return consume(vellora_wiki_list(utf8(root).constData())); }
 QJsonObject wikiRead(const QString& path) { return consume(vellora_wiki_read(utf8(path).constData())); }
+QJsonObject wikiHeadings(const QString& path) { return consume(vellora_wiki_headings(utf8(path).constData())); }
 QJsonObject wikiRewrite(const QString& markdown, const QJsonArray& edits) {
   const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
   const QByteArray content = utf8(markdown);

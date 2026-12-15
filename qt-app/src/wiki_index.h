@@ -51,7 +51,6 @@ struct WikiNote {
   double modifiedAt = 0;
   qint64 size = -1;
   QVector<WikiLinkRef> links;
-  QStringList headings;
 };
 
 struct WikiBacklink {
@@ -110,6 +109,7 @@ class WikiIndex : public QObject {
   QString targetFor(const QString& path, const QString& fromPath) const;
   QVector<WikiBacklink> backlinks(const QString& path) const;
   QVector<WikiCandidate> completions(const QString& query, const QString& fromPath, int limit = 50) const;
+  // An indexed note's heading texts, read from the file when asked.
   QStringList headings(const QString& path) const;
   const WikiNote* note(const QString& path) const;
   QStringList paths() const;
@@ -178,4 +178,11 @@ class WikiIndex : public QObject {
   bool refreshQueued_ = false;
   QSet<QString> touchedDuringScan_;
   std::shared_ptr<std::atomic_bool> cancel_;
+  struct HeadingsCache {
+    QString key;
+    double modifiedAt = 0;
+    qint64 size = -1;
+    QStringList headings;
+  };
+  mutable HeadingsCache headingsCache_;
 };

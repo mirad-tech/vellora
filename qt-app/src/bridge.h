@@ -54,8 +54,12 @@ QJsonObject sessionMatches(const QString& path);
 QJsonObject wikiScan(const QString& markdown);
 // The Markdown files under a folder: {ok, root, files: [{path, modifiedAt, size}], truncated}.
 QJsonObject wikiList(const QString& root);
-// One file read and scanned: wikiScan's reply plus {path, modifiedAt, size}.
+// One file read for the folder index: {ok, path, modifiedAt, size, links},
+// the links as wikiScan lists them. No headings (a note without [[ is not
+// even parsed); wikiHeadings reads them for one note.
 QJsonObject wikiRead(const QString& path);
+// One file's heading texts: {ok, path, headings}.
+QJsonObject wikiHeadings(const QString& path);
 // Points links at other notes. `edits` is [{id, note, target}]: the link with
 // that id, while it still names `note` (compared without case, `\` as `/`),
 // gets `target` as its note; its #heading and |alias stay. A duplicate id or an
