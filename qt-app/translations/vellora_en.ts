@@ -783,8 +783,8 @@ Move anyway?</translation>
         <translation>%1 s</translation>
     </message>
     <message>
-        <source>Vellora 是一个原生的 Markdown 编辑器。</source>
-        <translation>Vellora is a native Markdown editor.</translation>
+        <source>Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，直接在上面编辑。</source>
+        <translation>Vellora is a native Markdown editor: write headings, lists, tables and links with simple symbols, open a document that is already typeset, and edit it in place.</translation>
     </message>
     <message>
         <source>“%1”已被其他程序修改。
@@ -1149,14 +1149,6 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>另存为</source>
         <translation>Save As</translation>
-    </message>
-    <message>
-        <source>阅读宽度预览</source>
-        <translation>Reading width preview</translation>
-    </message>
-    <message>
-        <source>Markdown 是一种轻量的标记语言，用简单的符号写出标题、列表和链接。在这里调整字号和阅读宽度时，这段文字会按正文的实际排版换行：宽度越大，每行容纳的字越多，行数越少。</source>
-        <translation>Markdown is a lightweight markup language that uses simple symbols for headings, lists and links. As you change the text size and reading width here, this paragraph wraps the way the document does: the wider the column, the more words fit on each line and the fewer lines it takes.</translation>
     </message>
     <message>
         <source>所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。</source>

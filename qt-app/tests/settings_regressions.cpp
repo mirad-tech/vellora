@@ -1,3 +1,4 @@
+#include <QtMath>
 #include <QtTest>
 #include <QtWidgets>
 #include <QNetworkAccessManager>
@@ -1386,6 +1387,75 @@ class SettingsRegressions : public QObject {
     QTRY_VERIFY(!open);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QTest::qWait(20);
+  }
+
+  // The appearance page has one preview canvas: text size and reading width
+  // both feed it, the value label names the current settings, and switching
+  // either one changes that same preview.
+  void appearancePreviewUsesOneCanvasForBothSettings() {
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1100, 900), false, 50, true));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Appearance);
+    QCoreApplication::processEvents();
+    QTest::qWait(300);  // let the page come in before measuring and grabbing it
+
+    auto* meta = page->findChild<QLabel*>(QStringLiteral("previewMeta"));
+    auto* canvas = page->findChild<QWidget*>(QStringLiteral("readingPreview"));
+    auto* size = page->findChild<SelectBox*>(QStringLiteral("textSizeChoice"));
+    auto* width = page->findChild<SelectBox*>(QStringLiteral("readingWidthChoice"));
+    QVERIFY(meta && canvas && size && width);
+    QVERIFY(!page->findChild<QLabel*>(QStringLiteral("previewText")));
+    QVERIFY(canvas->isVisible());
+    QCOMPARE(meta->text(), QStringLiteral("16 px · 800 px"));
+    shot(&w, QStringLiteral("appearance-preview"));
+
+    const int canvasWidth = canvas->width();
+    const int defaultHeight = canvas->height();
+    size->setCurrent(3);  // Larger
+    QTRY_COMPARE(meta->text(), QStringLiteral("20 px · 800 px"));
+    QCOMPARE(canvas->width(), canvasWidth);
+
+    width->setCurrent(0);  // Narrow
+    QTRY_COMPARE(meta->text(), QStringLiteral("20 px · 680 px"));
+    QCOMPARE(canvas->width(), canvasWidth);
+    QVERIFY2(canvas->height() > defaultHeight, "the larger text and narrower column need more lines");
+    QTest::qWait(100);
+    shot(&w, QStringLiteral("appearance-preview-large-narrow"));
+
+    // The painted paragraph is still exposed to assistive technology.
+    QVERIFY(!canvas->accessibleName().isEmpty());
+    QVERIFY(!canvas->accessibleDescription().isEmpty());
+    QVERIFY2(clipped(page).isEmpty(), qPrintable(clipped(page).join(QLatin1Char('\n'))));
+
+    // A narrow settings column with Larger + Narrow wraps tighter and keeps
+    // painted text clipped inside the reading column, leaving outer margins clean.
+    Preferences narrowPrefs;
+    narrowPrefs.textSize = TextSize::Larger;
+    narrowPrefs.readingWidth = ReadingWidth::Narrow;
+    SettingsPage narrowPage(narrowPrefs);
+    narrowPage.resize(300, 700);
+    narrowPage.show();
+    narrowPage.setCurrentCategory(SettingsPage::Appearance);
+    QCoreApplication::processEvents();
+    auto* narrowCanvas = narrowPage.findChild<QWidget*>(QStringLiteral("readingPreview"));
+    QVERIFY(narrowCanvas);
+    QTRY_VERIFY(narrowCanvas->width() > 0 && narrowCanvas->width() < canvasWidth);
+    QTRY_VERIFY2(narrowCanvas->height() > canvas->height(), "narrower canvas wraps into more lines");
+    QCoreApplication::processEvents();
+    const QImage narrowShot = narrowCanvas->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+    const qreal dpr = narrowShot.devicePixelRatio();
+    const int columnPx = qRound(680.0 * (narrowCanvas->width() / 1000.0) * dpr);
+    const int leftMarginPx = qMax(0, (narrowShot.width() - columnPx) / 2 - qCeil(4 * dpr));
+    const int rightStartPx = qMin(narrowShot.width(), (narrowShot.width() + columnPx) / 2 + qCeil(4 * dpr));
+    QVERIFY(leftMarginPx > qCeil(6 * dpr) && rightStartPx < narrowShot.width() - qCeil(6 * dpr));
+    const QRgb marginColor = narrowShot.pixel(qCeil(4 * dpr), narrowShot.height() / 2);
+    for (int y = qCeil(6 * dpr); y < narrowShot.height() - qCeil(6 * dpr); y += 2) {
+      QCOMPARE(narrowShot.pixel(leftMarginPx - 1, y), marginColor);
+      QCOMPARE(narrowShot.pixel(rightStartPx, y), marginColor);
+    }
   }
 
   // At 150 % the open menu's rows (33 px apart, half a device pixel) keep

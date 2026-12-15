@@ -30,10 +30,10 @@ class QScrollArea;
 class QStackedWidget;
 class QToolButton;
 class QVBoxLayout;
+class ReadingPreview;
 class SelectPopup;
 class ShortcutRow;
 class ThemeTile;
-class WidthPreview;
 
 // An on/off switch drawn with the design tokens. Space or Enter toggles it.
 class ToggleSwitch : public QAbstractButton {
@@ -232,8 +232,8 @@ class SettingsPage : public QWidget {
   QAction* searchAction_ = nullptr;
   QWidget* navSpacer_ = nullptr;
   QList<ThemeTile*> themeTiles_;
-  QLabel* preview_ = nullptr;
-  WidthPreview* widthPreview_ = nullptr;
+  QLabel* previewMeta_ = nullptr;
+  ReadingPreview* readingPreview_ = nullptr;
   QLineEdit* shortcutFilter_ = nullptr;
   QPushButton* resetShortcuts_ = nullptr;
   QList<ShortcutRow*> shortcutRows_;
