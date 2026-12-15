@@ -2498,7 +2498,13 @@ bool MainWindow::toolbarMayHide() const {
   // short to scroll that far, the scroll would be cut short and the text would
   // jump, so the bar stays until the reader is further down. (Scrolling back
   // up near the top puts it back in its place; see the scroll handler.)
-  if (documentView_->verticalScrollBar()->value() < toolbar_->height()) return false;
+  QScrollBar* bar = documentView_->verticalScrollBar();
+  const int height = toolbar_->height();
+  if (bar->value() < height) return false;
+  // A document only slightly taller than the window would drop below the
+  // top-of-page threshold as soon as the bar yields its space, so leave the
+  // bar in place instead of hiding and immediately bouncing it back.
+  if (!toolbarFloating_ && bar->maximum() < 2 * height) return false;
   // Ask where the pointer really is: underMouse() can stay set after the
   // pointer has left (seen on X11 when the bar reappears under it).
   if (toolbar_->isVisible() && toolbar_->rect().contains(toolbar_->mapFromGlobal(QCursor::pos()))) return false;
@@ -2537,12 +2543,18 @@ void MainWindow::updateToolbarAutoHide() {
 void MainWindow::keepDocumentStill(int documentTopShift) {
   // The document area's top edge moved by this much (up is negative): scroll
   // by the same amount so the text stays exactly where it was on screen.
+  // Hold `keepingDocumentStill_` across `activate()` and snapshot the scroll
+  // position beforehand: enlarging the viewport shrinks the scrollbar's maximum,
+  // which can clamp `value()` and emit `valueChanged` (bouncing the bar back
+  // or double-shifting the scroll position).
+  QScrollBar* bar = documentView_->verticalScrollBar();
+  const bool keep = documentMode_ && documentView_->isVisible() && documentTopShift != 0;
+  const int before = keep ? bar->value() : 0;
+  const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
   QWidget* central = centralWidget();
   if (central && central->layout()) central->layout()->activate();
-  if (!documentMode_ || !documentView_->isVisible() || documentTopShift == 0) return;
-  QScrollBar* bar = documentView_->verticalScrollBar();
-  const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
-  bar->setValue(bar->value() + documentTopShift);
+  if (!keep) return;
+  bar->setValue(before + documentTopShift);
   lastDocumentScroll_ = bar->value();
 }
 

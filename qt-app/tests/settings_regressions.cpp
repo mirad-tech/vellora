@@ -1026,6 +1026,54 @@ class SettingsRegressions : public QObject {
     small.autoHideToolbarNow();
     QVERIFY(!small.toolbarHidden());
     QCOMPARE(shortView->viewport()->mapTo(&small, QPoint(0, 0)).y(), shortTop);
+
+    // A slightly longer document whose maximum is between 1x and 2x the bar's
+    // height: scrolling to the bottom stays at the bottom without bouncing or
+    // flickering the bar.
+    const QString mediumPath = files_.filePath(QStringLiteral("just_over_one_page.md"));
+    QString mediumText = QStringLiteral("# Just Over One Page\n\n");
+    for (int i = 0; i < 16; ++i) mediumText += QStringLiteral("Paragraph %1 with a few words to fill a line.\n\n").arg(i);
+    write(mediumPath, mediumText.toUtf8());
+    MainWindow med;
+    med.resize(1100, 700);
+    med.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&med));
+    med.openPath(mediumPath);
+    waitIdle(med);
+    med.setPreferences(prefs);
+    pointAtDocument(med);
+    auto* medView = med.findChild<DocumentView*>();
+    auto* medToolbar = med.findChild<Toolbar*>();
+    QScrollBar* medBar = medView->verticalScrollBar();
+    const int barH = medToolbar->height();
+    // Adjust window height so maximum sits strictly between barH and 2 * barH.
+    const int desiredMax = barH + barH / 2;
+    const int deltaH = medBar->maximum() - desiredMax;
+    med.resize(1100, qMax(420, med.height() + deltaH));
+    QCoreApplication::processEvents();
+    QTRY_VERIFY(medBar->maximum() > barH && medBar->maximum() < 2 * barH);
+    const int targetBottom = medBar->maximum();
+    medBar->setValue(targetBottom);
+    QCoreApplication::processEvents();
+    QCOMPARE(medBar->value(), targetBottom);
+    QVERIFY(!med.toolbarHidden());
+    QVERIFY(medToolbar->isVisible());
+
+    // Scrolling straight to the bottom of a document tall enough to hide the
+    // bar (>= 2x barH): hides once, stays at the bottom (no double-shift or
+    // bounce back), and keeps the text at the same screen position.
+    med.resize(1100, qMax(420, med.height() - barH - 24));
+    QCoreApplication::processEvents();
+    QTRY_VERIFY(medBar->maximum() >= 2 * barH);
+    medBar->setValue(0);
+    QCoreApplication::processEvents();
+    const int tallBottom = medBar->maximum();
+    const int textTopBeforeHide = medView->viewport()->mapTo(&med, QPoint(0, 0)).y() - tallBottom;
+    medBar->setValue(tallBottom);
+    QCoreApplication::processEvents();
+    QVERIFY(med.toolbarHidden());
+    QCOMPARE(medBar->value(), medBar->maximum());
+    QCOMPARE(medView->viewport()->mapTo(&med, QPoint(0, 0)).y() - medBar->value(), textTopBeforeHide);
   }
 
   void autoHideBarNeverCoversTheFloatingSidebar() {
