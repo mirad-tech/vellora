@@ -9,7 +9,9 @@ param(
   [string]$WindowsSdkRoot = $env:WindowsSdkDir,
   [string]$BuildRoot,
   [string]$CargoTargetDir,
-  [bool]$EmitLegacyOutput = $true
+  [bool]$EmitLegacyOutput = $true,
+  # Parallel C++ compiles (cl /MP); 1 compiles one file at a time.
+  [int]$Jobs = [Environment]::ProcessorCount
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -61,8 +63,15 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
     $defines = if ($TestHooks) { 'DEFINES+=VELLORA_ENABLE_TEST_HOOKS' } else { 'DEFINES-=VELLORA_ENABLE_TEST_HOOKS' }
     & (Join-Path $QtRoot 'bin\qmake.exe') $Pro $defines "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$($bridge.Replace('\','/'))"
     if ($LASTEXITCODE -ne 0) { throw "qmake failed: $LASTEXITCODE" }
-    & nmake /NOLOGO
-    if ($LASTEXITCODE -ne 0) { throw "Qt build failed: $LASTEXITCODE" }
+    # qmake's nmake Makefiles compile with batch rules (one cl call per source
+    # directory), so cl /MP compiles those files in parallel; qmake's -FS keeps
+    # the shared PDB safe. nmake itself still runs one command at a time.
+    $oldCl = $env:CL
+    try {
+      if ($Jobs -gt 1) { $env:CL = ("/MP$Jobs " + $oldCl).Trim() }
+      & nmake /NOLOGO
+      if ($LASTEXITCODE -ne 0) { throw "Qt build failed: $LASTEXITCODE" }
+    } finally { $env:CL = $oldCl }
   } finally { Pop-Location }
 }
 # The math renderer, built once and linked by the app and every suite.
