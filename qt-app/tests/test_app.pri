@@ -12,7 +12,8 @@ SOURCES += \
     $$PWD/../src/ui_language.cpp \
     $$PWD/../src/update_check.cpp \
     $$PWD/../src/wiki_index.cpp \
-    $$PWD/../src/wiki_ui.cpp
+    $$PWD/../src/wiki_ui.cpp \
+    $$PWD/../src/whats_new.cpp
 HEADERS += \
     $$PWD/../src/app_settings.h \
     $$PWD/../src/app_update.h \
@@ -25,4 +26,5 @@ HEADERS += \
     $$PWD/../src/ui_text.h \
     $$PWD/../src/update_check.h \
     $$PWD/../src/wiki_index.h \
-    $$PWD/../src/wiki_ui.h
+    $$PWD/../src/wiki_ui.h \
+    $$PWD/../src/whats_new.h

@@ -27,6 +27,7 @@
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
+#include "whats_new.h"
 
 namespace {
 
@@ -140,6 +141,21 @@ int main(int argc, char** argv) {
     case single_instance::Claim::Failed:
       qCritical("Unable to create the Vellora single-instance endpoint.");
       return 1;
+  }
+
+  // "What's new" after an update: decided before anything writes the store,
+  // so a fresh install (nothing stored yet) is told apart from an update.
+  // Isolated automated launches never read or write the store; they show the
+  // card only when asked (VELLORA_WHATS_NEW).
+  bool whatsNewAtStartup = false;
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+  if (!qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty())
+    whatsNewAtStartup = qEnvironmentVariableIsSet("VELLORA_WHATS_NEW");
+  else
+#endif
+  {
+    const auto settings = app_settings::open();
+    whatsNewAtStartup = whats_new::checkAtStartup(*settings, app.applicationVersion());
   }
 
   MainWindow window;
@@ -272,6 +288,9 @@ int main(int argc, char** argv) {
     });
   }
 #endif
+  // Once the window is up. Busy with another modal by then: it waits for the
+  // next launch (nothing was recorded).
+  if (whatsNewAtStartup) QTimer::singleShot(600, &window, [&window] { window.showWhatsNew(); });
   // Settings > Restore last file, when no file was named.
   if (initialPath.isEmpty()) window.openLastFile();
   if (!initialPath.isEmpty()) {

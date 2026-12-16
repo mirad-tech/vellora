@@ -75,6 +75,10 @@ HEADERS += $$PWD/src/app_settings.h $$PWD/src/shortcuts.h
 SOURCES += $$PWD/src/settings_page.cpp $$PWD/src/update_check.cpp
 HEADERS += $$PWD/src/settings_page.h $$PWD/src/update_check.h
 
+# "What's new" card after an update; the notes per release are in whats-new/*.json.
+SOURCES += $$PWD/src/whats_new.cpp
+HEADERS += $$PWD/src/whats_new.h
+
 # UI language: Simplified Chinese source text, English from translations/.
 # lrelease compiles the .ts and embed_translations puts the .qm in the
 # resources under :/i18n, so nothing ships beside the executable.

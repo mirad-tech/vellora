@@ -2,4 +2,8 @@
   <qresource prefix="/vellora">
     <file alias="icon.ico">../installer/assets/vellora.ico</file>
   </qresource>
+  <!-- What's new notes, one file per release: see whats-new/README.md. -->
+  <qresource prefix="/vellora">
+    <file>whats-new/0.5.0.json</file>
+  </qresource>
 </RCC>

@@ -28,6 +28,8 @@
 #include <QStackedLayout>
 #include <QFileSystemWatcher>
 #include <QFile>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QStringDecoder>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -46,6 +48,7 @@
 #include "file_tree_panel.h"
 #include "heap_trim.h"
 #include "settings_page.h"
+#include "whats_new.h"
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -206,9 +209,80 @@ int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& p
 }
 }
 
+namespace window_placement {
+
+QRect centered(const QSize& wanted, const QRect& available) {
+  const QRect usable = available.adjusted(kMargin, kMargin + kTitleBar, -kMargin, -kMargin);
+  QRect rect(QPoint(0, 0), wanted.boundedTo(usable.size()).expandedTo(QSize(1, 1)));
+  rect.moveCenter(usable.center());
+  return rect;
+}
+
+bool titleBarVisible(const QRect& client, const QList<QRect>& available) {
+  const QRect bar(client.left(), client.top() - kTitleBar, client.width(), kTitleBar);
+  for (const QRect& screen : available) {
+    const QRect seen = bar & screen;
+    // Enough of it to grab and drag: half its height, 120 px of its width.
+    if (seen.height() >= kTitleBar / 2 && seen.width() >= qMin(client.width(), 120)) return true;
+  }
+  return false;
+}
+
+QRect keepVisible(const QRect& client, const QList<QRect>& available, const QPoint& cursor) {
+  if (available.isEmpty() || titleBarVisible(client, available)) return client;
+  // The screen under the cursor, else the one nearest the window's centre.
+  QRect target;
+  for (const QRect& screen : available)
+    if (screen.contains(cursor)) { target = screen; break; }
+  if (target.isNull()) {
+    qint64 best = std::numeric_limits<qint64>::max();
+    const QPoint centre = client.center();
+    for (const QRect& screen : available) {
+      const qint64 dx = qMax(0, qMax(screen.left() - centre.x(), centre.x() - screen.right()));
+      const qint64 dy = qMax(0, qMax(screen.top() - centre.y(), centre.y() - screen.bottom()));
+      if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; target = screen; }
+    }
+  }
+  const QRect usable = target.adjusted(kMargin, kMargin + kTitleBar, -kMargin, -kMargin);
+  if (!client.intersects(target)) return centered(client.size(), target);
+  QRect rect(client.topLeft(), client.size().boundedTo(usable.size()).expandedTo(QSize(1, 1)));
+  rect.moveLeft(qBound(usable.left(), rect.left(), qMax(usable.left(), usable.right() - rect.width() + 1)));
+  rect.moveTop(qBound(usable.top(), rect.top(), qMax(usable.top(), usable.bottom() - rect.height() + 1)));
+  return rect;
+}
+
+}  // namespace window_placement
+
+namespace {
+
+// The offscreen and minimal platforms have one made-up 800x600 screen: there
+// the window keeps its default size, which the suites lay out against.
+bool hasRealScreens() {
+  const QString platform = QGuiApplication::platformName();
+  return platform != QLatin1String("offscreen") && platform != QLatin1String("minimal");
+}
+
+QList<QRect> availableGeometries() {
+  QList<QRect> rects;
+  for (const QScreen* screen : QGuiApplication::screens()) rects << screen->availableGeometry();
+  return rects;
+}
+
+}  // namespace
+
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setWindowTitle(QStringLiteral("Vellora"));
   resize(820, 900);
+  // Placed explicitly: left to Qt, a first launch with the cursor on a
+  // 150% monitor beside a 100% one opened the window off every screen.
+  if (hasRealScreens()) {
+    QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (screen) {
+      setScreen(screen);
+      setGeometry(window_placement::centered(QSize(820, 900), screen->availableGeometry()));
+    }
+  }
   setMinimumSize(640, 400);
   setAcceptDrops(true);
   buildUi();
@@ -1808,7 +1882,12 @@ void MainWindow::restoreWorkspace() {
   settingsEnabled_ = true;
   const auto settings = app_settings::open();
   // Without the window size the sidebar would never be wide enough to dock.
-  restoreGeometry(settings->value(QStringLiteral("window/geometry")).toByteArray());
+  if (restoreGeometry(settings->value(QStringLiteral("window/geometry")).toByteArray()) && hasRealScreens() &&
+      !isMaximized() && !isFullScreen()) {
+    // A monitor unplugged or rearranged since: bring the title bar back on screen.
+    const QRect visible = window_placement::keepVisible(geometry(), availableGeometries(), QCursor::pos());
+    if (visible != geometry()) setGeometry(visible);
+  }
   const QString folder = app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
   if (!folder.isEmpty() && QFileInfo(folder).isDir()) fileTree_->setRootPath(folder);
   const QString tab = settings->value(QStringLiteral("sidebar/tab")).toString();
@@ -2256,6 +2335,7 @@ void MainWindow::openSettings() {
     else startUpdateDownload();
   });
   connect(page, &SettingsPage::closeRequested, this, &MainWindow::closeSettings, Qt::QueuedConnection);
+  connect(page, &SettingsPage::whatsNewRequested, this, &MainWindow::showWhatsNew, Qt::QueuedConnection);
   if (updateChecker_ && updateChecker_->isRunning() && !updateCheckSilent_)
     page->setUpdateState(SettingsPage::UpdateState::Checking);
   else syncUpdateState();
@@ -2279,6 +2359,30 @@ void MainWindow::openSettings() {
   // The bar stays visible for as long as the page is open (toolbarMayHide).
   revealToolbar();
   page->focusFirst();
+}
+
+bool MainWindow::showWhatsNew() {
+  if (modalOpen_ || compositionActive()) return false;
+  const QString version = QCoreApplication::applicationVersion();
+  whats_new::Entry entry = whats_new::latestUpTo(version);
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+  // An isolated test launch that asked for the card (VELLORA_WHATS_NEW) may
+  // preview notes written for a coming release; real launches never do.
+  if (!entry.isValid() && !qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty() &&
+      qEnvironmentVariableIsSet("VELLORA_WHATS_NEW") && !whats_new::entries().isEmpty())
+    entry = whats_new::entries().first();
+#endif
+  if (!entry.isValid()) return false;
+  whats_new::Result result = whats_new::Closed;
+  {
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    result = whats_new::show(this, entry);
+  }
+  if (result == whats_new::DontShowAgain && settingsEnabled_) {
+    const auto settings = app_settings::open();
+    whats_new::markSeen(*settings, version);
+  }
+  return true;
 }
 
 void MainWindow::closeSettings() {

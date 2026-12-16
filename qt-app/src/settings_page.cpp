@@ -37,6 +37,7 @@
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
+#include "whats_new.h"
 
 namespace {
 
@@ -476,6 +477,7 @@ namespace {
 const QString kBackIcon = QStringLiteral("<path d='M16 10H4m5-5-5 5 5 5'/>");
 const QString kResetIcon = QStringLiteral("<path d='M4 10a6 6 0 1 0 1.8-4.3M4 3.5V7h3.5'/>");
 const QString kSearchIcon = QStringLiteral("<circle cx='9' cy='9' r='5.5'/><path d='m13 13 3.5 3.5'/>");
+const QString kChevronIcon = QStringLiteral("<path d='M8 6l4 4-4 4'/>");
 
 // Category icons in the toolbar's 20-unit, 1.5 px stroke. %1 is the colour,
 // for the one shape that is filled.
@@ -1805,6 +1807,21 @@ void SettingsPage::buildAbout() {
   namesLayout->addWidget(edition);
   identityLayout->addWidget(names, 1);
 
+  // This version's notes, the card that comes up once after an update; only
+  // when there are notes for this version or an earlier one.
+  if (whats_new::latestUpTo(QCoreApplication::applicationVersion()).isValid()) {
+    auto* whatsNew = actionButton(ui::tr("更新内容"), card, 48, "whatsNewRow");
+    whatsNewRow_ = whatsNew;
+    whatsNew->setProperty("cardLink", true);
+    whatsNew->setProperty("cardRow", true);
+    whatsNew->setAccessibleName(ui::tr("更新内容"));
+    whatsNew->setIcon(chromeStrokeIcon(kChevronIcon));
+    whatsNew->setIconSize(QSize(14, 14));
+    whatsNew->setLayoutDirection(Qt::RightToLeft);
+    connect(whatsNew, &QPushButton::clicked, this, &SettingsPage::whatsNewRequested);
+    card->layout()->addWidget(whatsNew);
+  }
+
   QWidget* storageRow = nullptr;
   auto* storageLayout = makeCardRow<QVBoxLayout>(card, storageRow, 12, 14, 8);
   auto* storageTitle = plainLabel(ui::tr("设置保存位置"), storageRow);
@@ -2017,6 +2034,7 @@ css += QStringLiteral(
     row->resetButton()->setStyleSheet(backCss);
   }
   if (searchAction_) searchAction_->setIcon(chromeStrokeIcon(kSearchIcon, theme::faint()));
+  if (whatsNewRow_) whatsNewRow_->setIcon(chromeStrokeIcon(kChevronIcon));
   if (readingPreview_) readingPreview_->update();
   list_->viewport()->update();
   update();

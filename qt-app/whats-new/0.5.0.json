@@ -1,0 +1,46 @@
+{
+  "zh": {
+    "title": "笔记之间，现在可以互相链接了",
+    "items": [
+      {
+        "title": "Wiki 链接",
+        "description": "用双中括号链接同文件夹里的笔记，Ctrl + 点击跳转。"
+      },
+      {
+        "title": "链接补全",
+        "description": "输入时自动列出笔记和标题，选一下就好。"
+      },
+      {
+        "title": "反向链接",
+        "description": "一眼看到哪些笔记引用了当前这篇。"
+      },
+      {
+        "title": "重命名不断链",
+        "description": "改名或移动笔记，相关链接一起更新。"
+      }
+    ],
+    "extra": "另外：大文件夹更省内存，设置预览更直观，修复了顶栏回弹。"
+  },
+  "en": {
+    "title": "Your notes can now link to each other",
+    "items": [
+      {
+        "title": "Wiki links",
+        "description": "Link notes in the same folder with double brackets; Ctrl-click to follow."
+      },
+      {
+        "title": "Link completion",
+        "description": "Notes and headings are listed as you type; just pick one."
+      },
+      {
+        "title": "Backlinks",
+        "description": "See at a glance which notes link to this one."
+      },
+      {
+        "title": "Renaming keeps links intact",
+        "description": "Rename or move a note and the links to it update too."
+      }
+    ],
+    "extra": "Also: large folders use less memory, the Settings preview is clearer, and the top bar no longer bounces."
+  }
+}
