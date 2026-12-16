@@ -1319,6 +1319,18 @@ You can recreate the file where it was, or save it as another file.</translation
         </translation>
     </message>
     <message>
+        <source>这个文件夹的笔记太多，链接索引只收录了一部分。</source>
+        <translation>This folder has too many notes; the link index covers only some of them.</translation>
+    </message>
+    <message>
+        <source>链接索引还在建立中。</source>
+        <translation>The link index is still being built.</translation>
+    </message>
+    <message>
+        <source>未收录的笔记里指向“%1”的链接不会自动更新。</source>
+        <translation>Links to “%1” in notes it hasn't read won't be updated automatically.</translation>
+    </message>
+    <message>
         <source>仍要继续吗？</source>
         <translation>Continue anyway?</translation>
     </message>

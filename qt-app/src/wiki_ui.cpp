@@ -70,6 +70,13 @@ bool writableInner(const QString& inner) {
          (hash >= 0 && !label.mid(hash + 1).trimmed().isEmpty());
 }
 
+// A note a link can name: the parser's rule for the note part (wikilink.rs
+// is_valid_note_name), which also keeps # and | out of it.
+bool writableNote(const QString& target) {
+  if (target.contains(QLatin1Char('#')) || target.contains(QLatin1Char('|'))) return false;
+  return writableInner(target);
+}
+
 // Inside a fenced code block, counting fences from the top of the document.
 bool insideFence(const QTextBlock& current) {
   bool inside = false;
@@ -391,6 +398,9 @@ void WikiCompleter::refresh(bool edited) {
   const QString from = documentPath_();
   if (next.kind == Kind::Notes) {
     for (const WikiCandidate& candidate : index_->completions(next.query, from)) {
+      // A note whose name or path holds # [ ] or | cannot be spelled in a
+      // link (the parser reads # as a heading and | as an alias): not offered.
+      if (!writableNote(candidate.target)) continue;
       items.append({candidate.name, candidate.folder});
       targets_.append(candidate.target);
     }
@@ -484,13 +494,44 @@ void WikiCompleter::choose(int index) {
   if (!sourceView_ || sourceView_->isReadOnly() || sourceView_->isComposing()) return;
   QTextCursor cursor = sourceView_->textCursor();
   // Only over what was typed after [[, still where the list opened for it.
-  if (cursor.hasSelection() || context.typed < 0 || context.typed > cursor.positionInBlock()) return;
-  const QString after = cursor.block().text().mid(cursor.positionInBlock());
+  if (cursor.hasSelection() || context.typed < 2 || context.typed > cursor.positionInBlock()) return;
+  const QString blockText = cursor.block().text();
+  if (blockText.mid(cursor.positionInBlock() - context.typed, 2) != QStringLiteral("[[")) return;
+  const QString after = blockText.mid(cursor.positionInBlock());
+  // Inside a link already closed on this line ([[Pro|ject|alias]] or
+  // [[Pro|ject\|alias]] in a table): the rest of the part being completed is
+  // replaced too, and what follows it (the heading, the alias, the closing ]])
+  // is kept as written.
+  int tail = 0;
+  bool closed = false;
+  const int close = after.indexOf(QStringLiteral("]]"));
+  if (close >= 0 && after.mid(close + 2, 1) != QStringLiteral("]")) {
+    const QString beforeClose = after.left(close);
+    int trailingSlashes = 0;
+    while (trailingSlashes < beforeClose.size() &&
+           beforeClose.at(beforeClose.size() - 1 - trailingSlashes) == QLatin1Char('\\'))
+      ++trailingSlashes;
+    if (trailingSlashes % 2 == 0 && !beforeClose.contains(QLatin1Char('[')) &&
+        !beforeClose.contains(QLatin1Char(']'))) {
+      int end = close;
+      int bar = beforeClose.indexOf(QLatin1Char('|'));
+      if (bar > 0 && beforeClose.at(bar - 1) == QLatin1Char('\\')) --bar;
+      if (bar >= 0 && bar < end) end = bar;
+      const int hash = context.kind == Kind::Notes ? beforeClose.indexOf(QLatin1Char('#')) : -1;
+      if (hash >= 0 && hash < end) end = hash;
+      tail = end;
+      closed = true;
+    }
+  }
+  const int at = cursor.position();
   cursor.beginEditBlock();
-  cursor.setPosition(cursor.position() - context.typed, QTextCursor::KeepAnchor);
+  cursor.setPosition(at - context.typed);
+  cursor.setPosition(at + tail, QTextCursor::KeepAnchor);
   cursor.insertText(QStringLiteral("[[") + inner);
-  if (after.startsWith(QStringLiteral("]]"))) cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::MoveAnchor, 2);
-  else cursor.insertText(QStringLiteral("]]"));
+  if (after.mid(tail).startsWith(QStringLiteral("]]")))
+    cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::MoveAnchor, 2);
+  else if (!closed)
+    cursor.insertText(QStringLiteral("]]"));
   cursor.endEditBlock();
   sourceView_->setTextCursor(cursor);
   dismiss();

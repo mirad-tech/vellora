@@ -4,7 +4,7 @@
     "items": [
       {
         "title": "Wiki 链接",
-        "description": "用双中括号链接同文件夹里的笔记，Ctrl + 点击跳转。"
+        "description": "用双中括号链接文件夹里的其他笔记，Ctrl + 点击跳转。"
       },
       {
         "title": "链接补全",
@@ -19,14 +19,14 @@
         "description": "改名或移动笔记，相关链接一起更新。"
       }
     ],
-    "extra": "另外：大文件夹更省内存，设置预览更直观，修复了顶栏回弹。"
+    "extra": "另外：修复了短文档里顶栏回弹的问题。"
   },
   "en": {
     "title": "Your notes can now link to each other",
     "items": [
       {
         "title": "Wiki links",
-        "description": "Link notes in the same folder with double brackets; Ctrl-click to follow."
+        "description": "Link to other notes in the folder with double brackets; Ctrl-click to follow."
       },
       {
         "title": "Link completion",
@@ -41,6 +41,6 @@
         "description": "Rename or move a note and the links to it update too."
       }
     ],
-    "extra": "Also: large folders use less memory, the Settings preview is clearer, and the top bar no longer bounces."
+    "extra": "Also: the top bar no longer bounces on short documents."
   }
 }

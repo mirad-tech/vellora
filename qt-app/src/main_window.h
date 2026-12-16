@@ -268,6 +268,11 @@ class MainWindow : public QMainWindow {
     // Links no spelling keeps on their note (a same-named note at the folder's
     // top and in the linking note's folder): left as written.
     int unreachable = 0;
+    // The folder's links are not all known yet (the index is still being
+    // built, or stopped at its note limit): links in notes it has not read
+    // keep the old name, so the user is told before the rename.
+    enum class Incomplete { None, Building, Truncated };
+    Incomplete incomplete = Incomplete::None;
     // The open document's path before the moves, and its links' new notes.
     QString document;
     std::function<QString(const QString& note, const QString& fromPath)> retarget;

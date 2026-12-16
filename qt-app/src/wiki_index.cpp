@@ -459,7 +459,13 @@ WikiIndex::Scan WikiIndex::scanFolder(quint64 generation, const QString& root, b
 }
 
 void WikiIndex::setRoot(const QString& root) {
-  const QString normal = normalizedPath(root);
+  QString normal = normalizedPath(root);
+  if (!normal.isEmpty()) {
+    // Match the core's canonical form immediately, before the first scan
+    // finishes, so symlinks / junctions / 8.3 short paths agree with isInside().
+    const QString canonical = normalizedPath(QFileInfo(normal).canonicalFilePath());
+    if (!canonical.isEmpty()) normal = canonical;
+  }
   if (normal == root_ && (ready_ || building_)) return;
   // The old folder's scan stops; its result is dropped by generation anyway.
   cancelScan();
@@ -532,6 +538,8 @@ void WikiIndex::finished(const Scan& scan) {
     truncated_ = scan.truncated;
     ready_ = true;
     if (!touched.isEmpty()) refreshQueued_ = true;
+    // Any readiness, truncation or root change invalidates cached rename plans.
+    if ((!wasReady || truncated_ != wasTruncated || root_ != oldRoot) && revision_ == before) ++revision_;
     // A refresh that found nothing new changes nothing anyone shows.
     if (scan.full || !wasReady || revision_ != before || truncated_ != wasTruncated || root_ != oldRoot)
       emit changed();

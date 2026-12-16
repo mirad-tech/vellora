@@ -81,6 +81,12 @@ void replaceChangedText(QPlainTextEdit* editor, const QString& text) {
   cursor.endEditBlock();
 }
 
+// A UTF-8 byte order mark stays in block 0 of SourceView while the core's
+// column offsets skip it.
+int sourceColumnOffset(const QTextBlock& block) {
+  return block.blockNumber() == 0 && block.text().startsWith(QChar(0xFEFF)) ? 1 : 0;
+}
+
 // Rewrites only the wiki links that changed between `old` (the editor's text)
 // and `rewritten` (the core's rewrite of it), right to left inside one undo
 // step, so the caret, the selection and the text between links stay. Returns
@@ -97,7 +103,7 @@ bool replaceWikiLinks(QPlainTextEdit* editor, const QString& old, const QString&
   for (const WikiLinkRef& link : links) {
     const QTextBlock block = document->findBlockByNumber(link.line);
     if (!block.isValid()) return false;
-    const int start = block.position() + link.column;
+    const int start = block.position() + link.column + sourceColumnOffset(block);
     if (old.mid(start, 2) != QStringLiteral("[[")) return false;
     const int close = old.indexOf(QStringLiteral("]]"), start + 2);
     if (close < 0 || close > block.position() + block.length()) return false;
@@ -1666,7 +1672,8 @@ void MainWindow::runTreeWork(bool showErrors) {
     const bool reuse = next.planned && next.revision == wikiIndex_->revision() && next.document == documentPath_;
     const WikiRename plan = reuse ? next.plan : planWikiRename(renameMoves(inspected));
     // A rename that asks about wiki links asks outside the input event.
-    if (!showErrors && (!plan.files.isEmpty() || plan.blocked > 0)) {
+    if (!showErrors && (!plan.files.isEmpty() || plan.blocked > 0 || plan.unreachable > 0 ||
+                        plan.incomplete != WikiRename::Incomplete::None)) {
       PendingRename& waiting = pendingRenames_.first();
       waiting.plan = plan;
       waiting.planned = true;
@@ -2826,7 +2833,23 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   WikiRename plan;
   plan.moves = moves;
   plan.document = documentPath_;
-  if (!wikiIndex_ || !wikiIndex_->ready()) return plan;
+  if (!wikiIndex_ || wikiIndex_->root().isEmpty()) return plan;
+  // A note or a folder in the opened folder, while the index cannot vouch for
+  // every link to it: the rename goes ahead only once the user has been told.
+  bool linkable = false;
+  for (const auto& move : moves) {
+    const QString& source = move.first;
+    if (wikiIndex_->isInside(source) &&
+        (QFileInfo(source).isDir() || source.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
+         source.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive)))
+      linkable = true;
+  }
+  if (!wikiIndex_->ready()) {
+    plan.incomplete = linkable ? WikiRename::Incomplete::Building : WikiRename::Incomplete::None;
+    return plan;
+  }
+  plan.incomplete =
+      linkable && wikiIndex_->truncated() ? WikiRename::Incomplete::Truncated : WikiRename::Incomplete::None;
   const QStringList paths = wikiIndex_->paths();
   bool moving = false;
   for (const QString& path : paths) {
@@ -2903,10 +2926,16 @@ bool MainWindow::confirmWikiRename(const WikiRename& plan, const QString& name, 
 bool MainWindow::confirmWikiPlan(const WikiRename& plan, const QString& name, const QString& newName, bool move,
                                  bool* update) {
   *update = false;
-  // A name links cannot spell, or links no spelling can keep on their note:
-  // say so before anything else is asked.
-  if (plan.blocked > 0 || plan.unreachable > 0) {
+  // A name links cannot spell, links no spelling can keep on their note, or
+  // links the index has not read yet: say so before anything else is asked.
+  if (plan.blocked > 0 || plan.unreachable > 0 || plan.incomplete != WikiRename::Incomplete::None) {
     QString message;
+    if (plan.incomplete != WikiRename::Incomplete::None)
+      message += (plan.incomplete == WikiRename::Incomplete::Truncated
+                      ? ui::tr("这个文件夹的笔记太多，链接索引只收录了一部分。")
+                      : ui::tr("链接索引还在建立中。")) +
+                 QLatin1Char('\n') + ui::tr("未收录的笔记里指向“%1”的链接不会自动更新。").arg(name) +
+                 QStringLiteral("\n\n");
     if (plan.blocked > 0)
       message += ui::tr("“%1”含有 #、[、] 或 |，链接里写不出这个名称。").arg(newName) + QLatin1Char('\n') +
                  ui::tr("指向它的 %n 处引用无法自动更新，之后会找不到这篇笔记。", plan.blocked) +
@@ -2929,6 +2958,9 @@ bool MainWindow::confirmWikiPlan(const WikiRename& plan, const QString& name, co
 
 int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   if (documentPath_.isEmpty() || !plan.retarget || plan.document.isEmpty() || compositionActive()) return 0;
+  // A document outside the opened folder is not one of its notes: the
+  // confirmation never listed it, so it is neither changed nor saved.
+  if (!wikiIndex_ || !wikiIndex_->isInside(plan.document)) return 0;
   collectDraft(false);
   const bool wasDirty = dirty_;
   const QString from = plan.document;
@@ -2961,9 +2993,16 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   if (changed == 0) return 0;
   collectDraft(false);
   // A document without other changes is saved, so the folder matches;
-  // unsaved edits stay unsaved, with the links updated in them.
-  if (!wasDirty) save();
-  else noteDocumentEdited();
+  // unsaved edits (or a failed/cancelled save) stay unsaved with updated links.
+  if (!wasDirty) {
+    if (!save() && dirty_) {
+      savedFeedback_ = false;
+      refreshIdentity();
+      refreshBacklinkCount();
+    }
+  } else {
+    noteDocumentEdited();
+  }
   return changed;
 }
 
@@ -3161,7 +3200,7 @@ void MainWindow::revealPendingWikiTarget(int attempt) {
   const QTextBlock block = sourceView_->document()->findBlockByNumber(reveal.line);
   if (!block.isValid()) return;
   QTextCursor cursor(block);
-  const int start = qBound(0, reveal.column, qMax(0, block.length() - 1));
+  const int start = qBound(0, reveal.column + sourceColumnOffset(block), qMax(0, block.length() - 1));
   cursor.setPosition(block.position() + start);
   const int close = block.text().indexOf(QStringLiteral("]]"), start);
   if (close >= 0) cursor.setPosition(block.position() + close + 2, QTextCursor::KeepAnchor);

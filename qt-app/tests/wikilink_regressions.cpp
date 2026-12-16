@@ -434,6 +434,250 @@ class WikilinkRegressions : public QObject {
     QCOMPARE(source->toPlainText(), QStringLiteral("Start\n[[alpha]]"));
   }
 
+  // A note whose name a link cannot spell (# reads as a heading, | as an
+  // alias; | cannot be in a Windows file name, so # is tried) is not offered, so choosing never writes a link to another note.
+  void completionSkipsNotesALinkCannotName() {
+    const QString root = folder();
+    write(root + QStringLiteral("/C# notes.md"), "x\n");
+    write(root + QStringLiteral("/Cplain.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "Start\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc, {}, true);
+    QVERIFY(waitIndex(w));
+    w.activateWindow();
+    auto* source = w.findChild<SourceView*>();
+    source->setFocus();
+    QTextCursor cursor = source->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "[[C");
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QTRY_VERIFY(popup->isVisible());
+    for (const auto& item : popup->items()) {
+      QVERIFY2(!item.title.contains(QLatin1Char('#')), qPrintable(item.title));
+      QVERIFY2(!item.title.contains(QLatin1Char('|')), qPrintable(item.title));
+    }
+    bool plain = false;
+    for (const auto& item : popup->items()) plain = plain || item.title == QStringLiteral("Cplain");
+    QVERIFY(plain);
+  }
+
+  // Completing inside a link already written ([[Pro|alias]]) replaces the
+  // note's name and keeps the alias and the closing brackets.
+  void sourceCompletionInsideALinkKeepsItsAlias() {
+    const QString root = folder();
+    write(root + QStringLiteral("/Project X.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "[[Pr|alias]] and [[Pr#h]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc, {}, true);
+    QVERIFY(waitIndex(w));
+    w.activateWindow();
+    auto* source = w.findChild<SourceView*>();
+    source->setFocus();
+    QTextCursor cursor = source->textCursor();
+    cursor.setPosition(4);  // after "[[Pr"
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QTRY_VERIFY(popup->isVisible());
+    QCOMPARE(popup->items().value(0).title, QStringLiteral("Project X"));
+    QTest::keyClick(source, Qt::Key_Return);
+    QCOMPARE(source->toPlainText(), QStringLiteral("[[Project X|alias]] and [[Pr#h]]\n"));
+    // A heading after the name stays too.
+    const int at = source->toPlainText().indexOf(QStringLiteral("[[Pr#")) + 4;
+    cursor = source->textCursor();
+    cursor.setPosition(at);
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    QTRY_VERIFY(popup->isVisible());
+    QTest::keyClick(source, Qt::Key_Return);
+    QCOMPARE(source->toPlainText(), QStringLiteral("[[Project X|alias]] and [[Project X#h]]\n"));
+    // Table cells escape the alias bar (\|): completion keeps the backslash so
+    // the table cell is never split, and a stray ] before ]] is not eaten.
+    source->setPlainText(QStringLiteral("| [[Pr\\|alias]] |\n[[Pr text] more]]\n"));
+    cursor = source->textCursor();
+    cursor.setPosition(6);  // after "| [[Pr"
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    QTRY_VERIFY(popup->isVisible());
+    QTest::keyClick(source, Qt::Key_Return);
+    QVERIFY2(source->toPlainText().startsWith(QStringLiteral("| [[Project X\\|alias]] |\n")),
+             qPrintable(source->toPlainText()));
+    const int stray = source->toPlainText().indexOf(QStringLiteral("[[Pr text]")) + 4;
+    cursor = source->textCursor();
+    cursor.setPosition(stray);
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    QTRY_VERIFY(popup->isVisible());
+    QTest::keyClick(source, Qt::Key_Return);
+    QVERIFY2(source->toPlainText().endsWith(QStringLiteral("[[Project X]] text] more]]\n")),
+             qPrintable(source->toPlainText()));
+  }
+
+  // A rename while the index is still being built cannot update every link:
+  // the user is told first, and the rename goes ahead only if they agree.
+  void renameBeforeTheIndexIsReadyWarnsFirst() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "x\n");
+    const QString linker = write(root + QStringLiteral("/linker.md"), "[[target]]\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "x\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    // Start the folder's index over: it is not ready until its scan lands.
+    w.wikiIndex()->setRoot(QString());
+    w.wikiIndex()->setRoot(root);
+    QVERIFY(!w.wikiIndex()->ready());
+    QJsonObject result;
+    QStringList dialogs =
+        answering(w, {QStringLiteral("取消")}, [&] { result = w.renameWithLinks(target, QStringLiteral("t2.md")); });
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("链接索引还在建立中")), qPrintable(dialogs.at(0)));
+    QCOMPARE(result.value("code").toString(), QStringLiteral("CANCELLED"));
+    QVERIFY(QFileInfo::exists(target));
+    QCOMPARE(read(linker), QStringLiteral("[[target]]\n"));
+  }
+
+  // Triggered from the tree's inline rename editor while the index is still
+  // building: the confirmation waits until the input event returns rather than
+  // nesting a modal event loop inside the editor's key/focus handler. Also
+  // checks that finishing an empty-folder scan advances revision().
+  void treeRenameBeforeIndexIsReadyDefersDialogUntilInputEnds() {
+    const QString empty = folder();
+    WikiIndex emptyIndex;
+    emptyIndex.setRoot(empty);
+    const quint64 beforeRev = emptyIndex.revision();
+    QTRY_VERIFY(emptyIndex.ready());
+    QVERIFY(emptyIndex.revision() != beforeRev);
+
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "x\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    auto* tree = w.findChild<FileTreePanel*>();
+    QVERIFY(tree);
+    // Hold every worker of the global pool so the index scan cannot finish
+    // before the deferred confirmation runs; a two-note folder otherwise
+    // scans faster than the deferral and the plan is made again on a ready
+    // index, which asks nothing.
+    QThreadPool* pool = QThreadPool::globalInstance();
+    const int workers = pool->maxThreadCount();
+    QSemaphore hold;
+    QAtomicInt held;
+    for (int i = 0; i < workers; ++i)
+      pool->start([&] {
+        held.ref();
+        hold.acquire();
+      });
+    bool released = false;
+    const auto release = qScopeGuard([&] {
+      if (!released) hold.release(workers);
+      pool->waitForDone();
+    });
+    QTRY_COMPARE(held.loadRelaxed(), workers);
+    w.wikiIndex()->setRoot(QString());
+    w.wikiIndex()->setRoot(root);
+    QVERIFY(!w.wikiIndex()->ready());
+    bool returnedBeforeModal = false;
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit tree->renameRequested(target, QStringLiteral("t2.md"));
+      returnedBeforeModal = !w.findChild<ModalDialog*>();
+      QCoreApplication::processEvents();
+      QTRY_VERIFY(!w.findChild<ModalDialog*>());
+    });
+    hold.release(workers);
+    released = true;
+    QTRY_VERIFY(w.wikiIndex()->ready());
+    QVERIFY(returnedBeforeModal);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("链接索引还在建立中")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(target));
+  }
+
+  // Typing [[ inside an existing link in document mode must not open a
+  // completion popup that refuses to insert on selection.
+  void documentCompletionDoesNotOpenInsideAnExistingLink() {
+    const QString root = folder();
+    write(root + QStringLiteral("/dest.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "See [[dest]] here\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(view);
+    view->setFocus();
+    QVERIFY(view->revealText(QStringLiteral("dest")));
+    // Collapse the selection to the start of "dest", then step inside the link.
+    QTest::keyClick(view, Qt::Key_Left);
+    QTest::keyClick(view, Qt::Key_Right);
+    QTest::keyClick(view, Qt::Key_Right);
+    QTest::keyClicks(view, "[[de");
+    QTest::qWait(80);
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QVERIFY(!popup || !popup->isVisible());
+  }
+
+  // A UTF-8 BOM on line 0 stays in SourceView's first block: backlink jump and
+  // link-by-link retargeting must account for it instead of shifting left by 1.
+  void sourceModeBomFirstLineRevealAndRetargetKeepExactPosition() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "body\n");
+    const QString linker = write(root + QStringLiteral("/linker.md"), QByteArray("\xEF\xBB\xBF") + "[[target]] end\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800), true);
+    QVERIFY(waitIndex(w));
+    QCOMPARE(w.wikiIndex()->backlinks(target).size(), 1);
+    QTRY_VERIFY(countShown(w));
+    // Jump from target's backlinks popup to the BOM-prefixed first line.
+    QToolButton* count = toolbar(w)->backlinksButton();
+    QTest::mouseClick(count, Qt::LeftButton);
+    BacklinksPopup* card = w.backlinksPopup();
+    QTRY_VERIFY(card && card->isVisible());
+    QCOMPARE(card->rowCount(), 1);
+    QTest::mouseClick(card->row(0), Qt::LeftButton);
+    QTRY_VERIFY(same(w.documentPath(), linker));
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source && source->isVisible());
+    QTRY_COMPARE(source->textCursor().selectedText(), QStringLiteral("[[target]]"));
+    // Retargeting while open in source mode updates in place and keeps the BOM.
+    QJsonObject result;
+    const QStringList dialogs = answering(w, {QStringLiteral("更新链接")}, [&] {
+      result = w.renameWithLinks(target, QStringLiteral("renamed.md"));
+    });
+    QVERIFY(result.value("ok").toBool());
+    QCOMPARE(dialogs.size(), 1);
+    QCOMPARE(source->toPlainText(), QString(QChar(0xFEFF)) + QStringLiteral("[[renamed]] end\n"));
+  }
+
+  // The open document is not in the opened folder: a rename there leaves it
+  // alone, since the confirmation never listed it.
+  void renameLeavesADocumentOutsideTheFolderAlone() {
+    const QString root = folder();
+    QDir().mkpath(root + QStringLiteral("/notes"));
+    QDir().mkpath(root + QStringLiteral("/elsewhere"));
+    const QString target = write(root + QStringLiteral("/notes/target.md"), "x\n");
+    const QString linker = write(root + QStringLiteral("/notes/linker.md"), "[[target]]\n");
+    const QString outside = write(root + QStringLiteral("/elsewhere/doc.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, outside);
+    w.openFolder(root + QStringLiteral("/notes"));
+    waitIdle(w, 50);
+    QVERIFY(waitIndex(w));
+    QVERIFY(same(w.wikiIndex()->root(), root + QStringLiteral("/notes")));
+    QVERIFY(same(w.documentPath(), outside));
+    QJsonObject result;
+    const QStringList dialogs =
+        answering(w, {QStringLiteral("更新链接")}, [&] { result = w.renameWithLinks(target, QStringLiteral("t2.md")); });
+    QVERIFY(result.value("ok").toBool());
+    QCOMPARE(dialogs.size(), 1);
+    waitIdle(w, 50);
+    QCOMPARE(read(linker), QStringLiteral("[[t2]]\n"));
+    QCOMPARE(read(outside), QStringLiteral("[[target]]\n"));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[target]]\n"));
+  }
+
   void followingLinksOpensNotesJumpsToHeadingsAndCreatesMissingOnes() {
     const QString root = folder();
     write(root + QStringLiteral("/dest.md"), "# One\n\n" + QByteArray("para\n\n").repeated(80) + "## Two\n\n" +
