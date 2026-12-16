@@ -9,7 +9,7 @@ CONFIG -= testcase
 RESOURCES =
 LIBS =
 PRE_TARGETDEPS =
-# Same code generation as when the suites compiled these sources (qmake adds
-# -fPIC to static libraries on Unix; the suites' own objects never had it).
-QMAKE_CFLAGS_STATIC_LIB =
-QMAKE_CXXFLAGS_STATIC_LIB =
+# Keep qmake's -fPIC for the library objects: Qt on Linux x86_64 is built with
+# -reduce-relocations and requires position-independent code (the suites'
+# own objects get it through QMAKE_CXXFLAGS_APP); without it the linked
+# suites crash at startup.
