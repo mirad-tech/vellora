@@ -492,6 +492,26 @@ class WikilinkRegressions : public QObject {
     QTRY_VERIFY(popup->isVisible());
     QTest::keyClick(source, Qt::Key_Return);
     QCOMPARE(source->toPlainText(), QStringLiteral("[[Project X|alias]] and [[Project X#h]]\n"));
+    // Table cells escape the alias bar (\|): completion keeps the backslash so
+    // the table cell is never split, and a stray ] before ]] is not eaten.
+    source->setPlainText(QStringLiteral("| [[Pr\\|alias]] |\n[[Pr text] more]]\n"));
+    cursor = source->textCursor();
+    cursor.setPosition(6);  // after "| [[Pr"
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    QTRY_VERIFY(popup->isVisible());
+    QTest::keyClick(source, Qt::Key_Return);
+    QVERIFY2(source->toPlainText().startsWith(QStringLiteral("| [[Project X\\|alias]] |\n")),
+             qPrintable(source->toPlainText()));
+    const int stray = source->toPlainText().indexOf(QStringLiteral("[[Pr text]")) + 4;
+    cursor = source->textCursor();
+    cursor.setPosition(stray);
+    source->setTextCursor(cursor);
+    QTest::keyClicks(source, "o");
+    QTRY_VERIFY(popup->isVisible());
+    QTest::keyClick(source, Qt::Key_Return);
+    QVERIFY2(source->toPlainText().endsWith(QStringLiteral("[[Project X]] text] more]]\n")),
+             qPrintable(source->toPlainText()));
   }
 
   // A rename while the index is still being built cannot update every link:
@@ -516,6 +536,97 @@ class WikilinkRegressions : public QObject {
     QCOMPARE(result.value("code").toString(), QStringLiteral("CANCELLED"));
     QVERIFY(QFileInfo::exists(target));
     QCOMPARE(read(linker), QStringLiteral("[[target]]\n"));
+  }
+
+  // Triggered from the tree's inline rename editor while the index is still
+  // building: the confirmation waits until the input event returns rather than
+  // nesting a modal event loop inside the editor's key/focus handler. Also
+  // checks that finishing an empty-folder scan advances revision().
+  void treeRenameBeforeIndexIsReadyDefersDialogUntilInputEnds() {
+    const QString empty = folder();
+    WikiIndex emptyIndex;
+    emptyIndex.setRoot(empty);
+    const quint64 beforeRev = emptyIndex.revision();
+    QTRY_VERIFY(emptyIndex.ready());
+    QVERIFY(emptyIndex.revision() != beforeRev);
+
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "x\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    auto* tree = w.findChild<FileTreePanel*>();
+    QVERIFY(tree);
+    w.wikiIndex()->setRoot(QString());
+    w.wikiIndex()->setRoot(root);
+    QVERIFY(!w.wikiIndex()->ready());
+    bool returnedBeforeModal = false;
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit tree->renameRequested(target, QStringLiteral("t2.md"));
+      returnedBeforeModal = !w.findChild<ModalDialog*>();
+      QCoreApplication::processEvents();
+      QTRY_VERIFY(!w.findChild<ModalDialog*>());
+    });
+    QVERIFY(returnedBeforeModal);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("链接索引还在建立中")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(target));
+  }
+
+  // Typing [[ inside an existing link in document mode must not open a
+  // completion popup that refuses to insert on selection.
+  void documentCompletionDoesNotOpenInsideAnExistingLink() {
+    const QString root = folder();
+    write(root + QStringLiteral("/dest.md"), "x\n");
+    const QString doc = write(root + QStringLiteral("/doc.md"), "See [[dest]] here\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(view);
+    view->setFocus();
+    QVERIFY(view->revealText(QStringLiteral("dest")));
+    // Collapse the selection to the start of "dest", then step inside the link.
+    QTest::keyClick(view, Qt::Key_Left);
+    QTest::keyClick(view, Qt::Key_Right);
+    QTest::keyClick(view, Qt::Key_Right);
+    QTest::keyClicks(view, "[[de");
+    QTest::qWait(80);
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QVERIFY(!popup || !popup->isVisible());
+  }
+
+  // A UTF-8 BOM on line 0 stays in SourceView's first block: backlink jump and
+  // link-by-link retargeting must account for it instead of shifting left by 1.
+  void sourceModeBomFirstLineRevealAndRetargetKeepExactPosition() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "body\n");
+    const QString linker = write(root + QStringLiteral("/linker.md"), QByteArray("\xEF\xBB\xBF") + "[[target]] end\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800), true);
+    QVERIFY(waitIndex(w));
+    QCOMPARE(w.wikiIndex()->backlinks(target).size(), 1);
+    QTRY_VERIFY(countShown(w));
+    // Jump from target's backlinks popup to the BOM-prefixed first line.
+    QToolButton* count = toolbar(w)->backlinksButton();
+    QTest::mouseClick(count, Qt::LeftButton);
+    BacklinksPopup* card = w.backlinksPopup();
+    QTRY_VERIFY(card && card->isVisible());
+    QCOMPARE(card->rowCount(), 1);
+    QTest::mouseClick(card->row(0), Qt::LeftButton);
+    QTRY_VERIFY(same(w.documentPath(), linker));
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source && source->isVisible());
+    QTRY_COMPARE(source->textCursor().selectedText(), QStringLiteral("[[target]]"));
+    // Retargeting while open in source mode updates in place and keeps the BOM.
+    QJsonObject result;
+    const QStringList dialogs = answering(w, {QStringLiteral("更新链接")}, [&] {
+      result = w.renameWithLinks(target, QStringLiteral("renamed.md"));
+    });
+    QVERIFY(result.value("ok").toBool());
+    QCOMPARE(dialogs.size(), 1);
+    QCOMPARE(source->toPlainText(), QString(QChar(0xFEFF)) + QStringLiteral("[[renamed]] end\n"));
   }
 
   // The open document is not in the opened folder: a rename there leaves it

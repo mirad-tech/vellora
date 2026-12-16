@@ -6466,7 +6466,10 @@ bool DocumentView::wikiCompletionContext(QString* before, QRect* caretGlobal) co
   if (format.intProperty(RoleProperty) == RoleCode || format.boolProperty(RawProperty) || isFrontMatterCell(block) ||
       !blockEditable(block))
     return false;
-  if (cursor_.charFormat().boolProperty(InlineCodeProperty)) return false;
+  const QTextCharFormat charFormat = cursor_.charFormat();
+  if (charFormat.boolProperty(InlineCodeProperty) || charFormat.isAnchor() || isMathFormat(charFormat) ||
+      charFormat.hasProperty(ImageSourceProperty))
+    return false;
   if (before) *before = block.text().left(cursor_.position() - block.position());
   if (caretGlobal) caretGlobal->setRect(0, 0, 0, 0);
   if (caretGlobal) {
@@ -6483,7 +6486,7 @@ bool DocumentView::completeWikiLink(int typed, const QString& inner) {
     return false;
   const QTextBlock block = cursor_.block();
   const int local = cursor_.position() - block.position();
-  if (typed > local) return false;
+  if (typed < 2 || typed > local || block.text().mid(local - typed, 2) != QStringLiteral("[[")) return false;
   QTextCursor range(document_);
   range.setPosition(cursor_.position() - typed);
   range.setPosition(cursor_.position(), QTextCursor::KeepAnchor);

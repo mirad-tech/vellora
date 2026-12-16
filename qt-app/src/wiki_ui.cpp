@@ -494,22 +494,31 @@ void WikiCompleter::choose(int index) {
   if (!sourceView_ || sourceView_->isReadOnly() || sourceView_->isComposing()) return;
   QTextCursor cursor = sourceView_->textCursor();
   // Only over what was typed after [[, still where the list opened for it.
-  if (cursor.hasSelection() || context.typed < 0 || context.typed > cursor.positionInBlock()) return;
-  const QString after = cursor.block().text().mid(cursor.positionInBlock());
-  // Inside a link already closed on this line ([[Pro|ject|alias]]): the
-  // rest of the part being completed is replaced too, and what follows it
-  // (the heading, the alias, the closing ]]) is kept as written.
+  if (cursor.hasSelection() || context.typed < 2 || context.typed > cursor.positionInBlock()) return;
+  const QString blockText = cursor.block().text();
+  if (blockText.mid(cursor.positionInBlock() - context.typed, 2) != QStringLiteral("[[")) return;
+  const QString after = blockText.mid(cursor.positionInBlock());
+  // Inside a link already closed on this line ([[Pro|ject|alias]] or
+  // [[Pro|ject\|alias]] in a table): the rest of the part being completed is
+  // replaced too, and what follows it (the heading, the alias, the closing ]])
+  // is kept as written.
   int tail = 0;
   bool closed = false;
   const int close = after.indexOf(QStringLiteral("]]"));
-  const int reopen = after.indexOf(QStringLiteral("[["));
-  if (close >= 0 && (reopen < 0 || reopen > close)) {
-    int end = close;
-    const int bar = after.indexOf(QLatin1Char('|'));
-    if (bar >= 0 && bar < end) end = bar;
-    const int hash = context.kind == Kind::Notes ? after.indexOf(QLatin1Char('#')) : -1;
-    if (hash >= 0 && hash < end) end = hash;
-    if (!after.left(end).contains(QLatin1Char('['))) {
+  if (close >= 0 && after.mid(close + 2, 1) != QStringLiteral("]")) {
+    const QString beforeClose = after.left(close);
+    int trailingSlashes = 0;
+    while (trailingSlashes < beforeClose.size() &&
+           beforeClose.at(beforeClose.size() - 1 - trailingSlashes) == QLatin1Char('\\'))
+      ++trailingSlashes;
+    if (trailingSlashes % 2 == 0 && !beforeClose.contains(QLatin1Char('[')) &&
+        !beforeClose.contains(QLatin1Char(']'))) {
+      int end = close;
+      int bar = beforeClose.indexOf(QLatin1Char('|'));
+      if (bar > 0 && beforeClose.at(bar - 1) == QLatin1Char('\\')) --bar;
+      if (bar >= 0 && bar < end) end = bar;
+      const int hash = context.kind == Kind::Notes ? beforeClose.indexOf(QLatin1Char('#')) : -1;
+      if (hash >= 0 && hash < end) end = hash;
       tail = end;
       closed = true;
     }
