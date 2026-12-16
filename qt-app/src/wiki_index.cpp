@@ -61,6 +61,22 @@ int fuzzyScore(const QString& text, const QString& query) {
   return 10 + gaps;
 }
 
+// A name or path in the one form the index keeps. On macOS that is composed
+// (NFC): APFS keeps a name in the form it was written in, Qt writes names
+// decomposed (NFD) and HFS+ forces NFD, so the file system gives back
+// decomposed names, while QFile::decodeName, the file dialogs and typed text
+// give them composed. Both spellings open the same file there. This assumes
+// local APFS or HFS+ volumes, as QFile::decodeName does; volumes that do not
+// normalize (NFS, some FUSE file systems) are the exception. Linux and
+// Windows tell the two spellings apart, so they are kept as written.
+QString composedName(QString text) {
+#if defined(Q_OS_MACOS)
+  return text.normalized(QString::NormalizationForm_C);
+#else
+  return text;
+#endif
+}
+
 }  // namespace
 
 WikiIndex::WikiIndex(QObject* parent) : QObject(parent) {}
@@ -79,7 +95,10 @@ QString WikiIndex::normalizedPath(QString path) {
   if (path.startsWith(QLatin1String("\\\\?\\UNC\\"))) path = QStringLiteral("\\\\") + path.mid(8);
   else if (path.startsWith(QLatin1String("\\\\?\\"))) path = path.mid(4);
   if (path.isEmpty()) return {};
-  return QDir::cleanPath(QDir::fromNativeSeparators(path));
+  // Composed on macOS, whichever spelling reached here (the core's listing
+  // and canonical paths report the stored, decomposed one): root, note paths,
+  // keys and every caller's path then agree.
+  return QDir::cleanPath(QDir::fromNativeSeparators(composedName(std::move(path))));
 }
 
 bool WikiIndex::caseSensitiveAt(const QString& path) {
@@ -274,7 +293,8 @@ void WikiIndex::drop(const QString& keyed) {
 }
 
 QString WikiIndex::resolve(const QString& note, const QString& fromPath) const {
-  QString written = note.trimmed();
+  // Note names come from normalized paths: the link is read in their form.
+  QString written = composedName(note.trimmed());
   written.replace(QLatin1Char('\\'), QLatin1Char('/'));
   while (written.startsWith(QLatin1String("./"))) written.remove(0, 2);
   while (written.startsWith(QLatin1Char('/'))) written.remove(0, 1);
@@ -336,7 +356,7 @@ QVector<WikiBacklink> WikiIndex::backlinks(const QString& path) const {
     // Most links name another note: check the name before resolving.
     for (const WikiLinkRef& link : it->links) {
       if (link.note.isEmpty()) continue;
-      QString written = link.note.trimmed();
+      QString written = composedName(link.note.trimmed());
       written.replace(QLatin1Char('\\'), QLatin1Char('/'));
       if (stripExtension(written.mid(written.lastIndexOf(QLatin1Char('/')) + 1)).toCaseFolded() != targetName) continue;
       if (key(resolve(link.note, it->path)) == target) result.append({it->path, it->name, link});
@@ -352,7 +372,7 @@ QVector<WikiBacklink> WikiIndex::backlinks(const QString& path) const {
 }
 
 QVector<WikiCandidate> WikiIndex::completions(const QString& query, const QString& fromPath, int limit) const {
-  QString wanted = query.trimmed().toCaseFolded();
+  QString wanted = composedName(query.trimmed()).toCaseFolded();
   wanted.replace(QLatin1Char('\\'), QLatin1Char('/'));
   const bool byPath = wanted.contains(QLatin1Char('/'));
   const QString fromKey = key(fromPath);

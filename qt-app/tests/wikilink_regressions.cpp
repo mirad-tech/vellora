@@ -1,5 +1,6 @@
 #include <QtWidgets>
 #include <QtTest>
+#include <QFileInfo>
 
 #include "bridge.h"
 #include "chrome.h"
@@ -1340,6 +1341,79 @@ class WikilinkRegressions : public QObject {
     QVERIFY(completions.size() >= 2);
     for (const auto& completion : completions)
       QVERIFY2(same(index.resolve(completion.target, from), completion.path), qPrintable(completion.target));
+  }
+
+  // Decomposed (é as e + U+0301, İ as I + U+0307) and composed spellings of a
+  // name: one path on macOS, whose file systems open either and give back the
+  // stored, decomposed one; two different names on Windows and Linux.
+  void composedAndDecomposedSpellingsAreOnePathOnlyOnMac() {
+    const QString decomposed = QStringLiteral("/notes/Cafe\u0301 I\u0307/n\u0303.md");
+    const QString composed = decomposed.normalized(QString::NormalizationForm_C);
+    QVERIFY(decomposed != composed);
+    const QString composedFolder = composed.left(composed.lastIndexOf(QLatin1Char('/')));
+#if defined(Q_OS_MACOS)
+    QCOMPARE(WikiIndex::normalizedPath(decomposed), composed);
+    QCOMPARE(FileTreePanel::normalizedPath(decomposed), composed);
+    QCOMPARE(WikiIndex::noteName(decomposed), QStringLiteral("\u00f1"));
+    QVERIFY(WikiIndex::samePath(decomposed, composed));
+    QVERIFY(WikiIndex::isWithin(decomposed, composedFolder));
+    QVERIFY(FileTreePanel::samePath(decomposed, composed));
+    QVERIFY(FileTreePanel::isInside(decomposed, composedFolder));
+    QCOMPARE(WikiIndex::movedPath(decomposed, {{composedFolder, QStringLiteral("/notes/b")}}),
+             QStringLiteral("/notes/b/\u00f1.md"));
+#else
+    QCOMPARE(WikiIndex::normalizedPath(decomposed), decomposed);
+    QCOMPARE(FileTreePanel::normalizedPath(decomposed), decomposed);
+    QCOMPARE(WikiIndex::noteName(decomposed), QStringLiteral("n\u0303"));
+    QVERIFY(!WikiIndex::samePath(decomposed, composed));
+    QVERIFY(!WikiIndex::isWithin(decomposed, composedFolder));
+    QVERIFY(!FileTreePanel::samePath(decomposed, composed));
+    QVERIFY(!FileTreePanel::isInside(decomposed, composedFolder));
+    QCOMPARE(WikiIndex::movedPath(decomposed, {{composedFolder, QStringLiteral("/notes/b")}}), decomposed);
+#endif
+  }
+
+  // A folder and notes stored with decomposed names, as macOS writes them,
+  // asked for in the composed spelling dialogs and typing give: the same notes
+  // on macOS (the index keeps one form); other names elsewhere.
+  void decomposedFolderNamesMatchComposedOnMac() {
+    const QString base = folder();
+    const QString root = base + QStringLiteral("/Cafe\u0301 I\u0307");
+    const QString composed = base + QStringLiteral("/Caf\u00e9 \u0130");
+    write(root + QStringLiteral("/a.md"), "[[n]] [[Caf\xc3\xa9]] [[Cafe\xcc\x81]]\n");
+    write(root + QStringLiteral("/x/n.md"), "x\n");
+    write(root + QStringLiteral("/y/n.md"), "y\n");
+    write(root + QStringLiteral("/Cafe\u0301.md"), "c\n");
+    WikiIndex index;
+    index.setRoot(root);
+    QVERIFY(index.waitForIdle());
+    QCOMPARE(index.noteCount(), 4);
+    const QString from = root + QStringLiteral("/a.md");
+    // The spelling the folder was written with works everywhere.
+    QVERIFY(index.note(root + QStringLiteral("/y/n.md")));
+    QCOMPARE(index.targetFor(root + QStringLiteral("/y/n.md"), from), QStringLiteral("y/n"));
+    QVERIFY(same(index.resolve(QStringLiteral("Cafe\u0301"), from), root + QStringLiteral("/Cafe\u0301.md")));
+#if defined(Q_OS_MACOS)
+    const QString composedFrom = composed + QStringLiteral("/a.md");
+    QCOMPARE(index.root(), WikiIndex::normalizedPath(QFileInfo(composed).canonicalFilePath()));
+    for (const QString& path : index.paths()) QCOMPARE(path, path.normalized(QString::NormalizationForm_C));
+    QVERIFY(index.isInside(composedFrom));
+    QVERIFY(index.note(composed + QStringLiteral("/y/n.md")));
+    QCOMPARE(index.targetFor(composed + QStringLiteral("/y/n.md"), composedFrom), QStringLiteral("y/n"));
+    QVERIFY(same(index.resolve(QStringLiteral("y/n"), composedFrom), composed + QStringLiteral("/y/n.md")));
+    // A link written in either spelling names the note.
+    QVERIFY(same(index.resolve(QStringLiteral("Caf\u00e9"), from), composed + QStringLiteral("/Caf\u00e9.md")));
+    QCOMPARE(index.backlinks(composed + QStringLiteral("/Caf\u00e9.md")).size(), 2);
+    QCOMPARE(index.completions(QStringLiteral("Cafe\u0301"), composedFrom).size(), 1);
+#else
+    QVERIFY(!index.isInside(composed + QStringLiteral("/a.md")));
+    QVERIFY(!index.note(composed + QStringLiteral("/y/n.md")));
+    QVERIFY(index.resolve(QStringLiteral("Caf\u00e9"), from).isEmpty());
+    // Only the link written in the stored spelling names the note.
+    const auto links = index.backlinks(root + QStringLiteral("/Cafe\u0301.md"));
+    QCOMPARE(links.size(), 1);
+    QCOMPARE(links.first().link.note, QStringLiteral("Cafe\u0301"));
+#endif
   }
 
   // An input method that never ends its composition: the fallback that drops

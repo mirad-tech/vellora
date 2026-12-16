@@ -29,7 +29,8 @@ class FileTreePanel : public QFrame {
   ~FileTreePanel() override;
 
   // Paths from the Rust core are canonical Windows paths ("\\?\C:\..."). Every
-  // comparison in the panel goes through this normal form.
+  // comparison in the panel goes through this normal form, which on macOS is
+  // also composed (NFC) so the core's decomposed names match the model's.
   static QString normalizedPath(QString path);
   // normalizedPath() plus, on Windows, 8.3 short names ("RUNNER~1") expanded
   // to the long names the Rust core reports. It touches the filesystem, so
