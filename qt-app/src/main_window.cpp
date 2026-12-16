@@ -2826,7 +2826,22 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   WikiRename plan;
   plan.moves = moves;
   plan.document = documentPath_;
-  if (!wikiIndex_ || !wikiIndex_->ready()) return plan;
+  if (!wikiIndex_ || wikiIndex_->root().isEmpty()) return plan;
+  // A note or a folder in the opened folder, while the index cannot vouch for
+  // every link to it: the rename goes ahead only once the user has been told.
+  bool linkable = false;
+  for (const auto& move : moves) {
+    const QString& source = move.first;
+    if (wikiIndex_->isInside(source) &&
+        (QFileInfo(source).isDir() || source.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
+         source.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive)))
+      linkable = true;
+  }
+  if (!wikiIndex_->ready()) {
+    plan.incomplete = linkable;
+    return plan;
+  }
+  plan.incomplete = linkable && wikiIndex_->truncated();
   const QStringList paths = wikiIndex_->paths();
   bool moving = false;
   for (const QString& path : paths) {
@@ -2903,10 +2918,15 @@ bool MainWindow::confirmWikiRename(const WikiRename& plan, const QString& name, 
 bool MainWindow::confirmWikiPlan(const WikiRename& plan, const QString& name, const QString& newName, bool move,
                                  bool* update) {
   *update = false;
-  // A name links cannot spell, or links no spelling can keep on their note:
-  // say so before anything else is asked.
-  if (plan.blocked > 0 || plan.unreachable > 0) {
+  // A name links cannot spell, links no spelling can keep on their note, or
+  // links the index has not read yet: say so before anything else is asked.
+  if (plan.blocked > 0 || plan.unreachable > 0 || plan.incomplete) {
     QString message;
+    if (plan.incomplete)
+      message += (wikiIndex_->ready() ? ui::tr("这个文件夹的笔记太多，链接索引只收录了一部分。")
+                                      : ui::tr("链接索引还在建立中。")) +
+                 QLatin1Char('\n') + ui::tr("未收录的笔记里指向“%1”的链接不会自动更新。").arg(name) +
+                 QStringLiteral("\n\n");
     if (plan.blocked > 0)
       message += ui::tr("“%1”含有 #、[、] 或 |，链接里写不出这个名称。").arg(newName) + QLatin1Char('\n') +
                  ui::tr("指向它的 %n 处引用无法自动更新，之后会找不到这篇笔记。", plan.blocked) +
@@ -2929,6 +2949,9 @@ bool MainWindow::confirmWikiPlan(const WikiRename& plan, const QString& name, co
 
 int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   if (documentPath_.isEmpty() || !plan.retarget || plan.document.isEmpty() || compositionActive()) return 0;
+  // A document outside the opened folder is not one of its notes: the
+  // confirmation never listed it, so it is neither changed nor saved.
+  if (!wikiIndex_ || !wikiIndex_->isInside(plan.document)) return 0;
   collectDraft(false);
   const bool wasDirty = dirty_;
   const QString from = plan.document;
