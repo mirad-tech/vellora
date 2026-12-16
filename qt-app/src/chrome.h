@@ -233,7 +233,38 @@ class Toolbar : public QWidget {
   SegmentedControl* mode_ = nullptr;
 };
 
-class ModalDialog : public QFrame {
+// A card the window shows as a modal, on the app's dimming: it comes up with
+// the dimming (fading in as it rises into place), leaves the same way, and a
+// click on the dimming or Esc there dismisses it. ModalDialog is one; a card
+// with its own layout (the "what's new" card) subclasses it the same way, so
+// every modal looks and moves alike on every platform.
+class ModalCard : public QFrame {
+  Q_OBJECT
+ public:
+  using QFrame::QFrame;
+  // What closed it; 0 while it is open.
+  int result() const { return result_; }
+  // Sizes the card for its parent (the dimming) and centres it there. The
+  // dimming calls it again whenever the window is resized.
+  virtual void fitToParent() = 0;
+  // Builds the card with `make` on the dimming over `parent`'s window, shows
+  // it and waits until it closes. A click on the dimming, or Esc while the
+  // dimming has the keyboard, closes it with `dismissResult`. The card's
+  // default button (else its first button) gets the keyboard. Returns the
+  // card's result.
+  static int run(QWidget* parent, const std::function<ModalCard*(QWidget* backdrop)>& make, int dismissResult);
+
+ signals:
+  void finished();
+
+ protected:
+  // Closes the card with `result`.
+  void finish(int result) { result_ = result; close(); }
+  void closeEvent(QCloseEvent* event) override;
+  int result_ = 0;
+};
+
+class ModalDialog : public ModalCard {
   Q_OBJECT
  public:
   explicit ModalDialog(QWidget* parent, const QString& title, const QString& message,
@@ -242,8 +273,7 @@ class ModalDialog : public QFrame {
                  const QString& primary, const QString& secondary, bool destructive = false,
                  const QString& tertiary = QString());
 
-  int result() const { return result_; }
-  void fitToParent();
+  void fitToParent() override;
   void applyTheme();
 
   // One modal owns every conflict step, including recoverable failures.
@@ -260,9 +290,6 @@ class ModalDialog : public QFrame {
   static constexpr int kFollowUpGraceMs = 1000;
   static void holdDimmingForNext(QWidget* parent, int graceMs = kFollowUpGraceMs);
 
- signals:
-  void finished();
-
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
@@ -271,7 +298,6 @@ class ModalDialog : public QFrame {
 
  private:
   bool scrollBodyForKey(QKeyEvent* event);
-  int result_ = 0;
   QLabel* titleLabel_ = nullptr;
   QLabel* messageLabel_ = nullptr;
   QHBoxLayout* buttonRow_ = nullptr;

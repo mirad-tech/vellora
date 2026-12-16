@@ -1,5 +1,6 @@
 """Static release guards. No installer execution, registry writes or UI."""
 from pathlib import Path
+import json
 import re
 import unittest
 import tomllib
@@ -95,4 +96,39 @@ class InstallerLanguages(unittest.TestCase):
             uninstall=S.split('Section "Uninstall"',1)[1]
             self.assertIn('Delete "$SMPROGRAMS\\Vellora\\'+name+'"',uninstall)
         self.assertIn('!define UNINSTALL_LINK_ZH "卸载 Vellora.lnk"',S)
+class WhatsNewNotes(unittest.TestCase):
+    """qt-app/whats-new/<version>.json: one release's notes in both languages, compiled in via resources.qrc."""
+    DIR=R/'qt-app/whats-new'
+    def files(self):
+        files=sorted(self.DIR.glob('*.json'))
+        self.assertTrue(files)
+        return files
+    def test_every_file_is_complete_in_both_languages(self):
+        for f in self.files():
+            with self.subTest(f.name):
+                self.assertRegex(f.stem,r'^\d+\.\d+\.\d+$')
+                notes=json.loads(f.read_text(encoding='utf-8'))
+                self.assertIsInstance(notes,dict)
+                self.assertEqual(set(notes),{'zh','en'})
+                counts=set()
+                for lang in ('zh','en'):
+                    part=notes[lang]
+                    self.assertLessEqual(set(part),{'title','items','extra'},lang)
+                    self.assertTrue(isinstance(part.get('title'),str) and part['title'].strip(),lang)
+                    if 'extra' in part:
+                        self.assertTrue(isinstance(part['extra'],str) and part['extra'].strip(),lang)
+                    items=part.get('items')
+                    self.assertTrue(isinstance(items,list) and items,lang)
+                    for item in items:
+                        self.assertEqual(set(item),{'title','description'},lang)
+                        self.assertTrue(all(isinstance(v,str) and v.strip() for v in item.values()),lang)
+                    counts.add(len(items))
+                self.assertEqual(len(counts),1,'zh and en list a different number of items')
+                self.assertEqual('extra' in notes['zh'],'extra' in notes['en'])
+                self.assertNotRegex(json.dumps(notes['en'],ensure_ascii=False),r'[\u4e00-\u9fff]')
+    def test_every_file_is_in_the_qrc(self):
+        qrc=(R/'qt-app/resources.qrc').read_text(encoding='utf-8')
+        listed=re.findall(r'<file>whats-new/([^<]+)</file>',qrc)
+        self.assertEqual(sorted(listed),[f.name for f in self.files()])
+        self.assertIn('<qresource prefix="/vellora">',qrc)
 if __name__=='__main__': unittest.main(verbosity=2)

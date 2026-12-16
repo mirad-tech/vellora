@@ -139,6 +139,8 @@ class SettingsPage : public QWidget {
   // Download the new version, or (once downloaded) restart to install it.
   void updateActionRequested();
   void closeRequested();
+  // About > 更新内容: show this version's notes.
+  void whatsNewRequested();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -244,6 +246,7 @@ class SettingsPage : public QWidget {
   QPushButton* checkButton_ = nullptr;
   QLabel* updateStatus_ = nullptr;
   QPushButton* releaseButton_ = nullptr;
+  QPushButton* whatsNewRow_ = nullptr;
   QUrl releasePage_;
   bool installable_ = false;
   UpdateState updateState_ = UpdateState::Idle;

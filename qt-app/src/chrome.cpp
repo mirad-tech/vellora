@@ -459,7 +459,7 @@ class Scrim : public QWidget {
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
       setGeometry(parentWidget()->rect());
-      for (auto* dialog : findChildren<ModalDialog*>(QString(), Qt::FindDirectChildrenOnly)) {
+      for (auto* dialog : findChildren<ModalCard*>(QString(), Qt::FindDirectChildrenOnly)) {
         dialog->fitToParent();
       }
     }
@@ -483,7 +483,7 @@ class Scrim : public QWidget {
   void mousePressEvent(QMouseEvent* event) override {
     // A label or blank part of a card may ignore the press and propagate it.
     // Only an actual press outside every card is a backdrop dismissal.
-    for (auto* dialog : findChildren<ModalDialog*>(QString(), Qt::FindDirectChildrenOnly)) {
+    for (auto* dialog : findChildren<ModalCard*>(QString(), Qt::FindDirectChildrenOnly)) {
       if (dialog->isVisible() && dialog->geometry().contains(event->position().toPoint())) {
         event->accept(); return;
       }
@@ -1465,7 +1465,7 @@ void Toolbar::setSettingsChecked(bool checked) {
 
 ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& message,
                          const QString& primary, const QString& secondary, bool destructive)
-    : QFrame(parent) {
+    : ModalCard(parent) {
   setObjectName("modal");
   setAttribute(Qt::WA_NoMousePropagation, true);
   setAttribute(Qt::WA_StyledBackground, true);
@@ -1694,14 +1694,20 @@ void ModalDialog::closeEvent(QCloseEvent* event) {
   emit finished();
 }
 
+void ModalCard::closeEvent(QCloseEvent* event) {
+  QFrame::closeEvent(event);
+  emit finished();
+}
+
 namespace {
 
-int runModalSession(QWidget* parent, const QString& title, const QString& message,
-                    const QString& primary, const QString& secondary, bool destructive,
-                    const std::function<void(Scrim*, ModalDialog*, QEventLoop&)>& setup,
-                    const std::function<void()>& afterLoop = {},
-                    const std::function<bool()>& restoreFocus = {},
-                    bool syncDelete = false) {
+// One modal card's life on the window: the dimming, the card `make` builds on
+// it, the wait until it closes, and the way out.
+int runCardSession(QWidget* parent, const std::function<ModalCard*(Scrim*)>& make,
+                   const std::function<void(Scrim*, ModalCard*, QEventLoop&)>& setup,
+                   const std::function<void()>& afterLoop = {},
+                   const std::function<bool()>& restoreFocus = {},
+                   bool syncDelete = false) {
   QWidget* host = parent ? parent->window() : nullptr;
   // A dialog right after another: the last one's leaving card and dimming go
   // at once, so the two never show together half see-through (and leave no
@@ -1723,10 +1729,10 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   auto* scrim = new Scrim(host);
   scrim->continueFrom(carriedDim);
   if (host) scrim->setGeometry(host->rect());
-  auto* dialog = new ModalDialog(scrim, title, message, primary, secondary, destructive);
+  ModalCard* dialog = make(scrim);
   QPointer<QWidget> previousFocus = QApplication::focusWidget();
   QEventLoop loop;
-  QObject::connect(dialog, &ModalDialog::finished, &loop, &QEventLoop::quit);
+  QObject::connect(dialog, &ModalCard::finished, &loop, &QEventLoop::quit);
   setup(scrim, dialog, loop);
   loop.exec();
   scrim->onDismiss = {};
@@ -1775,7 +1781,46 @@ int runModalSession(QWidget* parent, const QString& title, const QString& messag
   return result;
 }
 
+int runModalSession(QWidget* parent, const QString& title, const QString& message,
+                    const QString& primary, const QString& secondary, bool destructive,
+                    const std::function<void(Scrim*, ModalDialog*, QEventLoop&)>& setup,
+                    const std::function<void()>& afterLoop = {},
+                    const std::function<bool()>& restoreFocus = {},
+                    bool syncDelete = false) {
+  ModalDialog* made = nullptr;
+  return runCardSession(
+      parent,
+      [&](Scrim* scrim) {
+        made = new ModalDialog(scrim, title, message, primary, secondary, destructive);
+        return made;
+      },
+      [&](Scrim* scrim, ModalCard*, QEventLoop& loop) { setup(scrim, made, loop); }, afterLoop, restoreFocus,
+      syncDelete);
+}
+
 }  // namespace
+
+int ModalCard::run(QWidget* parent, const std::function<ModalCard*(QWidget*)>& make, int dismissResult) {
+  return runCardSession(
+      parent, [&](Scrim* scrim) { return make(scrim); },
+      [&](Scrim* scrim, ModalCard* card, QEventLoop& loop) {
+        card->fitToParent();
+        scrim->show();
+        scrim->raise();
+        scrim->setFocus();
+        card->show();
+        card->raise();
+        const auto buttons = card->findChildren<QPushButton*>();
+        QPushButton* first = buttons.isEmpty() ? nullptr : buttons.first();
+        for (auto* button : buttons)
+          if (button->isDefault()) { first = button; break; }
+        if (first) first->setFocus(Qt::OtherFocusReason);
+        scrim->onDismiss = [&loop, card, dismissResult] {
+          card->result_ = dismissResult;
+          loop.quit();
+        };
+      });
+}
 
 int ModalDialog::ask(QWidget* parent, const QString& title, const QString& message,
                      const QString& primary, const QString& secondary, bool destructive,

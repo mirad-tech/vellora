@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QMainWindow>
 #include <QPointer>
+#include <QRect>
 #include <QTextCursor>
 #include <QTimer>
 #include <QVector>
@@ -37,6 +38,23 @@ class WikiIndex;
 class WikiCompleter;
 class BacklinksPopup;
 struct WikiBacklink;
+
+// Where the main window goes on screen. Pure functions over rects in Qt's
+// global (device-independent) coordinates, so they can be tested without a
+// real multi-monitor setup. `client` is the window's client rect; kTitleBar
+// px above it are kept on screen for the title bar.
+namespace window_placement {
+inline constexpr int kMargin = 16;
+inline constexpr int kTitleBar = 32;
+// `wanted`, shrunk to fit `available` less the margins and title bar, centred in it.
+QRect centered(const QSize& wanted, const QRect& available);
+// True when a usable part of the title bar above `client` is on some screen.
+bool titleBarVisible(const QRect& client, const QList<QRect>& available);
+// `client` unchanged when its title bar is visible; otherwise moved onto the
+// screen under `cursor` (else the nearest one), shrunk to fit, and clamped
+// into it (centred when it was not on that screen at all).
+QRect keepVisible(const QRect& client, const QList<QRect>& available, const QPoint& cursor);
+}  // namespace window_placement
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -92,6 +110,12 @@ class MainWindow : public QMainWindow {
   // Asks GitHub for the newest release. Silent checks (the startup check)
   // only ever show the small notice for a newer version.
   void checkForUpdates(bool silent);
+  // "What's new" (更新内容): the notes for this version (whats_new.h) as a card
+  // over the window, from Settings > About and once after an update (main()).
+  // "不再显示" records the version once restoreWorkspace() enabled the store;
+  // closing it any other way records nothing. False when none is shown
+  // (another modal is open, or there are no notes).
+  bool showWhatsNew();
   UpdateNotice* updateNotice() const;
   // Top bar auto-hide (off by default). Hidden, the bar gives its space to
   // the document; shown again (pointer at the top, Alt), it floats over the

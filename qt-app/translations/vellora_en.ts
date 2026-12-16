@@ -1345,5 +1345,25 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
         <translation>“%1” isn't inside the open folder, so a note can't be created there.</translation>
     </message>
+    <message>
+        <source>更新内容</source>
+        <translation>What's new</translation>
+    </message>
+    <message>
+        <source>关闭更新内容</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>查看完整更新日志</source>
+        <translation>View full release notes</translation>
+    </message>
+    <message>
+        <source>不再显示</source>
+        <translation>Don't show again</translation>
+    </message>
+    <message>
+        <source>Vellora %1 更新内容</source>
+        <translation>What's new in Vellora %1</translation>
+    </message>
 </context>
 </TS>
