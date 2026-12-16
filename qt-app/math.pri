@@ -12,5 +12,9 @@ win32 {
 PRE_TARGETDEPS += $$quote($$MICROTEX_LIB)
 LIBS += $$quote($$MICROTEX_LIB)
 RESOURCES += $$MICROTEX_SRC/microtex.qrc
-SOURCES += $$PWD/src/math_render.cpp
-HEADERS += $$PWD/src/math_render.h
+# A test suite that links the shared test library (tests/test_lib_*.pro) gets
+# math_render from it and sets VELLORA_MATH_LINK_ONLY.
+isEmpty(VELLORA_MATH_LINK_ONLY) {
+    SOURCES += $$PWD/src/math_render.cpp
+    HEADERS += $$PWD/src/math_render.h
+}

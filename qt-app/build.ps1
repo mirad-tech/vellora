@@ -83,6 +83,10 @@ if (!(Test-Path -LiteralPath $exe)) { throw "Missing built app: $exe" }
 if ($EmitLegacyOutput) { Copy-Item -LiteralPath $exe -Destination (Join-Path $project 'vellora.exe') -Force }
 if ($Test) {
   Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'test-app') $true
+  # The sources the suites without test-hook macros of their own share, compiled
+  # once (tests/test_docview.pri explains VELLORA_TEST_LIB).
+  Build-QtProject (Join-Path $project 'tests\test_lib_docview.pro') (Join-Path $BuildRoot 'test-lib-docview')
+  Build-QtProject (Join-Path $project 'tests\test_lib_app.pro') (Join-Path $BuildRoot 'test-lib-app')
   $suites = @(
     @{ Project = 'regressions'; Output = 'tests'; Exe = 'vellora-regressions' },
     @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions' },

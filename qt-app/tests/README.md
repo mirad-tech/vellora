@@ -19,6 +19,14 @@ and instrumented application binaries are under `app` and `test-app` respectivel
 Unless `-EmitLegacyOutput:$false` is passed, the production executable is also
 copied to `qt-app/vellora.exe` after its build succeeds.
 
+Suites that add no test-hook DEFINES of their own set `VELLORA_TEST_LIB`
+(`app` or `docview`) and link the application/document-view sources from a
+static library built once into `test-lib-app` / `test-lib-docview`
+(`test_lib_app.pro`, `test_lib_docview.pro`) with the same configuration,
+instead of compiling them again per suite. Suites with their own
+`*_TEST_HOOKS` macros still compile those sources themselves. `-Jobs N`
+(default: all logical processors) sets `cl /MP`; `-Jobs 1` compiles serially.
+
 Overrides: `-QtRoot` / QT_ROOT; `-MsvcRoot` / VELLORA_MSVC_ROOT accepts either
 VC/Tools/MSVC or a version directory; `-WindowsSdkRoot` / WindowsSdkDir;
 `-CargoTargetDir`; `-BuildRoot`. Otherwise VS is discovered with vswhere and
