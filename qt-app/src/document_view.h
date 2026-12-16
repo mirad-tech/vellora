@@ -111,6 +111,30 @@ class DocumentView : public QAbstractScrollArea {
   static QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
                                     const QString& source, const QJsonObject& run = {});
   bool insertMath();
+
+  // Wiki links ([[note]]). The shell says which notes exist; a link to one that
+  // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
+  // them after the folder index changed; the paragraph an input method is
+  // composing in is redrawn once the composition ends.
+  void setWikiLinkResolver(std::function<bool(const QString& label)> resolves);
+  void refreshWikiLinks();
+  // Selects and shows the wiki link the core identified by `sourceId` (the
+  // index's link id, never negative), or the first link labelled `label` when
+  // ids moved.
+  bool revealWikiLink(qint64 sourceId, const QString& label = QString());
+  // The text of the caret's paragraph before the caret, for `[[` completion:
+  // empty (and false) when the caret is not in editable text or has a selection.
+  bool wikiCompletionContext(QString* before, QRect* caretGlobal) const;
+  // Replaces the `typed` characters before the caret with a wiki link whose
+  // inner text is `inner`, and puts the caret after it. Refused (false) while
+  // an input method is composing.
+  bool completeWikiLink(int typed, const QString& inner);
+  // Points wiki links at other notes: `retarget(label)` returns the new note
+  // for a link's label, or an empty string to keep it. Shown text follows when
+  // it was the target; an alias stays. One undo step. Returns links changed.
+  int retargetWikiLinks(const std::function<QString(const QString& label)>& retarget);
+  // Keys go here first while a completion list is open; true when taken.
+  std::function<bool(QKeyEvent*)> keyInterceptor;
   bool editMathAt(int position);
   bool mathEditorOpen() const { return mathEditor_ != nullptr; }
   void setMathEditorText(const QString& tex);
@@ -278,6 +302,10 @@ class DocumentView : public QAbstractScrollArea {
   bool handleClipboardAndHistoryKey(QKeyEvent* event, bool editable);
   bool handleNavigationAndEditKey(QKeyEvent* event);
   void insertTyped(const QString& text);
+  void convertTypedWikiLink();
+  // Turns the `[[...]]` whose closing brackets end at `closeEnd` (a document
+  // position) into a wiki link; returns where the link now ends, or -1.
+  int convertWikiLinkEndingAt(int closeEnd);
   void deleteBackward();
   void deleteForward();
   void splitBlockAtCursor();
@@ -370,5 +398,7 @@ class DocumentView : public QAbstractScrollArea {
   bool preeditCursorVisible_ = true;
   QColor preeditCursorColor_;
   bool typingContinuation_ = false;
+  // Wiki link colours changed while an input method was composing.
+  bool wikiRefreshPending_ = false;
   int lastTypingPosition_ = -1;
 };

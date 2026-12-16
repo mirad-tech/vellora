@@ -323,6 +323,13 @@ QString FileTreePanel::normalizedPath(QString path) {
   if (path.startsWith(QLatin1String("\\\\?\\UNC\\"))) path = QStringLiteral("\\\\") + path.mid(8);
   else if (path.startsWith(QLatin1String("\\\\?\\"))) path = path.mid(4);
   if (path.isEmpty()) return {};
+#if defined(Q_OS_MACOS)
+  // Composed (NFC), as in WikiIndex::normalizedPath: APFS keeps a name in the
+  // form it was written in, Qt writes names decomposed (NFD) and HFS+ forces
+  // NFD, so the core reports the decomposed spelling while the model's names
+  // (QFile::decodeName) are composed. Both spellings open the same file.
+  path = path.normalized(QString::NormalizationForm_C);
+#endif
   return QDir::cleanPath(QDir::fromNativeSeparators(path));
 }
 
@@ -621,6 +628,7 @@ void FileTreePanel::setRootPath(const QString& path) {
   if (isVisible()) rebuildModel();
   else releaseModel();
   refreshHeader();
+  emit rootPathChanged(rootPath_);
 }
 
 void FileTreePanel::showEvent(QShowEvent* event) {
@@ -653,9 +661,11 @@ void FileTreePanel::resumeWatching(const QString& renamedFrom, const QString& re
     QSet<QString> rebased;
     for (const QString& path : std::as_const(expanded_)) rebased.insert(rebase(path));
     expanded_ = rebased;
+    const QString before = rootPath_;
     rootPath_ = rebase(rootPath_);
     currentFile_ = rebase(currentFile_);
     resolveRoot();
+    if (rootPath_ != before) emit rootPathChanged(rootPath_);
   }
   if (isVisible() && !rootPath_.isEmpty()) rebuildModel();
   refreshHeader();

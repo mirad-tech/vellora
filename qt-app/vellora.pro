@@ -64,6 +64,10 @@ HEADERS += $$PWD/src/heap_trim.h
 SOURCES += $$PWD/src/file_tree_panel.cpp
 HEADERS += $$PWD/src/file_tree_panel.h
 
+# Wiki links: the folder index, `[[` completion and the backlinks card.
+SOURCES += $$PWD/src/wiki_index.cpp $$PWD/src/wiki_ui.cpp
+HEADERS += $$PWD/src/wiki_index.h $$PWD/src/wiki_ui.h
+
 SOURCES += $$PWD/src/app_settings.cpp
 HEADERS += $$PWD/src/app_settings.h $$PWD/src/shortcuts.h
 

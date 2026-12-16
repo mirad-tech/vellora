@@ -93,7 +93,8 @@ if ($Test) {
     @{ Project = 'rename_regressions'; Output = 'rename-tests'; Exe = 'vellora-rename-regressions' },
     @{ Project = 'file_tree_regressions'; Output = 'file-tree-tests'; Exe = 'vellora-file-tree-regressions' },
     @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions' },
-    @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' }
+    @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' },
+    @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions' }
   )
   foreach ($suite in $suites) {
     Build-QtProject (Join-Path $project ("tests\" + $suite.Project + '.pro')) (Join-Path $BuildRoot $suite.Output)

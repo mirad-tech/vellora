@@ -14,6 +14,7 @@
 #include <qt_windows.h>
 #endif
 #include <cstring>
+#include <utility>
 #include <QMimeData>
 #include <QTextDocumentFragment>
 #include <QInputMethodEvent>
@@ -196,10 +197,17 @@ constexpr int FrontMatterSeparatorProperty = QTextFormat::UserProperty + 51;
 constexpr int FrontMatterQuoteProperty = QTextFormat::UserProperty + 52;
 constexpr int FrontMatterTrailProperty = QTextFormat::UserProperty + 53;
 constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
+// A wiki link run ([[note]]): its label (`note#heading`), what the shell
+// resolves to decide whether the note exists. The link's reference keeps the
+// authored inner text for saving.
+constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
+const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
+  // Whether a wiki link's note exists; unset, every link looks like one that does.
+  std::function<bool(const QString& label)> wikiResolves;
  protected:
   void highlightBlock(const QString& text) override {
     if (text.isEmpty()) return;
@@ -237,6 +245,16 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
         linkFmt.setForeground(theme::accent());
         if (!cf.boolProperty(InlineCodeProperty)) {
           linkFmt.setFontUnderline(true);
+          linkFmt.setUnderlineColor(theme::linkUnderline());
+        }
+        // A wiki link to a note that does not exist yet: the link colour,
+        // faded, over a dashed line. Ctrl+click, as on every link, offers to
+        // create the note; a plain click only places the caret.
+        if (cf.hasProperty(WikiLinkProperty) && wikiResolves && !wikiResolves(cf.stringProperty(WikiLinkProperty))) {
+          QColor faded = theme::accent();
+          faded.setAlphaF(0.62);
+          linkFmt.setForeground(faded);
+          linkFmt.setUnderlineStyle(QTextCharFormat::DashUnderline);
           linkFmt.setUnderlineColor(theme::linkUnderline());
         }
         setFormat(start, len, linkFmt);
@@ -386,7 +404,12 @@ void applyRunMarks(QTextCharFormat& format, const QJsonObject& run) {
   const auto link=run.value("link").toObject();
   if (!link.isEmpty()) {
     format.setAnchor(true);format.setAnchorHref(link.value("href").toString());format.setProperty(LinkTitleProperty,link.value("title").toString());
-    if (link.value("reference").isObject()) format.setProperty(LinkReferenceProperty,link.value("reference").toObject().toVariantMap());
+    if (link.value("reference").isObject()) {
+      const QJsonObject reference = link.value("reference").toObject();
+      format.setProperty(LinkReferenceProperty,reference.toVariantMap());
+      if (reference.value("kind").toString() == QStringLiteral("wiki"))
+        format.setProperty(WikiLinkProperty, reference.value("label").toString());
+    }
   }
   if (run.value("kind").toString() == "image") {
     if (run.contains("altSource")) format.setProperty(ImageAltSourceProperty,run.value("altSource").toString());
@@ -441,6 +464,106 @@ QString referenceMarkdown(const QString& text, const QJsonObject& reference) {
   }
   return head + QLatin1Char('[') + reference.value("label").toString() + QLatin1Char(']');
 }
+// A wiki link's inner text, its target (`note#heading`) and what it shows:
+// the alias after the first `|` (`\\|` in a table cell), else the target.
+// Mirrors md/src/wikilink.rs.
+int wikiAliasSplit(const QString& inner, int* after = nullptr) {
+  const int bar = inner.indexOf(QLatin1Char('|'));
+  if (bar < 0) return -1;
+  const int at = bar > 0 && inner.at(bar - 1) == QLatin1Char('\\') ? bar - 1 : bar;
+  if (after) *after = bar + 1;
+  return at;
+}
+QString wikiDisplay(const QString& inner) {
+  int after = 0;
+  const int at = wikiAliasSplit(inner, &after);
+  if (at >= 0) {
+    const QString alias = inner.mid(after).trimmed();
+    if (!alias.isEmpty()) return alias;
+    return inner.left(at).trimmed();
+  }
+  return inner.trimmed();
+}
+QString wikiLabel(const QString& inner) {
+  const int at = wikiAliasSplit(inner);
+  return (at >= 0 ? inner.left(at) : inner).trimmed();
+}
+// The inner text with its note part replaced, spacing, #heading and |alias kept.
+QString wikiRetarget(const QString& inner, const QString& note) {
+  const int aliasAt = wikiAliasSplit(inner);
+  const int targetEnd = aliasAt >= 0 ? aliasAt : int(inner.size());
+  int noteEnd = inner.left(targetEnd).indexOf(QLatin1Char('#'));
+  if (noteEnd < 0) noteEnd = targetEnd;
+  const QString part = inner.left(noteEnd);
+  int lead = 0;
+  while (lead < part.size() && part.at(lead).isSpace()) ++lead;
+  int tail = part.size();
+  while (tail > lead && part.at(tail - 1).isSpace()) --tail;
+  return part.left(lead) + note + part.mid(tail) + inner.mid(noteEnd);
+}
+bool validWikiInner(const QString& inner) {
+  // The core's parser: no brackets, no line break, no closing backslash.
+  if (inner.contains(QLatin1Char('[')) || inner.contains(QLatin1Char(']')) || inner.contains(QLatin1Char('\n')) ||
+      inner.contains(QLatin1Char('\r')) || inner.endsWith(QLatin1Char('\\')) ||
+      inner.contains(QChar::LineSeparator) || inner.contains(QChar::ParagraphSeparator) ||
+      inner.contains(QChar::ObjectReplacementCharacter))
+    return false;
+  const QString label = wikiLabel(inner);
+  const int hash = label.indexOf(QLatin1Char('#'));
+  return !(hash < 0 ? label : label.left(hash)).trimmed().isEmpty() ||
+         (hash >= 0 && !label.mid(hash + 1).trimmed().isEmpty());
+}
+void setWikiLinkFormat(QTextCharFormat& format, const QString& inner, qlonglong sourceId) {
+  const QString label = wikiLabel(inner);
+  format.setAnchor(true);
+  format.setAnchorHref(kWikiScheme + label);
+  format.setProperty(LinkTitleProperty, QString());
+  format.setProperty(LinkReferenceProperty, QVariantMap{{QStringLiteral("kind"), QStringLiteral("wiki")},
+                                                        {QStringLiteral("label"), label},
+                                                        {QStringLiteral("textSource"), inner},
+                                                        {QStringLiteral("sourceId"), sourceId}});
+  format.setProperty(WikiLinkProperty, label);
+}
+void clearLinkFormat(QTextCharFormat& format) {
+  format.setAnchor(false);
+  format.setFontUnderline(false);
+  for (int prop : {int(QTextFormat::AnchorHref), LinkTitleProperty, LinkReferenceProperty, WikiLinkProperty,
+                   int(QTextFormat::ForegroundBrush), int(QTextFormat::TextUnderlineColor)})
+    format.clearProperty(prop);
+}
+// A run that is a wiki link now: code, formulas and images may still carry an
+// old link's properties, and are never links.
+bool isWikiLinkFormat(const QTextCharFormat& format) {
+  return format.hasProperty(WikiLinkProperty) && format.isAnchor() && !format.boolProperty(InlineCodeProperty) &&
+         !isMathFormat(format) && !format.hasProperty(ImageSourceProperty);
+}
+// What a wiki link is written with (its inner text, without [[ ]]) while it
+// shows `shown`: edited text becomes the alias, cleaned of what would end the
+// link or the line; an alias left blank falls back to the target itself.
+// `inTable` gives a table cell's `\|` back as `|`.
+QString wikiInnerAsShown(const QVariantMap& reference, const QString& shown, bool inTable) {
+  QString inner = reference.value(QStringLiteral("textSource")).toString();
+  if (shown != wikiDisplay(inner)) {
+    QString alias = shown;
+    for (const QChar c : {QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator), QChar(QLatin1Char('\r')),
+                          QChar(QLatin1Char('\n')), QChar(QLatin1Char('|')), QChar(QLatin1Char('[')),
+                          QChar(QLatin1Char(']'))})
+      alias.replace(c, QLatin1Char(' '));
+    // A closing backslash would escape the link's own `]]`.
+    int end = int(alias.size());
+    while (end > 0 && alias.at(end - 1).isSpace()) --end;
+    if (end > 0 && alias.at(end - 1) == QLatin1Char('\\')) {
+      while (end > 0 && (alias.at(end - 1) == QLatin1Char('\\') || alias.at(end - 1).isSpace())) --end;
+      alias.truncate(end);
+    }
+    const QString label = reference.value(QStringLiteral("label")).toString();
+    const QString edited = alias.trimmed().isEmpty() ? label : label + QLatin1Char('|') + alias;
+    if (validWikiInner(edited)) inner = edited;
+  }
+  if (inTable) inner.replace(QStringLiteral("\\|"), QStringLiteral("|"));
+  return inner;
+}
+
 QString wrapMark(const QString& text, const QString& delimiter) {
   int begin=0,end=text.size();
   while(begin<end && text.at(begin).isSpace()) ++begin;
@@ -1008,6 +1131,7 @@ void DocumentView::clearRawSurfaces() {
 
 void DocumentView::setEmptyState() {
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
+  wikiRefreshPending_ = false;
   stopHeadingScroll();
   resetCodeCopyFeedback();
   // Closing a document is a lifecycle boundary, not an editing operation.
@@ -1051,6 +1175,7 @@ void DocumentView::setReadOnly(bool readOnly) {
 void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   clearPreeditLayout(); preedit_.clear();
+  wikiRefreshPending_ = false;
   stopHeadingScroll();
   resetCodeCopyFeedback();
   errorMessage_.clear();
@@ -2871,6 +2996,8 @@ void DocumentView::finishComposition() {
     clearPreeditLayout();
     preedit_.clear();
     relayout();
+    // The links skipped while the paragraph was being composed.
+    if (std::exchange(wikiRefreshPending_, false)) refreshWikiLinks();
     emit contentEdited();
   }
 }
@@ -3404,7 +3531,63 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   }
   if (property == MarkItalicProperty) format.setFontItalic(enabled);
   if (property == MarkStrikeProperty) format.setFontStrikeOut(enabled);
+  // Code is never a link: a merge cannot remove a link's properties, so the
+  // code text loses them one piece at a time (a renamed note's link would
+  // otherwise come back to life inside it). The pieces are found before the
+  // merge, which already turns the anchor off: wiki links, and Markdown links
+  // by their reference, title or address.
+  const auto linkPiece = [](const QTextCharFormat& piece) {
+    return piece.isAnchor() || piece.hasProperty(WikiLinkProperty) || piece.hasProperty(LinkReferenceProperty) ||
+           piece.hasProperty(LinkTitleProperty) || !piece.anchorHref().isEmpty();
+  };
+  QVector<QPair<int, int>> linkRanges;
+  const bool clearLinks = property == InlineCodeProperty && enabled;
+  if (clearLinks && cursor_.hasSelection()) {
+    const int from = cursor_.selectionStart(), to = cursor_.selectionEnd();
+    for (QTextBlock block = document_->findBlock(from); block.isValid() && block.position() < to; block = block.next()) {
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int start = qMax(from, fragment.position());
+        const int end = qMin(to, fragment.position() + fragment.length());
+        if (start < end && linkPiece(fragment.charFormat())) linkRanges.append({start, end});
+      }
+    }
+  }
+  cursor_.beginEditBlock();
   cursor_.mergeCharFormat(format);
+  if (clearLinks) {
+    if (cursor_.hasSelection()) {
+      QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+      for (const auto& range : linkRanges) {
+        // The merged formats, piece by piece (the merge may have split them).
+        for (QTextBlock block = document_->findBlock(range.first); block.isValid() && block.position() < range.second;
+             block = block.next()) {
+          for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid()) continue;
+            const int start = qMax(range.first, fragment.position());
+            const int end = qMin(range.second, fragment.position() + fragment.length());
+            if (start >= end) continue;
+            QTextCharFormat piece = fragment.charFormat();
+            clearLinkFormat(piece);
+            pieces.append({{start, end}, piece});
+          }
+        }
+      }
+      QTextCursor edit(document_);
+      for (const auto& piece : pieces) {
+        edit.setPosition(piece.first.first);
+        edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
+        edit.setCharFormat(piece.second);
+      }
+    } else {
+      QTextCharFormat typing = cursor_.charFormat();
+      clearLinkFormat(typing);
+      cursor_.setCharFormat(typing);
+    }
+  }
+  cursor_.endEditBlock();
   viewport()->update();
   return true;
 }
@@ -3713,6 +3896,8 @@ bool DocumentView::handleNavigationAndEditKey(QKeyEvent* event) {
 }
 
 void DocumentView::keyPressEvent(QKeyEvent* event) {
+  // While an input method composes, its keys are its own, not the list's.
+  if (keyInterceptor && !isComposing() && keyInterceptor(event)) return;
   searchSelection_ = false;
   stopHeadingScroll();
   if (handleReadOnlyOrEmptyKey(event)) return;
@@ -3843,6 +4028,28 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
       runs.last().first+=fragment.text();
     else runs.append({fragment.text(),format});
   }
+  // A wiki link is written back as authored while it shows what it showed:
+  // `[[` + its inner text + `]]`. Edited text becomes the alias. Marks around
+  // it stay outside the brackets, where they were written.
+  const bool inTable = block.blockFormat().hasProperty(TableRowProperty);
+  QJsonObject activeWiki;
+  QString wikiText;
+  QTextCharFormat wikiFormat;
+  const auto flushWiki = [&] {
+    if (activeWiki.isEmpty()) return;
+    const QString shown = wikiText;
+    // The table writer escapes every `|` itself.
+    const QString inner = wikiInnerAsShown(activeWiki.toVariantMap(), shown, inTable);
+    QString text = shown.isEmpty() ? QString() : QStringLiteral("[[") + inner + QStringLiteral("]]");
+    if (!text.isEmpty()) {
+      if (wikiFormat.boolProperty(MarkBoldProperty)) text = wrapMark(text, QStringLiteral("**"));
+      if (wikiFormat.boolProperty(MarkItalicProperty)) text = wrapMark(text, QStringLiteral("*"));
+      if (wikiFormat.boolProperty(MarkStrikeProperty)) text = wrapMark(text, QStringLiteral("~~"));
+    }
+    out += text;
+    activeWiki = QJsonObject();
+    wikiText.clear();
+  };
   QString referenceText, referenceHref;
   QByteArray currentReferenceFingerprint;
   QJsonObject activeReference;
@@ -3860,6 +4067,19 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     QString text = run.first;
     const QTextCharFormat format = run.second;
     if (text.isEmpty() || format.boolProperty(ListMarkerProperty)) continue;
+    if (format.hasProperty(WikiLinkProperty) && format.isAnchor() && !isMathFormat(format) &&
+        !format.hasProperty(ImageSourceProperty) && !format.boolProperty(InlineCodeProperty)) {
+      const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
+      if (reference != activeWiki) {
+        flushReference();
+        flushWiki();
+        activeWiki = reference;
+        wikiFormat = format;
+      }
+      wikiText += text;
+      continue;
+    }
+    flushWiki();
     const bool code = format.boolProperty(InlineCodeProperty);
     // Visual heading/table weight is not an inline Markdown mark.
     const bool bold = format.boolProperty(MarkBoldProperty);
@@ -3921,6 +4141,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     }
   }
   flushReference();
+  flushWiki();
   return resolveDollars(out, besideMath);
 }
 
@@ -4590,13 +4811,16 @@ void DocumentView::insertTyped(const QString& text) {
   if (cursor_.hasSelection()) deleteBackward();
   if (cursor_.hasSelection()) { cursor_.endEditBlock(); return; }  // never insertText over a joined range
   QTextCharFormat format = selectedLink ? selectedFormat : cursor_.charFormat();
-  if (replacedSelection && !selectedLink && format.isAnchor()) {
-    format.setAnchor(false);
-    format.setFontUnderline(false);
-    for (int prop : {int(QTextFormat::AnchorHref), LinkTitleProperty, LinkReferenceProperty,
-                     int(QTextFormat::ForegroundBrush), int(QTextFormat::TextUnderlineColor)}) {
-      format.clearProperty(prop);
-    }
+  if (replacedSelection && !selectedLink && format.isAnchor()) clearLinkFormat(format);
+  // Typing right after a wiki link continues the text, not the link.
+  if (!selectedLink && format.hasProperty(WikiLinkProperty)) {
+    QTextCursor next(document_);
+    next.setPosition(cursor_.position());
+    next.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCharFormat after = next.hasSelection() ? next.charFormat() : QTextCharFormat();
+    if (next.selectedText().contains(QChar::ParagraphSeparator) ||
+        after.property(LinkReferenceProperty) != format.property(LinkReferenceProperty))
+      clearLinkFormat(format);
   }
   if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
   if (isMathFormat(format)) format = plainAfterMath(format);
@@ -4607,8 +4831,35 @@ void DocumentView::insertTyped(const QString& text) {
     normalized.replace(QLatin1Char('\n'), QLatin1Char(' '));  // a value stays one YAML line
   else if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
     normalized.replace(QLatin1Char('\n'), QChar::LineSeparator);
+  const int insertedFrom = cursor_.position();
   cursor_.insertText(normalized, format);
   normalizeBlockImage(cursor_);
+  // `[[note]]` typed out becomes a wiki link as its last bracket lands. Text
+  // pasted or committed at once converts every link it closes, its own and
+  // one it finishes that began before it.
+  if (normalized.size() > 1 && normalized.contains(QLatin1Char(']'))) {
+    const int insertedTo = cursor_.position();
+    // Only the paragraphs the text landed in: a closing pair never spans two.
+    const int scanFrom = qMax(0, insertedFrom - 1);
+    QVector<int> ends;
+    const QTextBlock last = document_->findBlock(insertedTo);
+    for (QTextBlock block = document_->findBlock(scanFrom); block.isValid(); block = block.next()) {
+      const QString text = block.text();
+      const int base = block.position();
+      for (int at = text.indexOf(QStringLiteral("]]"), qMax(0, scanFrom - base));
+           at >= 0 && base + at + 2 <= insertedTo + 1; at = text.indexOf(QStringLiteral("]]"), at + 1))
+        if (base + at + 2 > insertedFrom) ends.prepend(base + at + 2);
+      if (block == last) break;
+    }
+    // Right to left: a conversion never moves the positions before it.
+    for (const int end : std::as_const(ends)) {
+      const bool atCaret = end == cursor_.position();
+      const int linkEnd = convertWikiLinkEndingAt(end);
+      if (linkEnd >= 0 && atCaret) cursor_.setPosition(linkEnd);
+    }
+  } else if (normalized.endsWith(QLatin1Char(']'))) {
+    convertTypedWikiLink();
+  }
   cursor_.endEditBlock();
   typingContinuation_ = true; lastTypingPosition_ = cursor_.position();
   finishCaretAction();
@@ -4764,8 +5015,23 @@ void DocumentView::splitBlockAtCursor() {
     format.setTopMargin(4);
     if (format.hasProperty(TaskCheckedProperty)) format.setProperty(TaskCheckedProperty, false);
   }
+  // Enter inside a wiki link: the part after the caret leaves the link, so
+  // the two lines never hold two links with one source identity.
+  QVariant splitLink;
+  if (cursor_.position() > block.position() && cursor_.position() < block.position() + block.length() - 1) {
+    QTextCursor left(document_), right(document_);
+    left.setPosition(cursor_.position() - 1);
+    left.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
+    right.setPosition(cursor_.position());
+    right.setPosition(cursor_.position() + 1, QTextCursor::KeepAnchor);
+    const QTextCharFormat leftFormat = left.charFormat(), rightFormat = right.charFormat();
+    if (leftFormat.hasProperty(WikiLinkProperty) && rightFormat.hasProperty(WikiLinkProperty) &&
+        leftFormat.property(LinkReferenceProperty) == rightFormat.property(LinkReferenceProperty))
+      splitLink = leftFormat.property(LinkReferenceProperty);
+  }
   QTextCharFormat continuation=cursor_.charFormat();
   continuation.clearProperty(ListMarkerProperty);
+  if (continuation.hasProperty(WikiLinkProperty)) clearLinkFormat(continuation);
   if(!splitHeading) {
     QFont font=continuation.boolProperty(InlineCodeProperty)?theme::monoFont(kCode):theme::bodyFont(kBody);
     font.setWeight(continuation.boolProperty(MarkBoldProperty)?QFont::DemiBold:QFont::Normal);
@@ -4775,6 +5041,23 @@ void DocumentView::splitBlockAtCursor() {
     continuation.clearProperty(QTextFormat::TextUnderlineColor);
   }
   cursor_.insertBlock(format, continuation);
+  if (splitLink.isValid()) {
+    QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+    for (auto it = cursor_.block().begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || fragment.charFormat().property(LinkReferenceProperty) != splitLink) break;
+      QTextCharFormat piece = fragment.charFormat();
+      clearLinkFormat(piece);
+      pieces.append({{fragment.position(), fragment.position() + fragment.length()}, piece});
+    }
+    QTextCursor edit(document_);
+    for (const auto& piece : pieces) {
+      edit.setPosition(piece.first.first);
+      edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
+      edit.setCharFormat(piece.second);
+    }
+    cursor_.setCharFormat(continuation);
+  }
   if (list) {
     const QString marker = format.hasProperty(TaskCheckedProperty) ? QStringLiteral("\u2610  ") :
         format.boolProperty(ListOrderedProperty) ? QStringLiteral("%1. ").arg(format.intProperty(ListNumberProperty)) : QStringLiteral("\u2022  ");
@@ -4874,6 +5157,7 @@ void DocumentView::inputMethodEvent(QInputMethodEvent* event) {
     document_->markContentsDirty(preeditBlock_.position(), preeditBlock_.length());
   }
   relayout(); ensureCaretVisible();
+  if (wasComposing && preedit_.isEmpty() && std::exchange(wikiRefreshPending_, false)) refreshWikiLinks();
   if (wasComposing && preedit_.isEmpty()) emit contentEdited();
   resetCaretBlink(); viewport()->update(); event->accept();
   if (auto* method = QGuiApplication::inputMethod()) method->update(Qt::ImQueryAll);
@@ -5523,8 +5807,47 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   if (!href.isEmpty()) {
     menu.addSeparator();
     connect(menu.addAction(ui::tr("打开链接")), &QAction::triggered, this, [this, href] { emit linkActivated(href); });
-    connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [href] {
-      if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(href);
+    // A wiki link copies as written ([[note|alias]]), never as the
+    // internal vellora-wikilink: address.
+    QString copied = href;
+    if (href.startsWith(kWikiScheme)) {
+      // The character the link is under: before the caret, or after it.
+      QTextCharFormat format = cursor_.charFormat();
+      int at = cursor_.position() - 1;
+      if (format.anchorHref() != href) {
+        QTextCursor probe = cursor_;
+        probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        format = probe.charFormat();
+        at = cursor_.position();
+      }
+      const QVariant identity = format.property(LinkReferenceProperty);
+      const QVariantMap reference = identity.toMap();
+      // As the document would write it now: the link's pieces as they read,
+      // an edited text being its alias (what saving writes, too).
+      const QTextBlock block = document_->findBlock(qMax(0, at));
+      QString shown;
+      bool found = false;
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        const bool part = fragment.isValid() && isWikiLinkFormat(fragment.charFormat()) &&
+                          fragment.charFormat().property(LinkReferenceProperty) == identity;
+        if (!part) {
+          if (found) break;
+          shown.clear();
+          continue;
+        }
+        shown += fragment.text();
+        if (at >= fragment.position() && at < fragment.position() + fragment.length()) found = true;
+      }
+      QString inner = reference.value(QStringLiteral("textSource")).toString();
+      if (found && !inner.isEmpty())
+        inner = wikiInnerAsShown(reference, shown, block.blockFormat().hasProperty(TableRowProperty));
+      if (inner.isEmpty()) inner = reference.value(QStringLiteral("label")).toString();
+      if (inner.isEmpty()) inner = href.mid(kWikiScheme.size());
+      copied = QStringLiteral("[[") + inner + QStringLiteral("]]");
+    }
+    connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [copied] {
+      if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(copied);
     });
   }
   menu.exec(event->globalPos());
@@ -6040,4 +6363,263 @@ bool DocumentView::eventFilter(QObject* watched, QEvent* event) {
     }
   }
   return QAbstractScrollArea::eventFilter(watched, event);
+}
+
+// ---------------------------------------------------------------------------
+// Wiki links
+// ---------------------------------------------------------------------------
+namespace {
+// Links made in this session have no source offset; distinct negative ids
+// keep two equal links next to each other apart when they are saved.
+qlonglong nextNewWikiLinkId() {
+  static qlonglong next = -1;
+  return next--;
+}
+
+bool plainTextRange(QTextDocument* document, int from, int to) {
+  for (int position = from; position < to; ++position) {
+    QTextCursor probe(document);
+    probe.setPosition(position);
+    probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCharFormat format = probe.charFormat();
+    if (format.isAnchor() || format.boolProperty(InlineCodeProperty) || isMathFormat(format) ||
+        format.hasProperty(ImageSourceProperty) || format.boolProperty(ListMarkerProperty))
+      return false;
+  }
+  return true;
+}
+}  // namespace
+
+void DocumentView::setWikiLinkResolver(std::function<bool(const QString& label)> resolves) {
+  static_cast<DocumentThemeHighlighter*>(highlighter_)->wikiResolves = std::move(resolves);
+  refreshWikiLinks();
+}
+
+void DocumentView::refreshWikiLinks() {
+  if (document_ == nullptr || empty_) return;
+  bool any = false;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    // Redrawing the paragraph being composed would drop the input method's
+    // text from its layout: it is redrawn when the composition ends.
+    if (isComposing() && block == preeditBlock_) {
+      wikiRefreshPending_ = true;
+      continue;
+    }
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      if (it.fragment().isValid() && it.fragment().charFormat().hasProperty(WikiLinkProperty)) {
+        highlighter_->rehighlightBlock(block);
+        any = true;
+        break;
+      }
+    }
+  }
+  if (any) viewport()->update();
+}
+
+bool DocumentView::revealWikiLink(qint64 sourceId, const QString& label) {
+  stopHeadingScroll();
+  if (document_ == nullptr || empty_) return false;
+  QTextCursor byLabel;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) continue;
+      const QVariantMap reference = fragment.charFormat().property(LinkReferenceProperty).toMap();
+      QTextCursor found(document_);
+      found.setPosition(fragment.position());
+      // A link split by marks spans several fragments: select all of it.
+      int end = fragment.position() + fragment.length();
+      auto next = it;
+      for (++next; !next.atEnd() && isWikiLinkFormat(next.fragment().charFormat()) &&
+                   next.fragment().charFormat().property(LinkReferenceProperty) ==
+                       fragment.charFormat().property(LinkReferenceProperty); ++next)
+        end = next.fragment().position() + next.fragment().length();
+      found.setPosition(end, QTextCursor::KeepAnchor);
+      // Links made in this session have negative ids: an id only ever names a
+      // link the core counted.
+      if (sourceId >= 0 && reference.value(QStringLiteral("sourceId"), -1).toLongLong() == sourceId) {
+        byLabel = found;
+        block = document_->lastBlock();
+        break;
+      }
+      if (byLabel.isNull() && !label.isEmpty() &&
+          fragment.charFormat().stringProperty(WikiLinkProperty).compare(label, Qt::CaseInsensitive) == 0)
+        byLabel = found;
+    }
+  }
+  if (byLabel.isNull()) return false;
+  cursor_ = byLabel;
+  const QRectF rect = document_->documentLayout()->blockBoundingRect(byLabel.block());
+  const int target = qRound(rect.top() + topPadding()) - 80;
+  verticalScrollBar()->setValue(qBound(0, target, verticalScrollBar()->maximum()));
+  // A link far down a long paragraph: the caret itself is brought into view.
+  ensureCaretVisible();
+  resetCaretBlink();
+  viewport()->update();
+  return true;
+}
+
+bool DocumentView::wikiCompletionContext(QString* before, QRect* caretGlobal) const {
+  if (document_ == nullptr || empty_ || readOnly_ || isComposing() || cursor_.hasSelection()) return false;
+  const QTextBlock block = cursor_.block();
+  const auto format = block.blockFormat();
+  if (format.intProperty(RoleProperty) == RoleCode || format.boolProperty(RawProperty) || isFrontMatterCell(block) ||
+      !blockEditable(block))
+    return false;
+  if (cursor_.charFormat().boolProperty(InlineCodeProperty)) return false;
+  if (before) *before = block.text().left(cursor_.position() - block.position());
+  if (caretGlobal) caretGlobal->setRect(0, 0, 0, 0);
+  if (caretGlobal) {
+    const QRect local = inputMethodQuery(Qt::ImCursorRectangle).toRect();
+    *caretGlobal = QRect(mapToGlobal(local.topLeft()), local.size());
+  }
+  return true;
+}
+
+bool DocumentView::completeWikiLink(int typed, const QString& inner) {
+  // The input method's pending text sits where the link would go.
+  if (isComposing()) return false;
+  if (document_ == nullptr || empty_ || readOnly_ || cursor_.hasSelection() || typed < 0 || !validWikiInner(inner))
+    return false;
+  const QTextBlock block = cursor_.block();
+  const int local = cursor_.position() - block.position();
+  if (typed > local) return false;
+  QTextCursor range(document_);
+  range.setPosition(cursor_.position() - typed);
+  range.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
+  if (!plainTextRange(document_, range.selectionStart(), range.selectionEnd())) return false;
+  QTextCursor first(document_);
+  first.setPosition(range.selectionStart());
+  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  QTextCharFormat format = typed > 0 ? first.charFormat() : cursor_.charFormat();
+  if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
+  if (isMathFormat(format)) format = plainAfterMath(format);
+  clearLinkFormat(format);
+  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  // Brackets already typed after the caret close this link.
+  const QString after = block.text().mid(local);
+  range.beginEditBlock();
+  if (after.startsWith(QStringLiteral("]]"))) {
+    QTextCursor closing(document_);
+    closing.setPosition(cursor_.position());
+    closing.setPosition(cursor_.position() + 2, QTextCursor::KeepAnchor);
+    if (plainTextRange(document_, closing.selectionStart(), closing.selectionEnd())) closing.removeSelectedText();
+  }
+  range.insertText(wikiDisplay(inner), format);
+  range.endEditBlock();
+  cursor_ = QTextCursor(document_);
+  cursor_.setPosition(range.position());
+  typingContinuation_ = false;
+  finishCaretAction();
+  viewport()->update();
+  return true;
+}
+
+void DocumentView::convertTypedWikiLink() {
+  const int end = convertWikiLinkEndingAt(cursor_.position());
+  if (end >= 0) cursor_.setPosition(end);
+}
+
+int DocumentView::convertWikiLinkEndingAt(int closeEnd) {
+  if (closeEnd <= 0) return -1;
+  const QTextBlock block = document_->findBlock(closeEnd - 1);
+  if (!block.isValid()) return -1;
+  const auto blockFormat = block.blockFormat();
+  if (blockFormat.intProperty(RoleProperty) == RoleCode || blockFormat.boolProperty(RawProperty) ||
+      isFrontMatterCell(block))
+    return -1;
+  const QString text = block.text();
+  const int local = closeEnd - block.position();
+  if (local < 5 || local > text.size() || text.mid(local - 2, 2) != QStringLiteral("]]")) return -1;
+  // `[[a]]]`: a third bracket means these are not the link's closing pair.
+  if (local < text.size() && text.at(local) == QLatin1Char(']')) return -1;
+  const int open = text.lastIndexOf(QStringLiteral("[["), local - 4);
+  if (open < 0 || open + 2 > local - 2) return -1;
+  if (open > 0 && (text.at(open - 1) == QLatin1Char('!') || text.at(open - 1) == QLatin1Char('[') ||
+                   text.at(open - 1) == QLatin1Char('\\')))
+    return -1;
+  const QString inner = text.mid(open + 2, local - 2 - (open + 2));
+  if (!validWikiInner(inner)) return -1;
+  if (!plainTextRange(document_, block.position() + open, block.position() + local)) return -1;
+  QTextCursor first(document_);
+  first.setPosition(block.position() + open);
+  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  QTextCharFormat format = first.charFormat();
+  clearLinkFormat(format);
+  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  QTextCursor range(document_);
+  range.setPosition(block.position() + open);
+  range.setPosition(block.position() + local, QTextCursor::KeepAnchor);
+  range.insertText(wikiDisplay(inner), format);
+  return range.position();
+}
+
+int DocumentView::retargetWikiLinks(const std::function<QString(const QString& label)>& retarget) {
+  if (document_ == nullptr || empty_) return 0;
+  struct Change {
+    int start;
+    int end;
+    QTextCharFormat format;
+    QString text;
+  };
+  QVector<Change> changes;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd();) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) { ++it; continue; }
+      const QVariant identity = fragment.charFormat().property(LinkReferenceProperty);
+      const int start = fragment.position();
+      int end = start + fragment.length();
+      QString shown = fragment.text();
+      for (++it; !it.atEnd() && isWikiLinkFormat(it.fragment().charFormat()) &&
+                 it.fragment().charFormat().property(LinkReferenceProperty) == identity; ++it) {
+        end = it.fragment().position() + it.fragment().length();
+        shown += it.fragment().text();
+      }
+      QVariantMap reference = identity.toMap();
+      const QString label = reference.value(QStringLiteral("label")).toString();
+      const QString note = retarget(label);
+      if (note.isEmpty()) continue;
+      const QString inner = reference.value(QStringLiteral("textSource")).toString();
+      const QString newInner = wikiRetarget(inner, note);
+      if (newInner == inner) continue;
+      QTextCharFormat format = fragment.charFormat();
+      const qlonglong id = reference.value(QStringLiteral("sourceId"), -1).toLongLong();
+      setWikiLinkFormat(format, newInner, id);
+      // Shown text that was the old target follows the new one.
+      const QString text = shown == wikiDisplay(inner) ? wikiDisplay(newInner) : shown;
+      changes.append({start, end, format, text});
+    }
+  }
+  if (changes.isEmpty()) return 0;
+  const int caret = cursor_.position();
+  int shift = 0;
+  int inside = -1;  // a caret inside a rewritten link ends up at its end
+  QTextCursor edit(document_);
+  edit.beginEditBlock();
+  for (int i = changes.size() - 1; i >= 0; --i) {
+    const Change& change = changes.at(i);
+    edit.setPosition(change.start);
+    edit.setPosition(change.end, QTextCursor::KeepAnchor);
+    edit.insertText(change.text, change.format);
+    if (change.end <= caret) shift += int(change.text.size()) - (change.end - change.start);
+    else if (change.start < caret) inside = i;
+  }
+  edit.endEditBlock();
+  if (inside >= 0) {
+    // Its end after the rewrite: the earlier changes' growth before it.
+    int before = 0;
+    for (int i = 0; i < inside; ++i)
+      before += int(changes.at(i).text.size()) - (changes.at(i).end - changes.at(i).start);
+    const Change& change = changes.at(inside);
+    cursor_ = QTextCursor(document_);
+    cursor_.setPosition(qBound(0, change.start + before + int(change.text.size()), document_->characterCount() - 1));
+  } else {
+    cursor_ = QTextCursor(document_);
+    cursor_.setPosition(qBound(0, caret + shift, document_->characterCount() - 1));
+  }
+  // The next keystroke starts its own undo step, not this rewrite's.
+  typingContinuation_ = false;
+  viewport()->update();
+  return int(changes.size());
 }

@@ -1222,5 +1222,128 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>公式有误</source>
         <translation>Invalid formula</translation>
     </message>
+    <message>
+        <source>链接补全</source>
+        <translation>Link suggestions</translation>
+    </message>
+    <message>
+        <source>反向链接</source>
+        <translation>Backlinks</translation>
+    </message>
+    <message>
+        <source>查看反向链接</source>
+        <translation>Show backlinks</translation>
+    </message>
+    <message>
+        <source>文件夹里的笔记太多，只索引了前 20000 篇。</source>
+        <translation>This folder has too many notes. Only the first 20,000 are indexed.</translation>
+    </message>
+    <message>
+        <source>其他笔记里有指向“%1”的链接。</source>
+        <translation>Other notes link to “%1”.</translation>
+    </message>
+    <message>
+        <source>将更新 %1中的 %2：</source>
+        <translation>Update %2 in %1:</translation>
+    </message>
+    <message>
+        <source>移动笔记</source>
+        <translation>Move Note</translation>
+    </message>
+    <message>
+        <source>重命名笔记</source>
+        <translation>Rename Note</translation>
+    </message>
+    <message>
+        <source>更新链接</source>
+        <translation>Update Links</translation>
+    </message>
+    <message>
+        <source>%1：%2</source>
+        <translation>%1: %2</translation>
+    </message>
+    <message>
+        <source>部分链接没有更新</source>
+        <translation>Some Links Weren't Updated</translation>
+    </message>
+    <message>
+        <source>这些文件里的链接没有更新，仍是原来的名称：</source>
+        <translation>The links in these files weren't updated and still use the old name:</translation>
+    </message>
+    <message>
+        <source>正在建立链接索引，请稍后再试。</source>
+        <translation>Still indexing links. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>新建笔记</source>
+        <translation>New Note</translation>
+    </message>
+    <message>
+        <source>“%1”还不存在。要在“%2”里新建这篇笔记吗？</source>
+        <translation>“%1” doesn't exist yet. Create it in “%2”?</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用</source>
+        <translation>
+            <numerusform>%n link</numerusform>
+            <numerusform>%n links</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>%n file</numerusform>
+            <numerusform>%n files</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>“%1”含有 #、[、] 或 |，链接里写不出这个名称。</source>
+        <translation>“%1” contains #, [, ] or |, which a link can't spell.</translation>
+    </message>
+    <message numerus="yes">
+        <source>指向它的 %n 处引用无法自动更新，之后会找不到这篇笔记。</source>
+        <translation>
+            <numerusform>%n link to it can't be updated automatically and won't find this note afterwards.</numerusform>
+            <numerusform>%n links to it can't be updated automatically and won't find this note afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>文件夹顶层和子文件夹里有同名笔记，链接写不出只指向“%1”的名称。</source>
+        <translation>A note with the same name is at the top of the folder and in a subfolder, so a link can't name only “%1”.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用无法自动更新，之后会指向另一篇同名笔记。</source>
+        <translation>
+            <numerusform>%n link can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+            <numerusform>%n links can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>仍要继续吗？</source>
+        <translation>Continue anyway?</translation>
+    </message>
+    <message>
+        <source>仍然重命名</source>
+        <translation>Rename Anyway</translation>
+    </message>
+    <message numerus="yes">
+        <source>文件在此期间被修改，%n 处引用没有更新</source>
+        <translation>
+            <numerusform>the file changed in the meantime, so %n link wasn't updated</numerusform>
+            <numerusform>the file changed in the meantime, so %n links weren't updated</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>链接里的文件夹“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>The folder “%1” in the link isn't inside the open folder, so a note can't be created there.</translation>
+    </message>
+    <message>
+        <source>文件夹“%1”不存在。请先在文件列表里新建这个文件夹，再按住 Ctrl 点击链接新建笔记。</source>
+        <translation>The folder “%1” doesn't exist. Create it in the file list first, then Ctrl+click the link again to create the note.</translation>
+    </message>
+    <message>
+        <source>“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>“%1” isn't inside the open folder, so a note can't be created there.</translation>
+    </message>
 </context>
 </TS>

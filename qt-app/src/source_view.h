@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <functional>
 
 
 class SourceView : public QPlainTextEdit {
@@ -24,6 +25,8 @@ class SourceView : public QPlainTextEdit {
   void applyTextSize();
   // Settings > Reading width: centre the column at the new maximum width.
   void applyReadingWidth() { rebuildMargins(); }
+  // Keys go here first while a completion list is open; true when taken.
+  std::function<bool(QKeyEvent*)> keyInterceptor;
 
  signals:
   void compositionStateChanged(bool composing);

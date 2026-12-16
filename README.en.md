@@ -16,6 +16,7 @@ Vellora is an open-source, native Markdown editor: documents open fully rendered
 - Read rendered Markdown and edit the text in place, or switch to source mode.
 - Sidebar: file tree and outline share one panel (`Ctrl+\` to switch). Open a folder, create files, press `F2` to rename, press `Delete` to send to the Recycle Bin, and drag files or folders onto another folder to move them. Renaming or moving the document you are editing does not interrupt editing.
 - Find and replace, undo and redo, and saving; when switching files you can choose "Save and Switch".
+- Wiki links: `[[note]]`, `[[note|alias]]` and `[[note#heading]]`. Typing `[[` suggests notes, `Ctrl`+click follows a link, and `Ctrl`+clicking a link to a note that doesn't exist yet offers to create it (a plain click only places the caret, so link text stays easy to edit). The top bar shows how many links point at the open note ("Markdown document · 3 links"); click the count or press `Ctrl+Shift+L` to list the notes they come from, and renaming or moving a note in the file tree can update the links to it. A link finds its note by file name (ignoring case) in the open folder; with several of the same name, one in the same folder wins, then the one with the shortest path.
 - Headings, block quotes, ordered and unordered lists, task lists, tables, images, and code blocks.
 - Chinese input methods and first-line indent for Chinese paragraphs.
 - Auto-save (on by default): saves after a pause in typing or when you leave the window; you can turn it off or change the pause in Settings.

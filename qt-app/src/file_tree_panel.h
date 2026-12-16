@@ -29,7 +29,8 @@ class FileTreePanel : public QFrame {
   ~FileTreePanel() override;
 
   // Paths from the Rust core are canonical Windows paths ("\\?\C:\..."). Every
-  // comparison in the panel goes through this normal form.
+  // comparison in the panel goes through this normal form, which on macOS is
+  // also composed (NFC) so the core's decomposed names match the model's.
   static QString normalizedPath(QString path);
   // normalizedPath() plus, on Windows, 8.3 short names ("RUNNER~1") expanded
   // to the long names the Rust core reports. It touches the filesystem, so
@@ -90,6 +91,8 @@ class FileTreePanel : public QFrame {
   void deleteRequested(const QString& path);
   // A drop inside the panel. MainWindow checks it and moves the entry.
   void moveRequested(const QString& path, const QString& directory);
+  // The open folder changed (opened, followed a document, renamed).
+  void rootPathChanged(const QString& root);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;

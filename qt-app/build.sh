@@ -129,6 +129,7 @@ if [[ "$run_tests" == 1 ]]; then
     "file_tree_regressions:file-tree-tests:vellora-file-tree-regressions"
     "i18n_regressions:i18n-tests:vellora-i18n-regressions"
     "settings_regressions:settings-tests:vellora-settings-regressions"
+    "wikilink_regressions:wikilink-tests:vellora-wikilink-regressions"
   )
   # VELLORA_QT_SUITES="regressions theme_regressions" limits the run.
   selected="${VELLORA_QT_SUITES:-}"

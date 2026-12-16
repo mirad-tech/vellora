@@ -14,6 +14,7 @@ pub mod reliable_save;
 pub mod rename;
 pub mod session;
 pub mod types;
+pub mod wiki_folder;
 
 #[cfg(test)]
 pub use types::CommandError;
