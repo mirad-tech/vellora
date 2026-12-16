@@ -108,6 +108,10 @@ else exe="$build_root/app/vellora"; fi
 
 if [[ "$run_tests" == 1 ]]; then
   build_qt_project "$project/vellora.pro" "$build_root/test-app" 1
+  # The sources the suites without test-hook macros of their own share, compiled
+  # once (tests/test_docview.pri explains VELLORA_TEST_LIB).
+  build_qt_project "$project/tests/test_lib_docview.pro" "$build_root/test-lib-docview"
+  build_qt_project "$project/tests/test_lib_app.pro" "$build_root/test-lib-app"
   # project:output directory:executable, the same suites as build.ps1.
   suites=(
     "regressions:tests:vellora-regressions"
