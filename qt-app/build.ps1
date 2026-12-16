@@ -11,7 +11,9 @@ param(
   [string]$CargoTargetDir,
   [bool]$EmitLegacyOutput = $true,
   # Parallel C++ compiles (cl /MP); 1 compiles one file at a time.
-  [int]$Jobs = [Environment]::ProcessorCount
+  [int]$Jobs = [Environment]::ProcessorCount,
+  # Test suite projects built at the same time (each still uses cl /MP).
+  [int]$SuiteJobs = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor($Jobs / 2)))
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -51,7 +53,7 @@ if ($Test) {
   & cargo test --manifest-path (Join-Path $native 'Cargo.toml') --locked -p vellora-core -p vellora-md -p vellora-bridge
   if ($LASTEXITCODE -ne 0) { throw "Rust regressions failed: $LASTEXITCODE" }
 }
-function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false) {
+function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false) {
   New-Item -ItemType Directory -Force -Path $Output | Out-Null
   Push-Location $Output
   try {
@@ -63,16 +65,60 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
     $defines = if ($TestHooks) { 'DEFINES+=VELLORA_ENABLE_TEST_HOOKS' } else { 'DEFINES-=VELLORA_ENABLE_TEST_HOOKS' }
     & (Join-Path $QtRoot 'bin\qmake.exe') $Pro $defines "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$($bridge.Replace('\','/'))"
     if ($LASTEXITCODE -ne 0) { throw "qmake failed: $LASTEXITCODE" }
-    # qmake's nmake Makefiles compile with batch rules (one cl call per source
-    # directory), so cl /MP compiles those files in parallel; qmake's -FS keeps
-    # the shared PDB safe. nmake itself still runs one command at a time.
-    $oldCl = $env:CL
-    try {
-      if ($Jobs -gt 1) { $env:CL = ("/MP$Jobs " + $oldCl).Trim() }
+  } finally { Pop-Location }
+}
+# qmake's nmake Makefiles compile with batch rules (one cl call per source
+# directory), so cl /MP compiles those files in parallel; qmake's -FS keeps the
+# shared PDB safe. nmake itself still runs one command at a time.
+function Use-ParallelCl([scriptblock]$Body) {
+  $oldCl = $env:CL
+  try {
+    if ($Jobs -gt 1) { $env:CL = ("/MP$Jobs " + $oldCl).Trim() }
+    & $Body
+  } finally { $env:CL = $oldCl }
+}
+function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false) {
+  Initialize-QtProject $Pro $Output $TestHooks
+  Push-Location $Output
+  try {
+    Use-ParallelCl {
       & nmake /NOLOGO
       if ($LASTEXITCODE -ne 0) { throw "Qt build failed: $LASTEXITCODE" }
-    } finally { $env:CL = $oldCl }
+    }
   } finally { Pop-Location }
+}
+# Independent projects (the suites): qmake one at a time, then up to $SuiteJobs
+# nmake runs at once, each logging to build.log in its own output directory,
+# which is printed whole when that project finishes.
+function Build-QtProjects([object[]]$Projects) {
+  foreach ($p in $Projects) { Initialize-QtProject $p.Pro $p.Output }
+  # A list, not an array: the block below runs in its own scope.
+  $failed = [Collections.Generic.List[string]]::new()
+  Use-ParallelCl {
+    $queue = [Collections.Generic.Queue[object]]::new([object[]]$Projects)
+    $running = @()
+    while ($queue.Count -or $running.Count) {
+      while ($queue.Count -and $running.Count -lt [Math]::Max(1, $SuiteJobs)) {
+        $p = $queue.Dequeue()
+        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c nmake /NOLOGO > build.log 2>&1')
+        $info.WorkingDirectory = $p.Output
+        $info.UseShellExecute = $false
+        $running += [pscustomobject]@{ Project = $p; Process = [Diagnostics.Process]::Start($info) }
+      }
+      $done = @($running | Where-Object { $_.Process.HasExited })
+      if (!$done.Count) { Start-Sleep -Milliseconds 200; continue }
+      foreach ($r in $done) {
+        $r.Process.WaitForExit()
+        $log = Join-Path $r.Project.Output 'build.log'
+        Write-Host "==> Built $($r.Project.Pro) (exit $($r.Process.ExitCode))"
+        # cl and nmake write the console code page, as when PowerShell reads their output.
+        if (Test-Path -LiteralPath $log) { Write-Host ([IO.File]::ReadAllText($log, [Console]::OutputEncoding)) }
+        if ($r.Process.ExitCode -ne 0) { $failed.Add("$($r.Project.Pro): $($r.Process.ExitCode)") }
+      }
+      $running = @($running | Where-Object { !$_.Process.HasExited })
+    }
+  }
+  if ($failed.Count) { throw ("Qt build failed: " + ($failed -join '; ')) }
 }
 # The math renderer, built once and linked by the app and every suite.
 Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') (Join-Path $BuildRoot 'microtex')
@@ -109,9 +155,9 @@ if ($Test) {
     @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' },
     @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions' }
   )
-  foreach ($suite in $suites) {
-    Build-QtProject (Join-Path $project ("tests\" + $suite.Project + '.pro')) (Join-Path $BuildRoot $suite.Output)
-  }
+  Build-QtProjects @($suites | ForEach-Object {
+    @{ Pro = (Join-Path $project ("tests\" + $_.Project + '.pro')); Output = (Join-Path $BuildRoot $_.Output) }
+  })
   $oldPlatform = $env:QT_QPA_PLATFORM
   $oldFontDir = $env:QT_QPA_FONTDIR
   try {

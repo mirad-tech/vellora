@@ -26,6 +26,9 @@ static library built once into `test-lib-app` / `test-lib-docview`
 instead of compiling them again per suite. Suites with their own
 `*_TEST_HOOKS` macros still compile those sources themselves. `-Jobs N`
 (default: all logical processors) sets `cl /MP`; `-Jobs 1` compiles serially.
+The suites are then built `-SuiteJobs` at a time (default: half the processors,
+at most 4), each logging to `build.log` in its output directory, which is
+printed when that suite finishes.
 
 Overrides: `-QtRoot` / QT_ROOT; `-MsvcRoot` / VELLORA_MSVC_ROOT accepts either
 VC/Tools/MSVC or a version directory; `-WindowsSdkRoot` / WindowsSdkDir;
