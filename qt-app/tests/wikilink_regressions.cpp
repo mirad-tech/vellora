@@ -558,6 +558,25 @@ class WikilinkRegressions : public QObject {
     QVERIFY(waitIndex(w));
     auto* tree = w.findChild<FileTreePanel*>();
     QVERIFY(tree);
+    // Hold every worker of the global pool so the index scan cannot finish
+    // before the deferred confirmation runs; a two-note folder otherwise
+    // scans faster than the deferral and the plan is made again on a ready
+    // index, which asks nothing.
+    QThreadPool* pool = QThreadPool::globalInstance();
+    const int workers = pool->maxThreadCount();
+    QSemaphore hold;
+    QAtomicInt held;
+    for (int i = 0; i < workers; ++i)
+      pool->start([&] {
+        held.ref();
+        hold.acquire();
+      });
+    bool released = false;
+    const auto release = qScopeGuard([&] {
+      if (!released) hold.release(workers);
+      pool->waitForDone();
+    });
+    QTRY_COMPARE(held.loadRelaxed(), workers);
     w.wikiIndex()->setRoot(QString());
     w.wikiIndex()->setRoot(root);
     QVERIFY(!w.wikiIndex()->ready());
@@ -568,6 +587,9 @@ class WikilinkRegressions : public QObject {
       QCoreApplication::processEvents();
       QTRY_VERIFY(!w.findChild<ModalDialog*>());
     });
+    hold.release(workers);
+    released = true;
+    QTRY_VERIFY(w.wikiIndex()->ready());
     QVERIFY(returnedBeforeModal);
     QCOMPARE(dialogs.size(), 1);
     QVERIFY2(dialogs.at(0).contains(QStringLiteral("链接索引还在建立中")), qPrintable(dialogs.at(0)));
