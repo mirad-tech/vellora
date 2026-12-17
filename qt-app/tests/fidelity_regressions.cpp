@@ -745,6 +745,46 @@ class FidelityRegressions : public QObject {
     QVERIFY(appendAfter(v, "foo"));
     QCOMPARE(save(v, source), QString("> \\[!NOTE\\]foo!\n"));
   }
+  // Clicking the second (body) line of a single-paragraph callout must not
+  // reveal [!NOTE], and loading another document clears any revealed state.
+  void calloutBodyLineDoesNotRevealAndLoadResets() {
+    const QString source = "> [!NOTE]\n> Body line.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const int bodyPos = v.document()->find("Body").selectionStart();
+    QVERIFY(bodyPos > note.position());
+    v.cursor_ = QTextCursor(v.document());
+    v.cursor_.setPosition(bodyPos);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    // Moving to the first line reveals the raw marker.
+    v.cursor_.setPosition(note.position() + 2);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(v.quoteBars_.first().revealed);
+    // Loading another document resets revealedCallout_ cleanly.
+    load(v, "Plain paragraph.\n\n> [!TIP]\n> Second doc.\n");
+    QCoreApplication::processEvents();
+    QVERIFY(!v.revealedCallout_.isValid());
+    QCOMPARE(shownFirstLine(v.document()->find("[!TIP]").block()), QString("Tip"));
+  }
+  // A code block inside a callout stays tucked inside one unbroken callout box.
+  void calloutWithNestedCodeBlockKeepsOneBox() {
+    const QString source = "> [!TIP] Code\n> Before.\n>\n> ```rust\n> let x = 1;\n> ```\n>\n> After.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QCOMPARE(v.codeBoxes_.size(), 1);
+    const QRectF calloutRect = v.calloutBox(v.quoteBars_.first());
+    const QRectF codeRect = v.codeBoxes_.first().rect;
+    QVERIFY2(codeRect.left() > calloutRect.left(), qPrintable(QString("%1 vs %2").arg(codeRect.left()).arg(calloutRect.left())));
+    QVERIFY2(codeRect.right() < calloutRect.right(), qPrintable(QString("%1 vs %2").arg(codeRect.right()).arg(calloutRect.right())));
+    QVERIFY2(codeRect.top() >= calloutRect.top() && codeRect.bottom() <= calloutRect.bottom(),
+             qPrintable(QString("code [%1,%2] vs callout [%3,%4]").arg(codeRect.top()).arg(codeRect.bottom()).arg(calloutRect.top()).arg(calloutRect.bottom())));
+    QCOMPARE(save(v, source), source);
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"

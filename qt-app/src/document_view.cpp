@@ -6,6 +6,7 @@
 #include "math_render.h"
 
 #include <cmath>
+#include <memory>
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
@@ -278,6 +279,16 @@ constexpr qreal kCalloutIcon = 16;
 constexpr qreal kCalloutIconGap = 6;
 constexpr qreal kCalloutPadding = 6;
 
+// Whether the caret sits on a callout's first line (before any U+2028 break).
+bool cursorOnCalloutFirstLine(const QTextCursor& cursor) {
+  if (cursor.isNull()) return false;
+  const QTextBlock block = cursor.block();
+  if (blockCalloutKind(block) == 0) return false;
+  const int lineBreak = block.text().indexOf(QChar(0x2028));
+  const int local = cursor.position() - block.position();
+  return lineBreak < 0 || local <= lineBreak;
+}
+
 // Lucide icons (ISC licence): info, lightbulb, message-square-warning,
 // triangle-alert, octagon-alert, as GitHub and Obsidian use them.
 void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
@@ -288,12 +299,18 @@ void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
       R"(<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>)",
       R"(<path d="M12 16h.01"/><path d="M12 8v4"/><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"/>)"};
   if (kind < 1 || kind > 5) return;
-  const QString svg = QStringLiteral(
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"%1\" "
-      "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
-      .arg(theme::callout(kind).name(), QString::fromLatin1(kPaths[kind - 1]));
-  QSvgRenderer renderer(svg.toUtf8());
-  renderer.render(&painter, rect);
+  const QColor colour = theme::callout(kind);
+  const quint64 key = (quint64(kind) << 32) | quint64(colour.rgba());
+  static QHash<quint64, std::shared_ptr<QSvgRenderer>> cache;
+  auto& renderer = cache[key];
+  if (!renderer) {
+    const QString svg = QStringLiteral(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"%1\" "
+        "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
+        .arg(colour.name(), QString::fromLatin1(kPaths[kind - 1]));
+    renderer = std::make_shared<QSvgRenderer>(svg.toUtf8());
+  }
+  renderer->render(&painter, rect);
 }
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
@@ -301,8 +318,8 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
   // Whether a wiki link's note exists; unset, every link looks like one that does.
   std::function<bool(const QString& label)> wikiResolves;
-  // The callout whose marker shows as typed: the first block the caret is on.
-  int revealedCallout = -1;
+  // The callout whose marker shows as typed: the first block whose first line holds the caret.
+  QTextBlock revealedCallout;
  protected:
   void highlightBlock(const QString& text) override {
     if (text.isEmpty()) return;
@@ -368,7 +385,7 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
     QTextCharFormat label;
     label.setForeground(theme::callout(kind));
     label.setFontWeight(QFont::DemiBold);
-    if (block.blockNumber() == revealedCallout) {
+    if (block == revealedCallout) {
       setFormat(0, markerLength, label);
       return;
     }
@@ -392,6 +409,28 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
     if (titleStart < lineEnd) {
       setFormat(0, titleStart, hidden);
       setFormat(titleStart, lineEnd - titleStart, label);
+      // Keep link and inline-code foreground distinctions inside custom callout titles.
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int start = qMax(titleStart, fragment.position() - block.position());
+        const int end = qMin(lineEnd, fragment.position() - block.position() + fragment.length());
+        if (end <= start) continue;
+        const auto cf = fragment.charFormat();
+        if (cf.isAnchor()) {
+          QTextCharFormat linkTitle = label;
+          const QString wiki = cf.stringProperty(WikiLinkProperty);
+          const bool missing = !wiki.isEmpty() && wikiResolves && !wikiResolves(wiki);
+          linkTitle.setForeground(missing ? theme::muted() : theme::accent());
+          linkTitle.setUnderlineStyle(missing ? QTextCharFormat::DashUnderline : QTextCharFormat::SingleUnderline);
+          linkTitle.setUnderlineColor(missing ? theme::borderStrong() : theme::linkUnderline());
+          setFormat(start, end - start, linkTitle);
+        } else if (cf.boolProperty(InlineCodeProperty)) {
+          QTextCharFormat codeTitle = label;
+          codeTitle.setForeground(theme::text());
+          setFormat(start, end - start, codeTitle);
+        }
+      }
     } else {
       const int name = 2, nameEnd = int(text.indexOf(QLatin1Char(']')));
       setFormat(0, name, hidden);
@@ -1346,6 +1385,9 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
     }
   }
   typingContinuation_ = false;
+  calloutSyncPending_ = false;
+  revealedCallout_ = QTextBlock();
+  if (highlighter_) static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = QTextBlock();
   cachedDocumentHeight_=-1; pendingGeometryBlock_=QTextBlock(); fullGeometryPending_=false;
   horizontalOffsets_.clear();
   horizontalRegions_.clear();
@@ -1554,6 +1596,7 @@ struct DocumentView::BuildContext {
   int currentNode = -1;
   int quoteDepth = 0;
   int quoteNode = -1;  // the outermost quote's nodeId while inside one
+  bool inCallout = false;  // true while building an outermost callout quote
   QVariantList quoteListInsets;
   int currentListDepth = -1;
   bool firstContent = true;
@@ -1620,6 +1663,7 @@ struct DocumentView::BuildContext {
     if (quoteDepth > 0) format.setProperty(QuoteNodeProperty, quoteNode);
     format.setProperty(QuoteListInsetsProperty, quoteListInsets);
     if (quoteDepth > 0) format.setLeftMargin(format.leftMargin() + quoteDepth * 18);
+    if (inCallout && format.rightMargin() < 14) format.setRightMargin(14);
     cursor.insertBlock(format);
     // The block's own character format is used when its last character is
     // removed. Reset it explicitly: insertBlock(format) otherwise inherits the
@@ -2240,12 +2284,36 @@ struct DocumentView::BuildContext {
         insertCodeOrRawBlock(block, type == QStringLiteral("raw"), segment);
       } else if (type == QStringLiteral("quote")) {
         ++quoteDepth;
-        if (quoteDepth == 1) quoteNode = currentNode;
+        const QJsonArray innerBlocks = block.value(QStringLiteral("blocks")).toArray();
+        if (quoteDepth == 1) {
+          quoteNode = currentNode;
+          inCallout = false;
+          if (!innerBlocks.isEmpty()) {
+            const QJsonObject first = innerBlocks.first().toObject();
+            if (first.value(QStringLiteral("type")).toString() == QStringLiteral("paragraph")) {
+              const QJsonArray runs = first.value(QStringLiteral("runs")).toArray();
+              if (!runs.isEmpty()) {
+                const QJsonObject firstRun = runs.first().toObject();
+                const bool plain = firstRun.value(QStringLiteral("type")).toString() == QStringLiteral("text") &&
+                                   !firstRun.value(QStringLiteral("code")).toBool() &&
+                                   !firstRun.value(QStringLiteral("bold")).toBool() &&
+                                   !firstRun.value(QStringLiteral("italic")).toBool() &&
+                                   !firstRun.value(QStringLiteral("strike")).toBool() &&
+                                   firstRun.value(QStringLiteral("href")).toString().isEmpty();
+                if (plain && calloutKind(firstRun.value(QStringLiteral("text")).toString()) > 0)
+                  inCallout = true;
+              }
+            }
+          }
+        }
         // Lists entered later live inside this quote and must not move its rule.
         quoteListInsets.append(24 * depth);
-        insertBlocks(block.value(QStringLiteral("blocks")).toArray(), depth, segment);
+        insertBlocks(innerBlocks, depth, segment);
         quoteListInsets.removeLast();
-        if (--quoteDepth == 0) quoteNode = -1;
+        if (--quoteDepth == 0) {
+          quoteNode = -1;
+          inCallout = false;
+        }
         // CSS blockquote contributes 0.2em padding on each side, in addition
         // to the collapsed paragraph margin. Keep that space out of the text.
         pendingInnerBottomPadding += 6.4;
@@ -2572,48 +2640,62 @@ void DocumentView::rebuildDecorations() {
       calloutKindHere = blockCalloutKind(block);
     }
 
-    if (role == RoleCode && !format.boolProperty(FrontMatterProperty)) {
+    const bool isCodeBlock = role == RoleCode && !format.boolProperty(FrontMatterProperty);
+    QRectF codeOuterRect;
+    if (isCodeBlock) {
       // blockBoundingRect starts at the document's left edge and already subtracts
       // the block's horizontal margins, so the surface is the full reading column
-      // expanded by the 16px code padding.
+      // expanded by the 16px code padding. Inside a quote/callout, keep the box
+      // tucked inside its container.
       const QRectF textBounds = codeTextBounds(block, blockRect);
-      codeBoxes_.append({QRectF(0, textBounds.top() - 16, width, textBounds.height() + 32)});
+      const qreal boxLeft = quoteLevels > 0 ? qMax<qreal>(0, format.leftMargin() - 16) : 0;
+      const qreal boxRight = calloutKindHere > 0 ? qMax<qreal>(boxLeft + 48, width - 12) : width;
+      const qreal boxWidth = qMax<qreal>(32, boxRight - boxLeft);
+      codeOuterRect = QRectF(boxLeft, textBounds.top() - 16, boxWidth, textBounds.height() + 32);
+      codeBoxes_.append({codeOuterRect});
       HorizontalRegion region;
       region.node = format.intProperty(NodeProperty);
       region.blockPosition = block.position();
-      const qreal textWidth = format.boolProperty(RawProperty) ? width : qMax<qreal>(32, width - 52);
-      region.rect = QRectF(0, textBounds.top(), textWidth, textBounds.height());
+      const qreal textWidth = format.boolProperty(RawProperty) ? boxWidth : qMax<qreal>(32, boxWidth - 52);
+      region.rect = QRectF(boxLeft, textBounds.top(), textWidth, textBounds.height());
       const qreal natural = codeNaturalWidth(block);
       region.maximum = qMax<qreal>(0, natural - textWidth);
       region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
-      region.track = QRectF(12, textBounds.bottom() + 11, width - 24, 4);
+      region.track = QRectF(boxLeft + 12, textBounds.bottom() + 11, qMax<qreal>(24, boxWidth - 24), 4);
       updateHorizontalThumb(region.thumb, region.track, textWidth, natural, region.scroll, region.maximum, 24);
-      if (!format.boolProperty(RawProperty)) region.copy = QRectF(width - 40, textBounds.top(), 28, 28);
+      if (!format.boolProperty(RawProperty)) region.copy = QRectF(boxRight - 40, textBounds.top(), 28, 28);
       horizontalRegions_.append(region);
-    } else if (quoteLevels > 0) {
+    }
+    if (quoteLevels > 0) {
       // Each nesting level owns its border. Outer borders continue through
-      // deeper children instead of collapsing all quote depths onto x=0.
-      const qreal height = qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
+      // deeper children (including nested code blocks) instead of splitting a callout.
+      const qreal top = isCodeBlock ? codeOuterRect.top() : blockRect.top();
+      const qreal height = isCodeBlock
+          ? codeOuterRect.height()
+          : qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
       const QVariantList insets = format.property(QuoteListInsetsProperty).toList();
+      const int owner = quoteOwner(format);
       for (int level = 1; level <= quoteLevels; ++level) {
         const qreal listInset = level <= insets.size() ? insets.at(level - 1).toReal() : 0;
-        const QRectF bar(listInset + (level - 1) * 18, blockRect.top(), 2, height);
+        const QRectF bar(listInset + (level - 1) * 18, top, 2, height);
         const int callout = level == 1 ? calloutKindHere : 0;
         if (activeQuoteBars.contains(level)) {
           QuoteBar& previous = quoteBars_[activeQuoteBars.value(level)];
           const qreal gap = bar.top() - previous.rect.bottom();
-          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1 &&
-              previous.callout == callout) {
+          const qreal maxGap = (callout > 0 && previous.owner == owner) ? 48.0 : 24.0;
+          if (gap >= -1 && gap <= maxGap && qAbs(previous.rect.left() - bar.left()) < 0.1 &&
+              previous.callout == callout && (callout == 0 || previous.owner == owner)) {
             previous.rect.setBottom(qMax(previous.rect.bottom(), bar.bottom()));
             continue;
           }
         }
         activeQuoteBars[level] = quoteBars_.size();
         QuoteBar added{bar, callout};
+        added.owner = owner;
         if (callout > 0 && startsOutermostQuote(block) && block.layout()->lineCount() > 0) {
           const QTextLine line = block.layout()->lineAt(0);
           const QPointF origin = block.layout()->position();
-          added.revealed = block.blockNumber() == revealedCallout_;
+          added.revealed = (block == revealedCallout_);
           added.icon = QRectF(origin.x() + line.cursorToX(0) + 1,
                               origin.y() + line.y() + (line.height() - kCalloutIcon) / 2,
                               kCalloutIcon, kCalloutIcon);
@@ -2707,7 +2789,7 @@ void DocumentView::rebuildDecorations() {
 
 QRectF DocumentView::calloutBox(const QuoteBar& bar) const {
   return QRectF(bar.rect.left(), bar.rect.top() - kCalloutPadding,
-                qMax<qreal>(0, contentWidth() - bar.rect.left()), bar.rect.height() + kCalloutPadding);
+                qMax<qreal>(0, contentWidth() - bar.rect.left()), bar.rect.height() + kCalloutPadding * 2);
 }
 
 // Shows the callout marker the caret is on as typed, and every other one as
@@ -2722,19 +2804,19 @@ void DocumentView::syncCalloutReveal() {
 
 void DocumentView::applyCalloutReveal() {
   if (isComposing()) return;  // the next paint asks again
-  int wanted = -1;
-  if (!empty_ && hasFocus() && !cursor_.isNull() && blockCalloutKind(cursor_.block()) > 0)
-    wanted = cursor_.block().blockNumber();
+  QTextBlock wanted;
+  if (!empty_ && hasFocus() && cursorOnCalloutFirstLine(cursor_)) wanted = cursor_.block();
   if (wanted == revealedCallout_) return;
-  const int previous = revealedCallout_;
+  const QTextBlock previous = revealedCallout_;
   revealedCallout_ = wanted;
   if (!highlighter_) return;
   static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = wanted;
-  for (int number : {previous, wanted}) {
-    const QTextBlock block = document_->findBlockByNumber(number);
-    if (number >= 0 && block.isValid()) highlighter_->rehighlightBlock(block);
+  for (const QTextBlock& block : {previous, wanted}) {
+    if (block.isValid() && block.document() == document_) highlighter_->rehighlightBlock(block);
   }
+  updateScrollRange();
   rebuildDecorations();
+  layoutRawSurfaces();
   viewport()->update();
 }
 
@@ -2743,16 +2825,9 @@ void DocumentView::paintDecorations(QPainter& painter) {
   painter.setClipRect(QRectF(0, scrollValue()-topPadding(), contentWidth(), viewport()->height()), Qt::IntersectClip);
   painter.setRenderHint(QPainter::Antialiasing, true);
 
-  // Code blocks: 12px rounded surface with 16px padding.
-  for (const CodeBox& box : codeBoxes_) {
-    if(!box.rect.intersects(painter.clipBoundingRect()))continue;
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(theme::codeBg());
-    painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
-  }
-
   // Quote rule: 2px, 20% ink, spanning the whole quote. A callout is a box
-  // tinted with its colour instead, with its icon before the title.
+  // tinted with its colour instead, with its icon before the title. Drawn
+  // before code blocks so code blocks nested inside a callout sit on top.
   painter.setPen(Qt::NoPen);
   // A callout's list items can start overlapping pieces; tint each area once.
   QList<QuoteBar> bars;
@@ -2760,7 +2835,8 @@ void DocumentView::paintDecorations(QPainter& painter) {
     bool merged = false;
     if (bar.callout > 0)
       for (QuoteBar& earlier : bars)
-        if (earlier.callout == bar.callout && qAbs(earlier.rect.left() - bar.rect.left()) < 0.1 &&
+        if (earlier.callout == bar.callout && earlier.owner == bar.owner &&
+            qAbs(earlier.rect.left() - bar.rect.left()) < 0.1 &&
             bar.rect.top() <= earlier.rect.bottom() + 0.5 && bar.rect.bottom() >= earlier.rect.top() - 0.5) {
           earlier.rect = earlier.rect.united(bar.rect);
           merged = true;
@@ -2782,6 +2858,14 @@ void DocumentView::paintDecorations(QPainter& painter) {
     if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
     painter.setBrush(theme::borderStrong());
     painter.drawRect(bar.rect);
+  }
+
+  // Code blocks: 12px rounded surface with 16px padding.
+  for (const CodeBox& box : codeBoxes_) {
+    if(!box.rect.intersects(painter.clipBoundingRect()))continue;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme::codeBg());
+    painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
   }
 
   // Horizontal rules: 1px hairline across the reading column.
@@ -2924,8 +3008,8 @@ void DocumentView::paintEvent(QPaintEvent*) {
   paintedImages_.clear();
   // The caret moved onto or off a callout's first line by a path that did not
   // sync it (a click, an edit): fix it up after this paint.
-  if (!empty_ && revealedCallout_ != (hasFocus() && !cursor_.isNull() && blockCalloutKind(cursor_.block()) > 0
-                                          ? cursor_.block().blockNumber() : -1))
+  if (!empty_ && revealedCallout_ != (hasFocus() && cursorOnCalloutFirstLine(cursor_)
+                                          ? cursor_.block() : QTextBlock()))
     syncCalloutReveal();
   QPainter painter(viewport());
   painter.fillRect(viewport()->rect(), theme::surface());
@@ -2992,7 +3076,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     context.selections.append(hidden);
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
-    QColor colour = format.intProperty(QuoteDepthProperty) > 0 ? theme::muted() : theme::text();
+    QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
     if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
     bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
@@ -3007,7 +3091,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     // Code reserves the right edge for copy controls. Remove that entire strip
     // from ordinary painting too, otherwise unscrolled long text leaks beneath it.
     const QRectF excluded = region.blockPosition >= 0
-        ? QRectF(0, region.rect.top(), contentWidth(), region.rect.height()) : region.rect;
+        ? QRectF(region.rect.left(), region.rect.top(), contentWidth() - region.rect.left(), region.rect.height()) : region.rect;
     ordinary -= QRegion(excluded.toAlignedRect());
   }
   painter.setClipRegion(ordinary, Qt::IntersectClip);
