@@ -32,6 +32,7 @@
 #include <QToolTip>
 #include <QCryptographicHash>
 #include <QKeyEvent>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -186,6 +187,10 @@ constexpr int MathObjectType = QTextFormat::UserObject + 4;
 constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
 constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
+// Set on a display formula that is all of a top-level paragraph: only that one
+// can scroll sideways, so only it stops shrinking at kMathMinDisplayScale.
+// (+56 is reserved by QuoteNodeProperty in the callout PR.)
+constexpr int MathScrollableProperty = QTextFormat::UserProperty + 57;
 // YAML front matter (segment 0). Simple `key: value` lines are shown the way
 // GitHub renders them, as a two-column key/value table edited in place; the
 // cells hold the source text and save back through frontMatterMarkdown().
@@ -311,6 +316,17 @@ void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
     renderer = std::make_shared<QSvgRenderer>(svg.toUtf8());
   }
   renderer->render(&painter, rect);
+}
+
+// A formula wider than its room shrinks to fit. A scrollable display formula
+// (MathScrollableProperty) stops shrinking at kMathMinDisplayScale and scrolls
+// sideways instead (#48), so a very long one stays readable; every other
+// formula (inline, or in a quote, list or table) keeps fitting its room.
+constexpr qreal kMathMinDisplayScale = 0.75;
+qreal mathScale(qreal full, qreal available, bool scrollable) {
+  if (full <= available || full <= 0) return 1.0;
+  const qreal fit = available / full;
+  return scrollable ? qMax(fit, kMathMinDisplayScale) : fit;
 }
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
@@ -495,7 +511,8 @@ QString displayMathMarkdown(const QTextFormat& format) {
 // The format text typed next to a formula gets: its marks, not the formula.
 QTextCharFormat plainAfterMath(QTextCharFormat format) {
   format.clearProperty(QTextFormat::ObjectType);
-  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty}) format.clearProperty(property);
+  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty, MathScrollableProperty})
+    format.clearProperty(property);
   format.setVerticalAlignment(QTextCharFormat::AlignNormal);
   return format;
 }
@@ -1152,9 +1169,9 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   blockImage->measure=inlineImage->measure;
   document_->documentLayout()->registerHandler(BlockImageObjectType,blockImage);
   auto* mathObject = new RawPreviewObject(this);
-  mathObject->measure = [this](const QTextFormat& format) { return mathObjectSize(format); };
-  mathObject->paint = [this](QPainter* painter, const QRectF& rect, const QTextFormat& format) {
-    paintMathObject(painter, rect, format);
+  mathObject->measureAt = [this](int position, const QTextFormat& format) { return mathObjectSize(format, position); };
+  mathObject->paintAt = [this](QPainter* painter, const QRectF& rect, int position, const QTextFormat& format) {
+    paintMathObject(painter, rect, format, position);
   };
   document_->documentLayout()->registerHandler(MathObjectType, mathObject);
   document_->setDocumentMargin(0);
@@ -1838,6 +1855,14 @@ struct DocumentView::BuildContext {
     }
     openBlock(format, segment);
     insertRuns(cursor, runs, bodyFormat());
+    // Only a top-level paragraph that is one display formula can scroll.
+    if (displayMath && depth == 0 && quoteDepth == 0 && currentListDepth < 0) {
+      QTextCursor math(cursor.block());
+      math.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      QTextCharFormat scrollable;
+      scrollable.setProperty(MathScrollableProperty, true);
+      math.mergeCharFormat(scrollable);
+    }
   }
 
   void insertHeadingBlock(const QJsonObject& block, int segment) {
@@ -2064,7 +2089,8 @@ struct DocumentView::BuildContext {
                                            : QStringLiteral("\u2610  "))
           : ordered ? QStringLiteral("%1. ").arg(start + index)
                     : (depth > 0 ? QStringLiteral("\u25e6  ") : QStringLiteral("\u2022  "));
-      format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+      const qreal markerWidth = QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker);
+      format.setTextIndent(task ? -qMin<qreal>(22.0, markerWidth) : -markerWidth);
       item.setBlockFormat(format);
       item.insertText(marker, listMarkerFormat());
     }
@@ -2534,6 +2560,33 @@ QRectF DocumentView::codeTextBounds(const QTextBlock& block, const QRectF& block
   return QRectF(blockRect.left(), top, blockRect.width(), bottom - top);
 }
 
+// The width of the display formula that is all of a top-level paragraph,
+// when it is wider than the column; 0 otherwise. Only such a paragraph owns
+// its node, so scrolling it moves nothing else.
+qreal DocumentView::overflowingDisplayMathWidth(const QTextBlock& block) const {
+  if (!scrollableDisplayMathBlock(block)) return 0;
+  const QTextFragment math = singleMathFragment(block);
+  const qreal natural = mathObjectSize(math.charFormat(), math.position()).width();
+  return natural > contentWidth() ? natural : 0;
+}
+
+// Whether the block is a top-level paragraph that is one display formula
+// (marked scrollable, unless requireMark is false); anything else must fit
+// its room instead of overflowing.
+bool DocumentView::scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark) const {
+  if (!block.isValid()) return false;
+  const QTextBlockFormat format = block.blockFormat();
+  if (format.intProperty(RoleProperty) != RoleBody || format.intProperty(QuoteDepthProperty) > 0 ||
+      format.hasProperty(ListDepthProperty) || format.hasProperty(TableRowProperty))
+    return false;
+  const int node = format.intProperty(NodeProperty);
+  for (const QTextBlock& other : {block.previous(), block.next()})
+    if (other.isValid() && other.blockFormat().intProperty(NodeProperty) == node) return false;
+  const QTextFragment math = singleMathFragment(block);
+  return math.isValid() && math.charFormat().boolProperty(MathDisplayProperty) &&
+         (!requireMark || math.charFormat().boolProperty(MathScrollableProperty));
+}
+
 qreal DocumentView::horizontalScrollForNode(int node) const {
   for (const auto& region : horizontalRegions_) {
     if (region.node == node) return region.scroll;
@@ -2569,7 +2622,7 @@ void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF& 
 
 void DocumentView::clipHorizontalRegion(QPainter& painter, const HorizontalRegion& region) const {
   painter.setClipRect(region.rect, Qt::IntersectClip);
-  if (region.copy.isEmpty()) {
+  if (region.copy.isEmpty() && region.rounded) {
     qreal width = region.rect.width();
     for (const auto& table : tableBoxes_) {
       if (qAbs(table.rect.top() - region.rect.top()) < 0.5) {
@@ -2640,6 +2693,19 @@ void DocumentView::rebuildDecorations() {
       calloutKindHere = blockCalloutKind(block);
     }
 
+    if (const qreal natural = overflowingDisplayMathWidth(block); natural > width) {
+      // A display formula that still overflows at its smallest scale scrolls
+      // like a code block, with the thumb under it and no track.
+      HorizontalRegion region;
+      region.node = format.intProperty(NodeProperty);
+      region.rounded = false;
+      region.rect = QRectF(0, blockRect.top(), width, blockRect.height());
+      region.maximum = natural - width;
+      region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
+      region.track = QRectF(12, blockRect.bottom() - 2, qMax<qreal>(24, width - 24), 4);
+      updateHorizontalThumb(region.thumb, region.track, width, natural, region.scroll, region.maximum, 24);
+      horizontalRegions_.append(region);
+    }
     const bool isCodeBlock = role == RoleCode && !format.boolProperty(FrontMatterProperty);
     QRectF codeOuterRect;
     if (isCodeBlock) {
@@ -3048,12 +3114,14 @@ void DocumentView::paintEvent(QPaintEvent*) {
   if (cursor_.hasSelection() && !searchOwnedSelection) {
     addSelection(cursor_, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText));
   }
-  // CSS disc/circle markers are geometric shapes, not the much smaller bullet
-  // glyph in Segoe UI Variable. Hide only the generated marker's ink through
-  // the transient paint context; retain its document positions and list-editing
-  // semantics. Visit visible blocks only, including after incremental edits.
+  // CSS disc/circle markers and task checkboxes are geometric shapes, not
+  // font-dependent glyphs whose fallback width can clip past x=0. Hide only
+  // the generated marker's ink through the transient paint context; retain
+  // its document positions and list-editing semantics.
   struct VisibleBullet { QPointF centre; bool nested; QColor colour; };
+  struct VisibleCheckbox { QRectF rect; bool checked; QColor colour; };
   QVector<VisibleBullet> bullets;
+  QVector<VisibleCheckbox> checkboxes;
   auto* textLayout = document_->documentLayout();
   const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
   for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
@@ -3061,8 +3129,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     if (bounds.top() > context.clip.bottom()) break;
     const auto format = block.blockFormat();
     if (!block.isVisible() || !bounds.intersects(context.clip) ||
-        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty) ||
-        format.hasProperty(TaskCheckedProperty)) continue;
+        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty)) continue;
     auto fragment = block.begin().fragment();
     if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
     auto* lines = block.layout();
@@ -3076,12 +3143,19 @@ void DocumentView::paintEvent(QPaintEvent*) {
     context.selections.append(hidden);
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
+    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
     QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
     if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
-    bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
-                           bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2),
-                    format.intProperty(ListDepthProperty) > 0, colour});
+    if (format.hasProperty(TaskCheckedProperty)) {
+      const qreal size = 14;
+      const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
+      checkboxes.append({QRectF(left, centerY - size / 2, size, size),
+                         format.boolProperty(TaskCheckedProperty), colour});
+    } else {
+      bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
+                      format.intProperty(ListDepthProperty) > 0, colour});
+    }
   }
   // Paint scrolling blocks separately so horizontal movement never moves the
   // reading column, neighbouring prose, or the code-copy button.
@@ -3106,6 +3180,31 @@ void DocumentView::paintEvent(QPaintEvent*) {
     if (local.clip.isEmpty()) { painter.restore(); continue; }
     document_->documentLayout()->draw(&painter, local);
     painter.restore();
+    // Subtle edge fades on horizontally overflowing display formulas so clipped
+    // ends visibly invite sideways scrolling.
+    if (!region.rounded && region.maximum > 0) {
+      const qreal fade = qMin<qreal>(20, region.rect.width() / 6);
+      const QColor bg = theme::surface();
+      QColor clear = bg;
+      clear.setAlpha(0);
+      painter.save();
+      painter.setPen(Qt::NoPen);
+      if (region.scroll < region.maximum - 0.5) {
+        const QRectF rightEdge(region.rect.right() - fade, region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(rightEdge.left(), 0, rightEdge.right(), 0);
+        grad.setColorAt(0, clear);
+        grad.setColorAt(1, bg);
+        painter.fillRect(rightEdge, grad);
+      }
+      if (region.scroll > 0.5) {
+        const QRectF leftEdge(region.rect.left(), region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(leftEdge.left(), 0, leftEdge.right(), 0);
+        grad.setColorAt(0, bg);
+        grad.setColorAt(1, clear);
+        painter.fillRect(leftEdge, grad);
+      }
+      painter.restore();
+    }
   }
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
@@ -3114,6 +3213,25 @@ void DocumentView::paintEvent(QPaintEvent*) {
     painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
     const qreal radius = bullet.nested ? 2.5 : 3;
     painter.drawEllipse(bullet.centre, radius, radius);
+  }
+  for (const auto& box : checkboxes) {
+    if (box.checked) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme::primaryFill());
+      painter.drawRoundedRect(box.rect, 3.5, 3.5);
+      QPen check(theme::surface(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      painter.setPen(check);
+      painter.setBrush(Qt::NoBrush);
+      QPainterPath tick;
+      tick.moveTo(box.rect.left() + 3.4, box.rect.top() + 7.2);
+      tick.lineTo(box.rect.left() + 6.0, box.rect.top() + 9.8);
+      tick.lineTo(box.rect.left() + 10.7, box.rect.top() + 4.4);
+      painter.drawPath(tick);
+    } else {
+      painter.setPen(QPen(theme::borderStrong(), 1.3));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(box.rect.adjusted(0.65, 0.65, -0.65, -0.65), 3.5, 3.5);
+    }
   }
   painter.restore();
   paintCaret(painter);
@@ -4815,6 +4933,10 @@ void DocumentView::ensureCaretVisible() {
   if (caret.isEmpty()) return;
   for (const auto& region : horizontalRegions_) {
     if (region.node != cursor_.blockFormat().intProperty(NodeProperty) || region.maximum <= 0) continue;
+    // A scrolling formula is one character: its caret sits at either end, so
+    // following it would only throw the view to an edge (after an edit, to
+    // the far right). Keep where the reader scrolled it.
+    if (!region.rounded) break;
     qreal offset = region.scroll;
     if (caret.left() < 16) offset = qMax<qreal>(0, offset + caret.left() - 16);
     else if (caret.left() > region.rect.width() - 24) offset = qMin(region.maximum, offset + caret.left() - region.rect.width() + 24);
@@ -5951,7 +6073,8 @@ QImage DocumentView::decodedImage(const QString& path) {
   return image;
 }
 
-QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int, const QTextFormat& format) {
+QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int position, const QTextFormat& format) {
+  if (measureAt) return measureAt(position, format);
   return measure ? measure(format) : QSizeF();
 }
 
@@ -6326,6 +6449,14 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
   // Refresh just this paragraph's inline pills; later paragraphs translate.
   for(int i=inlineBoxes_.size()-1;i>=0;--i){auto& box=inlineBoxes_[i];if(box.rect.center().y()>=old.top() && box.rect.center().y()<=old.bottom())inlineBoxes_.removeAt(i);else if(box.rect.top()>=old.bottom()-0.1)box.rect.translate(0,delta);}
   appendInlineCodeBoxes(block, rect);
+  // A formula that starts or stops overflowing gains or loses its scroll region.
+  const int node = block.blockFormat().intProperty(NodeProperty);
+  const bool scrolling = std::any_of(horizontalRegions_.cbegin(), horizontalRegions_.cend(),
+                                     [&](const HorizontalRegion& region) { return region.node == node && !region.rounded; });
+  if (scrolling || overflowingDisplayMathWidth(block) > 0) {
+    rebuildDecorations(); updateScrollRange(); layoutRawSurfaces(); viewport()->update();
+    return;
+  }
   if (block.blockFormat().intProperty(RoleProperty) == RoleCode &&
       !block.blockFormat().boolProperty(FrontMatterProperty)) {
     const QRectF textBounds = codeTextBounds(block, rect);
@@ -6422,7 +6553,25 @@ QTextCharFormat DocumentView::mathFormat(const QTextCharFormat& base, const QStr
   return format;
 }
 
-QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
+// The scrollable mark counts only while its paragraph still is a lone
+// top-level display formula (an edit can nest it or add text beside it).
+bool DocumentView::mathScrolls(const QTextFormat& format, int position) const {
+  if (!format.boolProperty(MathDisplayProperty) || !format.boolProperty(MathScrollableProperty)) return false;
+  return position < 0 || scrollableDisplayMathBlock(document_->findBlock(position));
+}
+
+// The room a display formula has: the column less its paragraph's quote and
+// list indents.
+qreal DocumentView::mathAvailableWidth(int position) const {
+  qreal width = contentWidth();
+  if (position >= 0) {
+    const QTextBlock block = document_->findBlock(position);
+    if (block.isValid()) width -= block.blockFormat().leftMargin() + block.blockFormat().rightMargin();
+  }
+  return qMax<qreal>(1, width);
+}
+
+QSizeF DocumentView::mathObjectSize(const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -6431,19 +6580,21 @@ QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
   if (!metrics.ok) {
     const QFontMetricsF label(theme::monoFont(kCode));
     const QString text = mathMarkdown(format);
-    return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
+    return QSizeF(qMin<qreal>(display ? mathAvailableWidth(position) : contentWidth(), label.horizontalAdvance(text) + 12),
+                  font.ascent() + font.descent());
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal available = display ? mathAvailableWidth(position) : contentWidth();
+  const qreal scale = mathScale(full, available, mathScrolls(format, position));
   // A numbered display formula spans the line: body centered, tag at the right.
-  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
+  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(available, full * scale) : full * scale,
                              (metrics.ascent + metrics.depth) * scale + 16);
   // AlignBaseline puts font.descent() below the baseline; a deeper formula
   // (a fraction) draws its last pixels into the line gap.
   return QSizeF(full * scale, metrics.ascent * scale + font.descent());
 }
 
-void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const {
+void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -6466,7 +6617,7 @@ void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const 
     return;
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal scale = mathScale(full, display ? mathAvailableWidth(position) : contentWidth(), mathScrolls(format, position));
   painter->save();
   painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
   painter->scale(scale, scale);
@@ -6507,7 +6658,7 @@ QRectF DocumentView::mathObjectViewportRect(int position) const {
   const QTextLine line = block.layout()->lineForTextPosition(local);
   if (!line.isValid()) return {};
   const QRectF bounds = document_->documentLayout()->blockBoundingRect(block);
-  const QSizeF size = mathObjectSize(format);
+  const QSizeF size = mathObjectSize(format, position);
   const qreal left = bounds.left() + line.cursorToX(local) - horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
   const qreal top = bounds.top() + line.y() + line.ascent() - (size.height() - QFontMetricsF(format.font()).descent());
   return QRectF(left + contentLeft(), top + topPadding() - verticalScrollBar()->value(), size.width(), size.height());
@@ -6669,6 +6820,10 @@ void DocumentView::commitMathEditor(bool apply) {
       QTextCharFormat changed = format;
       changed.setProperty(MathTexProperty, tex);
       changed.clearProperty(MathSourceProperty);
+      // Re-decide the scrollable mark: a formula just inserted on its own
+      // top-level line gets it, one that no longer stands alone loses it.
+      changed.setProperty(MathScrollableProperty, true);
+      if (!scrollableDisplayMathBlock(document_->findBlock(position), false)) changed.clearProperty(MathScrollableProperty);
       if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
       letLineFitMath(target);
       target.setCharFormat(changed);
