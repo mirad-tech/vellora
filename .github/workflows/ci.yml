@@ -98,7 +98,7 @@ jobs:
         if: steps.qt-cache.outputs.cache-hit != 'true'
         uses: jurplel/install-qt-action@v4
         with:
-          dir: ${{ runner.temp }}/Qt
+          dir: ${{ runner.temp }}
           version: '6.12.1'
           host: 'windows'
           target: 'desktop'
