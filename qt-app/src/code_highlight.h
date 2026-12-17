@@ -6,8 +6,9 @@
 #include <QTextLayout>
 
 namespace codehighlight {
-// Display lexers for the legacy seven language groups: Bash, CSS, JavaScript,
-// JSON, Markdown, TypeScript and XML/HTML, including their registered aliases.
+// Display lexers for Bash, CSS, JavaScript, JSON, Markdown, TypeScript and
+// XML/HTML (the legacy seven), plus C, C++, Go, Java, Python and Rust,
+// including their common aliases.
 // This is lexical colouring, not a complete highlight.js grammar interpreter.
 // Empty, unknown and plaintext language tags return no spans. Input offsets are
 // UTF-16 offsets, including QTextBlock's U+2028 line separators, unchanged.
