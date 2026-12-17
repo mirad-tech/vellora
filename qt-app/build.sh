@@ -61,6 +61,16 @@ export CARGO_TARGET_DIR="$cargo_target_dir"
 cargo_args=(build --manifest-path "$native/Cargo.toml" --locked -p vellora-bridge)
 [[ "$spec" == release ]] && cargo_args+=(--release)
 qmake_extra=()
+if [[ "${VELLORA_CCACHE:-0}" == 1 ]] && command -v ccache >/dev/null 2>&1; then
+  if [[ "$macos" == 1 ]]; then
+    cc_bin="$(xcrun --find clang 2>/dev/null || command -v clang)"
+    cxx_bin="$(xcrun --find clang++ 2>/dev/null || command -v clang++)"
+  else
+    cc_bin="$(command -v gcc || command -v cc)"
+    cxx_bin="$(command -v g++ || command -v c++)"
+  fi
+  qmake_extra+=("QMAKE_CC=ccache $cc_bin" "QMAKE_CXX=ccache $cxx_bin" "QMAKE_LINK=$cxx_bin")
+fi
 if [[ "$universal" == 1 ]]; then
   [[ "$macos" == 1 ]] || { echo "--universal is for macOS only." >&2; exit 2; }
   for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -83,7 +93,7 @@ if [[ "$run_tests" == 1 ]]; then
 fi
 
 build_qt_project() {
-  local pro="$1" output="$2" test_hooks="${3:-0}" defines bundle=()
+  local pro="$1" output="$2" test_hooks="${3:-0}" make_jobs="${4:-$jobs}" defines bundle=()
   mkdir -p "$output"
   (
     cd "$output"
@@ -95,53 +105,140 @@ build_qt_project() {
     [[ "$macos" == 1 && "$test_hooks" == 1 ]] && bundle=('CONFIG-=app_bundle')
     "$QMAKE" "$pro" "$defines" "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$bridge" \
       ${PREFIX:+"PREFIX=$PREFIX"} ${qmake_extra[@]+"${qmake_extra[@]}"} ${bundle[@]+"${bundle[@]}"}
-    make -j"$jobs"
+    make -j"$make_jobs"
   )
+}
+
+# Build independent qmake projects concurrently (bash 3.2-compatible for macOS).
+# Each entry is "pro|output|test_hooks".
+build_qt_projects_parallel() {
+  local limit="$1" make_jobs="$2"
+  shift 2
+  (( limit < 1 )) && limit=1
+  (( make_jobs < 1 )) && make_jobs=1
+  local pids=() labels=() logs=() exits=() failed=()
+  local entry pro output hooks log exit_file idx pid new_pids new_labels new_logs new_exits status
+  reap_finished() {
+    local block="${1:-0}"
+    while [[ ${#pids[@]} -gt 0 ]]; do
+      local reaped=0
+      new_pids=(); new_labels=(); new_logs=(); new_exits=()
+      for (( idx=0; idx<${#pids[@]}; idx++ )); do
+        pid="${pids[$idx]}"
+        exit_file="${exits[$idx]}"
+        if [[ -f "$exit_file" ]]; then
+          wait "$pid" || true
+          status="$(cat "$exit_file")"
+          rm -f "$exit_file"
+          echo "==> Built ${labels[$idx]} (exit $status)"
+          [[ -f "${logs[$idx]}" ]] && cat "${logs[$idx]}"
+          [[ "$status" == 0 ]] || failed+=("${labels[$idx]}: $status")
+          reaped=1
+        else
+          new_pids+=("$pid")
+          new_labels+=("${labels[$idx]}")
+          new_logs+=("${logs[$idx]}")
+          new_exits+=("$exit_file")
+        fi
+      done
+      pids=("${new_pids[@]+"${new_pids[@]}"}")
+      labels=("${new_labels[@]+"${new_labels[@]}"}")
+      logs=("${new_logs[@]+"${new_logs[@]}"}")
+      exits=("${new_exits[@]+"${new_exits[@]}"}")
+      if [[ "$block" == 0 || "$reaped" == 1 || ${#pids[@]} -eq 0 ]]; then
+        break
+      fi
+      sleep 0.1
+    done
+  }
+  for entry in "$@"; do
+    while [[ ${#pids[@]} -ge "$limit" ]]; do
+      reap_finished 1
+    done
+    IFS='|' read -r pro output hooks <<<"$entry"
+    mkdir -p "$output"
+    log="$output/build.log"
+    exit_file="$output/.build.exit"
+    rm -f "$exit_file" "$exit_file.tmp"
+    (
+      set +e
+      build_qt_project "$pro" "$output" "${hooks:-0}" "$make_jobs" >"$log" 2>&1
+      rc=$?
+      printf '%s\n' "$rc" >"$exit_file.tmp"
+      mv -f "$exit_file.tmp" "$exit_file"
+    ) &
+    pids+=("$!")
+    labels+=("$pro")
+    logs+=("$log")
+    exits+=("$exit_file")
+  done
+  while [[ ${#pids[@]} -gt 0 ]]; do
+    reap_finished 1
+  done
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    printf 'Qt build failed: %s\n' "${failed[*]}" >&2
+    exit 1
+  fi
 }
 
 # The math renderer, built once and linked by the app and every suite.
 build_qt_project "$native/third_party/microtex/microtex.pro" "$build_root/microtex"
-build_qt_project "$project/vellora.pro" "$build_root/app"
+if [[ "$run_tests" == 1 ]]; then
+  core_conc=2
+  (( jobs < 2 )) && core_conc=1
+  core_make_jobs=$(( (jobs + core_conc - 1) / core_conc ))
+  build_qt_projects_parallel "$core_conc" "$core_make_jobs" \
+    "$project/vellora.pro|$build_root/app|0" \
+    "$project/vellora.pro|$build_root/test-app|1" \
+    "$project/tests/test_lib_docview.pro|$build_root/test-lib-docview|0" \
+    "$project/tests/test_lib_app.pro|$build_root/test-lib-app|0"
+else
+  build_qt_project "$project/vellora.pro" "$build_root/app"
+fi
 if [[ "$macos" == 1 ]]; then exe="$build_root/app/Vellora.app/Contents/MacOS/Vellora"
 else exe="$build_root/app/vellora"; fi
 [[ -x "$exe" ]] || { echo "Missing built app: $exe" >&2; exit 1; }
 
 if [[ "$run_tests" == 1 ]]; then
-  build_qt_project "$project/vellora.pro" "$build_root/test-app" 1
-  # The sources the suites without test-hook macros of their own share, compiled
-  # once (tests/test_docview.pri explains VELLORA_TEST_LIB).
-  build_qt_project "$project/tests/test_lib_docview.pro" "$build_root/test-lib-docview"
-  build_qt_project "$project/tests/test_lib_app.pro" "$build_root/test-lib-app"
   # project:output directory:executable, the same suites as build.ps1.
+  # Slowest suites listed first (LPT scheduling) for parallel execution.
   suites=(
     "regressions:tests:vellora-regressions"
-    "accessibility_regressions:accessibility-tests:vellora-accessibility-regressions"
-    "serialization_regressions:serialization-tests:vellora-serialization-regressions"
-    "code_copy_regressions:code-copy-tests:vellora-code-copy-regressions"
     "conflict_regressions:conflict-tests:vellora-conflict-regressions"
-    "feedback_document_regressions:feedback-document-tests:vellora-feedback-document-regressions"
-    "focused_ui_feedback:focused-ui-tests:vellora-focused-ui-feedback"
-    "parity_document_regressions:parity-document-tests:vellora-parity-document-regressions"
-    "chrome_accessibility_regressions:chrome-accessibility-tests:vellora-chrome-accessibility-regressions"
-    "chrome_ui_regressions:chrome-ui-tests:vellora-chrome-ui-regressions"
-    "highlight_parity:highlight-parity-tests:vellora-highlight-parity"
-    "body_layout_regressions:body-layout-tests:vellora-body-layout-regressions"
-    "ime_raw_regressions:ime-raw-tests:vellora-ime-raw-regressions"
-    "fidelity_regressions:fidelity-tests:vellora-fidelity-regressions"
-    "theme_regressions:theme-tests:vellora-theme-regressions"
-    "rename_regressions:rename-tests:vellora-rename-regressions"
-    "file_tree_regressions:file-tree-tests:vellora-file-tree-regressions"
     "i18n_regressions:i18n-tests:vellora-i18n-regressions"
     "settings_regressions:settings-tests:vellora-settings-regressions"
     "wikilink_regressions:wikilink-tests:vellora-wikilink-regressions"
+    "code_copy_regressions:code-copy-tests:vellora-code-copy-regressions"
+    "chrome_ui_regressions:chrome-ui-tests:vellora-chrome-ui-regressions"
+    "ime_raw_regressions:ime-raw-tests:vellora-ime-raw-regressions"
+    "file_tree_regressions:file-tree-tests:vellora-file-tree-regressions"
+    "focused_ui_feedback:focused-ui-tests:vellora-focused-ui-feedback"
+    "fidelity_regressions:fidelity-tests:vellora-fidelity-regressions"
+    "theme_regressions:theme-tests:vellora-theme-regressions"
+    "rename_regressions:rename-tests:vellora-rename-regressions"
+    "body_layout_regressions:body-layout-tests:vellora-body-layout-regressions"
+    "accessibility_regressions:accessibility-tests:vellora-accessibility-regressions"
+    "serialization_regressions:serialization-tests:vellora-serialization-regressions"
+    "feedback_document_regressions:feedback-document-tests:vellora-feedback-document-regressions"
+    "chrome_accessibility_regressions:chrome-accessibility-tests:vellora-chrome-accessibility-regressions"
+    "parity_document_regressions:parity-document-tests:vellora-parity-document-regressions"
+    "highlight_parity:highlight-parity-tests:vellora-highlight-parity"
   )
   # VELLORA_QT_SUITES="regressions theme_regressions" limits the run.
   selected="${VELLORA_QT_SUITES:-}"
+  suite_build_entries=()
+  active_suites=()
   for suite in "${suites[@]}"; do
     IFS=: read -r pro out _ <<<"$suite"
     [[ -z "$selected" || " $selected " == *" $pro "* ]] || continue
-    build_qt_project "$project/tests/$pro.pro" "$build_root/$out"
+    suite_build_entries+=("$project/tests/$pro.pro|$build_root/$out|0")
+    active_suites+=("$suite")
   done
+  if [[ ${#suite_build_entries[@]} -gt 0 ]]; then
+    suite_conc="$jobs"
+    (( suite_conc > 4 )) && suite_conc=4
+    build_qt_projects_parallel "$suite_conc" 1 "${suite_build_entries[@]}"
+  fi
   failed=()
   export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
   # macOS: /var/folders (the temp folder) is a symlink to /private/var, and the
@@ -150,16 +247,68 @@ if [[ "$run_tests" == 1 ]]; then
     TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)/"
     export TMPDIR
   fi
-  for suite in "${suites[@]}"; do
+  test_jobs="${VELLORA_TEST_JOBS:-$jobs}"
+  (( test_jobs > 4 )) && test_jobs=4
+  (( test_jobs < 1 )) && test_jobs=1
+  t_pids=() t_pros=() t_outs=() t_exits=()
+  reap_tests() {
+    local block="${1:-0}"
+    while [[ ${#t_pids[@]} -gt 0 ]]; do
+      local reaped=0 idx pid status exit_file
+      local np=() npro=() nout=() nexit=()
+      for (( idx=0; idx<${#t_pids[@]}; idx++ )); do
+        pid="${t_pids[$idx]}"
+        exit_file="${t_exits[$idx]}"
+        if [[ -f "$exit_file" ]]; then
+          wait "$pid" || true
+          status="$(cat "$exit_file")"
+          rm -f "$exit_file"
+          if [[ -f "${t_outs[$idx]}/results.txt" ]]; then
+            cat "${t_outs[$idx]}/results.txt"
+          elif [[ -f "${t_outs[$idx]}/run.log" ]]; then
+            cat "${t_outs[$idx]}/run.log"
+          fi
+          [[ "$status" == 0 ]] || failed+=("${t_pros[$idx]}: $status")
+          reaped=1
+        else
+          np+=("$pid")
+          npro+=("${t_pros[$idx]}")
+          nout+=("${t_outs[$idx]}")
+          nexit+=("$exit_file")
+        fi
+      done
+      t_pids=("${np[@]+"${np[@]}"}")
+      t_pros=("${npro[@]+"${npro[@]}"}")
+      t_outs=("${nout[@]+"${nout[@]}"}")
+      t_exits=("${nexit[@]+"${nexit[@]}"}")
+      if [[ "$block" == 0 || "$reaped" == 1 || ${#t_pids[@]} -eq 0 ]]; then
+        break
+      fi
+      sleep 0.1
+    done
+  }
+  for suite in "${active_suites[@]+"${active_suites[@]}"}"; do
     IFS=: read -r pro out bin <<<"$suite"
-    [[ -z "$selected" || " $selected " == *" $pro "* ]] || continue
+    while [[ ${#t_pids[@]} -ge "$test_jobs" ]]; do
+      reap_tests 1
+    done
     output="$build_root/$out"
-    set +e
-    "$output/$bin" -o "$output/results.xml,junitxml" -o "$output/results.txt,txt"
-    status=$?
-    set -e
-    [[ -f "$output/results.txt" ]] && cat "$output/results.txt"
-    [[ "$status" == 0 ]] || failed+=("$pro: $status")
+    exit_file="$output/.test.exit"
+    rm -f "$exit_file" "$exit_file.tmp"
+    (
+      set +e
+      "$output/$bin" -o "$output/results.xml,junitxml" -o "$output/results.txt,txt" >"$output/run.log" 2>&1
+      rc=$?
+      printf '%s\n' "$rc" >"$exit_file.tmp"
+      mv -f "$exit_file.tmp" "$exit_file"
+    ) &
+    t_pids+=("$!")
+    t_pros+=("$pro")
+    t_outs+=("$output")
+    t_exits+=("$exit_file")
+  done
+  while [[ ${#t_pids[@]} -gt 0 ]]; do
+    reap_tests 1
   done
   if [[ ${#failed[@]} -gt 0 ]]; then
     printf 'Qt regressions failed: %s\n' "${failed[*]}" >&2

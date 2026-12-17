@@ -4,9 +4,9 @@ QT += svg network
 # A suite that sets VELLORA_TEST_LIB (docview or app) before including this file
 # links the shared sources below from tests/test_lib_<name>.pro, which
 # build.ps1 / build.sh build once into <build root>/test-lib-<name> with this
-# same configuration, instead of compiling them again. Only suites that add no
-# DEFINES of their own may share one: the *_TEST_HOOKS macros change what the
-# shared sources compile to (theme.h, motion.h, main_window.h, remote_images.h).
+# same configuration, instead of compiling them again. All *_TEST_HOOKS macros
+# are defined uniformly in test_common.pri so suites that use them share the
+# same library without ODR mismatches.
 !isEmpty(VELLORA_TEST_LIB) {
     VELLORA_TEST_LIB_DIR = $$clean_path($$OUT_PWD/../test-lib-$${VELLORA_TEST_LIB})
     win32 {

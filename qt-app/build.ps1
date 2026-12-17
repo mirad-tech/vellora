@@ -4,6 +4,7 @@ param(
   [switch]$Debug,
   [switch]$Clean,
   [switch]$Test,
+  [switch]$SkipRustTests,
   [string]$QtRoot = $env:QT_ROOT,
   [string]$MsvcRoot = $env:VELLORA_MSVC_ROOT,
   [string]$WindowsSdkRoot = $env:WindowsSdkDir,
@@ -13,7 +14,9 @@ param(
   # Parallel C++ compiles (cl /MP); 1 compiles one file at a time.
   [int]$Jobs = [Environment]::ProcessorCount,
   # Test suite projects built at the same time (each still uses cl /MP).
-  [int]$SuiteJobs = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor($Jobs / 2)))
+  [int]$SuiteJobs = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor($Jobs / 2))),
+  # Qt regression suites executed in parallel (each runs offscreen with isolated state).
+  [int]$TestJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -49,7 +52,7 @@ if (!$Debug) { $cargoArgs += '--release' }
 if ($LASTEXITCODE -ne 0) { throw "Rust bridge build failed: $LASTEXITCODE" }
 $bridge = Join-Path $CargoTargetDir $spec
 if (!(Test-Path -LiteralPath (Join-Path $bridge 'vellora_bridge.lib'))) { throw "Missing newly built bridge: $bridge" }
-if ($Test) {
+if ($Test -and !$SkipRustTests) {
   & cargo test --manifest-path (Join-Path $native 'Cargo.toml') --locked -p vellora-core -p vellora-md -p vellora-bridge
   if ($LASTEXITCODE -ne 0) { throw "Rust regressions failed: $LASTEXITCODE" }
 }
@@ -87,18 +90,22 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
     }
   } finally { Pop-Location }
 }
-# Independent projects (the suites): qmake one at a time, then up to $SuiteJobs
-# nmake runs at once, each logging to build.log in its own output directory,
-# which is printed whole when that project finishes.
-function Build-QtProjects([object[]]$Projects) {
-  foreach ($p in $Projects) { Initialize-QtProject $p.Pro $p.Output }
+# Independent projects: qmake one at a time, then up to $Concurrency nmake runs
+# at once, each logging to build.log in its own output directory, which is
+# printed whole when that project finishes.
+function Build-QtProjects([object[]]$Projects, [int]$Concurrency = $SuiteJobs) {
+  foreach ($p in $Projects) {
+    $hooks = if ($p.ContainsKey('TestHooks')) { [bool]$p.TestHooks } else { $false }
+    Initialize-QtProject $p.Pro $p.Output $hooks
+  }
   # A list, not an array: the block below runs in its own scope.
   $failed = [Collections.Generic.List[string]]::new()
+  $limit = [Math]::Max(1, $Concurrency)
   Use-ParallelCl {
     $queue = [Collections.Generic.Queue[object]]::new([object[]]$Projects)
     $running = @()
     while ($queue.Count -or $running.Count) {
-      while ($queue.Count -and $running.Count -lt [Math]::Max(1, $SuiteJobs)) {
+      while ($queue.Count -and $running.Count -lt $limit) {
         $p = $queue.Dequeue()
         $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c nmake /NOLOGO > build.log 2>&1')
         $info.WorkingDirectory = $p.Output
@@ -106,7 +113,7 @@ function Build-QtProjects([object[]]$Projects) {
         $running += [pscustomobject]@{ Project = $p; Process = [Diagnostics.Process]::Start($info) }
       }
       $done = @($running | Where-Object { $_.Process.HasExited })
-      if (!$done.Count) { Start-Sleep -Milliseconds 200; continue }
+      if (!$done.Count) { Start-Sleep -Milliseconds 150; continue }
       foreach ($r in $done) {
         $r.Process.WaitForExit()
         $log = Join-Path $r.Project.Output 'build.log'
@@ -121,55 +128,95 @@ function Build-QtProjects([object[]]$Projects) {
   if ($failed.Count) { throw ("Qt build failed: " + ($failed -join '; ')) }
 }
 # The math renderer, built once and linked by the app and every suite.
-Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') (Join-Path $BuildRoot 'microtex')
-Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'app')
+$microtexDir = Join-Path $BuildRoot 'microtex'
+$microtexLib = Join-Path $microtexDir 'microtex.lib'
+if ($env:VELLORA_REUSE_MICROTEX -eq '1' -and !$Clean -and (Test-Path -LiteralPath $microtexLib) -and (Get-Item -LiteralPath $microtexLib).Length -gt 0) {
+  Write-Host "==> Reusing cached MicroTeX library: $microtexLib"
+} else {
+  Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') $microtexDir
+}
 $exe = Join-Path $BuildRoot 'app\vellora.exe'
+if ($Test) {
+  # app, test-app and the two shared test static libraries are independent once
+  # MicroTeX and the Rust bridge exist; build them concurrently.
+  Build-QtProjects @(
+    @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false },
+    @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'test-app'); TestHooks = $true },
+    @{ Pro = (Join-Path $project 'tests\test_lib_docview.pro'); Output = (Join-Path $BuildRoot 'test-lib-docview'); TestHooks = $false },
+    @{ Pro = (Join-Path $project 'tests\test_lib_app.pro'); Output = (Join-Path $BuildRoot 'test-lib-app'); TestHooks = $false }
+  ) $SuiteJobs
+} else {
+  Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'app')
+}
 if (!(Test-Path -LiteralPath $exe)) { throw "Missing built app: $exe" }
 # Retain the installer script's established input path, never use it as input.
 if ($EmitLegacyOutput) { Copy-Item -LiteralPath $exe -Destination (Join-Path $project 'vellora.exe') -Force }
 if ($Test) {
-  Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'test-app') $true
-  # The sources the suites without test-hook macros of their own share, compiled
-  # once (tests/test_docview.pri explains VELLORA_TEST_LIB).
-  Build-QtProject (Join-Path $project 'tests\test_lib_docview.pro') (Join-Path $BuildRoot 'test-lib-docview')
-  Build-QtProject (Join-Path $project 'tests\test_lib_app.pro') (Join-Path $BuildRoot 'test-lib-app')
+  # Slowest suites listed first (LPT scheduling) so parallel execution finishes
+  # without a long single-suite tail.
   $suites = @(
     @{ Project = 'regressions'; Output = 'tests'; Exe = 'vellora-regressions' },
-    @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions' },
-    @{ Project = 'serialization_regressions'; Output = 'serialization-tests'; Exe = 'vellora-serialization-regressions' },
-    @{ Project = 'code_copy_regressions'; Output = 'code-copy-tests'; Exe = 'vellora-code-copy-regressions' },
     @{ Project = 'conflict_regressions'; Output = 'conflict-tests'; Exe = 'vellora-conflict-regressions' },
-    @{ Project = 'feedback_document_regressions'; Output = 'feedback-document-tests'; Exe = 'vellora-feedback-document-regressions' },
-    @{ Project = 'focused_ui_feedback'; Output = 'focused-ui-tests'; Exe = 'vellora-focused-ui-feedback' },
-    @{ Project = 'parity_document_regressions'; Output = 'parity-document-tests'; Exe = 'vellora-parity-document-regressions' },
-    @{ Project = 'chrome_accessibility_regressions'; Output = 'chrome-accessibility-tests'; Exe = 'vellora-chrome-accessibility-regressions' },
+    @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions' },
+    @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' },
+    @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions' },
+    @{ Project = 'code_copy_regressions'; Output = 'code-copy-tests'; Exe = 'vellora-code-copy-regressions' },
     @{ Project = 'chrome_ui_regressions'; Output = 'chrome-ui-tests'; Exe = 'vellora-chrome-ui-regressions' },
-    @{ Project = 'highlight_parity'; Output = 'highlight-parity-tests'; Exe = 'vellora-highlight-parity' },
-    @{ Project = 'body_layout_regressions'; Output = 'body-layout-tests'; Exe = 'vellora-body-layout-regressions' },
     @{ Project = 'ime_raw_regressions'; Output = 'ime-raw-tests'; Exe = 'vellora-ime-raw-regressions' },
+    @{ Project = 'file_tree_regressions'; Output = 'file-tree-tests'; Exe = 'vellora-file-tree-regressions' },
+    @{ Project = 'focused_ui_feedback'; Output = 'focused-ui-tests'; Exe = 'vellora-focused-ui-feedback' },
     @{ Project = 'fidelity_regressions'; Output = 'fidelity-tests'; Exe = 'vellora-fidelity-regressions' },
     @{ Project = 'theme_regressions'; Output = 'theme-tests'; Exe = 'vellora-theme-regressions' },
     @{ Project = 'rename_regressions'; Output = 'rename-tests'; Exe = 'vellora-rename-regressions' },
-    @{ Project = 'file_tree_regressions'; Output = 'file-tree-tests'; Exe = 'vellora-file-tree-regressions' },
-    @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions' },
-    @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' },
-    @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions' }
+    @{ Project = 'body_layout_regressions'; Output = 'body-layout-tests'; Exe = 'vellora-body-layout-regressions' },
+    @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions' },
+    @{ Project = 'serialization_regressions'; Output = 'serialization-tests'; Exe = 'vellora-serialization-regressions' },
+    @{ Project = 'feedback_document_regressions'; Output = 'feedback-document-tests'; Exe = 'vellora-feedback-document-regressions' },
+    @{ Project = 'chrome_accessibility_regressions'; Output = 'chrome-accessibility-tests'; Exe = 'vellora-chrome-accessibility-regressions' },
+    @{ Project = 'parity_document_regressions'; Output = 'parity-document-tests'; Exe = 'vellora-parity-document-regressions' },
+    @{ Project = 'highlight_parity'; Output = 'highlight-parity-tests'; Exe = 'vellora-highlight-parity' }
   )
-  Build-QtProjects @($suites | ForEach-Object {
-    @{ Pro = (Join-Path $project ("tests\" + $_.Project + '.pro')); Output = (Join-Path $BuildRoot $_.Output) }
-  })
+  # Most suites compile a single .cpp and link against the prebuilt static test
+  # library, so saturate all cores (up to 4) for their compile+link phase.
+  $suiteLinkJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
+  $suiteProjects = foreach ($s in $suites) {
+    @{ Pro = (Join-Path $project ("tests\" + $s.Project + '.pro')); Output = (Join-Path $BuildRoot $s.Output) }
+  }
+  Build-QtProjects @($suiteProjects) $suiteLinkJobs
   $oldPlatform = $env:QT_QPA_PLATFORM
   $oldFontDir = $env:QT_QPA_FONTDIR
   try {
     $env:QT_QPA_PLATFORM = 'offscreen'
     if (!$env:QT_QPA_FONTDIR -and $env:WINDIR) { $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts' }
-    $failedSuites = @()
-    foreach ($suite in $suites) {
-      $output = Join-Path $BuildRoot $suite.Output
-      & (Join-Path $output ($suite.Exe + '.exe')) -o "$(Join-Path $output 'results.xml'),junitxml" -o "$(Join-Path $output 'results.txt'),txt"
-      $suiteExit = $LASTEXITCODE
-      if (Test-Path -LiteralPath (Join-Path $output 'results.txt')) { Get-Content -LiteralPath (Join-Path $output 'results.txt') }
-      if ($suiteExit -ne 0) { $failedSuites += "$($suite.Project): $suiteExit" }
+    $failedSuites = [Collections.Generic.List[string]]::new()
+    $testLimit = [Math]::Max(1, $TestJobs)
+    $testQueue = [Collections.Generic.Queue[object]]::new([object[]]$suites)
+    $runningTests = @()
+    while ($testQueue.Count -or $runningTests.Count) {
+      while ($testQueue.Count -and $runningTests.Count -lt $testLimit) {
+        $suite = $testQueue.Dequeue()
+        $output = Join-Path $BuildRoot $suite.Output
+        $bin = Join-Path $output ($suite.Exe + '.exe')
+        $xml = Join-Path $output 'results.xml'
+        $txt = Join-Path $output 'results.txt'
+        $runLog = Join-Path $output 'run.log'
+        $cmdLine = "/d /c `"`"$bin`" -o `"$xml,junitxml`" -o `"$txt,txt`" > `"$runLog`" 2>&1`""
+        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, $cmdLine)
+        $info.WorkingDirectory = $output
+        $info.UseShellExecute = $false
+        $runningTests += [pscustomobject]@{ Suite = $suite; Output = $output; Process = [Diagnostics.Process]::Start($info) }
+      }
+      $doneTests = @($runningTests | Where-Object { $_.Process.HasExited })
+      if (!$doneTests.Count) { Start-Sleep -Milliseconds 100; continue }
+      foreach ($r in $doneTests) {
+        $r.Process.WaitForExit()
+        $txt = Join-Path $r.Output 'results.txt'
+        $runLog = Join-Path $r.Output 'run.log'
+        if (Test-Path -LiteralPath $txt) { Get-Content -LiteralPath $txt }
+        elseif (Test-Path -LiteralPath $runLog) { Get-Content -LiteralPath $runLog }
+        if ($r.Process.ExitCode -ne 0) { $failedSuites.Add("$($r.Suite.Project): $($r.Process.ExitCode)") }
+      }
+      $runningTests = @($runningTests | Where-Object { !$_.Process.HasExited })
     }
     if ($failedSuites.Count) { throw ("Qt regressions failed: " + ($failedSuites -join '; ')) }
   } finally { $env:QT_QPA_PLATFORM = $oldPlatform; $env:QT_QPA_FONTDIR = $oldFontDir }

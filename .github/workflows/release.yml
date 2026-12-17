@@ -37,6 +37,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+
       - name: Install Qt 6.12.1 MSVC 2022 x64
         uses: jurplel/install-qt-action@v4
         with:
@@ -89,6 +94,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-${{ matrix.arch }}
 
       - name: Install system packages
         run: |
@@ -167,6 +177,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
 
       - name: Install Qt 6.12.1 (macOS)
         uses: jurplel/install-qt-action@v4
