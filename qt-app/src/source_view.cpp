@@ -1,17 +1,15 @@
 #include "source_view.h"
+#include "document_view.h"
 #include "motion.h"
 
-#include <QClipboard>
 #include <QContextMenuEvent>
 #include <QFontMetricsF>
 #include <QMenu>
-#include <QGuiApplication>
 #include <QPalette>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QSignalBlocker>
 #include <QScrollBar>
-#include <QStyleHints>
 
 #include <QTextBlock>
 #include <QTextLayout>
@@ -19,7 +17,6 @@
 #include <QtMath>
 
 #include "theme.h"
-#include "ui_text.h"
 
 namespace {
 // QPlainTextDocumentLayout ignores QTextBlockFormat::lineHeight. Keep the
@@ -96,22 +93,10 @@ void SourceView::setExtraSelections(const QList<QTextEdit::ExtraSelection>& sele
 QVector<QRectF> SourceView::activeSearchMatchRects() const {
   QVector<QRectF> result;
   if (currentSearchMatch_.isNull() || !currentSearchMatch_.hasSelection()) return result;
-  const int end = currentSearchMatch_.selectionEnd();
-  for (QTextBlock block = document()->findBlock(currentSearchMatch_.selectionStart());
-       block.isValid() && block.position() < end; block = block.next()) {
-    const QRectF bounds = blockBoundingGeometry(block).translated(contentOffset());
-    const int start = qMax(0, currentSearchMatch_.selectionStart() - block.position());
-    const int stop = qMin(block.length() - 1, end - block.position());
-    for (int index = 0; index < block.layout()->lineCount(); ++index) {
-      const QTextLine line = block.layout()->lineAt(index);
-      const int from = qMax(start, line.textStart());
-      const int to = qMin(stop, line.textStart() + line.textLength());
-      if (from >= to) continue;
-      const qreal left = line.cursorToX(from), right = line.cursorToX(to);
-      result.append(QRectF(bounds.left() + qMin(left, right), bounds.top() + line.y(),
-                           qAbs(right - left), line.height()));
-    }
-  }
+  doc_layout::forEachLineSliceRect(
+      document(), currentSearchMatch_.selectionStart(), currentSearchMatch_.selectionEnd(),
+      [this](const QTextBlock& block) { return blockBoundingGeometry(block).translated(contentOffset()); },
+      [&](const QTextBlock&, const QRectF& rect) { result.append(rect); });
   return result;
 }
 
@@ -141,11 +126,7 @@ void SourceView::rebuildMargins() {
   // window. Bottom padding must not shorten the editable viewport itself:
   // the user's source workspace extends to the application's lower edge.
   const int layoutWidth = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
-  const int available = qMin(theme::documentMaxWidth(), layoutWidth);
-  const bool narrow = window()->width() < 760;
-  const int padding = narrow ? 20 : theme::documentPaddingInline();
-  const int column = qMax(160, available - padding * 2);
-  const int side = qMax(padding, (layoutWidth - column) / 2);
+  const int side = theme::readingColumn(layoutWidth, window()->width() < 760).side;
   const QMargins wanted(side, topInset_, side, 0);
   if (wanted == viewportMargins()) return;
   setViewportMargins(wanted.left(), wanted.top(), wanted.right(), wanted.bottom());
@@ -206,20 +187,15 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
   styleMenu(&menu);
   const bool editing = !isReadOnly() && !composing_;
   const bool selection = textCursor().hasSelection();
-  auto command = [&](const QString& label, const QKeySequence& keys, bool enabled, auto slot) {
-    QAction* action = menu.addAction(label);
-    action->setShortcut(keys);
-    action->setEnabled(enabled);
-    connect(action, &QAction::triggered, this, slot);
-  };
-  command(ui::tr("撤销"), QKeySequence::Undo, editing && document()->isUndoAvailable(), &QPlainTextEdit::undo);
-  command(ui::tr("重做"), QKeySequence::Redo, editing && document()->isRedoAvailable(),
-          &QPlainTextEdit::redo);
-  menu.addSeparator();
-  command(ui::tr("剪切"), QKeySequence::Cut, editing && selection, &QPlainTextEdit::cut);
-  command(ui::tr("复制"), QKeySequence::Copy, selection, &QPlainTextEdit::copy);
-  command(ui::tr("粘贴"), QKeySequence::Paste, editing && canPaste(), &QPlainTextEdit::paste);
-  command(ui::tr("全选"), QKeySequence::SelectAll, !document()->isEmpty(), &QPlainTextEdit::selectAll);
+  static constexpr void (QPlainTextEdit::*kSlots[])() = {
+      &QPlainTextEdit::undo, &QPlainTextEdit::redo, &QPlainTextEdit::cut,
+      &QPlainTextEdit::copy, &QPlainTextEdit::paste, &QPlainTextEdit::selectAll};
+  doc_layout::addStandardEditActions(
+      menu, {editing && document()->isUndoAvailable(), editing && document()->isRedoAvailable(),
+             editing && selection, selection, editing && canPaste(), !document()->isEmpty()},
+      [this](QAction* action, QKeySequence::StandardKey, int index) {
+        connect(action, &QAction::triggered, this, kSlots[index]);
+      });
   menu.exec(event->globalPos());
 }
 

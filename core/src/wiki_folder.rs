@@ -9,11 +9,10 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde::Serialize;
 
-use crate::file_access::is_markdown_path;
+use crate::file_access::{is_markdown_path, modified_at_ms};
 use crate::i18n::text;
 use crate::reliable_save::{atomic_write, content_digest, SaveFailure};
 use crate::types::{CommandResult, EmptyPayload};
@@ -62,15 +61,6 @@ pub struct TextFile {
   pub size: u64,
 }
 
-fn modified_at_ms(metadata: &fs::Metadata) -> f64 {
-  metadata
-    .modified()
-    .ok()
-    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-    .map(|d| d.as_secs_f64() * 1000.0)
-    .unwrap_or(0.0)
-}
-
 /// Hidden entries (`.git`, `.obsidian`, `.vellora-save-backup-*.md`) hold no
 /// notes of the folder. On Windows an entry with the hidden attribute is
 /// skipped too. A link (on Windows a link or junction reparse point) is always
@@ -110,19 +100,14 @@ fn folder_id(metadata: &fs::Metadata) -> (u64, u64) {
 pub fn list_markdown_files(root: &str) -> CommandResult<FolderListing> {
   let trimmed = root.trim();
   if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("文件夹路径无效。", "Invalid folder path."));
+    return CommandResult::invalid_folder_path();
   }
   let root = match fs::canonicalize(trimmed) {
     Ok(path) if path.is_dir() => path,
-    _ => {
-      return CommandResult::failure(
-        "NOT_FOUND",
-        text("文件夹不存在或已被移动。", "The folder doesn't exist or has been moved."),
-      )
-    }
+    _ => return CommandResult::folder_not_found(),
   };
   let Some(root_text) = root.to_str().map(str::to_owned) else {
-    return CommandResult::failure("INVALID_ARGUMENT", text("文件夹路径无效。", "Invalid folder path."));
+    return CommandResult::invalid_folder_path();
   };
   let mut files = Vec::new();
   let mut truncated = false;
@@ -145,9 +130,7 @@ pub fn list_markdown_files(root: &str) -> CommandResult<FolderListing> {
       let file_name = entry.file_name();
       let Some(name) = file_name.to_str() else { continue };
       let path = entry.path();
-      if path.to_str().is_none() {
-        continue;
-      }
+      let Some(path_text) = path.to_str() else { continue };
       if kind.is_dir() {
         if depth + 1 > MAX_FOLDER_DEPTH || SKIPPED_FOLDERS.iter().any(|skip| name.eq_ignore_ascii_case(skip))
         {
@@ -174,9 +157,8 @@ pub fn list_markdown_files(root: &str) -> CommandResult<FolderListing> {
           truncated = true;
           break 'walk;
         }
-        let Some(text) = path.to_str() else { continue };
         files.push(IndexedFile {
-          path: text.to_owned(),
+          path: path_text.to_owned(),
           modified_at: modified_at_ms(&metadata),
           size: metadata.len(),
         });
@@ -185,13 +167,6 @@ pub fn list_markdown_files(root: &str) -> CommandResult<FolderListing> {
   }
   files.sort_by(|a, b| a.path.cmp(&b.path));
   CommandResult::success(FolderListing { root: root_text, files, truncated })
-}
-
-fn read_failed() -> CommandResult<TextFile> {
-  CommandResult::failure(
-    "READ_FAILED",
-    text("无法读取文件，请检查权限或文件状态。", "Can't read the file. Check its permissions and status."),
-  )
 }
 
 fn too_large() -> CommandResult<TextFile> {
@@ -207,38 +182,30 @@ fn too_large() -> CommandResult<TextFile> {
 pub fn read_text_file(path: &str) -> CommandResult<TextFile> {
   let trimmed = path.trim();
   if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
+    return CommandResult::invalid_file_path();
   }
   // The form the folder listing and opened documents report.
   let given = Path::new(trimmed);
   let canonical = fs::canonicalize(given).unwrap_or_else(|_| given.to_path_buf());
   let path = canonical.as_path();
   if !is_markdown_path(path) {
-    return CommandResult::failure(
-      "UNSUPPORTED_FILE_TYPE",
-      text("只能打开 .md 或 .markdown 文件。", "Only .md or .markdown files can be opened."),
-    );
+    return CommandResult::unsupported_markdown_open();
   }
   let file = match fs::File::open(path) {
     Ok(file) => file,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-      return CommandResult::failure(
-        "NOT_FOUND",
-        text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-      )
-    }
-    Err(_) => return read_failed(),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return CommandResult::file_not_found(),
+    Err(_) => return CommandResult::read_failed(),
   };
   let metadata = match file.metadata() {
     Ok(metadata) if metadata.is_file() => metadata,
-    _ => return read_failed(),
+    _ => return CommandResult::read_failed(),
   };
   if metadata.len() > MAX_TEXT_FILE_BYTES {
     return too_large();
   }
   let mut bytes = Vec::with_capacity(metadata.len() as usize);
   if file.take(MAX_TEXT_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
-    return read_failed();
+    return CommandResult::read_failed();
   }
   // The file grew after the size check.
   if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
@@ -248,7 +215,7 @@ pub fn read_text_file(path: &str) -> CommandResult<TextFile> {
     return CommandResult::failure("NOT_UTF8", text("文件不是 UTF-8 文本。", "The file isn't UTF-8 text."));
   };
   let Some(path_text) = path.to_str() else {
-    return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
+    return CommandResult::invalid_file_path();
   };
   CommandResult::success(TextFile {
     path: path_text.to_owned(),
@@ -280,10 +247,9 @@ pub fn replace_text_file(path: &str, original: &str, content: &str) -> CommandRe
         text("文件是只读的，或没有写入权限。", "The file is read-only, or you can't write to it."),
       )
     }
-    Err(SaveFailure::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => CommandResult::failure(
-      "NOT_FOUND",
-      text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-    ),
+    Err(SaveFailure::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+      CommandResult::file_not_found()
+    }
     Err(_) => CommandResult::failure(
       "SAVE_FAILED",
       text(

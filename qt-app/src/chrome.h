@@ -6,7 +6,7 @@
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QPointer>
+#include <QStyle>
 #include <QUrl>
 #include <functional>
 #include <QVector>
@@ -16,9 +16,7 @@
 #include "theme.h"
 #include "ui_text.h"
 
-class QEasingCurve;
 class QGraphicsEffect;
-class QMenu;
 class QLabel;
 class QPropertyAnimation;
 class QVariantAnimation;
@@ -35,17 +33,35 @@ class QScrollArea;
 // side it comes from) and growing from `fromScale`.
 QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level,
                                      QPointF from = QPointF(0, -4), qreal fromScale = 1.0);
-// The floating outline's surface: card shadow, in from just above.
-QGraphicsEffect* createSurfaceEnterEffect(QWidget* owner);
 // Its way out, the reverse: a picture of `widget` stays where it was and
 // fades while travelling to `to` (and shrinking to `toScale`). Call it just
 // before hiding or deleting the widget, whose own state changes at once.
 void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale = 1.0);
 
-// The toolbar's 1.5 px stroke icons and flat icon-button style, shared with
-// the settings page so its back buttons match the bar.
+inline void repolish(QWidget* widget) {
+  widget->style()->unpolish(widget);
+  widget->style()->polish(widget);
+}
+
+template <typename Layout>
+inline Layout* zeroLayout(QWidget* parent = nullptr, int spacing = 0) {
+  auto* layout = parent ? new Layout(parent) : new Layout;
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(spacing);
+  return layout;
+}
+
+QScrollArea* makeVerticalScrollArea(QWidget* parent, const char* objectName = nullptr, bool noFocus = false);
+QToolButton* makeIconButton(QWidget* parent, const QString& name = QString(), int size = 32,
+                            int iconSize = 16, bool setTooltip = true);
+QString applySidebarPanelChrome(QWidget* panel, const char* objectName, bool floating, bool embedded = false);
+
+// The toolbar's 1.5 px stroke icons and flat icon-button styles, shared with
+// the settings page and sidebar panels.
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20);
-QString chromeToolButtonStyle();
+QString chromeToolButtonStyle(bool iconOnly = false);
+QString chromeGhostButtonStyle(const QString& selector = QStringLiteral("QToolButton"), int radius = 6,
+                               const QColor& hoverBg = QColor(), const QString& extraDecls = QString());
 
 // Opens a web page in the system browser. When the system reports that it
 // could not, says so in a dialog over `parent` and offers to copy the link.
@@ -135,6 +151,7 @@ class SearchPanel : public QFrame {
   QLabel* feedback_ = nullptr;
   QWidget* replaceRow_ = nullptr;
   QWidget* navRow_ = nullptr;
+  QWidget* replaceRule_ = nullptr;
   QToolButton* replaceToggle_ = nullptr;
   QToolButton* replaceOne_ = nullptr;
   QToolButton* replaceAll_ = nullptr;
@@ -209,7 +226,7 @@ class Toolbar : public QWidget {
 
  private:
   void layoutControls();
-  void styleBacklinkCount();
+  void styleStatus();
   void updateAvailability();
   void syncSaveIcon();
   bool busy_ = false;
@@ -261,6 +278,14 @@ class ModalCard : public QFrame {
   // Closes the card with `result`.
   void finish(int result) { result_ = result; close(); }
   void closeEvent(QCloseEvent* event) override;
+  static QLabel* makeWrappedLabel(const QString& text, QWidget* parent, const char* objectName = nullptr,
+                                  int minHeight = 0,
+                                  QSizePolicy::Policy verticalPolicy = QSizePolicy::Preferred);
+  static int fitLabelHeight(QLabel* label, int width, int minHeight = -1);
+  static bool scrollBodyForKey(QScrollArea* scroll, QKeyEvent* event);
+  static void fitScrollBody(QScrollArea* scroll, QWidget* content, int textWidth, int maximumBody,
+                            const std::function<int(int)>& measureBody);
+  static void paintButtonFill(QPushButton* button);
   int result_ = 0;
 };
 
@@ -297,7 +322,6 @@ class ModalDialog : public ModalCard {
   bool focusNextPrevChild(bool next) override;
 
  private:
-  bool scrollBodyForKey(QKeyEvent* event);
   QLabel* titleLabel_ = nullptr;
   QLabel* messageLabel_ = nullptr;
   QHBoxLayout* buttonRow_ = nullptr;

@@ -92,7 +92,7 @@ class WhatsNewDialog final : public ModalCard {
 
  private:
   void refreshTexts();
-  bool scrollBodyForKey(QKeyEvent* event);
+  void updateCloseIcon(bool hovered);
 
   whats_new::Entry entry_;
   QWidget* header_ = nullptr;

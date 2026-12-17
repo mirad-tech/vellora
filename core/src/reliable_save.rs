@@ -105,10 +105,7 @@ impl SaveBaseline {
 
 fn save_io_error(error: io::Error) -> CommandResult<DocumentPayload> {
   match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure(
-      "NOT_FOUND",
-      text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-    ),
+    io::ErrorKind::NotFound => CommandResult::file_not_found(),
     _ => CommandResult::failure(
       "SAVE_FAILED",
       text(

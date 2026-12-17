@@ -33,10 +33,21 @@ class QVBoxLayout;
 class ReadingPreview;
 class SelectPopup;
 class ShortcutRow;
-class ThemeTile;
+
+// Base for custom-painted settings buttons: pointer cursor, StrongFocus,
+// hover tracking, Enter/Return activation, and hover/focus/theme repaints.
+class SettingsButton : public QAbstractButton {
+  Q_OBJECT
+ public:
+  explicit SettingsButton(QWidget* parent = nullptr);
+
+ protected:
+  bool event(QEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
+};
 
 // An on/off switch drawn with the design tokens. Space or Enter toggles it.
-class ToggleSwitch : public QAbstractButton {
+class ToggleSwitch : public SettingsButton {
   Q_OBJECT
  public:
   explicit ToggleSwitch(QWidget* parent = nullptr);
@@ -44,16 +55,13 @@ class ToggleSwitch : public QAbstractButton {
 
  protected:
   void paintEvent(QPaintEvent* event) override;
-  void keyPressEvent(QKeyEvent* event) override;
-  void enterEvent(QEnterEvent* event) override;
-  void leaveEvent(QEvent* event) override;
 };
 
 // A choice shown as a fixed-width button with the current option and a
 // chevron; clicking (or Space, Enter, Up, Down) opens a menu of the options
 // with a check on the current one. Every select is the same width, so the
 // controls line up down a card whatever the number of options.
-class SelectBox : public QAbstractButton {
+class SelectBox : public SettingsButton {
   Q_OBJECT
  public:
   explicit SelectBox(const QStringList& labels, QWidget* parent = nullptr);
@@ -76,10 +84,6 @@ class SelectBox : public QAbstractButton {
  protected:
   void paintEvent(QPaintEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
-  void enterEvent(QEnterEvent* event) override;
-  void leaveEvent(QEvent* event) override;
-  void focusInEvent(QFocusEvent* event) override;
-  void focusOutEvent(QFocusEvent* event) override;
   void hideEvent(QHideEvent* event) override;
 
  private:
@@ -169,13 +173,17 @@ class SettingsPage : public QWidget {
                         const QStringList& options, const char* objectName,
                         Enum app_settings::Preferences::*field,
                         std::function<void()> afterChange = {}, QLabel** descriptionOut = nullptr) {
-    return addSelectRow(
+    auto* box = addSelectRow(
         card, label, description, options, objectName,
         [this, field, fn = std::move(afterChange)](int index) {
           preferences_.*field = static_cast<Enum>(index);
           if (fn) fn();
         },
         descriptionOut);
+    syncers_.append([box, field](const app_settings::Preferences& p) {
+      box->setCurrent(static_cast<int>(p.*field), false);
+    });
+    return box;
   }
   ToggleSwitch* addToggleRow(QWidget* card, const QString& label, const QString& description,
                              const char* objectName, bool app_settings::Preferences::*field,
@@ -195,7 +203,6 @@ class SettingsPage : public QWidget {
   void setShortcut(shortcuts::Action action, const QString& combination);
   void refreshPreview();
   QList<QWidget*> focusChain() const;
-  static QString categoryName(Category category);
 
   app_settings::Preferences preferences_;
   bool updating_ = false;
@@ -215,25 +222,14 @@ class SettingsPage : public QWidget {
   QList<QScrollArea*> scrolls_;
   QList<QWidget*> bodies_;
 
-  SelectBox* textSize_ = nullptr;
-  SelectBox* readingWidth_ = nullptr;
-  ToggleSwitch* restoreLastFile_ = nullptr;
-  ToggleSwitch* networkImages_ = nullptr;
-  ToggleSwitch* autoHide_ = nullptr;
-  SelectBox* language_ = nullptr;
+  QList<std::function<void(const app_settings::Preferences&)>> syncers_;
   QLabel* languageHint_ = nullptr;
-  SelectBox* autoSave_ = nullptr;
   QLabel* autoSaveHint_ = nullptr;
   QWidget* delayRow_ = nullptr;
-  SelectBox* autoSaveDelay_ = nullptr;
-  SelectBox* externalChange_ = nullptr;
-  SelectBox* defaultView_ = nullptr;
-  ToggleSwitch* moveToTrash_ = nullptr;
   QLabel* trashHint_ = nullptr;
   QLabel* defaultViewHint_ = nullptr;
   QAction* searchAction_ = nullptr;
   QWidget* navSpacer_ = nullptr;
-  QList<ThemeTile*> themeTiles_;
   QLabel* previewMeta_ = nullptr;
   ReadingPreview* readingPreview_ = nullptr;
   QLineEdit* shortcutFilter_ = nullptr;
@@ -242,7 +238,6 @@ class SettingsPage : public QWidget {
   QList<QPair<QWidget*, QList<ShortcutRow*>>> shortcutSections_;
   QLabel* shortcutsEmpty_ = nullptr;
   QWidget* updateDot_ = nullptr;
-  ToggleSwitch* startupCheck_ = nullptr;
   QPushButton* checkButton_ = nullptr;
   QLabel* updateStatus_ = nullptr;
   QPushButton* releaseButton_ = nullptr;

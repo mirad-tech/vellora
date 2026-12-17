@@ -24,6 +24,7 @@ fn str_to_c(text: String) -> *mut c_char {
   CString::new(text).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(test)]
 fn into_c_string(value: Value) -> *mut c_char {
   str_to_c(value.to_string())
 }
@@ -41,43 +42,28 @@ unsafe fn from_c(value: *const c_char) -> Result<String, Value> {
     .map_err(|_| error_json("INVALID_ARGUMENT", "argument is not valid UTF-8"))
 }
 
-/// `from_c` inside a bridge closure: returns its error response on failure.
-macro_rules! c_arg {
-  ($value:expr) => {
-    match unsafe { from_c($value) } {
-      Ok(text) => text,
-      Err(error) => return error,
-    }
-  };
-}
-
-/// `from_c_len` inside a bridge closure: returns its error response on failure.
-macro_rules! c_arg_len {
-  ($value:expr, $len:expr) => {
-    match unsafe { from_c_len($value, $len) } {
-      Ok(text) => text,
-      Err(error) => return error,
-    }
-  };
-}
-
 fn command_json<T: serde::Serialize>(result: CommandResult<T>) -> Value {
   serde_json::to_value(result).unwrap_or_else(|_| error_json("SERIALIZE_ERROR", "failed to serialize result"))
 }
 
-fn document_plan_response(result: CommandResult<DocumentPayload>) -> (Value, Option<Document>) {
+fn ok_or_error<T>(result: CommandResult<T>) -> Result<T, Value> {
   match result {
-    CommandResult::Ok { data, .. } => {
-      let document = vellora_md::parse(&data.document.content);
-      let reply = json!({
-        "ok": true,
-        "document": data.document,
-        "lineEnding": document_line_ending(&data.document.content),
-      });
-      (reply, Some(document))
-    }
-    CommandResult::Err { code, message, .. } => (error_json(&code, &message), None),
+    CommandResult::Ok { data, .. } => Ok(data),
+    CommandResult::Err { code, message, .. } => Err(error_json(&code, &message)),
   }
+}
+
+fn document_plan_response(
+  result: CommandResult<DocumentPayload>,
+) -> Result<(Value, Option<Document>), Value> {
+  let data = ok_or_error(result)?;
+  let document = vellora_md::parse(&data.document.content);
+  let reply = json!({
+    "ok": true,
+    "document": data.document,
+    "lineEnding": document_line_ending(&data.document.content),
+  });
+  Ok((reply, Some(document)))
 }
 
 /// Reads `len` bytes of strict UTF-8 document text. Unlike [`from_c`], an
@@ -100,10 +86,8 @@ fn error_json(code: &str, message: &str) -> Value {
   json!({ "ok": false, "code": code, "message": message })
 }
 
-fn guarded(f: impl FnOnce() -> Value) -> *mut c_char {
-  let result =
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| error_json("PANIC", "native bridge failed"));
-  into_c_string(result)
+fn guarded(f: impl FnOnce() -> Result<Value, Value>) -> *mut c_char {
+  guarded_with_plan(|| f().map(|reply| (reply, None)))
 }
 
 /// [`guarded`] for replies that carry a plan: `f` returns the reply without it
@@ -111,10 +95,7 @@ fn guarded(f: impl FnOnce() -> Value) -> *mut c_char {
 /// text as `"plan"` (see [`write_plan`]), never held as a `Value` tree.
 fn guarded_with_plan(f: impl FnOnce() -> Result<(Value, Option<Document>), Value>) -> *mut c_char {
   let text = catch_unwind(AssertUnwindSafe(|| {
-    let (reply, document) = match f() {
-      Ok(pair) => pair,
-      Err(error) => (error, None),
-    };
+    let (reply, document) = f().unwrap_or_else(|error| (error, None));
     let mut text = reply.to_string();
     if let (Some(document), Some(b'}')) = (document, text.as_bytes().last()) {
       text.pop();
@@ -129,6 +110,48 @@ fn guarded_with_plan(f: impl FnOnce() -> Result<(Value, Option<Document>), Value
   }))
   .unwrap_or_else(|_| error_json("PANIC", "native bridge failed").to_string());
   str_to_c(text)
+}
+
+macro_rules! ffi_cmd {
+  (
+    $(#[$meta:meta])*
+    fn $name:ident($($arg:ident),+ $(,)?) => command $body:expr
+  ) => {
+    $(#[$meta])*
+    #[no_mangle]
+    pub unsafe extern "C" fn $name($($arg: *const c_char),+) -> *mut c_char {
+      guarded(|| {
+        $(let $arg = unsafe { from_c($arg) }?;)+
+        Ok(command_json($body))
+      })
+    }
+  };
+  (
+    $(#[$meta:meta])*
+    fn $name:ident($($arg:ident),+ $(,)?) => plan $body:expr
+  ) => {
+    $(#[$meta])*
+    #[no_mangle]
+    pub unsafe extern "C" fn $name($($arg: *const c_char),+) -> *mut c_char {
+      guarded_with_plan(|| {
+        $(let $arg = unsafe { from_c($arg) }?;)+
+        document_plan_response($body)
+      })
+    }
+  };
+  (
+    $(#[$meta:meta])*
+    fn $name:ident($($arg:ident),+ $(,)?) => $body:expr
+  ) => {
+    $(#[$meta])*
+    #[no_mangle]
+    pub unsafe extern "C" fn $name($($arg: *const c_char),+) -> *mut c_char {
+      guarded(|| {
+        $(let $arg = unsafe { from_c($arg) }?;)+
+        $body
+      })
+    }
+  };
 }
 
 // Inline marks are written only when set: `bold`, `italic` and `strike` are
@@ -150,31 +173,11 @@ fn insert_marks(run: &mut Value, marks: &vellora_md::Marks) {
   }
 }
 
-fn runs_json(inlines: &[Inline]) -> Value {
-  let mut runs = Vec::new();
+fn runs_json(inlines: &[Inline], pictures: &[vellora_md::preview::Picture]) -> Value {
+  let mut runs = Vec::with_capacity(inlines.len());
   for inline in inlines {
-    match inline {
-      Inline::Text { text, marks } | Inline::Code { text, marks } => {
-        let mut run = json!({
-          "kind": if matches!(inline, Inline::Code { .. }) { "code" } else { "text" },
-          "text": text,
-        });
-        insert_marks(&mut run, marks);
-        runs.push(run);
-      }
-      Inline::Math { tex, display, source, marks } => {
-        let mut run = json!({ "kind": "math", "tex": tex, "display": display, "source": source });
-        insert_marks(&mut run, marks);
-        runs.push(run);
-      }
-      Inline::HardBreak { marks } | Inline::SoftBreak { marks } => {
-        let mut run = json!({
-          "kind": if matches!(inline, Inline::HardBreak { .. }) { "hardBreak" } else { "softBreak" },
-        });
-        insert_marks(&mut run, marks);
-        runs.push(run);
-      }
-      Inline::Image { src, alt, title, marks, alt_source, reference } => runs.push(json!({
+    if let Inline::Image { src, alt, title, marks, alt_source, reference } = inline {
+      let mut run = json!({
         "kind": "image",
         "src": src,
         "alt": alt,
@@ -183,8 +186,30 @@ fn runs_json(inlines: &[Inline]) -> Value {
         "altSource": alt_source.as_ref().map(|saved| &saved.source),
         "altOriginal": alt_source.as_ref().map(|saved| &saved.original),
         "reference": reference.as_ref().map(reference_json),
-      })),
+      });
+      if let (Value::Object(map), Some(picture)) = (&mut run, pictures.iter().find(|p| p.src == *src)) {
+        if let Some(dark) = &picture.dark {
+          map.insert("srcDark".to_string(), json!(dark));
+        }
+        if let Some(light) = &picture.light {
+          map.insert("srcLight".to_string(), json!(light));
+        }
+      }
+      runs.push(run);
+      continue;
     }
+    let mut run = match inline {
+      Inline::Text { text, .. } => json!({ "kind": "text", "text": text }),
+      Inline::Code { text, .. } => json!({ "kind": "code", "text": text }),
+      Inline::Math { tex, display, source, .. } => {
+        json!({ "kind": "math", "tex": tex, "display": display, "source": source })
+      }
+      Inline::HardBreak { .. } => json!({ "kind": "hardBreak" }),
+      Inline::SoftBreak { .. } => json!({ "kind": "softBreak" }),
+      Inline::Image { .. } => unreachable!(),
+    };
+    insert_marks(&mut run, inline.marks());
+    runs.push(run);
   }
   Value::Array(runs)
 }
@@ -214,7 +239,8 @@ fn wrapper_alignment(wrappers: &[(String, Option<String>)]) -> Option<&'static s
 // Raw-HTML previews: each top-level block carries its authored alignment, and
 // `<picture>` images carry the sources chosen for a dark or light theme.
 fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
-  let mut blocks: Vec<Value> = preview.blocks.iter().map(|block| block_json(block, 0)).collect();
+  let mut blocks: Vec<Value> =
+    preview.blocks.iter().map(|block| block_json(block, 0, &preview.pictures)).collect();
   for (block, align) in blocks.iter_mut().zip(&preview.aligns) {
     if *align == Alignment::None {
       continue;
@@ -225,43 +251,7 @@ fn preview_blocks_json(preview: &vellora_md::preview::Preview) -> Value {
       }
     }
   }
-  if !preview.pictures.is_empty() {
-    for block in &mut blocks {
-      annotate_pictures(block, &preview.pictures, 0);
-    }
-  }
   Value::Array(blocks)
-}
-
-fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture], depth: usize) {
-  if depth > MAX_JSON_DEPTH {
-    return;
-  }
-  match value {
-    Value::Object(map) => {
-      if map.get("kind").and_then(Value::as_str) == Some("image") {
-        let src = map.get("src").and_then(Value::as_str).unwrap_or("").to_string();
-        if let Some(picture) = pictures.iter().find(|p| p.src == src) {
-          if let Some(dark) = &picture.dark {
-            map.insert("srcDark".to_string(), json!(dark));
-          }
-          if let Some(light) = &picture.light {
-            map.insert("srcLight".to_string(), json!(light));
-          }
-        }
-        return;
-      }
-      for child in map.values_mut() {
-        annotate_pictures(child, pictures, depth + 1);
-      }
-    }
-    Value::Array(items) => {
-      for item in items {
-        annotate_pictures(item, pictures, depth + 1);
-      }
-    }
-    _ => {}
-  }
 }
 
 // The parser keeps structured blocks within `MAX_NESTING_DEPTH` containers
@@ -269,34 +259,32 @@ fn annotate_pictures(value: &mut Value, pictures: &[vellora_md::preview::Picture
 // elements. Every recursive walk below still stops at a fixed depth, so no
 // `Block` or plan value can grow the stack of the Qt worker thread unbounded.
 const MAX_BLOCK_DEPTH: usize = vellora_md::parse::MAX_NESTING_DEPTH * 2;
-// A block level adds at most three JSON levels (object, items, item).
-const MAX_JSON_DEPTH: usize = MAX_BLOCK_DEPTH * 3 + 8;
 
-fn blocks_json(blocks: &[Block], depth: usize) -> Value {
-  Value::Array(blocks.iter().map(|block| block_json(block, depth)).collect())
+fn blocks_json(blocks: &[Block], depth: usize, pictures: &[vellora_md::preview::Picture]) -> Value {
+  Value::Array(blocks.iter().map(|block| block_json(block, depth, pictures)).collect())
 }
 
-fn block_json(block: &Block, depth: usize) -> Value {
+fn block_json(block: &Block, depth: usize, pictures: &[vellora_md::preview::Picture]) -> Value {
   if depth > MAX_BLOCK_DEPTH {
     return json!({ "type": "raw", "text": "" });
   }
   let depth = depth + 1;
   match block {
-    Block::Paragraph(inlines) => json!({ "type": "paragraph", "runs": runs_json(inlines) }),
+    Block::Paragraph(inlines) => json!({ "type": "paragraph", "runs": runs_json(inlines, pictures) }),
     Block::Heading { level, content } => {
-      json!({ "type": "heading", "level": level, "runs": runs_json(content) })
+      json!({ "type": "heading", "level": level, "runs": runs_json(content, pictures) })
     }
-    Block::BlockQuote(blocks) => json!({ "type": "quote", "blocks": blocks_json(blocks, depth) }),
+    Block::BlockQuote(blocks) => json!({ "type": "quote", "blocks": blocks_json(blocks, depth, pictures) }),
     Block::List(list) => json!({
       "type": "list",
       "ordered": list.ordered,
       "start": list.start,
       "delimiter": list.delimiter.to_string(),
-      "items": Value::Array(list.items.iter().map(|item| blocks_json(item, depth)).collect()),
+      "items": Value::Array(list.items.iter().map(|item| blocks_json(item, depth, pictures)).collect()),
       "tasks": list.tasks,
       "loose": list.loose,
     }),
-    Block::Table(table) => table_json(table),
+    Block::Table(table) => table_json(table, pictures),
     Block::CodeBlock { language, text } => {
       json!({ "type": "code", "language": language, "text": text })
     }
@@ -305,7 +293,7 @@ fn block_json(block: &Block, depth: usize) -> Value {
   }
 }
 
-fn table_json(table: &Table) -> Value {
+fn table_json(table: &Table, pictures: &[vellora_md::preview::Picture]) -> Value {
   json!({
     "type": "table",
     "headerIsBody": table.header_is_body,
@@ -314,10 +302,10 @@ fn table_json(table: &Table) -> Value {
     "spans": table.spans.iter().map(|row| row.iter().map(|(colspan, rowspan)|
       json!({ "colspan": colspan, "rowspan": rowspan })).collect::<Vec<_>>()).collect::<Vec<_>>(),
     "align": Value::Array(table.align.iter().map(|a| json!(a.as_str())).collect()),
-    "header": Value::Array(table.header.iter().map(|cell| runs_json(cell)).collect()),
+    "header": Value::Array(table.header.iter().map(|cell| runs_json(cell, pictures)).collect()),
     "rows": Value::Array(
       table.rows.iter().map(|row| {
-        Value::Array(row.iter().map(|cell| runs_json(cell)).collect())
+        Value::Array(row.iter().map(|cell| runs_json(cell, pictures)).collect())
       }).collect()
     ),
   })
@@ -370,34 +358,28 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
   for (index, segment) in document.segments.iter().enumerate() {
     let segment_source = segment.source.replace("\r\n", "\n").replace('\r', "\n");
     let mut headings = Vec::new();
-    let mut value = block_json(&segment.block, 0);
+    let mut value = block_json(&segment.block, 0, &[]);
     if let Value::Object(map) = &mut value {
       map.insert("segment".to_string(), json!(index));
       map.insert("source".to_string(), json!(segment.source));
-      let wrapper = match &segment.block {
-        Block::RawSource(_) => vellora_md::parse::wrapper_tags(&segment_source),
-        _ => None,
-      };
-      if let Some(align) = wrapper_alignment(&wrappers) {
-        // Paragraphs, headings and HTML blocks only: a table's "align" is
-        // its column alignment, kept for serialization.
-        if wrapper.is_none() && aligns_as_block(map) {
+      if matches!(segment.block, Block::RawSource(_)) {
+        let wrapper = vellora_md::parse::wrapper_tags(&segment_source);
+        if let Some(tags) = &wrapper {
+          for tag in tags {
+            if tag.closing {
+              if let Some(open) = wrappers.iter().rposition(|(name, _)| *name == tag.name) {
+                wrappers.truncate(open);
+              }
+            } else if wrappers.len() < 64 {
+              wrappers.push((tag.name.clone(), tag.align.clone()));
+            }
+          }
+        } else if let Some(align) = wrapper_alignment(&wrappers) {
           map.insert("align".to_string(), json!(align));
         }
-      }
-      if let Some(tags) = &wrapper {
-        for tag in tags {
-          if tag.closing {
-            if let Some(open) = wrappers.iter().rposition(|(name, _)| *name == tag.name) {
-              wrappers.truncate(open);
-            }
-          } else if wrappers.len() < 64 {
-            wrappers.push((tag.name.clone(), tag.align.clone()));
-          }
-        }
-      }
-      if let Block::RawSource(_) = &segment.block {
-        if index == 0 && is_front_matter(&segment_source) {
+        if index == 0
+          && vellora_md::parse::is_yaml_frontmatter(&segment_source.split('\n').collect::<Vec<_>>())
+        {
           // Leading YAML front matter gets no Markdown preview (that would draw
           // `---` as a rule and the keys as a heading). The editor shows it as
           // a key/value table, or as its own lines, edited in place.
@@ -408,17 +390,23 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
           }
           let preview = previews.as_ref().expect("raw preview context").render(&segment_source);
           for block in &preview.blocks {
-            collect_outline_headings(block, &mut headings, 0);
+            collect_outline_headings(block, &mut headings);
           }
           map.insert(
             "preview".to_string(),
             json!({ "blocks": preview_blocks_json(&preview), "limited": preview.limited }),
           );
         }
+      } else {
+        if let Some(align) = wrapper_alignment(&wrappers) {
+          // Paragraphs, headings and HTML blocks only: a table's "align" is
+          // its column alignment, kept for serialization.
+          if aligns_as_block(map) {
+            map.insert("align".to_string(), json!(align));
+          }
+        }
+        collect_outline_headings(&segment.block, &mut headings);
       }
-    }
-    if !matches!(segment.block, Block::RawSource(_)) {
-      collect_outline_headings(&segment.block, &mut headings, 0);
     }
     let offsets =
       if headings.is_empty() { Vec::new() } else { vellora_md::outline::heading_offsets(&segment_source) };
@@ -437,9 +425,9 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
     .into_iter()
     .map(|(level, text, offset)| {
       if offset >= previous {
-        utf16 += normalized[previous..offset].encode_utf16().count();
+        utf16 += utf16_len(&normalized[previous..offset]);
       } else {
-        utf16 = normalized[..offset].encode_utf16().count();
+        utf16 = utf16_len(&normalized[..offset]);
       }
       previous = offset;
       json!({ "level": level, "text": text, "sourceOffset": utf16 })
@@ -447,59 +435,50 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
     .collect()
 }
 
-fn is_front_matter(segment_source: &str) -> bool {
-  let lines: Vec<&str> = segment_source.split('\n').collect();
-  vellora_md::parse::is_yaml_frontmatter(&lines)
-}
-
-fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>, depth: usize) {
+fn visit_blocks(block: &Block, depth: usize, visit: &mut impl FnMut(&Block)) {
   if depth > MAX_BLOCK_DEPTH {
     return;
   }
+  visit(block);
   match block {
-    Block::Heading { level, .. } => result.push((*level, block.plain_text().trim().to_string())),
     Block::BlockQuote(children) => {
       for child in children {
-        collect_outline_headings(child, result, depth + 1);
+        visit_blocks(child, depth + 1, visit);
       }
     }
     Block::List(list) => {
-      for item in &list.items {
-        for child in item {
-          collect_outline_headings(child, result, depth + 1);
-        }
+      for child in list.items.iter().flatten() {
+        visit_blocks(child, depth + 1, visit);
       }
     }
     _ => {}
   }
 }
 
-#[no_mangle]
-pub extern "C" fn vellora_version() -> *mut c_char {
-  into_c_string(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+fn collect_outline_headings(block: &Block, result: &mut Vec<(u8, String)>) {
+  visit_blocks(block, 0, &mut |block| {
+    if let Block::Heading { level, .. } = block {
+      result.push((*level, block.plain_text().trim().to_string()));
+    }
+  });
 }
 
-/// Sets the language of every user-facing message the core returns, for the
-/// whole process: `"zh"` (any `zh-*`) for Simplified Chinese, the default, or
-/// `"en"` (any `en-*`) for English. Codes never change. Returns
-/// `{ok, language}`; an unknown tag fails with `INVALID_ARGUMENT` and changes
-/// nothing.
-///
-/// # Safety
-///
-/// `tag` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_set_language(tag: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let tag = c_arg!(tag);
-    match i18n::Language::from_tag(&tag) {
-      Some(language) => {
-        i18n::set_language(language);
-        json!({ "ok": true, "language": language.tag() })
-      }
-      None => error_json("INVALID_ARGUMENT", "unknown language tag"),
-    }
-  })
+ffi_cmd! {
+  /// Sets the language of every user-facing message the core returns, for the
+  /// whole process: `"zh"` (any `zh-*`) for Simplified Chinese, the default, or
+  /// `"en"` (any `en-*`) for English. Codes never change. Returns
+  /// `{ok, language}`; an unknown tag fails with `INVALID_ARGUMENT` and changes
+  /// nothing.
+  ///
+  /// # Safety
+  ///
+  /// `tag` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_set_language(tag) => {
+    let language = i18n::Language::from_tag(&tag)
+      .ok_or_else(|| error_json("INVALID_ARGUMENT", "unknown language tag"))?;
+    i18n::set_language(language);
+    Ok(json!({ "ok": true, "language": language.tag() }))
+  }
 }
 
 /// Releases a heap-allocated C string previously returned by a `vellora_*` bridge function.
@@ -516,20 +495,17 @@ pub unsafe extern "C" fn vellora_free(pointer: *mut c_char) {
   drop(unsafe { CString::from_raw(pointer) });
 }
 
-/// Opens a Markdown file and returns `{ok, document, plan, lineEnding}`.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_open(path: *const c_char) -> *mut c_char {
-  guarded_with_plan(|| {
-    let path = unsafe { from_c(path) }?;
+ffi_cmd! {
+  /// Opens a Markdown file and returns `{ok, document, plan, lineEnding}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_open(path) => plan {
     // Under `document_operation`, like every other session switch, so a wiki
     // link rewrite that found this file closed finishes before it opens.
-    let result = session::open_document_session(state(), &path);
-    Ok(document_plan_response(result))
-  })
+    session::open_document_session(state(), &path)
+  }
 }
 
 /// Length-delimited Markdown plan builder: every byte of `content` is document text.
@@ -562,11 +538,11 @@ pub unsafe extern "C" fn vellora_save_n(
   token: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let content = c_arg_len!(content, content_len);
-    let path = c_arg!(path);
-    let token = c_arg!(token);
+    let content = unsafe { from_c_len(content, content_len) }?;
+    let path = unsafe { from_c(path) }?;
+    let token = unsafe { from_c(token) }?;
     let token = (!token.is_empty()).then_some(token);
-    command_json(session::save_document_session(state(), &path, &content, token.as_deref()))
+    Ok(command_json(session::save_document_session(state(), &path, &content, token.as_deref())))
   })
 }
 
@@ -585,9 +561,9 @@ pub unsafe extern "C" fn vellora_splice_text_n(
   edits: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let content = c_arg_len!(content, content_len);
-    let raw = c_arg!(edits);
-    splice_json_impl(&content, &raw)
+    let content = unsafe { from_c_len(content, content_len) }?;
+    let raw = unsafe { from_c(edits) }?;
+    Ok(splice_json_impl(&content, &raw))
   })
 }
 
@@ -611,49 +587,39 @@ fn splice_json_impl(content: &str, raw: &str) -> Value {
   }
 }
 
-/// Validates and resolves a local image against the open document.
-///
-/// # Safety
-///
-/// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_image(document_path: *const c_char, src: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let document_path = c_arg!(document_path);
-    let src = c_arg!(src);
-    match image_access::authorize_local_image(&document_path, &src, None) {
-      CommandResult::Ok { data, .. } => json!({
-        "ok": true,
-        "path": data.path.to_string_lossy(),
-        "mime": data.mime,
-        "bytes": data.size,
-        "modifiedAt": data.modified_at,
-      }),
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
-    }
-  })
+ffi_cmd! {
+  /// Validates and resolves a local image against the open document.
+  ///
+  /// # Safety
+  ///
+  /// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_image(document_path, src) => {
+    let data = ok_or_error(image_access::authorize_local_image(&document_path, &src, None))?;
+    Ok(json!({
+      "ok": true,
+      "path": data.path.to_string_lossy(),
+      "mime": data.mime,
+      "bytes": data.size,
+      "modifiedAt": data.modified_at,
+    }))
+  }
 }
 
-/// Queries validated metadata `{ok, size, modifiedAt}` for a local image without
-/// reading payload bytes or returning a filesystem path.
-///
-/// # Safety
-///
-/// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_image_stat(document_path: *const c_char, src: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let document_path = c_arg!(document_path);
-    let src = c_arg!(src);
-    match image_access::authorize_local_image(&document_path, &src, None) {
-      CommandResult::Ok { data, .. } => json!({
-        "ok": true,
-        "size": data.size,
-        "modifiedAt": data.modified_at,
-      }),
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
-    }
-  })
+ffi_cmd! {
+  /// Queries validated metadata `{ok, size, modifiedAt}` for a local image without
+  /// reading payload bytes or returning a filesystem path.
+  ///
+  /// # Safety
+  ///
+  /// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_image_stat(document_path, src) => {
+    let data = ok_or_error(image_access::authorize_local_image(&document_path, &src, None))?;
+    Ok(json!({
+      "ok": true,
+      "size": data.size,
+      "modifiedAt": data.modified_at,
+    }))
+  }
 }
 
 /// Reads validated owned image bytes directly without base64 or JSON string encoding.
@@ -681,30 +647,26 @@ pub unsafe extern "C" fn vellora_image_read(
   }
   guarded(|| {
     if data.is_null() || len.is_null() {
-      return error_json("INVALID_ARGUMENT", "output buffer pointers must not be null");
+      return Err(error_json("INVALID_ARGUMENT", "output buffer pointers must not be null"));
     }
-    let document_path = c_arg!(document_path);
-    let src = c_arg!(src);
-    match image_access::read_local_image(&document_path, &src, None) {
-      CommandResult::Ok { data: resolved, .. } => {
-        let boxed = resolved.bytes.into_boxed_slice();
-        let byte_len = boxed.len();
-        if !boxed.is_empty() {
-          let raw = Box::into_raw(boxed) as *mut u8;
-          unsafe {
-            *data = raw;
-            *len = byte_len;
-          }
-        }
-        json!({
-          "ok": true,
-          "mime": resolved.mime,
-          "size": byte_len,
-          "modifiedAt": resolved.modified_at,
-        })
+    let document_path = unsafe { from_c(document_path) }?;
+    let src = unsafe { from_c(src) }?;
+    let resolved = ok_or_error(image_access::read_local_image(&document_path, &src, None))?;
+    let boxed = resolved.bytes.into_boxed_slice();
+    let byte_len = boxed.len();
+    if !boxed.is_empty() {
+      let raw = Box::into_raw(boxed) as *mut u8;
+      unsafe {
+        *data = raw;
+        *len = byte_len;
       }
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
     }
+    Ok(json!({
+      "ok": true,
+      "mime": resolved.mime,
+      "size": byte_len,
+      "modifiedAt": resolved.modified_at,
+    }))
   })
 }
 
@@ -723,85 +685,56 @@ pub unsafe extern "C" fn vellora_free_bytes(data: *mut u8, len: usize) {
   drop(unsafe { Box::from_raw(slice) });
 }
 
-/// Link inspection: relative Markdown or an external http(s) URL.
-///
-/// # Safety
-///
-/// `document_path` and `href` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_inspect_link(
-  document_path: *const c_char,
-  href: *const c_char,
-) -> *mut c_char {
-  guarded(|| {
-    let document_path = c_arg!(document_path);
-    let href = c_arg!(href);
-    command_json(session::inspect_link_session(state(), &document_path, &href))
-  })
+ffi_cmd! {
+  /// Link inspection: relative Markdown or an external http(s) URL.
+  ///
+  /// # Safety
+  ///
+  /// `document_path` and `href` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_inspect_link(document_path, href) => command session::inspect_link_session(state(), &document_path, &href)
 }
 
-/// Opens a local Markdown link, switching the session on success.
-///
-/// # Safety
-///
-/// `document_path` and `href` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_open_link(document_path: *const c_char, href: *const c_char) -> *mut c_char {
-  guarded_with_plan(|| {
-    let (document_path, href) = (unsafe { from_c(document_path) }?, unsafe { from_c(href) }?);
-    Ok(document_plan_response(session::open_link_session(state(), &document_path, &href)))
-  })
+ffi_cmd! {
+  /// Opens a local Markdown link, switching the session on success.
+  ///
+  /// # Safety
+  ///
+  /// `document_path` and `href` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_open_link(document_path, href) => plan session::open_link_session(state(), &document_path, &href)
 }
 
-/// Renames a Markdown file or a folder in place, never replacing an existing entry.
-/// Returns `{ok, path, name, isDir, sessionPath}`; `sessionPath` is the open
-/// document's new path when the rename moved it, otherwise null.
-///
-/// # Safety
-///
-/// `path` and `new_name` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_rename(path: *const c_char, new_name: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    let new_name = c_arg!(new_name);
-    command_json(session::rename_entry_session(state(), &path, &new_name))
-  })
+ffi_cmd! {
+  /// Renames a Markdown file or a folder in place, never replacing an existing entry.
+  /// Returns `{ok, path, name, isDir, sessionPath}`; `sessionPath` is the open
+  /// document's new path when the rename moved it, otherwise null.
+  ///
+  /// # Safety
+  ///
+  /// `path` and `new_name` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_rename(path, new_name) => command session::rename_entry_session(state(), &path, &new_name)
 }
 
-/// Creates an empty Markdown file in `directory` without replacing anything. An
-/// empty `name` picks the first free "未命名.md", "未命名 2.md", ... (in English,
-/// "Untitled.md", "Untitled 2.md", ...). Returns
-/// `{ok, path, name, realPath}`: `path` keeps the folder as given, links included;
-/// `realPath` is the same file as an opened document reports it.
-///
-/// # Safety
-///
-/// `directory` and `name` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_create_markdown(
-  directory: *const c_char,
-  name: *const c_char,
-) -> *mut c_char {
-  guarded(|| {
-    let directory = c_arg!(directory);
-    let name = c_arg!(name);
-    command_json(rename::create_markdown_entry(&directory, &name))
-  })
+ffi_cmd! {
+  /// Creates an empty Markdown file in `directory` without replacing anything. An
+  /// empty `name` picks the first free "未命名.md", "未命名 2.md", ... (in English,
+  /// "Untitled.md", "Untitled 2.md", ...). Returns
+  /// `{ok, path, name, realPath}`: `path` keeps the folder as given, links included;
+  /// `realPath` is the same file as an opened document reports it.
+  ///
+  /// # Safety
+  ///
+  /// `directory` and `name` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_create_markdown(directory, name) => command rename::create_markdown_entry(&directory, &name)
 }
 
-/// Removes a Markdown file only while it is still an empty regular file. Used for
-/// a new file the user abandoned; anything with content is kept. Returns `{ok}`.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_remove_empty_markdown(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    command_json(rename::remove_empty_markdown(&path))
-  })
+ffi_cmd! {
+  /// Removes a Markdown file only while it is still an empty regular file. Used for
+  /// a new file the user abandoned; anything with content is kept. Returns `{ok}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_remove_empty_markdown(path) => command rename::remove_empty_markdown(&path)
 }
 
 // ------------------------------------------------------------- wiki links
@@ -889,71 +822,55 @@ fn wiki_links_json(content: &str, occurrences: &[vellora_md::wikilink::Occurrenc
 #[no_mangle]
 pub unsafe extern "C" fn vellora_wiki_scan_n(content: *const u8, content_len: usize) -> *mut c_char {
   guarded(|| {
-    let content = c_arg_len!(content, content_len);
-    wiki_scan_json(&content)
+    let content = unsafe { from_c_len(content, content_len) }?;
+    Ok(wiki_scan_json(&content))
   })
 }
 
-/// Every Markdown file under a folder for the wiki link index:
-/// `{ok, root, files: [{path, modifiedAt, size}], truncated}`.
-///
-/// # Safety
-///
-/// `root` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_wiki_list(root: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let root = c_arg!(root);
-    command_json(vellora_core::wiki_folder::list_markdown_files(&root))
-  })
+ffi_cmd! {
+  /// Every Markdown file under a folder for the wiki link index:
+  /// `{ok, root, files: [{path, modifiedAt, size}], truncated}`.
+  ///
+  /// # Safety
+  ///
+  /// `root` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_wiki_list(root) => command vellora_core::wiki_folder::list_markdown_files(&root)
 }
 
-/// Reads one file for the index: `{ok, path, modifiedAt, size, links}` (the
-/// links as `vellora_wiki_scan_n` lists them; the text itself is not returned).
-/// Headings are not listed: the index scans every note in the folder, and a
-/// note without `[[` is then not parsed at all. `vellora_wiki_headings` reads
-/// one note's headings when they are wanted.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_wiki_read(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    match vellora_core::wiki_folder::read_text_file(&path) {
-      CommandResult::Ok { data, .. } => {
-        let occurrences = vellora_md::wikilink::scan_links(&data.content);
-        json!({
-          "ok": true,
-          "path": data.path,
-          "modifiedAt": data.modified_at,
-          "size": data.size,
-          "links": wiki_links_json(&data.content, &occurrences),
-        })
-      }
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
-    }
-  })
+ffi_cmd! {
+  /// Reads one file for the index: `{ok, path, modifiedAt, size, links}` (the
+  /// links as `vellora_wiki_scan_n` lists them; the text itself is not returned).
+  /// Headings are not listed: the index scans every note in the folder, and a
+  /// note without `[[` is then not parsed at all. `vellora_wiki_headings` reads
+  /// one note's headings when they are wanted.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_wiki_read(path) => {
+    let data = ok_or_error(vellora_core::wiki_folder::read_text_file(&path))?;
+    let occurrences = vellora_md::wikilink::scan_links(&data.content);
+    Ok(json!({
+      "ok": true,
+      "path": data.path,
+      "modifiedAt": data.modified_at,
+      "size": data.size,
+      "links": wiki_links_json(&data.content, &occurrences),
+    }))
+  }
 }
 
-/// One file's heading texts, for `[[note#` completion: `{ok, path, headings}`.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_wiki_headings(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    match vellora_core::wiki_folder::read_text_file(&path) {
-      CommandResult::Ok { data, .. } => {
-        let headings = vellora_md::wikilink::scan_headings(&data.content);
-        json!({ "ok": true, "path": data.path, "headings": headings })
-      }
-      CommandResult::Err { code, message, .. } => error_json(&code, &message),
-    }
-  })
+ffi_cmd! {
+  /// One file's heading texts, for `[[note#` completion: `{ok, path, headings}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_wiki_headings(path) => {
+    let data = ok_or_error(vellora_core::wiki_folder::read_text_file(&path))?;
+    let headings = vellora_md::wikilink::scan_headings(&data.content);
+    Ok(json!({ "ok": true, "path": data.path, "headings": headings }))
+  }
 }
 
 /// A note name as links are matched: trimmed, `\` read as `/`, and lower-cased
@@ -1039,124 +956,103 @@ pub unsafe extern "C" fn vellora_wiki_rewrite_n(
   edits: *const c_char,
 ) -> *mut c_char {
   guarded(|| {
-    let content = c_arg_len!(content, content_len);
-    let raw = c_arg!(edits);
-    let checked = match wiki_edits(&content, &raw) {
-      Ok(checked) => checked,
-      Err(error) => return error,
-    };
+    let content = unsafe { from_c_len(content, content_len) }?;
+    let raw = unsafe { from_c(edits) }?;
+    let checked = wiki_edits(&content, &raw)?;
     let done = vellora_md::wikilink::rewrite_scanned(&content, &checked.occurrences, &checked.edits);
-    json!({
+    Ok(json!({
       "ok": true,
       "content": done.content,
       "changed": done.changed,
       "skipped": checked.skipped,
       "rejected": done.rejected,
-    })
+    }))
   })
 }
 
 /// [`vellora_wiki_rewrite_file`] against a given session.
 fn wiki_rewrite_file_in(state: &SessionState, path: &str, raw: &str) -> Value {
-  if path.trim().is_empty() {
-    return error_json("INVALID_ARGUMENT", "a file path is required");
-  }
-  if raw.is_empty() {
-    return error_json("INVALID_ARGUMENT", "edits are required");
-  }
-  // Held from the read to the write, so the open document cannot become this
-  // file, or be saved, in between.
-  let _operation = session::lock_mutex(&state.document_operation);
-  let file = match vellora_core::wiki_folder::read_text_file(path) {
-    CommandResult::Ok { data, .. } => data,
-    CommandResult::Err { code, message, .. } => return error_json(&code, &message),
-  };
-  // The open document's text is the editor's draft; writing the file would
-  // lose unsaved edits, whatever path spelling reached it.
-  if session::is_open_document(state, std::path::Path::new(&file.path)) {
-    return error_json(
-      "DOCUMENT_OPEN",
-      i18n::text(
-        "这是当前打开的文档，请在编辑器中更新它的链接。",
-        "This is the open document; update its links in the editor.",
-      ),
-    );
-  }
-  let checked = match wiki_edits(&file.content, raw) {
-    Ok(checked) => checked,
-    Err(error) => return error,
-  };
-  if checked.skipped > 0 {
-    let mut reply = error_json(
-      "FILE_CHANGED",
-      i18n::text(
-        "文件中的链接已变化，未写入。",
-        "The links in this file changed since it was scanned; nothing was written.",
-      ),
-    );
-    reply["skipped"] = json!(checked.skipped);
-    return reply;
-  }
-  let done = vellora_md::wikilink::rewrite_scanned(&file.content, &checked.occurrences, &checked.edits);
-  if done.rejected > 0 {
-    let mut reply = error_json(
-      "INVALID_NAME",
-      i18n::text(
-        "新名称无法写成有效的双链，未写入。",
-        "The new name can't be written as a valid wiki link; nothing was written.",
-      ),
-    );
-    reply["rejected"] = json!(done.rejected);
-    reply["skipped"] = json!(0);
-    return reply;
-  }
-  if done.changed == 0 {
-    return json!({ "ok": true, "changed": 0, "skipped": 0, "path": file.path });
-  }
-  // Written through the canonical path the read reported, so a link to the
-  // file stays a link and its target is replaced.
-  match vellora_core::wiki_folder::replace_text_file(&file.path, &file.content, &done.content) {
-    CommandResult::Ok { .. } => {
-      json!({ "ok": true, "changed": done.changed, "skipped": 0, "path": file.path })
+  (|| -> Result<Value, Value> {
+    if path.trim().is_empty() {
+      return Err(error_json("INVALID_ARGUMENT", "a file path is required"));
     }
-    CommandResult::Err { code, message, .. } => error_json(&code, &message),
-  }
+    if raw.is_empty() {
+      return Err(error_json("INVALID_ARGUMENT", "edits are required"));
+    }
+    // Held from the read to the write, so the open document cannot become this
+    // file, or be saved, in between.
+    let _operation = session::lock_mutex(&state.document_operation);
+    let file = ok_or_error(vellora_core::wiki_folder::read_text_file(path))?;
+    // The open document's text is the editor's draft; writing the file would
+    // lose unsaved edits, whatever path spelling reached it.
+    if session::is_open_document(state, std::path::Path::new(&file.path)) {
+      return Err(error_json(
+        "DOCUMENT_OPEN",
+        i18n::text(
+          "这是当前打开的文档，请在编辑器中更新它的链接。",
+          "This is the open document; update its links in the editor.",
+        ),
+      ));
+    }
+    let checked = wiki_edits(&file.content, raw)?;
+    if checked.skipped > 0 {
+      let mut reply = error_json(
+        "FILE_CHANGED",
+        i18n::text(
+          "文件中的链接已变化，未写入。",
+          "The links in this file changed since it was scanned; nothing was written.",
+        ),
+      );
+      reply["skipped"] = json!(checked.skipped);
+      return Err(reply);
+    }
+    let done = vellora_md::wikilink::rewrite_scanned(&file.content, &checked.occurrences, &checked.edits);
+    if done.rejected > 0 {
+      let mut reply = error_json(
+        "INVALID_NAME",
+        i18n::text(
+          "新名称无法写成有效的双链，未写入。",
+          "The new name can't be written as a valid wiki link; nothing was written.",
+        ),
+      );
+      reply["rejected"] = json!(done.rejected);
+      reply["skipped"] = json!(0);
+      return Err(reply);
+    }
+    if done.changed > 0 {
+      // Written through the canonical path the read reported, so a link to the
+      // file stays a link and its target is replaced.
+      ok_or_error(vellora_core::wiki_folder::replace_text_file(&file.path, &file.content, &done.content))?;
+    }
+    Ok(json!({ "ok": true, "changed": done.changed, "skipped": 0, "path": file.path }))
+  })()
+  .unwrap_or_else(|error| error)
 }
 
-/// Rewrites wiki links in a file on disk, replacing it only while it still
-/// holds the text just read: `{ok, changed, skipped, path}`. Refused, writing
-/// nothing, with `FILE_CHANGED` (and `skipped`) when an edit no longer matches,
-/// `INVALID_NAME` (and `rejected`) when a target cannot be written as a link,
-/// `DOCUMENT_OPEN` for the open document, `INVALID_ARGUMENT` for a null path or
-/// edits, a duplicate id or an empty note, and the read/write failures.
-///
-/// # Safety
-///
-/// `path` and `edits` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_wiki_rewrite_file(path: *const c_char, edits: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    let raw = c_arg!(edits);
-    wiki_rewrite_file_in(state(), &path, &raw)
-  })
+ffi_cmd! {
+  /// Rewrites wiki links in a file on disk, replacing it only while it still
+  /// holds the text just read: `{ok, changed, skipped, path}`. Refused, writing
+  /// nothing, with `FILE_CHANGED` (and `skipped`) when an edit no longer matches,
+  /// `INVALID_NAME` (and `rejected`) when a target cannot be written as a link,
+  /// `DOCUMENT_OPEN` for the open document, `INVALID_ARGUMENT` for a null path or
+  /// edits, a duplicate id or an empty note, and the read/write failures.
+  ///
+  /// # Safety
+  ///
+  /// `path` and `edits` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_wiki_rewrite_file(path, edits) => Ok(wiki_rewrite_file_in(state(), &path, &edits))
 }
 
-/// Checks a rename before it happens and changes nothing: `{ok, path, name,
-/// isDir, target, parent, containsSession}` with the entry, its folder and the
-/// new path in canonical form (as [`vellora_inspect_move`] reports them), or
-/// `INVALID_NAME`, `TARGET_EXISTS`, `NOT_FOUND`.
-///
-/// # Safety
-///
-/// `path` and `new_name` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_inspect_rename(path: *const c_char, new_name: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    let new_name = c_arg!(new_name);
-    command_json(session::inspect_rename_session(state(), &path, &new_name))
-  })
+ffi_cmd! {
+  /// Checks a rename before it happens and changes nothing: `{ok, path, name,
+  /// isDir, target, parent, containsSession}` with the entry, its folder and the
+  /// new path in canonical form (as [`vellora_inspect_move`] reports them), or
+  /// `INVALID_NAME`, `TARGET_EXISTS`, `NOT_FOUND`.
+  ///
+  /// # Safety
+  ///
+  /// `path` and `new_name` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_inspect_rename(path, new_name) => command session::inspect_rename_session(state(), &path, &new_name)
 }
 
 fn is_scheme_char(c: char) -> bool {
@@ -1216,28 +1112,22 @@ fn note_html(source: &str, found: &mut Vec<String>) {
   }
 }
 
-fn note_block(block: &Block, found: &mut Vec<String>, depth: usize) {
-  if depth > MAX_BLOCK_DEPTH {
-    return;
-  }
-  match block {
+fn note_block(block: &Block, found: &mut Vec<String>) {
+  visit_blocks(block, 0, &mut |block| match block {
     Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => note_inlines(inlines, found),
-    Block::BlockQuote(blocks) => blocks.iter().for_each(|block| note_block(block, found, depth + 1)),
-    Block::List(list) => list.items.iter().flatten().for_each(|block| note_block(block, found, depth + 1)),
     Block::Table(table) => {
-      table.header.iter().for_each(|cell| note_inlines(cell, found));
-      table.rows.iter().flatten().for_each(|cell| note_inlines(cell, found));
+      table.header.iter().chain(table.rows.iter().flatten()).for_each(|cell| note_inlines(cell, found));
     }
     Block::RawSource(source) => note_html(source, found),
-    Block::CodeBlock { .. } | Block::HorizontalRule => {}
-  }
+    _ => {}
+  });
 }
 
 /// Every distinct relative link and image target, in document order.
 fn relative_targets(markdown: &str) -> Vec<String> {
   let mut found = Vec::new();
   for segment in &vellora_md::parse(markdown).segments {
-    note_block(&segment.block, &mut found, 0);
+    note_block(&segment.block, &mut found);
   }
   found
 }
@@ -1261,13 +1151,10 @@ pub unsafe extern "C" fn vellora_inspect_move(
   has_draft: i32,
 ) -> *mut c_char {
   guarded(|| {
-    let path = c_arg!(path);
-    let directory = c_arg!(directory);
-    let draft = if has_draft == 0 { None } else { Some(c_arg_len!(draft, draft_len)) };
-    let data = match session::inspect_move_session(state(), &path, &directory) {
-      CommandResult::Ok { data, .. } => data,
-      CommandResult::Err { code, message, .. } => return error_json(&code, &message),
-    };
+    let path = unsafe { from_c(path) }?;
+    let directory = unsafe { from_c(directory) }?;
+    let draft = if has_draft == 0 { None } else { Some(unsafe { from_c_len(draft, draft_len) }?) };
+    let data = ok_or_error(session::inspect_move_session(state(), &path, &directory))?;
     // A folder moves with everything it links to inside it.
     let targets = if data.is_dir || data.same_folder {
       Vec::new()
@@ -1283,24 +1170,19 @@ pub unsafe extern "C" fn vellora_inspect_move(
     let mut reply = command_json(CommandResult::success(data));
     reply["relativeReferences"] = json!(targets.len());
     reply["examples"] = json!(targets.iter().take(3).collect::<Vec<_>>());
-    reply
+    Ok(reply)
   })
 }
 
-/// Moves a Markdown file or a folder into `directory` on the same drive, never
-/// replacing anything. Returns `{ok, path, name, isDir, sessionPath}` like
-/// [`vellora_rename`]; `sessionPath` is the open document's new path if it moved.
-///
-/// # Safety
-///
-/// `path` and `directory` must each either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_move_entry(path: *const c_char, directory: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    let directory = c_arg!(directory);
-    command_json(session::move_entry_session(state(), &path, &directory))
-  })
+ffi_cmd! {
+  /// Moves a Markdown file or a folder into `directory` on the same drive, never
+  /// replacing anything. Returns `{ok, path, name, isDir, sessionPath}` like
+  /// [`vellora_rename`]; `sessionPath` is the open document's new path if it moved.
+  ///
+  /// # Safety
+  ///
+  /// `path` and `directory` must each either be null or point to a valid NUL-terminated C string.
+  fn vellora_move_entry(path, directory) => command session::move_entry_session(state(), &path, &directory)
 }
 
 /// Deletes an entry for [`vellora_delete_entry`]: `permanent` 0 moves it to the
@@ -1320,18 +1202,14 @@ fn shell_path(path: &std::path::Path) -> String {
   text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-/// Describes an entry for the confirmation before deleting it. Returns
-/// `{ok, path, name, isDir, containsSession}`; never changes the disk or session.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_inspect_delete(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
-    command_json(session::inspect_delete_session(state(), &path))
-  })
+ffi_cmd! {
+  /// Describes an entry for the confirmation before deleting it. Returns
+  /// `{ok, path, name, isDir, containsSession}`; never changes the disk or session.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_inspect_delete(path) => command session::inspect_delete_session(state(), &path)
 }
 
 /// Deletes a Markdown file or a folder through `delete` and closes the session
@@ -1349,12 +1227,9 @@ pub unsafe extern "C" fn vellora_delete_entry(
   delete: Option<DeleteEntryFn>,
 ) -> *mut c_char {
   guarded(|| {
-    let path = c_arg!(path);
-    let delete = match delete {
-      Some(delete) => delete,
-      None => return error_json("INVALID_ARGUMENT", "missing delete callback"),
-    };
-    command_json(session::delete_entry_session(state(), &path, permanent != 0, |entry, permanent| {
+    let path = unsafe { from_c(path) }?;
+    let delete = delete.ok_or_else(|| error_json("INVALID_ARGUMENT", "missing delete callback"))?;
+    Ok(command_json(session::delete_entry_session(state(), &path, permanent != 0, |entry, permanent| {
       let native = match CString::new(shell_path(entry)) {
         Ok(native) => native,
         Err(_) => return DiskDelete::Failed(E_INVALIDARG),
@@ -1364,22 +1239,20 @@ pub unsafe extern "C" fn vellora_delete_entry(
         1 => DiskDelete::NotRecyclable,
         code => DiskDelete::Failed(code),
       }
-    }))
+    })))
   })
 }
 
-/// Reports whether the current session still matches `path`.
-///
-/// # Safety
-///
-/// `path` must either be null or point to a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_session_matches(path: *const c_char) -> *mut c_char {
-  guarded(|| {
-    let path = c_arg!(path);
+ffi_cmd! {
+  /// Reports whether the current session still matches `path`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_session_matches(path) => {
     let matches = session::require_session_document(state(), &path).is_ok();
-    json!({ "ok": true, "matches": matches })
-  })
+    Ok(json!({ "ok": true, "matches": matches }))
+  }
 }
 
 #[cfg(test)]

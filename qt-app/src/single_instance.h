@@ -31,13 +31,12 @@ inline Claim claim(QLocalServer& server, const QString& name, const std::functio
   // A concurrent launch may have won the race.
   if (forward && forward()) return Claim::Forwarded;
   if (server.serverError() != QAbstractSocket::AddressInUseError) return Claim::Failed;
-  if (endpointAlive(name)) {
-    // Alive but not taking this request (busy, or just starting): try once more.
-    return forward && forward() ? Claim::Forwarded : Claim::Failed;
+  if (!endpointAlive(name)) {
+    QLocalServer::removeServer(name);
+    if (server.listen(name)) return Claim::Listening;
   }
-  QLocalServer::removeServer(name);
-  if (server.listen(name)) return Claim::Listening;
-  // Another launch recovered the endpoint first.
+  // Either the existing instance was busy/starting, or another launch recovered
+  // the endpoint first: try forwarding once more.
   return forward && forward() ? Claim::Forwarded : Claim::Failed;
 }
 

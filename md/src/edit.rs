@@ -138,19 +138,21 @@ fn keep_block_boundaries(pieces: &mut [(String, bool)], ending: &str) {
     }
     if let Some(before) = previous {
       let touched = changed_between || pieces[before].1 || pieces[index].1;
-      if touched && !boundary_survives(&pieces[before].0, &pieces[index].0) {
-        let mut separated = pieces[before].0.clone();
-        if !separated.ends_with(['\r', '\n']) {
+      if touched {
+        let (survives, before_count) = parse_boundary(&pieces[before].0, &pieces[index].0);
+        if !survives {
+          let mut separated = pieces[before].0.clone();
+          if !separated.ends_with(['\r', '\n']) {
+            separated.push_str(ending);
+          }
           separated.push_str(ending);
-        }
-        separated.push_str(ending);
-        // A blank line cannot split two lists of the same kind or an indented
-        // continuation; there it would only turn a tight list loose, so the
-        // boundary is left as it was.
-        if boundary_survives(&separated, &pieces[index].0)
-          || segment_count(&separated, &pieces[index].0) > segment_count(&pieces[before].0, &pieces[index].0)
-        {
-          pieces[before].0 = separated;
+          // A blank line cannot split two lists of the same kind or an indented
+          // continuation; there it would only turn a tight list loose, so the
+          // boundary is left as it was.
+          let (separated_survives, separated_count) = parse_boundary(&separated, &pieces[index].0);
+          if separated_survives || separated_count > before_count {
+            pieces[before].0 = separated;
+          }
         }
       }
     }
@@ -159,28 +161,18 @@ fn keep_block_boundaries(pieces: &mut [(String, bool)], ending: &str) {
   }
 }
 
-fn segment_count(first: &str, second: &str) -> usize {
-  crate::parse(&format!("{first}{second}")).segments.len()
-}
-
-/// True when `first` followed by `second` still starts a segment where
-/// `second` begins.
-fn boundary_survives(first: &str, second: &str) -> bool {
-  if !first.ends_with(['\r', '\n']) {
-    return false;
-  }
-  let joined = format!("{first}{second}");
+/// Parses `first` followed by `second`, returning whether a segment still
+/// starts where `second` begins and the total segment count.
+fn parse_boundary(first: &str, second: &str) -> (bool, usize) {
+  let segments = crate::parse(&format!("{first}{second}")).segments;
   let mut offset = 0usize;
-  for segment in crate::parse(&joined).segments {
-    if offset == first.len() {
-      return true;
-    }
-    if offset > first.len() {
-      return false;
-    }
-    offset += segment.source.len();
-  }
-  false
+  let survives = first.ends_with(['\r', '\n'])
+    && segments.iter().any(|segment| {
+      let at_boundary = offset == first.len();
+      offset += segment.source.len();
+      at_boundary
+    });
+  (survives, segments.len())
 }
 
 #[cfg(test)]

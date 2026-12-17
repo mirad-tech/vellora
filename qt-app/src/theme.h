@@ -132,14 +132,12 @@ inline QColor linkUnderline() { return pick(QColor("#86b6ef"), QColor("#3b6ea5")
 inline QColor focusRing() { return pick(QColor("#2a78d6"), QColor("#5aa3f0")); }
 // GitHub alert colours for callouts: note, tip, important, warning, caution (1 to 5).
 inline QColor callout(int kind) {
-  switch (kind) {
-    case 1: return pick(QColor("#0969da"), QColor("#4493f8"));
-    case 2: return pick(QColor("#1a7f37"), QColor("#3fb950"));
-    case 3: return pick(QColor("#8250df"), QColor("#ab7df8"));
-    case 4: return pick(QColor("#9a6700"), QColor("#d29922"));
-    case 5: return pick(QColor("#d1242f"), QColor("#f85149"));
-    default: return pick(QColor("#52514e"), QColor("#c3c2b7"));
-  }
+  static constexpr QRgb kTable[6][2] = {
+      {0x52514e, 0xc3c2b7}, {0x0969da, 0x4493f8}, {0x1a7f37, 0x3fb950},
+      {0x8250df, 0xab7df8}, {0x9a6700, 0xd29922}, {0xd1242f, 0xf85149},
+  };
+  const auto& pair = kTable[kind >= 1 && kind <= 5 ? kind : 0];
+  return pick(QColor(pair[0]), QColor(pair[1]));
 }
 inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#20201f")); }
 // Vellora-specific warm selection, not an official Claude brand token. Search hits
@@ -193,13 +191,6 @@ inline int radiusCard() { return 12; }     // --cds-panel-radius: cards and floa
 inline int radiusInput() { return 14; }    // --cds-radius-composer: search and filter fields
 inline int radiusDialog() { return 16; }   // --cds-radius-dialog
 inline int controlHeight() { return 32; }  // --cds-h-control
-// --cds-gap-*: 8 / 12 / 16 / 28 / 40.
-inline int gapXs() { return 8; }
-inline int gapSm() { return 12; }
-inline int gapMd() { return 16; }
-inline int gapLg() { return 28; }
-inline int gapXl() { return 40; }
-inline int scrollFadeSize() { return 28; }  // --cds-scroll-fade-size
 
 // A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
 // one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
@@ -355,11 +346,9 @@ inline void paintCardShadow(QPainter& painter, const QRectF& card, qreal radius)
 enum class Elevation { None, Card };
 
 // ---------------------------------------------------------------- Motion
-// --cds-dur-*: fast 60 / snap 120 / base 200 / sheet 300 / slow 450 ms.
-constexpr int kDurFast = 60;
+// --cds-dur-*: snap 120 / base 200 / slow 450 ms.
 constexpr int kDurSnap = 120;
 constexpr int kDurBase = 200;
-constexpr int kDurSheet = 300;
 constexpr int kDurSlow = 450;
 inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
   QEasingCurve curve(QEasingCurve::BezierSpline);
@@ -368,7 +357,6 @@ inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
 }
 inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cds-ease-out
 inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
-inline QEasingCurve easeOvershoot() { return bezier(.34, 1.3, .64, 1); } // --cds-ease-overshoot
 
 // Every pop-up menu in the app (document, source, file tree, export, and
 // Qt's own text field menus) on a see-through window. Only the geometry comes
@@ -459,6 +447,17 @@ inline void setTextScale(qreal scale) { setAppProperty("velloraTextScale", scale
 // A document line box or text size at the chosen text size.
 inline qreal scaled(qreal designed) { return designed * textScale(); }
 inline int documentPaddingInline() { return 32; }
+
+struct ReadingColumn {
+  int width;
+  int side;
+};
+inline ReadingColumn readingColumn(int viewportWidth, bool narrow) {
+  const int available = qMin(documentMaxWidth(), viewportWidth);
+  const int padding = narrow ? 20 : documentPaddingInline();
+  const int column = qMax(160, available - padding * 2);
+  return {column, qMax(padding, (viewportWidth - column) / 2)};
+}
 
 // Font families per platform. Windows keeps the designed Segoe UI / Cascadia
 // stack unchanged. Elsewhere the list prefers common open fonts with full CJK

@@ -28,8 +28,23 @@
 #include "ui_language.h"
 #include "ui_text.h"
 #include "whats_new.h"
+#include "wiki_index.h"
 
 namespace {
+
+void bringToForeground(MainWindow& window) {
+  if (window.isMinimized()) window.showNormal();
+  else window.show();
+  window.raise();
+  window.activateWindow();
+}
+
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+bool writeJsonFile(const QString& path, const QByteArray& bytes) {
+  QFile output(path);
+  return output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size();
+}
+#endif
 
 #ifdef Q_OS_MACOS
 // Finder hands a double-clicked or dropped-on-Dock file to the running app as
@@ -42,11 +57,8 @@ class FileOpenFilter : public QObject {
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() != QEvent::FileOpen) return QObject::eventFilter(watched, event);
     const QString path = static_cast<QFileOpenEvent*>(event)->file();
-    if (!path.isEmpty() &&
-        (path.endsWith(".md", Qt::CaseInsensitive) || path.endsWith(".markdown", Qt::CaseInsensitive))) {
-      if (window_->isMinimized()) window_->showNormal();
-      window_->raise();
-      window_->activateWindow();
+    if (WikiIndex::isMarkdownPath(path)) {
+      bringToForeground(*window_);
       window_->openPath(QFileInfo(path).absoluteFilePath(), false);
     }
     return true;
@@ -68,16 +80,18 @@ int main(int argc, char** argv) {
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+  const QString testInstance = qEnvironmentVariable("VELLORA_TEST_INSTANCE");
+  const bool isolated = !testInstance.isEmpty();
+#else
+  constexpr bool isolated = false;
+#endif
   // Before any widget exists: a Chinese system UI language keeps the Chinese UI,
   // any other shows English. The Settings choice pins one, and VELLORA_LANG=zh|en
-  // overrides both.
+  // overrides both. Isolated automated launches must not read the user's settings.
   {
     QString preference;
-#ifdef VELLORA_ENABLE_TEST_HOOKS
-    // Isolated automated launches must not read the user's settings.
-    if (qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty())
-#endif
-    {
+    if (!isolated) {
       const auto settings = app_settings::open();
       const auto language = app_settings::loadPreferences(*settings).language;
       if (language == app_settings::LanguageChoice::Chinese) preference = QStringLiteral("zh");
@@ -106,8 +120,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < args.size(); ++i) {
     const QString candidate = args.at(i);
     if (candidate.startsWith('-')) continue;
-    const QString lower = candidate.toLower();
-    if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    if (WikiIndex::isMarkdownPath(candidate)) {
       initialPath = QFileInfo(candidate).absoluteFilePath();
       break;
     }
@@ -116,7 +129,7 @@ int main(int argc, char** argv) {
   // Qt Preview has a per-user endpoint independent from the existing Tauri app.
   QString identity = QDir::homePath();
 #ifdef VELLORA_ENABLE_TEST_HOOKS
-  identity += qEnvironmentVariable("VELLORA_TEST_INSTANCE");
+  identity += testInstance;
 #endif
   const QString serverName = QStringLiteral("vellora.qt.preview.") +
       QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
@@ -148,23 +161,19 @@ int main(int argc, char** argv) {
   // Isolated automated launches never read or write the store; they show the
   // card only when asked (VELLORA_WHATS_NEW).
   bool whatsNewAtStartup = false;
-#ifdef VELLORA_ENABLE_TEST_HOOKS
-  if (!qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty())
-    whatsNewAtStartup = qEnvironmentVariableIsSet("VELLORA_WHATS_NEW");
-  else
-#endif
-  {
+  if (!isolated) {
     const auto settings = app_settings::open();
     whatsNewAtStartup = whats_new::checkAtStartup(*settings, app.applicationVersion());
   }
+#ifdef VELLORA_ENABLE_TEST_HOOKS
+  else {
+    whatsNewAtStartup = qEnvironmentVariableIsSet("VELLORA_WHATS_NEW");
+  }
+#endif
 
   MainWindow window;
-#ifdef VELLORA_ENABLE_TEST_HOOKS
   // Isolated automated launches must not read or change the user's workspace.
-  if (qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty()) window.restoreWorkspace();
-#else
-  window.restoreWorkspace();
-#endif
+  if (!isolated) window.restoreWorkspace();
   QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
     while (auto* socket = server.nextPendingConnection()) {
       QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
@@ -179,12 +188,8 @@ int main(int argc, char** argv) {
         const QString path = object.value("path").toString();
         const bool source = object.value("source").toBool();
         socket->disconnectFromServer();
-        if (window.isMinimized()) window.showNormal();
-        else window.show();
-        window.raise();
-        window.activateWindow();
-        if (!path.isEmpty() && QFileInfo(path).isAbsolute() &&
-            (path.endsWith(".md", Qt::CaseInsensitive) || path.endsWith(".markdown", Qt::CaseInsensitive))) {
+        bringToForeground(window);
+        if (WikiIndex::isMarkdownPath(path) && QFileInfo(path).isAbsolute()) {
           window.openPath(path, source);
         }
       };
@@ -201,13 +206,12 @@ int main(int argc, char** argv) {
 #ifdef VELLORA_ENABLE_TEST_HOOKS
   // Metadata-only observation for isolated automated performance runs. No
   // document text or state is exported in an ordinary application launch.
-  if (!qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty() &&
-      !qEnvironmentVariable("VELLORA_TEST_OBSERVE").isEmpty()) {
+  const QString observePath = isolated ? qEnvironmentVariable("VELLORA_TEST_OBSERVE") : QString();
+  if (!observePath.isEmpty()) {
     auto* observer = new QTimer(&window);
     observer->setInterval(250);
-    const QString outputPath = qEnvironmentVariable("VELLORA_TEST_OBSERVE");
     QObject::connect(observer, &QTimer::timeout, &window,
-        [&window, outputPath, previous = QByteArray()]() mutable {
+        [&window, observePath, previous = QByteArray()]() mutable {
       auto* source = window.findChild<SourceView*>();
       auto* document = window.findChild<DocumentView*>();
       auto* search = window.findChild<SearchPanel*>();
@@ -222,9 +226,7 @@ int main(int argc, char** argv) {
                              {"dpi", screen ? screen->logicalDotsPerInch() : 0.0},
                              {"devicePixelRatio", window.devicePixelRatioF()}};
       const QByteArray bytes = QJsonDocument(state).toJson();
-      if (bytes == previous) return;
-      QFile output(outputPath);
-      if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size()) previous = bytes;
+      if (bytes != previous && writeJsonFile(observePath, bytes)) previous = bytes;
     });
     observer->start();
   }
@@ -232,8 +234,8 @@ int main(int argc, char** argv) {
   // font/DPI and input-method acceptance.
   qint64 maxEventLoopPauseMs = 0;
   QElapsedTimer eventLoopClock;
-  if (!qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty() &&
-      !qEnvironmentVariable("VELLORA_TEST_STATE").isEmpty()) {
+  const QString testStatePath = isolated ? qEnvironmentVariable("VELLORA_TEST_STATE") : QString();
+  if (!testStatePath.isEmpty()) {
     eventLoopClock.start();
     auto* heartbeat = new QTimer(&window);
     heartbeat->setTimerType(Qt::PreciseTimer);
@@ -244,12 +246,11 @@ int main(int argc, char** argv) {
     heartbeat->start();
   }
   if (qEnvironmentVariableIsSet("VELLORA_SCREENSHOT")) {
-    QTimer::singleShot(2500, [&window, &eventLoopClock, &maxEventLoopPauseMs] {
+    QTimer::singleShot(2500, [&window, &eventLoopClock, &maxEventLoopPauseMs, testStatePath] {
       window.grab().save(qEnvironmentVariable("VELLORA_SCREENSHOT"));
       // Only isolated process tests opt into this observation. Normal launches
       // never export the open document or read a state file.
-      if (!qEnvironmentVariable("VELLORA_TEST_INSTANCE").isEmpty() &&
-          !qEnvironmentVariable("VELLORA_TEST_STATE").isEmpty()) {
+      if (!testStatePath.isEmpty()) {
         if (eventLoopClock.isValid()) {
           maxEventLoopPauseMs = qMax(maxEventLoopPauseMs, eventLoopClock.restart());
         }
@@ -260,8 +261,7 @@ int main(int argc, char** argv) {
                                {"sourceText", source ? source->markdown() : QString()},
                                {"documentText", document ? document->document()->toPlainText() : QString()},
                                {"maxEventLoopPauseMs", maxEventLoopPauseMs}};
-        QFile output(qEnvironmentVariable("VELLORA_TEST_STATE"));
-        if (output.open(QIODevice::WriteOnly)) output.write(QJsonDocument(state).toJson());
+        writeJsonFile(testStatePath, QJsonDocument(state).toJson());
       }
       QApplication::quit();
     });
