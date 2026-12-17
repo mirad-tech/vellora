@@ -1,0 +1,38 @@
+{
+  "zh": {
+    "title": "提示块、代码高亮和长公式都更好看了",
+    "items": [
+      {
+        "title": "Callout 提示块",
+        "description": "支持 NOTE、TIP、IMPORTANT、WARNING 和 CAUTION 五种样式，点击标题行可展开标记编辑。"
+      },
+      {
+        "title": "更多代码高亮",
+        "description": "新增 C/C++、Python、Rust、Java 和 Go 语法高亮，兼容原生字符串、文本块与宏。"
+      },
+      {
+        "title": "长公式横向滚动",
+        "description": "超长块级公式最多缩放到 75%，超出部分可横向拖动或 Shift + 滚轮浏览。"
+      }
+    ],
+    "extra": "另外：任务列表复选框改为矢量绘制，修复了左边缘裁切问题。"
+  },
+  "en": {
+    "title": "Callouts, more code languages, and readable long formulas",
+    "items": [
+      {
+        "title": "Callouts",
+        "description": "Supports NOTE, TIP, IMPORTANT, WARNING, and CAUTION with icons and tinted cards; click the title line to edit the marker."
+      },
+      {
+        "title": "More code highlighting",
+        "description": "Adds syntax highlighting for C/C++, Python, Rust, Java, and Go, including raw strings, text blocks, and macros."
+      },
+      {
+        "title": "Scrollable long formulas",
+        "description": "Long display formulas shrink no smaller than 75% and scroll sideways by dragging or Shift-scrolling."
+      }
+    ],
+    "extra": "Also: task list checkboxes are now vector-drawn so they never clip at the left edge."
+  }
+}

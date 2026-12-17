@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.5.0"));
+  app.setApplicationVersion(QStringLiteral("0.5.1"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
