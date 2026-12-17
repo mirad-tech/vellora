@@ -579,6 +579,109 @@ class FidelityRegressions : public QObject {
   void nestedQuoteBarsRespectAncestorOrder() {
     QFETCH(QString,source);QFETCH(qreal,base);DocumentView v;load(v,source);const auto xs=quoteXs(v);QCOMPARE(xs.size(),2);QVERIFY2(qAbs(xs.at(0)-base)<0.1,qPrintable(QString::number(xs.at(0))));QVERIFY(qAbs(xs.at(1)-(base+18))<0.1);QCOMPARE(save(v,source),source);
   }
+  // #48: a display formula wider than the column shrinks only to 75% and then
+  // scrolls sideways, starting at the column's left edge; inline math still fits.
+  void longDisplayMathScrollsInsteadOfShrinkingAway() {
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n$$\n" + sum + "\n$$\n\nShort $" + sum + "$ inline.\n\n$$\na + b\n$$\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QList<QTextBlock> display;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      if (view.singleMathFragment(block).isValid()) display.append(block);
+    QCOMPARE(display.size(), 2);
+    const QTextBlock longBlock = display.first();
+    const qreal natural = view.overflowingDisplayMathWidth(longBlock);
+    QVERIFY2(natural > view.contentWidth(), qPrintable(QString::number(natural)));
+    QCOMPARE(view.overflowingDisplayMathWidth(display.last()), 0.0);
+    QList<const DocumentView::HorizontalRegion*> scrolling;
+    for (const auto& region : view.horizontalRegions_) if (!region.rounded) scrolling.append(&region);
+    QCOMPARE(scrolling.size(), 1);
+    QVERIFY(qAbs(scrolling.first()->maximum - (natural - view.contentWidth())) < 0.5);
+    const int position = view.singleMathFragment(longBlock).position();
+    const QRectF before = view.mathObjectViewportRect(position);
+    QVERIFY2(qAbs(before.left() - view.contentLeft()) < 1, qPrintable(QString("%1 vs %2").arg(before.left()).arg(view.contentLeft())));
+    view.horizontalOffsets_[scrolling.first()->node] = 1e6;
+    view.rebuildDecorations();
+    const QRectF after = view.mathObjectViewportRect(position);
+    QVERIFY(qAbs(before.left() - after.left() - (natural - view.contentWidth())) < 1);
+    // The inline copy still shrinks to the line.
+    const QTextBlock inlineBlock = view.document()->find(QStringLiteral("Short")).block();
+    for (auto it = inlineBlock.begin(); !it.atEnd(); ++it)
+      if (it.fragment().text() == QString(QChar::ObjectReplacementCharacter))
+        QVERIFY(view.mathObjectSize(it.fragment().charFormat()).width() <= view.contentWidth() + 0.5);
+    QCOMPARE(save(view, source), source);
+  }
+  void nestedLongDisplayMathFitsItsRoom() {
+    // A quote or list cannot scroll a formula sideways, so it must not stop
+    // shrinking at 75% and get its right side clipped.
+    // (At 75% this formula is wider than the whole column; see above.)
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n> $$\n> " + sum + "\n> $$\n\n- item\n\n  $$\n  " + sum + "\n  $$\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QList<QTextBlock> display;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next()) {
+      const QTextFragment math = view.singleMathFragment(block);
+      if (math.isValid() && math.charFormat().boolProperty(QTextFormat::UserProperty + 46)) display.append(block);
+    }
+    QCOMPARE(display.size(), 2);
+    for (const QTextBlock& block : display) {
+      const QTextFragment math = view.singleMathFragment(block);
+      const int position = math.position();
+      QVERIFY(!math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
+      QVERIFY(!view.scrollableDisplayMathBlock(block));
+      QCOMPARE(view.overflowingDisplayMathWidth(block), 0.0);
+      const qreal room = view.mathAvailableWidth(position);
+      QVERIFY2(room < view.contentWidth(), qPrintable(QString::number(room)));
+      const qreal width = view.mathObjectSize(math.charFormat(), position).width();
+      QVERIFY2(width <= room + 0.5, qPrintable(QString("%1 > %2").arg(width).arg(room)));
+      const QRectF rect = view.mathObjectViewportRect(position);
+      QVERIFY2(rect.right() <= view.contentLeft() + view.contentWidth() + 0.5,
+               qPrintable(QString("%1 vs %2").arg(rect.right()).arg(view.contentLeft() + view.contentWidth())));
+    }
+    for (const auto& region : view.horizontalRegions_) QVERIFY(region.rounded);
+    QCOMPARE(save(view, source), source);
+  }
+  void editingWideDisplayMathKeepsHorizontalScroll() {
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n$$\n" + sum + "\n$$\n\nAfter.\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QTextBlock longBlock;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      if (view.singleMathFragment(block).isValid()) longBlock = block;
+    QVERIFY(longBlock.isValid());
+    const int position = view.singleMathFragment(longBlock).position();
+    const auto region = [&]() -> const DocumentView::HorizontalRegion* {
+      for (const auto& r : view.horizontalRegions_) if (!r.rounded) return &r;
+      return nullptr;
+    };
+    QVERIFY(region());
+    const qreal maximum = region()->maximum;
+    QVERIFY(maximum > 48);
+    const qreal scrolled = qRound(maximum / 3);
+    view.horizontalOffsets_[region()->node] = scrolled;
+    view.rebuildDecorations();
+    QCOMPARE(region()->scroll, scrolled);
+    // Committing an unchanged formula and then an edited one: the caret lands
+    // after the one-character formula, which must not drag the view right.
+    for (const QString& tex : {sum, sum + " + y"}) {
+      QVERIFY(view.editMathAt(position));
+      view.setMathEditorText(tex);
+      view.commitMathEditor(true);
+      QCOMPARE(view.cursor_.position(), position + 1);
+      view.relayout();
+      QVERIFY(region());
+      QVERIFY2(qAbs(region()->scroll - scrolled) < 0.5, qPrintable(QString("%1 vs %2 (max %3)").arg(region()->scroll).arg(scrolled).arg(region()->maximum)));
+      QVERIFY(region()->scroll < region()->maximum);
+    }
+    // The edited formula is still the scrollable top-level one.
+    const QTextFragment math = view.singleMathFragment(view.document()->findBlock(position));
+    QVERIFY(math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
+    QCOMPARE(math.charFormat().stringProperty(QTextFormat::UserProperty + 45), sum + " + y");
+    QVERIFY(view.overflowingDisplayMathWidth(view.document()->findBlock(position)) > view.contentWidth());
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"

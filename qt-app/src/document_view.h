@@ -41,8 +41,13 @@ class RawPreviewObject final : public QObject, public QTextObjectInterface {
   explicit RawPreviewObject(QObject* parent) : QObject(parent) {}
   std::function<QSizeF(const QTextFormat&)> measure;
   std::function<void(QPainter*, const QRectF&, const QTextFormat&)> paint;
-  QSizeF intrinsicSize(QTextDocument*, int, const QTextFormat& format) override;
-  void drawObject(QPainter* painter, const QRectF& rect, QTextDocument*, int, const QTextFormat& format) override { if (paint) paint(painter, rect, format); }
+  // Set instead of measure/paint when the size depends on where the object sits.
+  std::function<QSizeF(int, const QTextFormat&)> measureAt;
+  std::function<void(QPainter*, const QRectF&, int, const QTextFormat&)> paintAt;
+  QSizeF intrinsicSize(QTextDocument*, int position, const QTextFormat& format) override;
+  void drawObject(QPainter* painter, const QRectF& rect, QTextDocument*, int position, const QTextFormat& format) override {
+    if (paintAt) paintAt(painter, rect, position, format); else if (paint) paint(painter, rect, format);
+  }
 };
 
 class DocumentView : public QAbstractScrollArea {
@@ -221,8 +226,12 @@ class DocumentView : public QAbstractScrollArea {
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();
   int contentLeft() const;
-  QSizeF mathObjectSize(const QTextFormat& format) const;
-  void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const;
+  // position: the object's document position, or -1 when unknown (then the
+  // column width is the room it has and its scrollable mark is trusted).
+  QSizeF mathObjectSize(const QTextFormat& format, int position = -1) const;
+  void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position = -1) const;
+  bool mathScrolls(const QTextFormat& format, int position) const;
+  qreal mathAvailableWidth(int position) const;
   QTextFragment singleMathFragment(const QTextBlock& block) const;
   int mathObjectAt(const QPoint& viewportPosition) const;
   QRectF mathObjectViewportRect(int position) const;
@@ -243,6 +252,7 @@ class DocumentView : public QAbstractScrollArea {
     QRectF track;
     QRectF thumb;
     QRectF copy;
+    bool rounded = true;  // clipped to the code/table surface's rounded corners
   };
   QVector<HorizontalRegion> horizontalRegions_;
   QHash<int, qreal> horizontalOffsets_;
@@ -257,6 +267,8 @@ class DocumentView : public QAbstractScrollArea {
   void clearImageCaches();
   void releaseLayoutVectors();
   qreal horizontalScrollForNode(int node) const;
+  qreal overflowingDisplayMathWidth(const QTextBlock& block) const;
+  bool scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark = true) const;
   QRectF cachedBlockRect(const QTextBlock& block) const;
   QString rawBlockSource(int node) const;
   void shiftDecorationsBelow(const QRectF& oldRect, qreal delta, int afterBlockNumber, int skipTableIndex = -1);
