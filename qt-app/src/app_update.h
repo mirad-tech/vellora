@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <memory>
 #include <optional>
 
 #include "update_check.h"
@@ -60,8 +61,8 @@ class Downloader : public QObject {
 
   QNetworkAccessManager* network_ = nullptr;
   QPointer<QNetworkReply> reply_;
-  QFile* file_ = nullptr;
-  QCryptographicHash* hash_ = nullptr;
+  std::unique_ptr<QFile> file_;
+  std::unique_ptr<QCryptographicHash> hash_;
   update_check::Asset asset_;
   QString target_;
   qint64 written_ = 0;

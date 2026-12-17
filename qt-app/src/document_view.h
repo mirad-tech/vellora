@@ -9,9 +9,12 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QAction>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QHash>
+#include <QKeySequence>
+#include <QMenu>
 #include <QPointer>
 #include <QCache>
 #include <QImage>
@@ -23,16 +26,70 @@
 #include <QSet>
 #include <QTextCursor>
 #include <QTextBlock>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QTimer>
 #include <QVector>
 
-class QTextDocument;
+#include "ui_text.h"
+
 class QTextTable;
 class QPainter;
 class QPropertyAnimation;
 class QSyntaxHighlighter;
 class AccessibleDocumentView;
+
+namespace doc_layout {
+
+// Visits the visual rectangle of each laid-out line slice covering document
+// offsets [start, end). `blockBounds(block)` supplies the block's bounding rect
+// in the caller's coordinate system; `visit(block, rect)` receives each slice.
+template <typename BoundsFn, typename VisitFn>
+inline void forEachLineSliceRect(const QTextDocument* document, int start, int end,
+                                 BoundsFn&& blockBounds, VisitFn&& visit,
+                                 bool allowEmpty = false, qreal minWidth = 0) {
+  if (!document || (!allowEmpty && end <= start)) return;
+  const int limit = allowEmpty ? qMax(end, start + 1) : end;
+  for (QTextBlock block = document->findBlock(start);
+       block.isValid() && block.position() < limit; block = block.next()) {
+    if (!block.isVisible() || !block.layout()) continue;
+    const QRectF bounds = blockBounds(block);
+    const QTextLayout* layout = block.layout();
+    for (int index = 0; index < layout->lineCount(); ++index) {
+      const QTextLine line = layout->lineAt(index);
+      const int from = qMax(start - block.position(), line.textStart());
+      const int to = qMin(end - block.position(), line.textStart() + line.textLength());
+      if (to < from || (to == from && (!allowEmpty || start != end))) continue;
+      const qreal left = line.cursorToX(from), right = line.cursorToX(to);
+      visit(block, QRectF(bounds.left() + qMin(left, right), bounds.top() + line.y(),
+                          qMax(minWidth, qAbs(right - left)), line.height()));
+    }
+  }
+}
+
+struct StandardEditState {
+  bool undo = false, redo = false, cut = false, copy = false, paste = false, selectAll = false;
+};
+
+template <typename WireFn>
+inline void addStandardEditActions(QMenu& menu, const StandardEditState& s, WireFn&& wire) {
+  int index = 0;
+  auto add = [&](const QString& label, QKeySequence::StandardKey key, bool enabled) {
+    QAction* a = menu.addAction(label);
+    a->setShortcut(QKeySequence(key));
+    a->setEnabled(enabled);
+    wire(a, key, index++);
+  };
+  add(ui::tr("撤销"), QKeySequence::Undo, s.undo);
+  add(ui::tr("重做"), QKeySequence::Redo, s.redo);
+  menu.addSeparator();
+  add(ui::tr("剪切"), QKeySequence::Cut, s.cut);
+  add(ui::tr("复制"), QKeySequence::Copy, s.copy);
+  add(ui::tr("粘贴"), QKeySequence::Paste, s.paste);
+  add(ui::tr("全选"), QKeySequence::SelectAll, s.selectAll);
+}
+
+}  // namespace doc_layout
 
 class RawPreviewObject final : public QObject, public QTextObjectInterface {
   Q_OBJECT
@@ -113,14 +170,13 @@ class DocumentView : public QAbstractScrollArea {
   // turns a selection into a formula, or inserts one (a display formula in an
   // empty paragraph) and opens its editor. editMathAt() opens the editor of the
   // formula at a document position; commitMathEditor() applies it.
-  static QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
-                                    const QString& source, const QJsonObject& run = {});
   bool insertMath();
 
   // Wiki links ([[note]]). The shell says which notes exist; a link to one that
   // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
   // them after the folder index changed; the paragraph an input method is
   // composing in is redrawn once the composition ends.
+  static bool isValidWikiInner(const QString& inner);
   void setWikiLinkResolver(std::function<bool(const QString& label)> resolves);
   void refreshWikiLinks();
   // Selects and shows the wiki link the core identified by `sourceId` (the
@@ -206,6 +262,8 @@ class DocumentView : public QAbstractScrollArea {
   };
 
   struct BuildContext;
+  struct MathLayout;
+  void resetDocumentState();
   void buildDocument(const QJsonObject& plan);
   void relayout();
   bool refreshParagraphIndents(const QTextBlock& only = QTextBlock());
@@ -235,6 +293,7 @@ class DocumentView : public QAbstractScrollArea {
   int contentLeft() const;
   // position: the object's document position, or -1 when unknown (then the
   // column width is the room it has and its scrollable mark is trusted).
+  MathLayout resolveMathLayout(const QTextFormat& format, int position) const;
   QSizeF mathObjectSize(const QTextFormat& format, int position = -1) const;
   void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position = -1) const;
   bool mathScrolls(const QTextFormat& format, int position) const;
@@ -271,8 +330,12 @@ class DocumentView : public QAbstractScrollArea {
   void resetCodeCopyFeedback();
   QRectF codeTextBounds(const QTextBlock& block, const QRectF& blockRect) const;
 
+  void clearDecodedImageCaches() { imageCache_.clear(); animationCache_.clear(); }
+  void evictDecodedImage(const QString& key) { imageCache_.remove(key); animationCache_.remove(key); }
   void clearImageCaches();
   void releaseLayoutVectors();
+  template <typename Fn>
+  int forEachHeadingEntry(Fn&& visit) const;
   qreal horizontalScrollForNode(int node) const;
   qreal overflowingDisplayMathWidth(const QTextBlock& block) const;
   bool scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark = true) const;
@@ -321,10 +384,10 @@ class DocumentView : public QAbstractScrollArea {
   bool handleClipboardAndHistoryKey(QKeyEvent* event, bool editable);
   bool handleNavigationAndEditKey(QKeyEvent* event);
   void insertTyped(const QString& text);
-  void convertTypedWikiLink();
   // Turns the `[[...]]` whose closing brackets end at `closeEnd` (a document
   // position) into a wiki link; returns where the link now ends, or -1.
   int convertWikiLinkEndingAt(int closeEnd);
+  void finishDeletionEdit();
   void deleteBackward();
   void deleteForward();
   void splitBlockAtCursor();

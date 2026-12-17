@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -16,9 +17,10 @@ class QNetworkReply;
 
 namespace update_check {
 
-// The release API the check reads and the page shown when a release has none.
-QUrl latestReleaseApi();
+// The page shown when a release has none.
 QUrl releasesPage();
+// Request with Vellora's User-Agent, transfer timeout and safe redirect policy.
+QNetworkRequest makeRequest(const QUrl& url, int timeoutMs, const QString& version);
 
 // "v1.2.3", "1.2.3" or "V1.2" as numbers {1, 2, 3}; empty when the text is not
 // a dotted version. A pre-release suffix ("-beta.1", "+build") is ignored here.

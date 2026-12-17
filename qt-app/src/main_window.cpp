@@ -34,7 +34,6 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtMath>
-#include <QSet>
 #include <QTextBlock>
 #include <memory>
 #ifdef Q_OS_WIN
@@ -146,17 +145,12 @@ QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
 }
 
-bool isMarkdownPath(const QString& path) {
-  return path.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
-         path.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive);
-}
-
 QString findDropTarget(const QMimeData* mime, bool* isDir) {
   for (const auto& url : mime->urls()) {
     if (!url.isLocalFile()) continue;
     const QString path = url.toLocalFile();
     if (QFileInfo(path).isDir()) { *isDir = true; return path; }
-    if (isMarkdownPath(path)) { *isDir = false; return path; }
+    if (WikiIndex::isMarkdownPath(path)) { *isDir = false; return path; }
   }
   return {};
 }
@@ -335,29 +329,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(&externalChangeTimer_, &QTimer::timeout, this, &MainWindow::checkExternalChange);
   documentWatcher_ = new QFileSystemWatcher(this);
   connect(documentWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { externalChangeTimer_.start(); });
-  // Leaving Vellora for another window saves, when auto-save says so.
+  // Leaving Vellora for another window saves, when auto-save says so; returning
+  // checks for external changes to the open file and folder links.
   connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
     if (state != Qt::ApplicationActive && preferences_.autoSave != app_settings::AutoSave::Off) {
       QTimer::singleShot(0, this, &MainWindow::autoSaveNow);
     }
-    if (state == Qt::ApplicationActive) externalChangeTimer_.start();
+    if (state == Qt::ApplicationActive) {
+      externalChangeTimer_.start();
+      if (settingsEnabled_) wikiIndex_->refresh();
+    }
   });
   qApp->installEventFilter(this);
 }
 
 void MainWindow::buildUi() {
   auto* central = new QWidget(this);
-  auto* outer = new QVBoxLayout(central);
-  outer->setContentsMargins(0, 0, 0, 0);
-  outer->setSpacing(0);
+  auto* outer = zeroLayout<QVBoxLayout>(central);
   toolbar_ = new Toolbar(central);
   outer->addWidget(toolbar_);
   auto* body = new QWidget(central);
   body_ = body;
-  auto* bodyLayout = new QHBoxLayout(body);
-  bodyLayout_ = bodyLayout;
-  bodyLayout->setContentsMargins(0, 0, 0, 0);
-  bodyLayout->setSpacing(0);
+  auto* bodyLayout = bodyLayout_ = zeroLayout<QHBoxLayout>(body);
   // Files and outline share one sidebar column behind two tabs.
   side_ = new SidePanel(body);
   side_->hide();
@@ -408,10 +401,7 @@ void MainWindow::buildUi() {
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
     if (applying_ || documentMode_) return;
     draftMarkdown_ = sourceMarkdown();
-    if (!outline_->isVisible() && outlineMarkdown_ != draftMarkdown_) {
-      outlineMarkdown_.clear();
-      outlineSynced_ = false;
-    }
+    invalidateHiddenOutline();
     dirty_ = compositionActive() || draftMarkdown_ != savedMarkdown_;
     noteDocumentEdited();
   });
@@ -446,13 +436,7 @@ void MainWindow::buildUi() {
   connect(search_, &SearchPanel::closed, this, &MainWindow::closeSearch);
   connect(outline_, &OutlinePanel::headingSelected, this, [this](int index) {
     if (index < 0 || index >= headings_.size()) return;
-    if (documentMode_) documentView_->revealHeading(index);
-    else if (index < sourceHeadingPositions_.size()) {
-      QTextCursor cursor(sourceView_->document());
-      cursor.setPosition(qBound(0, sourceHeadingPositions_.at(index), sourceView_->document()->characterCount()-1));
-      sourceView_->setTextCursor(cursor);
-      sourceView_->ensureCursorVisible();
-    }
+    revealHeadingAt(index);
     outline_->setCurrentHeading(index);
     if (sideFloating_) setSidebarVisible(false, false);
   });
@@ -518,9 +502,6 @@ void MainWindow::buildUi() {
     if (settingsEnabled_ && isActiveWindow()) wikiIndex_->refresh();
   });
   wikiRefreshTimer_.start();
-  connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-    if (settingsEnabled_ && state == Qt::ApplicationActive) wikiIndex_->refresh();
-  });
   refreshIdentity();
 }
 
@@ -528,15 +509,19 @@ bool MainWindow::compositionActive() const {
   return (search_ && search_->isComposing()) || (documentMode_ ? documentView_->isComposing() : sourceView_->isComposing());
 }
 
+void MainWindow::enqueueAfterComposition(std::function<void()> action) {
+  compositionActions_.append(std::move(action));
+  compositionTimer_.start();
+  if (QGuiApplication::inputMethod()) QGuiApplication::inputMethod()->commit();
+}
+
 void MainWindow::afterComposition(std::function<void()> action) {
   if (isOperationBusy()) return;
   if (!compositionActive()) { action(); return; }
   const quint64 expectedSession = session_;
-  compositionActions_.append([this, expectedSession, action] {
-    if (session_ == expectedSession && !modalOpen_ && !busy_ && !opening_ && !planning_) action();
+  enqueueAfterComposition([this, expectedSession, action = std::move(action)] {
+    if (session_ == expectedSession && !isOperationBusy()) action();
   });
-  compositionTimer_.start();
-  if (QGuiApplication::inputMethod()) QGuiApplication::inputMethod()->commit();
 }
 
 int MainWindow::ask(const QString& title, const QString& message, const QString& primary,
@@ -613,7 +598,7 @@ void MainWindow::chooseFile() {
           QString(), ui::tr("Markdown 文件 (*.md *.markdown)"));
     }
     if (path.isEmpty() || request != openRequestId_) return;
-    startOpen([path] { return bridge::openDocument(path); }, openSourceByDefault());
+    startOpenFile(path, openSourceByDefault());
   });
 }
 
@@ -637,11 +622,9 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
   if (compositionActive()) {
     // Earlier IME-deferred actions may start a plan. Re-enter the open queue
     // when this request runs instead of dropping it through the generic gate.
-    compositionActions_.append([this, path, sourceMode, offerSave, request] {
+    enqueueAfterComposition([this, path, sourceMode, offerSave, request] {
       if (request == openRequestId_) openPath(path, sourceMode, offerSave);
     });
-    compositionTimer_.start();
-    if (QGuiApplication::inputMethod()) QGuiApplication::inputMethod()->commit();
     return;
   }
   const bool discard = offerSave ? confirmSwitch() : confirmDiscard();
@@ -652,7 +635,7 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
     notifyIfAsyncIdle();
     return;
   }
-  startOpen([path] { return bridge::openDocument(path); }, sourceMode || openSourceByDefault());
+  startOpenFile(path, sourceMode || openSourceByDefault());
 }
 
 void MainWindow::noteDocumentEdited() {
@@ -729,6 +712,10 @@ void MainWindow::runWorker(bool& busyFlag, std::function<QJsonObject()> work,
     heap_trim::releaseFreedMemory();
     return result;
   }));
+}
+
+void MainWindow::startOpenFile(const QString& path, bool sourceMode) {
+  startOpen([path] { return bridge::openDocument(path); }, sourceMode);
 }
 
 void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourceMode) {
@@ -883,10 +870,7 @@ bool MainWindow::collectDraft(bool showFailure) {
     documentViewMarkdown_ = content;
   } else content = sourceMarkdown();
   draftMarkdown_ = content;
-  if (!outline_->isVisible() && outlineMarkdown_ != draftMarkdown_) {
-    outlineMarkdown_.clear();
-    outlineSynced_ = false;
-  }
+  invalidateHiddenOutline();
   documentView_->setPreviewContext(draftMarkdown_);
   failure_.clear();
   dirty_ = draftMarkdown_ != savedMarkdown_;
@@ -1050,7 +1034,7 @@ bool MainWindow::save(QString conflictToken) {
         savedMarkdown_ = content;
         savedFeedback_ = true;
         wikiIndex_->updateFile(path);
-        freshFiles_.removeIf([this](const QString& fresh) { return FileTreePanel::samePath(fresh, documentPath_); });
+        pruneFreshFiles(documentPath_);
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
         failure_.clear();
@@ -1142,8 +1126,7 @@ bool MainWindow::saveAs() {
 }
 
 bool MainWindow::saveTo(const QString& target) {
-  if (documentPath_.isEmpty() || target.isEmpty() || modalOpen_ || busy_ || isAsyncBusy() ||
-      compositionActive() || !collectDraft())
+  if (documentPath_.isEmpty() || target.isEmpty() || isBusy() || !collectDraft())
     return false;
   const auto fail = [this](const QString& message) {
     failure_ = message;
@@ -1250,6 +1233,13 @@ void MainWindow::openLink(const QString& href) {
       startOpen([originDocument, href] { return bridge::openLink(originDocument, href); }, openSourceByDefault());
     }
   });
+}
+
+void MainWindow::invalidateHiddenOutline() {
+  if (!outline_->isVisible() && outlineMarkdown_ != draftMarkdown_) {
+    outlineMarkdown_.clear();
+    outlineSynced_ = false;
+  }
 }
 
 void MainWindow::refreshOutlineForDraft(bool force) {
@@ -1427,6 +1417,18 @@ void MainWindow::closeSearch() {
   updateToolbarAutoHide();
 }
 
+void MainWindow::dockSidebar() {
+  if (sideFloating_) return;
+  side_->setFloating(false);
+  side_->setFixedWidth(232);
+  if (bodyLayout_->indexOf(side_) < 0) bodyLayout_->insertWidget(0, side_);
+  bodyLayout_->activate();
+}
+
+int MainWindow::floatingToolbarInset() const {
+  return toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+}
+
 void MainWindow::layoutSidebar() {
   if (!body_ || !side_ || !bodyLayout_) return;
   // The original outline rule: below 1024 px the sidebar floats over the
@@ -1441,9 +1443,16 @@ void MainWindow::layoutSidebar() {
     // off the edge as the document takes the room back, floating to docked
     // sets it down at the edge as the document makes room.
     const bool animate = wasVisible && isVisible() && surfaceMotionEnabled();
-    auto between = [](const QRect& a, const QRect& b, qreal t) {
-      auto mix = [t](int x, int y) { return qRound(x + (y - x) * t); };
-      return QRect(mix(a.x(), b.x()), mix(a.y(), b.y()), mix(a.width(), b.width()), mix(a.height(), b.height()));
+    auto animateTransition = [&](int slotFrom, int slotTo, auto target, std::function<void()> done) {
+      side_->setMinimumWidth(0);
+      side_->setMaximumWidth(QWIDGETSIZE_MAX);
+      side_->raise();
+      runSidebarMotion(slotFrom, slotTo, [this, from, target](qreal t, int) {
+        const QRect to = target();
+        auto mix = [t](int a, int b) { return qRound(a + (b - a) * t); };
+        side_->setGeometry(mix(from.x(), to.x()), mix(from.y(), to.y()),
+                           mix(from.width(), to.width()), mix(from.height(), to.height()));
+      }, std::move(done));
     };
     if (floating) {
       bodyLayout_->removeWidget(side_);
@@ -1451,31 +1460,15 @@ void MainWindow::layoutSidebar() {
       side_->setVisible(wasVisible);
       bodyLayout_->activate();
       if (animate) {
-        side_->setMinimumWidth(0); side_->setMaximumWidth(QWIDGETSIZE_MAX);
-        side_->raise();
-        runSidebarMotion(from.width(), 0, [this, from, between](qreal t, int) {
-          side_->setGeometry(between(from, floatingSidebarRect(), t));
-        }, [this] {
-          if (sideFloating_) side_->setFixedWidth(248);
-        });
+        animateTransition(from.width(), 0, [this] { return floatingSidebarRect(); },
+                          [this] { if (sideFloating_) side_->setFixedWidth(248); });
       }
     } else if (animate) {
-      side_->setMinimumWidth(0); side_->setMaximumWidth(QWIDGETSIZE_MAX);
-      side_->raise();
-      runSidebarMotion(0, 232, [this, from, between](qreal t, int) {
-        side_->setGeometry(between(from, QRect(0, 0, 232, body_->height()), t));
-      }, [this] {
-        if (sideFloating_) return;
-        side_->setFloating(false);
-        side_->setFixedWidth(232);
-        bodyLayout_->insertWidget(0, side_);
-        bodyLayout_->activate();
-      });
+      animateTransition(0, 232, [this] { return QRect(0, 0, 232, body_->height()); },
+                        [this] { dockSidebar(); });
     } else {
-      bodyLayout_->insertWidget(0, side_);
-      side_->setFloating(false);
       side_->setVisible(wasVisible);
-      bodyLayout_->activate();
+      dockSidebar();
     }
   }
   if (floating) {
@@ -1491,10 +1484,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
     if (remember) saveWorkspace();
     return;
   }
-  if (!visible && side_->isAncestorOf(QApplication::focusWidget())) {
-    if (documentMode_) documentView_->setFocus();
-    else sourceView_->setFocus();
-  }
+  if (!visible && side_->isAncestorOf(QApplication::focusWidget())) focusActiveView();
   finishSidebarMotion();
   const bool motion = isVisible() && surfaceMotionEnabled();
   // Away to the left edge, where it came from. Floating, it fades as it goes;
@@ -1532,11 +1522,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
       const int width = side_->width();
       runSidebarMotion(0, width, [this, width](qreal, int slot) {
         side_->setGeometry(slot - width, 0, width, body_->height());
-      }, [this] {
-        if (sideFloating_ || bodyLayout_->indexOf(side_) >= 0) return;
-        bodyLayout_->insertWidget(0, side_);
-        bodyLayout_->activate();
-      });
+      }, [this] { dockSidebar(); });
     }
     sidebarShown();
   }
@@ -1545,7 +1531,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
 }
 
 QRect MainWindow::floatingSidebarRect() const {
-  const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+  const int inset = floatingToolbarInset();
   return QRect(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
 }
 
@@ -1656,7 +1642,7 @@ void MainWindow::renameFromTree(const QString& path, const QString& newName) {
 void MainWindow::runTreeWork(bool showErrors) {
   // A dialog, save, open or IME composition owns the session path right now.
   // Keep the names the user typed and retry when that work ends.
-  while (!pendingRenames_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !compositionActive()) {
+  while (!pendingRenames_.isEmpty() && !isBusy()) {
     const PendingRename next = pendingRenames_.first();
     // Checked first, read only: a name that cannot be used or is taken is an
     // error, never a question about links.
@@ -1691,12 +1677,11 @@ void MainWindow::runTreeWork(bool showErrors) {
     while (!pendingErrors_.isEmpty() && !modalOpen_) showError(pendingErrors_.takeFirst());
     // A deletion asks first, so it runs outside the key or menu event that
     // requested it, after the renames and errors queued before it.
-    if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !modalOpen_ &&
-        !busy_ && !isAsyncBusy() && !compositionActive()) {
+    if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !isBusy()) {
       deleteEntry(std::exchange(pendingDelete_, QString()));
     }
     if (!pendingMovePath_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() &&
-        pendingDelete_.isEmpty() && !modalOpen_ && !busy_ && !isAsyncBusy() && !compositionActive()) {
+        pendingDelete_.isEmpty() && !isBusy()) {
       const QString directory = std::exchange(pendingMoveDirectory_, QString());
       moveEntry(std::exchange(pendingMovePath_, QString()), directory);
     }
@@ -1864,11 +1849,10 @@ void MainWindow::closeDeletedDocument() {
   refreshBacklinks();
 }
 
-void MainWindow::createFileIn(const QString& directory) {
-  if (directory.isEmpty()) return;
-  // Ask before anything touches the disk: a declined switch leaves no file.
-  afterConfirmedSwitch([this, directory](quint64) {
-    const QJsonObject result = bridge::createMarkdown(directory, QString());
+void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& fileName,
+                                       bool trackFresh, bool sourceMode) {
+  afterConfirmedSwitch([this, directory, fileName, trackFresh, sourceMode](quint64) {
+    const QJsonObject result = bridge::createMarkdown(directory, fileName);
     if (!result.value("ok").toBool()) {
       showError(result.value("message").toString());
       return;
@@ -1876,13 +1860,21 @@ void MainWindow::createFileIn(const QString& directory) {
     const QString path = result.value("path").toString();
     const QString real = result.value("realPath").toString(path);
     wikiIndex_->updateFile(real);
-    // Removed again if it is left empty: switched away from, not opened, or closed.
-    freshFiles_ << real;
-    pendingTreeRename_ = path;
-    pendingTreeRenameReal_ = real;
+    if (trackFresh) {
+      // Removed again if it is left empty: switched away from, not opened, or closed.
+      freshFiles_ << real;
+      pendingTreeRename_ = path;
+      pendingTreeRenameReal_ = real;
+    }
     // The switch was confirmed above, so open it directly, as chooseFile() does.
-    startOpen([path] { return bridge::openDocument(path); }, false);
+    startOpenFile(path, sourceMode);
   });
+}
+
+void MainWindow::createFileIn(const QString& directory) {
+  if (directory.isEmpty()) return;
+  // Ask before anything touches the disk: a declined switch leaves no file.
+  createAndOpenMarkdown(directory, QString(), true, false);
 }
 
 void MainWindow::restoreWorkspace() {
@@ -1916,7 +1908,7 @@ void MainWindow::restoreWorkspace() {
 bool MainWindow::openLastFile() {
   if (!preferences_.restoreLastFile || lastFile_.isEmpty() || !documentPath_.isEmpty()) return false;
   const QFileInfo info(lastFile_);
-  if (!info.isFile() || !isMarkdownPath(lastFile_)) return false;
+  if (!info.isFile() || !WikiIndex::isMarkdownPath(lastFile_)) return false;
   openPath(info.absoluteFilePath());
   return true;
 }
@@ -2171,12 +2163,18 @@ QString diskText(const QString& path, bool* ok) {
 }
 }  // namespace
 
-bool MainWindow::externalChangePromptPending() const {
-  // The same tests checkExternalChange makes before it asks.
-  if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return false;
+std::optional<QString> MainWindow::changedDiskText() const {
+  if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return std::nullopt;
   bool ok = false;
   const QString disk = diskText(documentPath_, &ok);
-  if (!ok || disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return false;
+  // Gone, unreadable, unchanged, or already declined: nothing to act on.
+  if (!ok || disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return std::nullopt;
+  return disk;
+}
+
+bool MainWindow::externalChangePromptPending() const {
+  // The same tests checkExternalChange makes before it asks.
+  if (!changedDiskText()) return false;
   return dirty_ || preferences_.externalChange != app_settings::ExternalChange::Reload;
 }
 
@@ -2188,11 +2186,8 @@ void MainWindow::checkExternalChange() {
     externalChangeTimer_.start(500);
     return;
   }
-  bool ok = false;
-  const QString disk = diskText(documentPath_, &ok);
-  // Gone or unreadable: the file panel and the next save deal with that.
-  if (!ok) return;
-  if (disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return;
+  const auto disk = changedDiskText();
+  if (!disk) return;
   collectDraft(false);
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
     reloadFromDisk();
@@ -2208,7 +2203,7 @@ void MainWindow::checkExternalChange() {
                  dirty_ ? ui::tr("放弃更改并重新加载") : ui::tr("重新加载"), ui::tr("保留当前内容"), dirty_);
   }
   if (answer == 2) reloadFromDisk();
-  else declinedDiskContent_ = disk;
+  else declinedDiskContent_ = *disk;
 }
 
 void MainWindow::reloadFromDisk() {
@@ -2218,7 +2213,7 @@ void MainWindow::reloadFromDisk() {
   const QString path = documentPath_;
   // The file changed elsewhere: its links and headings in the index too.
   wikiIndex_->updateFile(path);
-  startOpen([path] { return bridge::openDocument(path); }, !documentMode_);
+  startOpenFile(path, !documentMode_);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -2297,21 +2292,11 @@ void MainWindow::syncWindowFrameTheme() {
   }
   const WId id = internalWinId();
   if (!id) return;
-  using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-  static const DwmSetWindowAttributeFn setAttr = []() -> DwmSetWindowAttributeFn {
-    HMODULE module = GetModuleHandleW(L"dwmapi.dll");
-    if (!module) module = LoadLibraryW(L"dwmapi.dll");
-    if (!module) return nullptr;
-    return reinterpret_cast<DwmSetWindowAttributeFn>(
-        GetProcAddress(module, "DwmSetWindowAttribute"));
-  }();
-  if (!setAttr) return;
   const BOOL dark = theme::isDark() ? TRUE : FALSE;
-  const HWND hwnd = reinterpret_cast<HWND>(id);
   constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
   constexpr DWORD kDwmwaUseImmersiveDarkModeLegacy = 19;
-  if (FAILED(setAttr(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark)))) {
-    setAttr(hwnd, kDwmwaUseImmersiveDarkModeLegacy, &dark, sizeof(dark));
+  if (FAILED(motion_detail::setDwmWindowAttribute(id, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark)))) {
+    motion_detail::setDwmWindowAttribute(id, kDwmwaUseImmersiveDarkModeLegacy, &dark, sizeof(dark));
   }
 #endif
 }
@@ -2404,8 +2389,7 @@ void MainWindow::closeSettings() {
   page->deleteLater();
   toolbar_->setSettingsChecked(false);
   if (settingsFocus_ && settingsFocus_->isVisible()) settingsFocus_->setFocus(Qt::OtherFocusReason);
-  else if (documentMode_) documentView_->setFocus();
-  else sourceView_->setFocus();
+  else focusActiveView();
   updateToolbarAutoHide();
 }
 
@@ -2595,8 +2579,8 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   // changes or an error in the bar, with a dialog, the settings page or a
   // notice up. Then the bar goes back into its place above the document.
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
-  if (search_->isVisible() || compositionActive() || dirty_ || !failure_.isEmpty()) return false;
-  if (modalOpen_ || busy_ || isAsyncBusy() || settingsPage_ || updateNotice_) return false;
+  if (search_->isVisible() || isBusy() || dirty_ || !failure_.isEmpty()) return false;
+  if (settingsPage_ || updateNotice_) return false;
   if (backlinksPopup_ && backlinksPopup_->isVisible()) return false;
   return true;
 }
@@ -2701,7 +2685,7 @@ void MainWindow::updateSidebarInset() {
   // While the bar floats in view, the sidebar starts below it, docked or
   // floating, so the bar never covers it. The document stays where it is.
   if (!side_ || !toolbar_ || !body_) return;
-  const int inset = toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+  const int inset = floatingToolbarInset();
   if (sideFloating_) {
     side_->setTopInset(0);
     // On its way to or from the edge, the motion places it.
@@ -2778,15 +2762,24 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
 
 // ---------------------------------------------------------------- Wiki links
 
-QString MainWindow::folderRelative(const QString& path) const {
-  const QString normal = WikiIndex::normalizedPath(path);
-  const QString root = wikiIndex_ ? wikiIndex_->root() : QString();
-  if (!root.isEmpty() && !WikiIndex::samePath(normal, root) && WikiIndex::isWithin(normal, root))
-    return normal.mid(root.endsWith(QLatin1Char('/')) ? root.size() : root.size() + 1);
-  return QFileInfo(normal).fileName();
+namespace {
+QString relativeUnder(const QString& path, const QString& root) {
+  if (!root.isEmpty() && !WikiIndex::samePath(path, root) && WikiIndex::isWithin(path, root))
+    return path.mid(root.endsWith(QLatin1Char('/')) ? root.size() : root.size() + 1);
+  return {};
 }
 
-namespace {
+template <typename Retarget>
+QJsonArray buildLinkEdits(const QVector<WikiLinkRef>& links, Retarget&& retarget) {
+  QJsonArray edits;
+  for (const WikiLinkRef& link : links) {
+    if (link.note.isEmpty()) continue;
+    const QString next = retarget(link.note);
+    if (!next.isEmpty()) edits.append(QJsonObject{{"id", link.id}, {"note", link.note}, {"target", next}});
+  }
+  return edits;
+}
+
 // What a link naming `note`, written in `fromPath`, should say once `moves`
 // have happened, or empty when it can stay as written. `before` and `after`
 // are the folder as it is and as it will be. A link changes when what it
@@ -2829,6 +2822,12 @@ QString retargetLink(const WikiIndex& before, const WikiIndex& after, const QVec
 }
 }  // namespace
 
+QString MainWindow::folderRelative(const QString& path) const {
+  const QString normal = WikiIndex::normalizedPath(path);
+  const QString rel = relativeUnder(normal, wikiIndex_ ? wikiIndex_->root() : QString());
+  return rel.isEmpty() ? QFileInfo(normal).fileName() : rel;
+}
+
 MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, QString>>& moves) {
   WikiRename plan;
   plan.moves = moves;
@@ -2839,9 +2838,7 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   bool linkable = false;
   for (const auto& move : moves) {
     const QString& source = move.first;
-    if (wikiIndex_->isInside(source) &&
-        (QFileInfo(source).isDir() || source.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
-         source.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive)))
+    if (wikiIndex_->isInside(source) && (QFileInfo(source).isDir() || WikiIndex::isMarkdownPath(source)))
       linkable = true;
   }
   if (!wikiIndex_->ready()) {
@@ -2869,23 +2866,23 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   plan.retarget = [before, after, moves](const QString& note, const QString& fromPath) -> QString {
     return retargetLink(*before, *after, moves, note, fromPath, nullptr);
   };
+  auto retargetFor = [&](const QString& fromPath) {
+    return [&, fromPath](const QString& noteName) {
+      bool blocked = false;
+      bool unreachable = false;
+      const QString next = retargetLink(*before, *after, moves, noteName, fromPath, &blocked, &unreachable);
+      if (blocked) ++plan.blocked;
+      if (unreachable) ++plan.unreachable;
+      return next;
+    };
+  };
   const QString documentKey = documentPath_.isEmpty() ? QString() : WikiIndex::pathKey(documentPath_);
   for (const QString& path : paths) {
     // The open document's links are counted from what the editor holds.
     if (WikiIndex::pathKey(path) == documentKey) continue;
     const WikiNote* note = wikiIndex_->note(path);
     if (!note) continue;
-    QJsonArray edits;
-    for (const WikiLinkRef& link : note->links) {
-      if (link.note.isEmpty()) continue;
-      bool blocked = false;
-      bool unreachable = false;
-      const QString next = retargetLink(*before, *after, moves, link.note, path, &blocked, &unreachable);
-      if (blocked) ++plan.blocked;
-      if (unreachable) ++plan.unreachable;
-      if (next.isEmpty()) continue;
-      edits.append(QJsonObject{{"id", link.id}, {"note", link.note}, {"target", next}});
-    }
+    const QJsonArray edits = buildLinkEdits(note->links, retargetFor(path));
     if (edits.isEmpty()) continue;
     const QString file = WikiIndex::movedPath(path, moves);
     plan.edits.insert(file, edits);
@@ -2894,15 +2891,8 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   }
   if (!documentKey.isEmpty() && wikiIndex_->isInside(documentPath_) && !compositionActive()) {
     collectDraft(false);
-    int count = 0;
-    for (const WikiLinkRef& link : WikiIndex::linksFrom(bridge::wikiScan(currentMarkdown()))) {
-      if (link.note.isEmpty()) continue;
-      bool blocked = false;
-      bool unreachable = false;
-      if (!retargetLink(*before, *after, moves, link.note, documentPath_, &blocked, &unreachable).isEmpty()) ++count;
-      if (blocked) ++plan.blocked;
-      if (unreachable) ++plan.unreachable;
-    }
+    const int count =
+        int(buildLinkEdits(WikiIndex::linksFrom(bridge::wikiScan(currentMarkdown())), retargetFor(documentPath_)).size());
     if (count > 0) {
       plan.files << WikiIndex::movedPath(documentPath_, moves);
       plan.count += count;
@@ -2973,12 +2963,7 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   } else {
     const QString text = sourceView_->toPlainText();
     const QVector<WikiLinkRef> links = WikiIndex::linksFrom(bridge::wikiScan(text));
-    QJsonArray edits;
-    for (const WikiLinkRef& link : links) {
-      if (link.note.isEmpty()) continue;
-      const QString next = plan.retarget(link.note, from);
-      if (!next.isEmpty()) edits.append(QJsonObject{{"id", link.id}, {"note", link.note}, {"target", next}});
-    }
+    const QJsonArray edits = buildLinkEdits(links, [&](const QString& note) { return plan.retarget(note, from); });
     if (!edits.isEmpty()) {
       const QJsonObject rewritten = bridge::wikiRewrite(text, edits);
       changed = rewritten.value("changed").toInt();
@@ -3128,32 +3113,20 @@ void MainWindow::openWikiLink(const QString& label) {
       showError(ui::tr("“%1”不在打开的文件夹内，无法在那里新建笔记。").arg(QFileInfo(folder).fileName()));
       return;
     }
-    QString where;
-    if (WikiIndex::samePath(canonical, canonicalRoot)) {
+    QString where = relativeUnder(canonical, canonicalRoot);
+    if (where.isEmpty()) {
       where = QFileInfo(canonicalRoot).fileName();
       if (where.isEmpty()) where = canonicalRoot;
-    } else {
-      where = canonical.mid(canonicalRoot.endsWith(QLatin1Char('/')) ? canonicalRoot.size() : canonicalRoot.size() + 1);
     }
     if (ask(ui::tr("新建笔记"), ui::tr("“%1”还不存在。要在“%2”里新建这篇笔记吗？").arg(name, where),
             ui::tr("新建"), ui::tr("取消")) != 2)
       return;
-    const QString fileName = name + QStringLiteral(".md");
-    afterConfirmedSwitch([this, canonical, fileName](quint64) {
-      const QJsonObject created = bridge::createMarkdown(canonical, fileName);
-      if (!created.value("ok").toBool()) {
-        showError(created.value("message").toString());
-        return;
-      }
-      const QString path = created.value("path").toString();
-      wikiIndex_->updateFile(created.value("realPath").toString(path));
-      startOpen([path] { return bridge::openDocument(path); }, openSourceByDefault());
-    });
+    createAndOpenMarkdown(canonical, name + QStringLiteral(".md"), false, openSourceByDefault());
     return;
   }
   afterConfirmedSwitch([this, target, heading](quint64) {
     wikiReveal_ = WikiReveal{target, heading, -1, -1, 0, QString()};
-    startOpen([target] { return bridge::openDocument(target); }, openSourceByDefault());
+    startOpenFile(target, openSourceByDefault());
   });
 }
 
@@ -3174,7 +3147,7 @@ void MainWindow::openBacklink(const WikiBacklink& backlink) {
   const bool sourceMode = !documentMode_;
   afterConfirmedSwitch([this, reveal, path, sourceMode](quint64) {
     wikiReveal_ = reveal;
-    startOpen([path] { return bridge::openDocument(path); }, sourceMode || openSourceByDefault());
+    startOpenFile(path, sourceMode || openSourceByDefault());
   });
 }
 
@@ -3209,6 +3182,20 @@ void MainWindow::revealPendingWikiTarget(int attempt) {
   sourceView_->setFocus();
 }
 
+void MainWindow::revealHeadingAt(int index, bool focus) {
+  if (index < 0 || index >= headings_.size()) return;
+  if (documentMode_) {
+    documentView_->revealHeading(index);
+    if (focus) documentView_->setFocus();
+  } else if (index < sourceHeadingPositions_.size()) {
+    QTextCursor cursor(sourceView_->document());
+    cursor.setPosition(qBound(0, sourceHeadingPositions_.at(index), sourceView_->document()->characterCount() - 1));
+    sourceView_->setTextCursor(cursor);
+    sourceView_->ensureCursorVisible();
+    if (focus) sourceView_->setFocus();
+  }
+}
+
 bool MainWindow::revealHeadingNamed(const QString& heading) {
   if (documentPath_.isEmpty()) return false;
   collectDraft(false);
@@ -3231,16 +3218,7 @@ bool MainWindow::revealHeadingNamed(const QString& heading) {
       found = i;
   }
   if (found < 0) return false;
-  if (documentMode_) {
-    documentView_->revealHeading(found);
-    documentView_->setFocus();
-  } else if (found < sourceHeadingPositions_.size()) {
-    QTextCursor cursor(sourceView_->document());
-    cursor.setPosition(qBound(0, sourceHeadingPositions_.at(found), sourceView_->document()->characterCount() - 1));
-    sourceView_->setTextCursor(cursor);
-    sourceView_->ensureCursorVisible();
-    sourceView_->setFocus();
-  }
+  revealHeadingAt(found, true);
   updateActiveHeading();
   return true;
 }

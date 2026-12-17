@@ -23,16 +23,13 @@ Language appliedLanguage = Language::Chinese;
 
 }  // namespace
 
-bool isChineseTag(const QString& tag) {
-  return primarySubtag(tag) == QStringLiteral("zh");
-}
-
 Language choose(const QStringList& uiLanguages, const QString& override) {
   const QString forced = primarySubtag(override);
   if (forced == QStringLiteral("zh")) return Language::Chinese;
   if (forced == QStringLiteral("en")) return Language::English;
-  return !uiLanguages.isEmpty() && isChineseTag(uiLanguages.first()) ? Language::Chinese
-                                                                     : Language::English;
+  return !uiLanguages.isEmpty() && primarySubtag(uiLanguages.first()) == QStringLiteral("zh")
+             ? Language::Chinese
+             : Language::English;
 }
 
 Language startupChoice(const QString& preference) {
@@ -60,27 +57,16 @@ bool apply(QCoreApplication& app, Language language) {
       delete previous;
     }
   }
-  if (language == Language::Chinese) {
-    // Qt's own widgets (the text-field context menu) speak English unless
-    // given its catalogue; vellora.pro embeds it under :/i18n. Builds without
-    // it (the test binaries) keep Qt's English, which is not an error here.
-    auto* qt = new QTranslator(&app);
-    qt->setObjectName(qtName);
-    if (qt->load(QStringLiteral(":/i18n/qtbase_zh_CN.qm")))
-      QCoreApplication::installTranslator(qt);
-    else
-      delete qt;
-    return true;
-  }
-  // Embedded by vellora.pro (CONFIG += lrelease embed_translations).
+  // Embedded by vellora.pro under :/i18n. For Chinese, Qt's own catalogue
+  // (text-field context menus) may be absent in test binaries, which is fine.
+  const bool chinese = language == Language::Chinese;
   auto* translator = new QTranslator(&app);
-  translator->setObjectName(name);
-  if (!translator->load(QStringLiteral(":/i18n/vellora_en.qm"))) {
-    delete translator;
-    return false;
-  }
-  QCoreApplication::installTranslator(translator);
-  return true;
+  translator->setObjectName(chinese ? qtName : name);
+  const bool loaded = translator->load(chinese ? QStringLiteral(":/i18n/qtbase_zh_CN.qm")
+                                               : QStringLiteral(":/i18n/vellora_en.qm"));
+  if (loaded) QCoreApplication::installTranslator(translator);
+  else delete translator;
+  return chinese || loaded;
 }
 
 }  // namespace ui_language

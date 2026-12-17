@@ -11,7 +11,6 @@
 // all), Esc and Alt are fixed: they are listed but never rebound or taken.
 #pragma once
 
-#include <QHash>
 #include <QKeyCombination>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -132,12 +131,13 @@ inline QKeyCombination normalized(const QKeyEvent* event) {
       key == Qt::Key_AltGr || key == 0 || key == Qt::Key_unknown)
     return QKeyCombination();
   if (modifiers & Qt::ShiftModifier) {
-    static const QHash<int, int> digits{
-        {Qt::Key_Exclam, Qt::Key_1}, {Qt::Key_At, Qt::Key_2}, {Qt::Key_NumberSign, Qt::Key_3},
-        {Qt::Key_Dollar, Qt::Key_4}, {Qt::Key_Percent, Qt::Key_5}, {Qt::Key_AsciiCircum, Qt::Key_6},
-        {Qt::Key_Ampersand, Qt::Key_7}, {Qt::Key_Asterisk, Qt::Key_8}, {Qt::Key_ParenLeft, Qt::Key_9},
-        {Qt::Key_ParenRight, Qt::Key_0}};
-    key = digits.value(key, key);
+    constexpr char kShiftedDigits[] = ")!@#$%^&*(";
+    for (int i = 0; i < 10; ++i) {
+      if (key == static_cast<unsigned char>(kShiftedDigits[i])) {
+        key = Qt::Key_0 + i;
+        break;
+      }
+    }
   }
   if (key == Qt::Key_Backtab) key = Qt::Key_Tab;
   return QKeyCombination(modifiers, static_cast<Qt::Key>(key));
@@ -176,17 +176,15 @@ inline QKeySequence sequence(Action action) {
 
 inline bool matches(Action action, const QKeyEvent* event) {
   const QKeyCombination pressed = normalized(event);
-  if (isEmpty(pressed)) return false;
-  for (const QKeyCombination& combination : bindings(action)) {
-    if (combination == pressed) return true;
-  }
-  return false;
+  return !isEmpty(pressed) && bindings(action).contains(pressed);
 }
 
 // The first of `candidates` the key press is bound to, or Action::Count.
 inline Action matchAny(const QKeyEvent* event, std::initializer_list<Action> candidates) {
+  const QKeyCombination pressed = normalized(event);
+  if (isEmpty(pressed)) return Action::Count;
   for (Action action : candidates) {
-    if (matches(action, event)) return action;
+    if (bindings(action).contains(pressed)) return action;
   }
   return Action::Count;
 }

@@ -15,7 +15,6 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QSettings>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -174,23 +173,6 @@ constexpr int kMoreAbove = 20, kMoreRule = 14, kMoreBelow = 4;
 constexpr int kFooterTop = 16, kFooterBottom = 22;
 constexpr int kCloseInset = 14;
 
-QLabel* wrapped(QWidget* parent, const char* name) {
-  auto* label = new QLabel(parent);
-  label->setObjectName(QString::fromLatin1(name));
-  label->setTextFormat(Qt::PlainText);
-  label->setWordWrap(true);
-  label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  label->setFocusPolicy(Qt::NoFocus);
-  return label;
-}
-
-int fitHeight(QLabel* label, int width) {
-  label->ensurePolished();
-  const int height = qMax(label->fontMetrics().height(), label->heightForWidth(qMax(1, width)));
-  label->setFixedHeight(height);
-  return height;
-}
-
 // A fractional pixel size (12.5 px) for text the int pixel sizes can't give,
 // as points at `widget`'s own logical DPI (its screen's, not the primary one).
 QFont uiFontF(const QWidget* widget, qreal pixelSize, int weight = QFont::Normal) {
@@ -229,9 +211,10 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
   setAttribute(Qt::WA_NoMousePropagation, true);
   setFocusPolicy(Qt::NoFocus);
 
-  auto* outer = new QVBoxLayout(this);
-  outer->setContentsMargins(0, 0, 0, 0);
-  outer->setSpacing(0);
+  auto* outer = zeroLayout<QVBoxLayout>(this);
+  auto wrapped = [](QWidget* host, const char* name) {
+    return WhatsNewDialog::makeWrappedLabel(QString(), host, name, 0, QSizePolicy::Fixed);
+  };
 
   // Header: "Vellora <version> 更新内容" small and quiet, the title under it.
   header_ = new QWidget(this);
@@ -250,21 +233,13 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
   head->addWidget(title_);
   outer->addWidget(header_);
 
-  close_ = new QToolButton(header_);
+  close_ = makeIconButton(header_, QString(), 28, 14, false);
   close_->setObjectName(QStringLiteral("whatsNewClose"));
-  close_->setFixedSize(28, 28);
-  close_->setIconSize(QSize(14, 14));
-  close_->setCursor(Qt::PointingHandCursor);
   close_->setAttribute(Qt::WA_Hover, true);
   connect(close_, &QToolButton::clicked, this, [this] { finish(whats_new::Closed); });
 
   // The features, scrolling when the window is short.
-  body_ = new QScrollArea(this);
-  body_->setObjectName(QStringLiteral("whatsNewBody"));
-  body_->setFrameShape(QFrame::NoFrame);
-  body_->setWidgetResizable(true);
-  body_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  body_->setFocusPolicy(Qt::NoFocus);
+  body_ = makeVerticalScrollArea(this, "whatsNewBody", true);
   bodyContent_ = new QWidget;
   bodyContent_->setObjectName(QStringLiteral("whatsNewBodyContent"));
   bodyContent_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -275,16 +250,12 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
     if (i > 0) list->addSpacing(kFeatureGap);
     auto* row = new QWidget(bodyContent_);
     row->setObjectName(QStringLiteral("whatsNewFeature"));
-    auto* rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(0, 0, 0, 0);
-    rowLayout->setSpacing(kDotGap);
+    auto* rowLayout = zeroLayout<QHBoxLayout>(row, kDotGap);
     auto* dot = new FeatureDot(row);
     dots_ << dot;
     rowLayout->addWidget(dot, 0, Qt::AlignTop);
     auto* words = new QWidget(row);
-    auto* wordsLayout = new QVBoxLayout(words);
-    wordsLayout->setContentsMargins(0, 0, 0, 0);
-    wordsLayout->setSpacing(kTitleToText);
+    auto* wordsLayout = zeroLayout<QVBoxLayout>(words, kTitleToText);
     auto* title = wrapped(words, "whatsNewFeatureTitle");
     title->setFont(theme::uiFont(14, QFont::DemiBold));
     auto* text = wrapped(words, "whatsNewFeatureText");
@@ -387,29 +358,31 @@ void WhatsNewDialog::refreshTexts() {
   primary_->setAccessibleName(primary_->text());
 }
 
+void WhatsNewDialog::updateCloseIcon(bool hovered) {
+  close_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M4 4l8 8M12 4l-8 8'/>"),
+                                   hovered ? theme::text() : theme::faint(), 16));
+}
+
 void WhatsNewDialog::applyTheme() {
   setStyleSheet(QStringLiteral(
                     "QLabel { background: transparent; }"
                     "QLabel#whatsNewEyebrow, QLabel#whatsNewMore { color: %1; }"
                     "QLabel#whatsNewTitle, QLabel#whatsNewFeatureTitle { color: %2; }"
                     "QLabel#whatsNewFeatureText { color: %3; }"
-                    "QToolButton#whatsNewClose { border: 0; border-radius: 6px; background: transparent; }"
-                    "QToolButton#whatsNewClose:hover { background: %4; }"
-                    "QToolButton#whatsNewClose:focus { outline: 0; }"
                     "QPushButton#whatsNewLink { border: 0; background: transparent; padding: 0; color: %3;"
                     "  text-align: left; }"
                     "QPushButton#whatsNewLink:hover { color: %2; text-decoration: underline; }"
                     "QPushButton#whatsNewLink:focus, QPushButton#whatsNewPrimary:focus { outline: 0; }"
                     // The primary fill is painted (eventFilter), on whole device pixels.
-                    "QPushButton#whatsNewPrimary { border: 0; background: transparent; padding: 0 16px; color: %5; }"
+                    "QPushButton#whatsNewPrimary { border: 0; background: transparent; padding: 0 16px; color: %4; }"
                     "QPushButton#whatsNewPrimary:hover { background: transparent; }"
                     "QScrollArea#whatsNewBody, QWidget#whatsNewBodyContent { background: transparent; border: 0; }")
                     .arg(theme::faint().name(), theme::text().name(), theme::muted().name(),
-                         theme::rgbaCss(theme::secondaryFill()), theme::raised().name()) +
+                         theme::raised().name()) +
+                chromeGhostButtonStyle(QStringLiteral("QToolButton#whatsNewClose"), 6, theme::secondaryFill()) +
                 theme::verticalScrollBarCss(true));
   if (body_->viewport()) body_->viewport()->setAutoFillBackground(false);
-  close_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M4 4l8 8M12 4l-8 8'/>"),
-                                   close_->underMouse() ? theme::text() : theme::faint(), 16));
+  updateCloseIcon(close_->underMouse());
   for (QWidget* dot : std::as_const(dots_)) dot->update();
   update();
 }
@@ -430,8 +403,8 @@ void WhatsNewDialog::fitToParent() {
   // the same width (wider, its lines would run in under ×).
   const int headWidth = qMax(1, qMin(textWidth, cardWidth - kInset - kCloseInset - close_->width() - 8));
   eyebrow_->setFixedWidth(headWidth);
-  const int headerHeight = kHeaderTop + fitHeight(eyebrow_, headWidth) + kEyebrowGap + fitHeight(title_, textWidth) +
-                           kHeaderBottom;
+  const int headerHeight = kHeaderTop + fitLabelHeight(eyebrow_, headWidth) + kEyebrowGap +
+                           fitLabelHeight(title_, textWidth) + kHeaderBottom;
   header_->setFixedHeight(headerHeight);
   close_->move(cardWidth - kCloseInset - close_->width(), kCloseInset);
   close_->raise();
@@ -442,7 +415,8 @@ void WhatsNewDialog::fitToParent() {
   const int footerHeight = kFooterTop + theme::controlHeight() + kFooterBottom;
   footer_->setFixedHeight(footerHeight);
 
-  auto measureBody = [&](int width) {
+  const int maximumBody = qMax(48, available - headerHeight - footerHeight);
+  fitScrollBody(body_, bodyContent_, textWidth, maximumBody, [&](int width) {
     int height = kBodyTop + kBodyBottom;
     const int wordsWidth = qMax(1, width - kDotColumn - kDotGap);
     for (int i = 0; i < featureTitles_.size(); ++i) {
@@ -451,22 +425,12 @@ void WhatsNewDialog::fitToParent() {
       // The dot sits on the middle of the title's first line.
       title->ensurePolished();
       dots_.at(i)->setFixedHeight(title->fontMetrics().height());
-      height += fitHeight(title, wordsWidth) + kTitleToText + fitHeight(featureTexts_.at(i), wordsWidth);
+      height += fitLabelHeight(title, wordsWidth) + kTitleToText +
+                fitLabelHeight(featureTexts_.at(i), wordsWidth);
     }
-    if (more_) height += kMoreAbove + fitHeight(more_, width) + kMoreBelow;
+    if (more_) height += kMoreAbove + fitLabelHeight(more_, width) + kMoreBelow;
     return height;
-  };
-  int bodyHeight = measureBody(textWidth);
-  const int maximumBody = qMax(48, available - headerHeight - footerHeight);
-  const bool scroll = bodyHeight > maximumBody;
-  if (scroll) {
-    auto* bar = body_->verticalScrollBar();
-    bar->ensurePolished();
-    bodyHeight = measureBody(qMax(1, textWidth - bar->sizeHint().width()));
-  }
-  body_->setVerticalScrollBarPolicy(scroll ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
-  bodyContent_->setMinimumHeight(bodyHeight);
-  body_->setFixedHeight(qMin(bodyHeight, maximumBody));
+  });
   layout()->invalidate();
   setFixedHeight(headerHeight + body_->height() + footerHeight);
   layout()->activate();
@@ -482,45 +446,19 @@ void WhatsNewDialog::paintEvent(QPaintEvent*) {
   painter.fillPath(card, theme::raised());
 }
 
-bool WhatsNewDialog::scrollBodyForKey(QKeyEvent* event) {
-  auto* bar = body_->verticalScrollBar();
-  if (bar->maximum() <= 0 || event->modifiers() != Qt::NoModifier) return false;
-  QAbstractSlider::SliderAction action;
-  switch (event->key()) {
-    case Qt::Key_PageUp: action = QAbstractSlider::SliderPageStepSub; break;
-    case Qt::Key_PageDown: action = QAbstractSlider::SliderPageStepAdd; break;
-    case Qt::Key_Up: action = QAbstractSlider::SliderSingleStepSub; break;
-    case Qt::Key_Down: action = QAbstractSlider::SliderSingleStepAdd; break;
-    case Qt::Key_Home: action = QAbstractSlider::SliderToMinimum; break;
-    case Qt::Key_End: action = QAbstractSlider::SliderToMaximum; break;
-    default: return false;
-  }
-  bar->triggerAction(action);
-  event->accept();
-  return true;
-}
-
 bool WhatsNewDialog::eventFilter(QObject* watched, QEvent* event) {
   if (watched == primary_ && event->type() == QEvent::Paint) {
-    // Under the button's own text: the near-black primary fill, round
-    // theme::radiusControl() on whole device pixels (as ModalDialog's).
-    QPainter painter(primary_);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(primary_->underMouse() ? theme::primaryFillHover() : theme::primaryFill());
-    const qreal radius = theme::radiusControl();
-    painter.drawRoundedRect(theme::snapToDevice(painter, QRectF(primary_->rect()), true), radius, radius);
+    paintButtonFill(primary_);
   } else if (watched == close_ && (event->type() == QEvent::Enter || event->type() == QEvent::Leave)) {
-    close_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M4 4l8 8M12 4l-8 8'/>"),
-                                     event->type() == QEvent::Enter ? theme::text() : theme::faint(), 16));
-  } else if (event->type() == QEvent::KeyPress && scrollBodyForKey(static_cast<QKeyEvent*>(event))) {
+    updateCloseIcon(event->type() == QEvent::Enter);
+  } else if (event->type() == QEvent::KeyPress && scrollBodyForKey(body_, static_cast<QKeyEvent*>(event))) {
     return true;
   }
   return ModalCard::eventFilter(watched, event);
 }
 
 void WhatsNewDialog::keyPressEvent(QKeyEvent* event) {
-  if (scrollBodyForKey(event)) return;
+  if (scrollBodyForKey(body_, event)) return;
   if (event->key() == Qt::Key_Escape) {
     finish(whats_new::Closed);
     return;

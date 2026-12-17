@@ -164,6 +164,7 @@ class MainWindow : public QMainWindow {
   void showUpdateResult(const update_check::Result& result, bool silent);
   void chooseFile();
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
+  void startOpenFile(const QString& path, bool sourceMode);
   void finishAsync();
   bool save(QString conflictToken = QString());
   // The open file was deleted or moved elsewhere: asks to recreate it where it
@@ -199,6 +200,7 @@ class MainWindow : public QMainWindow {
   void refreshIdentity();
   void refreshOutline(const QJsonObject& plan);
   void refreshOutlineForDraft(bool force = false);
+  void invalidateHiddenOutline();
   void updateActiveHeading();
   void refreshSearch(bool resetIndex = false);
   void showSourceMatch(int index);
@@ -212,6 +214,8 @@ class MainWindow : public QMainWindow {
   void runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
                         std::function<void()> done);
   void finishSidebarMotion();
+  void dockSidebar();
+  int floatingToolbarInset() const;
   QRect floatingSidebarRect() const;
   void setSidebarVisible(bool visible, bool remember);
   void sidebarShown();
@@ -220,6 +224,7 @@ class MainWindow : public QMainWindow {
   void openFromTree(const QString& path);
   void renameFromTree(const QString& path, const QString& newName);
   void createFileIn(const QString& directory);
+  void createAndOpenMarkdown(const QString& directory, const QString& fileName, bool trackFresh, bool sourceMode);
   void deleteFromTree(const QString& path);
   void moveFromTree(const QString& path, const QString& directory);
   // Warns first when a file uses relative links or images, then moves through
@@ -242,6 +247,7 @@ class MainWindow : public QMainWindow {
   bool openSourceByDefault() const;
   void rememberLastView(bool source);
   void watchDocument();
+  std::optional<QString> changedDiskText() const;
   void checkExternalChange();
   // Whether checkExternalChange would ask about the file on disk now.
   bool externalChangePromptPending() const;
@@ -294,6 +300,7 @@ class MainWindow : public QMainWindow {
   void openWikiLink(const QString& label);
   void openBacklink(const WikiBacklink& backlink);
   void revealPendingWikiTarget(int attempt = 0);
+  void revealHeadingAt(int index, bool focus = false);
   bool revealHeadingNamed(const QString& heading);
   void refreshBacklinks();
   void refreshBacklinkCount();
@@ -303,6 +310,7 @@ class MainWindow : public QMainWindow {
   bool collectDraft(bool showFailure = true);
   bool confirmDiscard();
   bool compositionActive() const;
+  void enqueueAfterComposition(std::function<void()> action);
   void afterComposition(std::function<void()> action);
   void notifyIfAsyncIdle();
   int ask(const QString& title, const QString& message, const QString& primary,

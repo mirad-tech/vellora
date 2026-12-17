@@ -5,7 +5,6 @@
 #include <QAction>
 #include <QActionEvent>
 #include <QIcon>
-#include <QApplication>
 #include <QBitmap>
 #include <QCursor>
 #include <QEasingCurve>
@@ -13,7 +12,6 @@
 #include <QLibrary>
 #include <QMenu>
 #include <QPainter>
-#include <QPainterPath>
 #include <QRegion>
 #include <QVariant>
 #include <QVariantAnimation>
@@ -130,11 +128,8 @@ inline QRegion menuShape(const QRect& rect) {
   return QRegion(bits).translated(rect.topLeft());
 }
 
-// How far a menu item's label and shortcut sit in from the item's edges, and
-// the least room between the two columns (theme::menuCss() reserves it as the
-// item's right padding, ahead of the shortcut column QMenu adds).
+// How far a menu item's label and shortcut sit in from the item's edges.
 constexpr int kMenuItemInset = 12;
-constexpr int kMenuShortcutGap = 24;
 
 // One item's text as every menu writes it, for the menus Qt builds itself
 // (a text field's Undo, Cut, Paste...): no icon (the items are drawn without
@@ -196,13 +191,6 @@ inline void paintMenuItems(QPainter& painter, QMenu* menu) {
     } else if (action->isShortcutVisibleInContextMenu() && !action->shortcut().isEmpty()) {
       keys = action->shortcut().toString(QKeySequence::NativeText);
     }
-    // Qt's Chinese catalogue writes mnemonics as a trailing "(&U)"; with the
-    // underline hidden that would read "撤消(U)", so drop the whole marker.
-    if (const qsizetype open = label.lastIndexOf(QStringLiteral("(&")); open > 0 && label.endsWith(u')') &&
-        label.size() - open == 4) {
-      label.truncate(open);
-      label = label.trimmed();
-    }
     const int flags = Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextHideMnemonic;
     const QRect text = item.adjusted(kMenuItemInset, 0, -kMenuItemInset, 0);
     painter.setPen(enabled ? theme::text() : theme::disabled());
@@ -221,33 +209,60 @@ inline void paintMenuItems(QPainter& painter, QMenu* menu) {
 }
 
 #ifdef Q_OS_WIN
+// Resolved at run time so older Windows without a given DWM attribute ignores it.
+inline HRESULT setDwmWindowAttribute(WId id, DWORD attribute, LPCVOID value, DWORD size) {
+  if (!id) return E_INVALIDARG;
+  using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+  static const SetAttribute set = []() -> SetAttribute {
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+    return dwm ? reinterpret_cast<SetAttribute>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")))
+               : nullptr;
+  }();
+  return set ? set(reinterpret_cast<HWND>(id), attribute, value, size) : E_NOTIMPL;
+}
+
 // Windows 11 may round some pop-up windows itself; the card has its own
 // corners, so the window stays square (DWMWA_WINDOW_CORNER_PREFERENCE =
-// DWMWCP_DONOTROUND). Resolved at run time: older Windows lacks it and
-// ignores the attribute.
+// DWMWCP_DONOTROUND).
 inline void keepWindowSquare(WId id) {
-  if (!id) return;
-  using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-  static const SetAttribute set = [] {
-    const HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    return dwm ? reinterpret_cast<SetAttribute>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")))
-               : SetAttribute(nullptr);
-  }();
-  if (!set) return;
   const DWORD doNotRound = 1;  // DWMWCP_DONOTROUND
-  set(reinterpret_cast<HWND>(id), 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &doNotRound, sizeof doNotRound);
+  setDwmWindowAttribute(id, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &doNotRound, sizeof doNotRound);
 }
 #endif
+
+// A pop-up window (tooltip or menu): kept square by Windows 11 (the card has
+// its own corners) and, where it cannot be see-through, cut to the card's shape.
+class PopupDecor : public QObject {
+ public:
+  PopupDecor(QWidget* popup, bool masked) : QObject(popup), popup_(popup), masked_(masked) {
+    popup->installEventFilter(this);
+  }
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (watched == popup_) {
+#ifdef Q_OS_WIN
+      if (event->type() == QEvent::Show) keepWindowSquare(popup_->internalWinId());
+#endif
+      if (event->type() == QEvent::Resize && masked_) popup_->setMask(menuShape(popup_->rect()));
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+  QWidget* popup_;
+  bool masked_;
+};
 
 // The pop-up menu's card: the window is see-through and the card fills it,
 // rounded to theme::menuRadius() with a hairline and no shadow, so only the
 // corner pixels are clear and it looks the same on every platform. It comes
 // in from the pointer: one that opens below it drops down a little, one that
 // opens above it rises, fading in as it goes.
-class MenuDecor final : public QObject {
+class MenuDecor final : public PopupDecor {
  public:
   // `masked`: the window cannot be see-through, so a mask cuts the corners.
-  MenuDecor(QMenu* menu, bool masked) : QObject(menu), menu_(menu), masked_(masked), animation_(this) {
+  MenuDecor(QMenu* menu, bool masked) : PopupDecor(menu, masked), menu_(menu), animation_(this) {
     animation_.setObjectName(QStringLiteral("menuEnterAnimation"));
     animation_.setDuration(kSurfaceMotionMs);
     animation_.setEasingCurve(surfaceEasing());
@@ -258,20 +273,15 @@ class MenuDecor final : public QObject {
       menu_->setWindowOpacity(progress);
       menu_->move(home_ + QPoint(0, qRound(rise_ * (1 - progress))));
     });
-    menu->installEventFilter(this);
   }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
-    if (watched != menu_) return QObject::eventFilter(watched, event);
+    if (watched != menu_) return PopupDecor::eventFilter(watched, event);
     if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionChanged) {
       // Idempotent, so the change it makes (another ActionChanged) stops here.
       normalizeMenuAction(static_cast<QActionEvent*>(event)->action());
     } else if (event->type() == QEvent::Show) {
-#ifdef Q_OS_WIN
-      // Created by now (only its handle is read, nothing is made native).
-      keepWindowSquare(menu_->internalWinId());
-#endif
       // Qt has put the menu against the point it opens from, flipped above
       // or to its left where the screen runs out; the card is the window,
       // with no margin round it, so it lines up as Qt placed it.
@@ -287,8 +297,6 @@ class MenuDecor final : public QObject {
       animation_.stop();
       menu_->setWindowOpacity(1.0);
       menu_->move(home_);
-    } else if (event->type() == QEvent::Resize && masked_) {
-      menu_->setMask(menuShape(menu_->rect()));
     } else if (event->type() == QEvent::Paint) {
       // The whole menu is drawn here, card and items, in place of the
       // style's menu painting, so every menu (the app's and Qt's own) lays
@@ -298,38 +306,23 @@ class MenuDecor final : public QObject {
       paintMenuItems(painter, menu_);
       return true;
     }
-    return QObject::eventFilter(watched, event);
+    return PopupDecor::eventFilter(watched, event);
   }
 
  private:
   QMenu* menu_;
-  bool masked_;
   QVariantAnimation animation_;
   QPoint home_;
   int rise_ = 0;
 };
 
-// A tooltip's window: kept square by Windows 11 (the card has its own
-// corners) and, where it cannot be see-through, cut to the card's shape.
-class TipDecor final : public QObject {
- public:
-  TipDecor(QWidget* tip, bool masked) : QObject(tip), tip_(tip), masked_(masked) { tip->installEventFilter(this); }
-
- protected:
-  bool eventFilter(QObject* watched, QEvent* event) override {
-    if (watched == tip_) {
-#ifdef Q_OS_WIN
-      if (event->type() == QEvent::Show) keepWindowSquare(tip_->internalWinId());
-#endif
-      if (event->type() == QEvent::Resize && masked_) tip_->setMask(menuShape(tip_->rect()));
-    }
-    return QObject::eventFilter(watched, event);
-  }
-
- private:
-  QWidget* tip_;
-  bool masked_;
-};
+inline bool configurePopupWindow(QWidget* popup, bool created) {
+  const bool translucent = !created && translucentPopupsSupported();
+  if (!created)
+    popup->overrideWindowFlags(popup->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+  if (translucent) popup->setAttribute(Qt::WA_TranslucentBackground, true);
+  return translucent;
+}
 
 }  // namespace motion_detail
 
@@ -340,10 +333,8 @@ class TipDecor final : public QObject {
 inline void styleTooltip(QWidget* tip) {
   if (!tip || tip->property("velloraTooltipCard").isValid() || tip->testAttribute(Qt::WA_WState_Created)) return;
   tip->setProperty("velloraTooltipCard", true);
-  const bool translucent = translucentPopupsSupported();
-  tip->overrideWindowFlags(tip->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-  if (translucent) tip->setAttribute(Qt::WA_TranslucentBackground, true);
-  new motion_detail::TipDecor(tip, !translucent);
+  const bool translucent = motion_detail::configurePopupWindow(tip, false);
+  new motion_detail::PopupDecor(tip, !translucent);
 }
 
 // Every pop-up menu: the app's popover card with theme::menuRadius()
@@ -355,11 +346,7 @@ inline void styleTooltip(QWidget* tip) {
 inline void styleMenu(QMenu* menu) {
   if (!menu || menu->property("velloraMenuRadius").isValid()) return;
   menu->setProperty("velloraMenuRadius", theme::menuRadius());
-  const bool created = menu->testAttribute(Qt::WA_WState_Created);
-  const bool translucent = !created && translucentPopupsSupported();
-  if (!created)
-    menu->overrideWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-  if (translucent) menu->setAttribute(Qt::WA_TranslucentBackground, true);
+  const bool translucent = motion_detail::configurePopupWindow(menu, menu->testAttribute(Qt::WA_WState_Created));
   menu->setStyleSheet(theme::menuCss());
   for (QAction* action : menu->actions()) motion_detail::normalizeMenuAction(action);
   new motion_detail::MenuDecor(menu, !translucent);

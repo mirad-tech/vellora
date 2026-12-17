@@ -74,9 +74,9 @@ class FileTreePanel : public QFrame {
   // Data type of an entry dragged inside the panel. Only this is offered, never
   // file URLs, so a drag cannot let another program move or copy the entry.
   static QString moveMimeType();
-  // The folder a drop on `index` moves into: a folder row, a file's folder, or
-  // the open folder below the last row.
-  QString dropDirectory(const QModelIndex& index) const { return targetDirectory(index); }
+  // The folder a drop or new-file action targets: a folder row, a file's
+  // folder, or the open folder below the last row.
+  QString targetDirectory(const QModelIndex& index) const;
   // Only into another folder within the open folder: never into itself, below
   // itself, or the folder it is already in.
   bool canMoveInto(const QString& path, const QString& directory) const;
@@ -114,7 +114,6 @@ class FileTreePanel : public QFrame {
   bool isUnderRoot(const QString& path) const;
   void activate(const QModelIndex& index, bool fromMouse);
   void showContextMenu(const QPoint& position);
-  QString targetDirectory(const QModelIndex& index) const;
   void tryBeginRename();
   void openRenameEditor(const QModelIndex& index, const QString& path);
   void positionRenameEditor();

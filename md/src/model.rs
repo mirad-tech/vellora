@@ -228,13 +228,17 @@ impl Inline {
     }
   }
 
-  pub fn plain(&self) -> String {
+  pub fn plain_str(&self) -> &str {
     match self {
-      Inline::Text { text, .. } | Inline::Code { text, .. } => text.clone(),
-      Inline::Math { tex, .. } => tex.clone(),
-      Inline::HardBreak { .. } | Inline::SoftBreak { .. } => "\n".to_string(),
-      Inline::Image { alt, .. } => alt.clone(),
+      Inline::Text { text, .. } | Inline::Code { text, .. } => text,
+      Inline::Math { tex, .. } => tex,
+      Inline::HardBreak { .. } | Inline::SoftBreak { .. } => "\n",
+      Inline::Image { alt, .. } => alt,
     }
+  }
+
+  pub fn plain(&self) -> String {
+    self.plain_str().to_string()
   }
 }
 
@@ -284,12 +288,7 @@ impl Block {
 
 fn push_inlines(inlines: &[Inline], out: &mut String) {
   for inline in inlines {
-    match inline {
-      Inline::Text { text, .. } | Inline::Code { text, .. } => out.push_str(text),
-      Inline::Math { tex, .. } => out.push_str(tex),
-      Inline::HardBreak { .. } | Inline::SoftBreak { .. } => out.push('\n'),
-      Inline::Image { alt, .. } => out.push_str(alt),
-    }
+    out.push_str(inline.plain_str());
   }
 }
 

@@ -7,7 +7,6 @@
 #include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -80,11 +79,9 @@ void Downloader::cancel() {
   if (file_) {
     file_->close();
     file_->remove();
-    delete file_;
-    file_ = nullptr;
+    file_.reset();
   }
-  delete hash_;
-  hash_ = nullptr;
+  hash_.reset();
 }
 
 void Downloader::fail(const QString& reason) {
@@ -101,24 +98,17 @@ void Downloader::start(const update_check::Asset& asset, const QString& target) 
   asset_ = asset;
   target_ = target;
   written_ = 0;
-  file_ = new QFile(target + QStringLiteral(".part"));
+  file_ = std::make_unique<QFile>(target + QStringLiteral(".part"));
   if (!file_->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    delete file_;
-    file_ = nullptr;
+    file_.reset();
     emit finished(false, ui::tr("无法写入下载文件：%1").arg(QDir::toNativeSeparators(target)));
     return;
   }
-  hash_ = new QCryptographicHash(QCryptographicHash::Sha256);
+  hash_ = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
   if (!network_) network_ = new QNetworkAccessManager(this);
-  QNetworkRequest request(asset.url);
   // GitHub redirects release downloads to its file host; never to http.
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                       QNetworkRequest::NoLessSafeRedirectPolicy);
-  request.setMaximumRedirectsAllowed(5);
-  request.setTransferTimeout(30000);
-  request.setHeader(QNetworkRequest::UserAgentHeader,
-                    QStringLiteral("Vellora/%1").arg(QCoreApplication::applicationVersion()));
-  QNetworkReply* reply = network_->get(request);
+  QNetworkReply* reply = network_->get(
+      update_check::makeRequest(asset.url, 30000, QCoreApplication::applicationVersion()));
   reply_ = reply;
   auto appendChunk = [this](const QByteArray& chunk, const QString& overflowErr, const QString& writeErr) {
     if (chunk.isEmpty()) return true;
@@ -149,10 +139,8 @@ void Downloader::start(const update_check::Asset& asset, const QString& target) 
     file_->close();
     QFile::remove(target_);
     if (!file_->rename(target_)) { fail(ui::tr("无法保存下载文件。")); return; }
-    delete file_;
-    file_ = nullptr;
-    delete hash_;
-    hash_ = nullptr;
+    file_.reset();
+    hash_.reset();
     emit finished(true, target_);
   });
 }

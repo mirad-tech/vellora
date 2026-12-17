@@ -8,6 +8,7 @@
 //! * inspection never mutates session, dirty flag, or close intent;
 //! * a failed open never clears session, dirty flag, or a pending close prompt.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use crate::reliable_save::SaveBaseline;
 use crate::rename;
 use crate::types::{
   CommandResult, DeletePayload, DeleteTargetPayload, DocumentPayload, EmptyPayload, LinkInspectData,
-  MarkdownDocument, MoveTargetPayload, RenamePayload, RenameTargetPayload,
+  MoveTargetPayload, RenamePayload, RenameTargetPayload,
 };
 
 #[derive(Debug, Default)]
@@ -37,14 +38,10 @@ pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn set_current_document(state: &SessionState, document: &MarkdownDocument) {
-  *lock_mutex(&state.current_document) = Some(PathBuf::from(&document.path));
-  *lock_mutex(&state.save_baseline) = Some(SaveBaseline::new(&document.content));
-}
-
 pub fn remember_opened(state: &SessionState, result: &CommandResult<DocumentPayload>) {
   if let CommandResult::Ok { data, .. } = result {
-    set_current_document(state, &data.document);
+    *lock_mutex(&state.current_document) = Some(PathBuf::from(&data.document.path));
+    *lock_mutex(&state.save_baseline) = Some(SaveBaseline::new(&data.document.content));
   }
 }
 
@@ -60,16 +57,10 @@ pub fn open_document_session(state: &SessionState, path: &str) -> CommandResult<
   result
 }
 
-pub fn require_session_document(
-  state: &SessionState,
-  claimed_path: &str,
-) -> Result<PathBuf, CommandResult<EmptyPayload>> {
+fn require_session<T>(state: &SessionState, claimed_path: &str) -> Result<PathBuf, CommandResult<T>> {
   let current = lock_mutex(&state.current_document);
   let Some(ref session) = *current else {
-    return Err(CommandResult::failure(
-      "NO_DOCUMENT",
-      text("当前没有已打开的文档。", "No document is open."),
-    ));
+    return Err(CommandResult::no_document());
   };
 
   let claimed = PathBuf::from(claimed_path.trim());
@@ -83,13 +74,11 @@ pub fn require_session_document(
   Ok(session.clone())
 }
 
-fn map_empty_err<T>(err: CommandResult<EmptyPayload>) -> CommandResult<T> {
-  match err {
-    CommandResult::Err { ok: _, code, message, conflict_token } => {
-      CommandResult::Err { ok: false, code, message, conflict_token }
-    }
-    CommandResult::Ok { .. } => unreachable!("empty success is not an error"),
-  }
+pub fn require_session_document(
+  state: &SessionState,
+  claimed_path: &str,
+) -> Result<PathBuf, CommandResult<EmptyPayload>> {
+  require_session(state, claimed_path)
 }
 
 /// Pure inspect: does not mutate session, unsaved flag, or close flags.
@@ -98,9 +87,9 @@ pub fn inspect_link_session(
   document_path: &str,
   href: &str,
 ) -> CommandResult<LinkInspectData> {
-  let session = match require_session_document(state, document_path) {
+  let session = match require_session(state, document_path) {
     Ok(p) => p,
-    Err(e) => return map_empty_err(e),
+    Err(e) => return e,
   };
   crate::link_access::inspect_markdown_link(session.to_string_lossy().as_ref(), href)
 }
@@ -113,9 +102,9 @@ pub fn open_link_session(
   href: &str,
 ) -> CommandResult<DocumentPayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let session = match require_session_document(state, document_path) {
+  let session = match require_session(state, document_path) {
     Ok(p) => p,
-    Err(e) => return map_empty_err(e),
+    Err(e) => return e,
   };
 
   match crate::link_access::inspect_markdown_link(session.to_string_lossy().as_ref(), href) {
@@ -139,35 +128,36 @@ pub fn save_document_session(
   conflict_token: Option<&str>,
 ) -> CommandResult<DocumentPayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let session = match require_session_document(state, path) {
+  let session = match require_session(state, path) {
     Ok(p) => p,
-    Err(e) => return map_empty_err(e),
+    Err(e) => return e,
   };
 
   let mut baseline = lock_mutex(&state.save_baseline);
   let Some(baseline) = baseline.as_mut() else {
-    return CommandResult::failure("NO_DOCUMENT", text("当前没有已打开的文档。", "No document is open."));
+    return CommandResult::no_document();
   };
   // The editor owns dirty state: input received while saving must not lose
   // close protection when an older revision finishes writing.
   baseline.save(session.to_string_lossy().as_ref(), content, conflict_token)
 }
 
-fn entry_missing() -> &'static str {
-  text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved.")
-}
-
 fn session_contains(current: &Option<PathBuf>, entry: &Path, is_dir: bool) -> bool {
-  current.as_deref().is_some_and(|doc| contains_document(doc, entry, is_dir))
+  current.as_deref().is_some_and(|doc| {
+    if is_dir {
+      path_policy::is_path_inside_directory(doc, entry)
+    } else {
+      path_policy::paths_equal(doc, entry)
+    }
+  })
 }
 
 fn rename_or_move_failure<T>(
   error: &io::Error,
   code: &str,
   busy: &str,
-  exists: &str,
-  zh_prefix: &str,
-  en_prefix: &str,
+  on_exists: fn() -> CommandResult<T>,
+  prefix: &str,
   check_other_drive: bool,
 ) -> CommandResult<T> {
   // ERROR_NOT_SAME_DEVICE on Windows, EXDEV elsewhere: the move would be a copy.
@@ -175,15 +165,12 @@ fn rename_or_move_failure<T>(
     return CommandResult::failure("OTHER_DRIVE", other_drive());
   }
   match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure("NOT_FOUND", entry_missing()),
-    io::ErrorKind::AlreadyExists => CommandResult::failure("TARGET_EXISTS", exists),
+    io::ErrorKind::NotFound => CommandResult::entry_not_found(),
+    io::ErrorKind::AlreadyExists => on_exists(),
     io::ErrorKind::PermissionDenied => CommandResult::failure(code, busy),
     // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION have no stable ErrorKind.
     _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => CommandResult::failure(code, busy),
-    _ => CommandResult::failure(
-      code,
-      if is_english() { format!("{en_prefix}{error}") } else { format!("{zh_prefix}{error}") },
-    ),
+    _ => CommandResult::failure(code, format!("{prefix}{error}")),
   }
 }
 
@@ -195,9 +182,8 @@ fn rename_failure<T>(error: &io::Error) -> CommandResult<T> {
       "无法重命名：文件或文件夹可能正被其他程序使用，或没有写入权限。",
       "Can't rename: the file or folder may be in use by another program, or you don't have write permission.",
     ),
-    text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
-    "无法重命名：",
-    "Can't rename: ",
+    CommandResult::target_exists,
+    text("无法重命名：", "Can't rename: "),
     false,
   )
 }
@@ -242,13 +228,10 @@ fn relocate_entry_session(
   })
 }
 
-/// Renames a Markdown file or a folder in place. When the entry is, or contains,
-/// the open document, the session moves to the new path inside the same critical
-/// section as saves, so a queued save can never target the old name. The save
-/// baseline and any pending conflict token are content digests, not paths: they
-/// stay valid, and the editor keeps its draft, undo history and dirty state.
 struct ResolvedEntry {
   source: PathBuf,
+  parent: PathBuf,
+  file_name: OsString,
   is_dir: bool,
   is_link: bool,
 }
@@ -263,7 +246,7 @@ fn resolve_tree_entry<T>(
 ) -> Result<ResolvedEntry, CommandResult<T>> {
   let trimmed = path.trim();
   if trimmed.is_empty() || (require_absolute && !Path::new(trimmed).is_absolute()) {
-    return Err(CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path.")));
+    return Err(CommandResult::invalid_path());
   }
   if Path::new(trimmed).file_name().is_none() {
     return Err(CommandResult::failure("INVALID_ARGUMENT", root_message));
@@ -281,16 +264,23 @@ fn resolve_tree_entry<T>(
   if !is_dir && !(metadata.is_file() && file_access::is_markdown_path(&source)) {
     return Err(CommandResult::failure("UNSUPPORTED_FILE_TYPE", unsupported_message));
   }
-  Ok(ResolvedEntry { source, is_dir, is_link })
+  let (Some(parent), Some(file_name)) = (source.parent(), source.file_name()) else {
+    return Err(CommandResult::failure("INVALID_ARGUMENT", root_message));
+  };
+  Ok(ResolvedEntry { parent: parent.to_path_buf(), file_name: file_name.to_owned(), source, is_dir, is_link })
 }
 
-pub fn rename_entry_session(
-  state: &SessionState,
-  path: &str,
-  new_name: &str,
-) -> CommandResult<RenamePayload> {
-  let _operation = lock_mutex(&state.document_operation);
-  let entry = match resolve_tree_entry(
+struct RenamePlan {
+  source: PathBuf,
+  parent: PathBuf,
+  target: PathBuf,
+  is_dir: bool,
+  is_link: bool,
+  unchanged: bool,
+}
+
+fn rename_plan<T>(path: &str, new_name: &str) -> Result<RenamePlan, CommandResult<T>> {
+  let ResolvedEntry { source, parent, file_name, is_dir, is_link } = resolve_tree_entry(
     path,
     false,
     true,
@@ -300,31 +290,47 @@ pub fn rename_entry_session(
       "Only .md and .markdown files or folders can be renamed.",
     ),
     rename_failure,
-  ) {
-    Ok(entry) => entry,
+  )?;
+  if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
+    return Err(CommandResult::failure("INVALID_NAME", message));
+  }
+  let unchanged = file_name == OsStr::new(new_name);
+  let target = parent.join(new_name);
+  Ok(RenamePlan { source, parent, target, is_dir, is_link, unchanged })
+}
+
+/// Renames a Markdown file or a folder in place. When the entry is, or contains,
+/// the open document, the session moves to the new path inside the same critical
+/// section as saves, so a queued save can never target the old name. The save
+/// baseline and any pending conflict token are content digests, not paths: they
+/// stay valid, and the editor keeps its draft, undo history and dirty state.
+pub fn rename_entry_session(
+  state: &SessionState,
+  path: &str,
+  new_name: &str,
+) -> CommandResult<RenamePayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let plan = match rename_plan(path, new_name) {
+    Ok(plan) => plan,
     Err(failure) => return failure,
   };
-  let ResolvedEntry { source, is_dir, is_link } = entry;
-  if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
-    return CommandResult::failure("INVALID_NAME", message);
-  }
-  let (Some(parent), Some(old_name)) = (source.parent(), source.file_name()) else {
-    return CommandResult::failure(
-      "INVALID_ARGUMENT",
-      text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
-    );
-  };
-  if old_name == std::ffi::OsStr::new(new_name) {
+  if plan.unchanged {
     return CommandResult::success(RenamePayload {
-      path: source.to_string_lossy().into_owned(),
+      path: plan.source.to_string_lossy().into_owned(),
       name: new_name.to_string(),
-      is_dir,
+      is_dir: plan.is_dir,
       session_path: None,
     });
   }
-
-  let target = parent.join(new_name);
-  relocate_entry_session(state, &source, &target, is_dir, is_link, new_name.to_string(), rename_failure)
+  relocate_entry_session(
+    state,
+    &plan.source,
+    &plan.target,
+    plan.is_dir,
+    plan.is_link,
+    new_name.to_string(),
+    rename_failure,
+  )
 }
 
 /// `a` and `b` name the same entry on disk (a case-only rename on a
@@ -397,47 +403,22 @@ pub fn inspect_rename_session(
   path: &str,
   new_name: &str,
 ) -> CommandResult<RenameTargetPayload> {
-  let ResolvedEntry { source, is_dir, is_link } = match resolve_tree_entry(
-    path,
-    false,
-    true,
-    text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
-    text(
-      "只能重命名 .md、.markdown 文件或文件夹。",
-      "Only .md and .markdown files or folders can be renamed.",
-    ),
-    rename_failure,
-  ) {
-    Ok(entry) => entry,
+  let plan = match rename_plan(path, new_name) {
+    Ok(plan) => plan,
     Err(failure) => return failure,
   };
-  if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
-    return CommandResult::failure("INVALID_NAME", message);
-  }
-  let (Some(parent), Some(old_name)) = (source.parent(), source.file_name()) else {
-    return CommandResult::failure(
-      "INVALID_ARGUMENT",
-      text("不能重命名磁盘根目录。", "Can't rename the root of a drive."),
-    );
-  };
-  let target = parent.join(new_name);
-  if old_name != std::ffi::OsStr::new(new_name)
-    && fs::symlink_metadata(&target).is_ok()
-    && !same_entry(&source, &target)
+  if !plan.unchanged && fs::symlink_metadata(&plan.target).is_ok() && !same_entry(&plan.source, &plan.target)
   {
-    return CommandResult::failure(
-      "TARGET_EXISTS",
-      text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
-    );
+    return CommandResult::target_exists();
   }
   let current = lock_mutex(&state.current_document);
-  let contains_session = !is_link && session_contains(&current, &source, is_dir);
+  let contains_session = !plan.is_link && session_contains(&current, &plan.source, plan.is_dir);
   CommandResult::success(RenameTargetPayload {
-    path: source.to_string_lossy().into_owned(),
+    path: plan.source.to_string_lossy().into_owned(),
     name: new_name.to_string(),
-    is_dir,
-    target: target.to_string_lossy().into_owned(),
-    parent: parent.to_string_lossy().into_owned(),
+    is_dir: plan.is_dir,
+    target: plan.target.to_string_lossy().into_owned(),
+    parent: plan.parent.to_string_lossy().into_owned(),
     contains_session,
   })
 }
@@ -462,10 +443,13 @@ fn other_drive() -> &'static str {
   text("暂不支持移动到其他磁盘。", "Moving to another drive isn't supported yet.")
 }
 
-fn target_taken() -> &'static str {
-  text(
-    "目标文件夹里已有同名的文件或文件夹。",
-    "The destination folder already has a file or folder with that name.",
+fn target_taken<T>() -> CommandResult<T> {
+  CommandResult::failure(
+    "TARGET_EXISTS",
+    text(
+      "目标文件夹里已有同名的文件或文件夹。",
+      "The destination folder already has a file or folder with that name.",
+    ),
   )
 }
 
@@ -477,9 +461,8 @@ fn move_failure<T>(error: &io::Error) -> CommandResult<T> {
       "无法移动：文件或文件夹可能正被其他程序使用，或没有写入权限。",
       "Can't move: the file or folder may be in use by another program, or you don't have write permission.",
     ),
-    target_taken(),
-    "无法移动：",
-    "Can't move: ",
+    target_taken,
+    text("无法移动：", "Can't move: "),
     true,
   )
 }
@@ -513,7 +496,7 @@ struct MovePlan {
 
 /// Checks a move of `path` into `directory` without touching the disk.
 fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T>> {
-  let ResolvedEntry { source, is_dir, is_link } = resolve_tree_entry(
+  let ResolvedEntry { source, parent, file_name, is_dir, is_link } = resolve_tree_entry(
     path,
     true,
     true,
@@ -557,21 +540,19 @@ fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T
   if !same_volume(&source, &destination) {
     return Err(CommandResult::failure("OTHER_DRIVE", other_drive()));
   }
-  let name = match source.file_name() {
-    Some(name) => name.to_owned(),
-    None => {
-      return Err(CommandResult::failure(
-        "INVALID_ARGUMENT",
-        text("不能移动磁盘根目录。", "Can't move the root of a drive."),
-      ))
-    }
-  };
-  let target = destination.join(&name);
-  let same_folder = source.parent().is_some_and(|parent| path_policy::paths_equal(parent, &destination));
+  let target = destination.join(&file_name);
+  let same_folder = path_policy::paths_equal(&parent, &destination);
   if !same_folder && fs::symlink_metadata(&target).is_ok() {
-    return Err(CommandResult::failure("TARGET_EXISTS", target_taken()));
+    return Err(target_taken());
   }
-  Ok(MovePlan { source, name: name.to_string_lossy().into_owned(), is_dir, is_link, target, same_folder })
+  Ok(MovePlan {
+    source,
+    name: file_name.to_string_lossy().into_owned(),
+    is_dir,
+    is_link,
+    target,
+    same_folder,
+  })
 }
 
 /// Describes a move for the warning before it. Never changes the disk or the session.
@@ -643,11 +624,9 @@ fn delete_busy(code: Option<u32>) -> String {
     "无法删除：文件或文件夹可能正被其他程序使用，或没有权限",
     "Can't delete: the file or folder may be in use by another program, or you don't have permission",
   );
-  match (is_english(), code) {
-    (false, None) => format!("{base}。"),
-    (false, Some(code)) => format!("{base}（错误 0x{code:08X}）。"),
-    (true, None) => format!("{base}."),
-    (true, Some(code)) => format!("{base} (error 0x{code:08X})."),
+  match code {
+    None => format!("{base}{}", text("。", ".")),
+    Some(code) => format!("{base}{}0x{code:08X}{}", text("（错误 ", " (error "), text("）。", ").")),
   }
 }
 
@@ -661,12 +640,9 @@ fn not_recyclable() -> String {
 
 fn delete_io_failure<T>(error: &io::Error) -> CommandResult<T> {
   match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure("NOT_FOUND", entry_missing()),
+    io::ErrorKind::NotFound => CommandResult::entry_not_found(),
     io::ErrorKind::PermissionDenied => CommandResult::failure("DELETE_FAILED", delete_busy(None)),
-    _ => CommandResult::failure(
-      "DELETE_FAILED",
-      if is_english() { format!("Can't delete: {error}") } else { format!("无法删除：{error}") },
-    ),
+    _ => CommandResult::failure("DELETE_FAILED", format!("{}{error}", text("无法删除：", "Can't delete: "))),
   }
 }
 
@@ -674,47 +650,37 @@ fn delete_code_failure<T>(code: i32) -> CommandResult<T> {
   let code = code as u32;
   // HRESULT_FROM_WIN32 of ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND.
   if matches!(code, 0x8007_0002 | 0x8007_0003) {
-    return CommandResult::failure("NOT_FOUND", entry_missing());
+    return CommandResult::entry_not_found();
   }
   CommandResult::failure("DELETE_FAILED", delete_busy(Some(code)))
 }
 
 /// Checks an entry the file tree asks to delete, without following it. Returns
 /// the entry as the disk spells it and whether it is a folder.
-fn delete_target<T>(path: &str) -> Result<(PathBuf, bool), CommandResult<T>> {
-  let entry = resolve_tree_entry(
+fn delete_target<T>(path: &str) -> Result<ResolvedEntry, CommandResult<T>> {
+  resolve_tree_entry(
     path,
     true,
     false,
     text("不能删除磁盘根目录。", "Can't delete the root of a drive."),
     text("只能删除 .md、.markdown 文件或文件夹。", "Only .md and .markdown files or folders can be deleted."),
     delete_io_failure,
-  )?;
-  Ok((entry.source, entry.is_dir))
-}
-
-fn contains_document(document: &Path, entry: &Path, is_dir: bool) -> bool {
-  if is_dir {
-    path_policy::is_path_inside_directory(document, entry)
-  } else {
-    path_policy::paths_equal(document, entry)
-  }
+  )
 }
 
 /// Describes an entry for the confirmation before it is deleted. Never changes
 /// the disk or the session.
 pub fn inspect_delete_session(state: &SessionState, path: &str) -> CommandResult<DeleteTargetPayload> {
-  let (source, is_dir) = match delete_target(path) {
+  let entry = match delete_target(path) {
     Ok(target) => target,
     Err(failure) => return failure,
   };
   let current = lock_mutex(&state.current_document);
-  let contains_session = session_contains(&current, &source, is_dir);
-  let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+  let contains_session = session_contains(&current, &entry.source, entry.is_dir);
   CommandResult::success(DeleteTargetPayload {
-    path: source.to_string_lossy().into_owned(),
-    name,
-    is_dir,
+    path: entry.source.to_string_lossy().into_owned(),
+    name: entry.file_name.to_string_lossy().into_owned(),
+    is_dir: entry.is_dir,
     contains_session,
   })
 }
@@ -731,7 +697,7 @@ pub fn delete_entry_session(
   delete: impl FnOnce(&Path, bool) -> DiskDelete,
 ) -> CommandResult<DeletePayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let (source, is_dir) = match delete_target(path) {
+  let ResolvedEntry { source, is_dir, .. } = match delete_target(path) {
     Ok(target) => target,
     Err(failure) => return failure,
   };

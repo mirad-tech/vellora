@@ -186,7 +186,7 @@ impl Tree {
     }
   }
 }
-pub(crate) fn is_dangerous_html_tag(name: &str) -> bool {
+fn is_dangerous_html_tag(name: &str) -> bool {
   matches!(
     name,
     "script"
@@ -205,6 +205,28 @@ pub(crate) fn is_dangerous_html_tag(name: &str) -> bool {
   )
 }
 
+/// Updates the open dangerous-HTML tag stack (`<script>`, `<style>`, ...).
+/// Returns `true` when this tag is suppressed and must be skipped.
+pub(crate) fn update_suppressed_html(
+  suppressed: &mut Vec<String>,
+  name: &str,
+  closing: bool,
+  self_closing: bool,
+) -> bool {
+  let dangerous = is_dangerous_html_tag(name);
+  if !suppressed.is_empty() && closing && suppressed.last().map(String::as_str) == Some(name) {
+    suppressed.pop();
+    return true;
+  }
+  if dangerous {
+    if !closing && !self_closing && name != "embed" {
+      suppressed.push(name.to_string());
+    }
+    return true;
+  }
+  !suppressed.is_empty()
+}
+
 struct Sink(RefCell<Tree>);
 impl TokenSink for Sink {
   type Handle = ();
@@ -220,19 +242,8 @@ impl TokenSink for Sink {
     match token {
       Token::TagToken(tag) => {
         let name = tag.name.to_string();
-        let dangerous = is_dangerous_html_tag(&name);
-        if !tree.suppressed.is_empty() {
-          if tag.kind == TagKind::EndTag && tree.suppressed.last() == Some(&name) {
-            tree.suppressed.pop();
-          } else if tag.kind == TagKind::StartTag && dangerous && !tag.self_closing && name != "embed" {
-            tree.suppressed.push(name);
-          }
-          return TokenSinkResult::Continue;
-        }
-        if dangerous {
-          if tag.kind == TagKind::StartTag && !tag.self_closing && name != "embed" {
-            tree.suppressed.push(name);
-          }
+        if update_suppressed_html(&mut tree.suppressed, &name, tag.kind == TagKind::EndTag, tag.self_closing)
+        {
           return TokenSinkResult::Continue;
         }
         if tag.kind == TagKind::EndTag {
@@ -353,26 +364,7 @@ fn inlines(nodes: &[Node], marks: &Marks) -> Vec<Inline> {
     match node.tag.as_str() {
       "" => push_text(&mut out, &collapse(&node.text), &marks),
       "br" => out.push(Inline::HardBreak { marks }),
-      "strong" | "b" => {
-        marks.bold = true;
-        out.extend(inlines(&node.children, &marks));
-      }
-      "em" | "i" => {
-        marks.italic = true;
-        out.extend(inlines(&node.children, &marks));
-      }
-      "del" | "s" => {
-        marks.strike = true;
-        out.extend(inlines(&node.children, &marks));
-      }
       "code" => out.push(Inline::Code { text: node.text(), marks }),
-      "a" => {
-        if safe_target(node.attr("href")) {
-          marks.link =
-            Some(Link { href: node.attr("href").to_string(), title: title(node), reference: None });
-        }
-        out.extend(inlines(&node.children, &marks));
-      }
       "img" => {
         if safe_target(node.attr("src")) {
           out.push(Inline::Image {
@@ -387,7 +379,19 @@ fn inlines(nodes: &[Node], marks: &Marks) -> Vec<Inline> {
           push_text(&mut out, node.attr("alt"), &marks);
         }
       }
-      _ => out.extend(inlines(&node.children, &marks)),
+      tag => {
+        match tag {
+          "strong" | "b" => marks.bold = true,
+          "em" | "i" => marks.italic = true,
+          "del" | "s" => marks.strike = true,
+          "a" if safe_target(node.attr("href")) => {
+            marks.link =
+              Some(Link { href: node.attr("href").to_string(), title: title(node), reference: None });
+          }
+          _ => {}
+        }
+        out.extend(inlines(&node.children, &marks));
+      }
     }
   }
   out
@@ -430,50 +434,31 @@ fn aligned_blocks(nodes: &[Node], inherited: Alignment) -> Vec<(Block, Alignment
   let mut pending = Vec::new();
   for node in nodes {
     let tag = node.tag.as_str();
-    if !matches!(
-      tag,
-      "p"
-        | "div"
-        | "section"
-        | "center"
-        | "h1"
-        | "h2"
-        | "h3"
-        | "h4"
-        | "h5"
-        | "h6"
-        | "blockquote"
-        | "ul"
-        | "ol"
-        | "pre"
-        | "hr"
-        | "table"
-    ) {
-      pending.push(node);
-      continue;
-    }
-    flush_aligned(&mut pending, &mut out, inherited);
-    let align = alignment_of(node, inherited);
-    if matches!(tag, "div" | "section" | "center") {
-      out.extend(aligned_blocks(&node.children, align));
-      continue;
-    }
-    let mut push = |block: Block| out.push((block, align));
-    match tag {
-      "p" => push(Block::Paragraph(trim_runs(inlines(&node.children, &Marks::default())))),
-      "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => push(Block::Heading {
+    let block = match tag {
+      "div" | "section" | "center" => {
+        flush_aligned(&mut pending, &mut out, inherited);
+        out.extend(aligned_blocks(&node.children, alignment_of(node, inherited)));
+        continue;
+      }
+      "p" => Block::Paragraph(trim_runs(inlines(&node.children, &Marks::default()))),
+      "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Block::Heading {
         level: tag.as_bytes()[1] - b'0',
         content: inlines(&node.children, &Marks::default()),
-      }),
-      "blockquote" => push(Block::BlockQuote(blocks(&node.children))),
-      "ul" | "ol" => push(Block::List(List {
-        ordered: tag == "ol",
-        start: node.attr("start").parse().unwrap_or(1),
-        delimiter: '.',
-        tasks: node.children.iter().filter(|n| n.tag == "li").map(|_| None).collect(),
-        loose: false,
-        items: node.children.iter().filter(|n| n.tag == "li").map(|n| blocks(&n.children)).collect(),
-      })),
+      },
+      "blockquote" => Block::BlockQuote(blocks(&node.children)),
+      "ul" | "ol" => {
+        let items: Vec<_> =
+          node.children.iter().filter(|n| n.tag == "li").map(|n| blocks(&n.children)).collect();
+        let tasks = vec![None; items.len()];
+        Block::List(List {
+          ordered: tag == "ol",
+          start: node.attr("start").parse().unwrap_or(1),
+          delimiter: '.',
+          tasks,
+          loose: false,
+          items,
+        })
+      }
       "pre" => {
         let code = node.children.iter().find(|n| n.tag == "code");
         let language = code.and_then(|n| {
@@ -481,12 +466,17 @@ fn aligned_blocks(nodes: &[Node], inherited: Alignment) -> Vec<(Block, Alignment
         });
         let raw = node.text();
         let text = raw.strip_suffix('\n').unwrap_or(&raw).to_string();
-        push(Block::CodeBlock { language, text });
+        Block::CodeBlock { language, text }
       }
-      "hr" => push(Block::HorizontalRule),
-      "table" => push(table(node)),
-      _ => {}
-    }
+      "hr" => Block::HorizontalRule,
+      "table" => table(node),
+      _ => {
+        pending.push(node);
+        continue;
+      }
+    };
+    flush_aligned(&mut pending, &mut out, inherited);
+    out.push((block, alignment_of(node, inherited)));
   }
   flush_aligned(&mut pending, &mut out, inherited);
   out
@@ -643,7 +633,7 @@ fn bounded_layout(nodes: &[Node]) -> bool {
       let mut columns = 0usize;
       for row in &rows {
         let mut cursor = 0usize;
-        for cell in row.children.iter().filter(|n| matches!(n.tag.as_str(), "td" | "th")) {
+        for cell in row_cells(row) {
           let colspan = cell.attr("colspan").parse::<usize>().unwrap_or(1).max(1);
           let rowspan = cell_rowspan(cell, row, &node.children);
           if colspan > 256 {

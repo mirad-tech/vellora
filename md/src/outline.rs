@@ -69,20 +69,8 @@ impl HtmlOffsets {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-      let dangerous = crate::preview::is_dangerous_html_tag(&name);
       let self_closing = inner.trim_end().ends_with('/');
-      if !self.suppressed.is_empty() {
-        if closing && self.suppressed.last() == Some(&name) {
-          self.suppressed.pop();
-        } else if !closing && dangerous && !self_closing && name != "embed" {
-          self.suppressed.push(name);
-        }
-        continue;
-      }
-      if dangerous {
-        if !closing && !self_closing && name != "embed" {
-          self.suppressed.push(name);
-        }
+      if crate::preview::update_suppressed_html(&mut self.suppressed, &name, closing, self_closing) {
         continue;
       }
       if closing {
@@ -95,9 +83,7 @@ impl HtmlOffsets {
       if !blocked && name.len() == 2 && name.starts_with('h') && matches!(name.as_bytes()[1], b'1'..=b'6') {
         result.push((name.as_bytes()[1] - b'0', self.start));
       }
-      if !self_closing
-        && !matches!(name.as_str(), "br" | "hr" | "img" | "input" | "meta" | "link" | "wbr" | "embed")
-      {
+      if !self_closing && !matches!(name.as_str(), "br" | "hr" | "img" | "input" | "meta" | "link" | "wbr") {
         self.stack.push(name);
       }
     }

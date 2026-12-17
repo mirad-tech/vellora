@@ -55,7 +55,7 @@ fn is_unsafe_relative_candidate(decoded: &str, candidate: &Path) -> bool {
   }
 
   // UNC / network shares
-  if decoded.starts_with("//") || decoded.starts_with("\\\\") {
+  if decoded.starts_with("//") {
     return true;
   }
 
@@ -66,13 +66,7 @@ fn is_unsafe_relative_candidate(decoded: &str, candidate: &Path) -> bool {
   }
 
   // Any path component that is a Prefix is not a pure relative path
-  for component in candidate.components() {
-    if matches!(component, Component::Prefix(_) | Component::RootDir) {
-      return true;
-    }
-  }
-
-  false
+  candidate.components().any(|component| matches!(component, Component::Prefix(_) | Component::RootDir))
 }
 
 /// Resolve a document-relative path. Only paths inside the document directory are allowed.
@@ -131,8 +125,8 @@ fn percent_decode(value: &str) -> Option<String> {
   let mut i = 0;
   while i < bytes.len() {
     if bytes[i] == b'%' && i + 2 < bytes.len() {
-      if let (Some(h), Some(l)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2])) {
-        out.push((h << 4) | l);
+      if let (Some(h), Some(l)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16)) {
+        out.push(((h << 4) | l) as u8);
         i += 3;
         continue;
       }
@@ -141,15 +135,6 @@ fn percent_decode(value: &str) -> Option<String> {
     i += 1;
   }
   String::from_utf8(out).ok()
-}
-
-fn from_hex(byte: u8) -> Option<u8> {
-  match byte {
-    b'0'..=b'9' => Some(byte - b'0'),
-    b'a'..=b'f' => Some(byte - b'a' + 10),
-    b'A'..=b'F' => Some(byte - b'A' + 10),
-    _ => None,
-  }
 }
 
 #[cfg(test)]

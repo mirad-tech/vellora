@@ -77,8 +77,14 @@ class Shadows final : public QObject {
   bool busy_ = false;
 };
 
-inline Painter* painterOf(QWidget* widget) {
-  return dynamic_cast<Painter*>(widget->property("velloraHairline").value<QObject*>());
+template <typename T>
+T* attach(QWidget* widget, const char* prop, bool create) {
+  auto* attached = dynamic_cast<T*>(widget->property(prop).value<QObject*>());
+  if (!attached && create) {
+    attached = new T(widget);
+    widget->setProperty(prop, QVariant::fromValue<QObject*>(attached));
+  }
+  return attached;
 }
 
 }  // namespace detail
@@ -87,12 +93,8 @@ inline Painter* painterOf(QWidget* widget) {
 // `radius` when it has all four. Calling it again updates it; sides 0 hides it.
 inline void set(QWidget* widget, int sides, qreal radius = 0, bool strong = false) {
   if (!widget) return;
-  detail::Painter* painter = detail::painterOf(widget);
-  if (!painter) {
-    if (sides == 0) return;
-    painter = new detail::Painter(widget);
-    widget->setProperty("velloraHairline", QVariant::fromValue<QObject*>(painter));
-  }
+  auto* painter = detail::attach<detail::Painter>(widget, "velloraHairline", sides != 0);
+  if (!painter) return;
   if (painter->sides == sides && painter->radius == radius && painter->strong == strong) return;
   painter->sides = sides;
   painter->radius = radius;
@@ -107,12 +109,7 @@ inline void setCardShadow(QWidget* card, qreal radius, QWidget* host = nullptr) 
   if (!host) host = card->parentWidget();
   if (!host) return;
   card->setProperty("velloraCardShadow", radius);
-  auto* shadows = dynamic_cast<detail::Shadows*>(host->property("velloraCardShadows").value<QObject*>());
-  if (!shadows) {
-    shadows = new detail::Shadows(host);
-    host->setProperty("velloraCardShadows", QVariant::fromValue<QObject*>(shadows));
-  }
-  shadows->add(card);
+  detail::attach<detail::Shadows>(host, "velloraCardShadows", true)->add(card);
   host->update();
 }
 

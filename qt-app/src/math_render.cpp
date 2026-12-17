@@ -191,26 +191,19 @@ const QHash<QString, QString>& extensibleArrows() {
 
 // Environments MicroTeX lacks, renamed to the nearest one it has.
 QString environmentAlias(const QString& name) {
-  static const QHash<QString, QString> names{
-      {QStringLiteral("align*"), QStringLiteral("align")},
-      {QStringLiteral("alignat*"), QStringLiteral("alignat")},
-      {QStringLiteral("gather*"), QStringLiteral("gather")},
-      {QStringLiteral("equation*"), QStringLiteral("equation")},
-      {QStringLiteral("multline*"), QStringLiteral("multline")},
-      {QStringLiteral("eqnarray*"), QStringLiteral("eqnarray")},
-      {QStringLiteral("dcases"), QStringLiteral("cases")},
-      {QStringLiteral("dcases*"), QStringLiteral("cases")},
-      {QStringLiteral("cases*"), QStringLiteral("cases")},
-      {QStringLiteral("darray"), QStringLiteral("array")},
-      {QStringLiteral("matrix*"), QStringLiteral("matrix")},
-      {QStringLiteral("pmatrix*"), QStringLiteral("pmatrix")},
-      {QStringLiteral("bmatrix*"), QStringLiteral("bmatrix")},
-      {QStringLiteral("Bmatrix*"), QStringLiteral("Bmatrix")},
-      {QStringLiteral("vmatrix*"), QStringLiteral("vmatrix")},
-      {QStringLiteral("Vmatrix*"), QStringLiteral("Vmatrix")},
-      {QStringLiteral("subarray"), QStringLiteral("smallmatrix")},
-  };
-  return names.value(name, name);
+  if (name == QLatin1String("dcases") || name == QLatin1String("dcases*")) return QStringLiteral("cases");
+  if (name == QLatin1String("darray")) return QStringLiteral("array");
+  if (name == QLatin1String("subarray")) return QStringLiteral("smallmatrix");
+  if (name.endsWith(QLatin1Char('*'))) {
+    static const char* const kStarred[] = {
+        "align", "alignat", "gather", "equation", "multline", "eqnarray", "cases",
+        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
+    };
+    const QString base = name.chopped(1);
+    for (const char* env : kStarred)
+      if (base == QLatin1String(env)) return base;
+  }
+  return name;
 }
 
 QString rewriteAliases(const QString& s) {
@@ -295,34 +288,39 @@ QString rewriteAliases(const QString& s) {
       i = at;
     } else if (name == QLatin1String("label") && takeGroup(s, at, &a)) {
       i = at;
-    } else if ((name == QLatin1String("ref") || name == QLatin1String("eqref")) && takeGroup(s, at, &a)) {
-      out += name == QLatin1String("eqref") ? QStringLiteral("\\text{(") + a + QStringLiteral(")}")
-                                            : QStringLiteral("\\text{") + a + QLatin1Char('}');
-      i = at;
     } else if (name == QLatin1String("href") && takeGroup(s, at, &a) && takeGroup(s, at, &b)) {
       out += QLatin1Char('{') + b + QLatin1Char('}');
       i = at;
-    } else if (name == QLatin1String("url") && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\texttt{") + a + QLatin1Char('}');
-      i = at;
-    } else if ((name == QLatin1String("bra") || name == QLatin1String("Bra")) && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\left\\langle ") + a + QStringLiteral("\\right|");
-      i = at;
-    } else if ((name == QLatin1String("ket") || name == QLatin1String("Ket")) && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\left|") + a + QStringLiteral("\\right\\rangle ");
-      i = at;
-    } else if ((name == QLatin1String("braket") || name == QLatin1String("Braket")) && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\left\\langle ") + a + QStringLiteral("\\right\\rangle ");
-      i = at;
-    } else if (name == QLatin1String("abs") && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\left|") + a + QStringLiteral("\\right|");
-      i = at;
-    } else if (name == QLatin1String("norm") && takeGroup(s, at, &a)) {
-      out += QStringLiteral("\\left\\|") + a + QStringLiteral("\\right\\|");
-      i = at;
     } else {
-      out += s.mid(i, nameEnd - i);
-      i = nameEnd;
+      struct ArgWrapper { const char* cmd; const char* before; const char* after; };
+      static const ArgWrapper kWrappers[] = {
+          {"ref", "\\text{", "}"},
+          {"eqref", "\\text{(", ")}"},
+          {"url", "\\texttt{", "}"},
+          {"bra", "\\left\\langle ", "\\right|"},
+          {"Bra", "\\left\\langle ", "\\right|"},
+          {"ket", "\\left|", "\\right\\rangle "},
+          {"Ket", "\\left|", "\\right\\rangle "},
+          {"braket", "\\left\\langle ", "\\right\\rangle "},
+          {"Braket", "\\left\\langle ", "\\right\\rangle "},
+          {"abs", "\\left|", "\\right|"},
+          {"norm", "\\left\\|", "\\right\\|"},
+      };
+      bool wrapped = false;
+      for (const auto& w : kWrappers) {
+        if (name == QLatin1String(w.cmd)) {
+          if (takeGroup(s, at, &a)) {
+            out += QLatin1String(w.before) + a + QLatin1String(w.after);
+            i = at;
+            wrapped = true;
+          }
+          break;
+        }
+      }
+      if (!wrapped) {
+        out += s.mid(i, nameEnd - i);
+        i = nameEnd;
+      }
     }
   }
   return out;
@@ -605,14 +603,12 @@ QString rewriteChemistry(const QString& s) {
     const int nameEnd = commandEnd(s, i);
     const QString name = s.mid(i, nameEnd - i);
     if (name == QLatin1String("\\ce") || name == QLatin1String("\\pu")) {
-      int open = nameEnd;
-      while (open < s.size() && s.at(open).isSpace()) ++open;
-      const int close = open < s.size() && s.at(open) == QLatin1Char('{') ? matchingBrace(s, open) : -1;
-      if (close >= 0) {
-        const QString inner = s.mid(open + 1, close - open - 1);
+      int at = nameEnd;
+      QString inner;
+      if (takeGroup(s, at, &inner)) {
         out += QLatin1Char('{') + (name == QLatin1String("\\ce") ? chemText(inner) : physicalUnit(inner)) +
                QLatin1Char('}');
-        i = close + 1;
+        i = at;
         continue;
       }
     }
@@ -634,11 +630,10 @@ QString rewriteColor(const QString& s) {
     if (s.at(i) != QLatin1Char('\\')) { out += s.at(i++); continue; }
     const int nameEnd = commandEnd(s, i);
     if (s.mid(i, nameEnd - i) != QLatin1String("\\color")) { out += s.mid(i, nameEnd - i); i = nameEnd; continue; }
-    int open = nameEnd;
-    while (open < s.size() && s.at(open).isSpace()) ++open;
-    const int close = open < s.size() && s.at(open) == QLatin1Char('{') ? matchingBrace(s, open) : -1;
-    if (close < 0) { out += s.mid(i, nameEnd - i); i = nameEnd; continue; }
-    int end = close + 1, depth = 0;
+    int at = nameEnd;
+    QString color;
+    if (!takeGroup(s, at, &color)) { out += s.mid(i, nameEnd - i); i = nameEnd; continue; }
+    int end = at, depth = 0;
     while (end < s.size()) {
       const QChar c = s.at(end);
       if (c == QLatin1Char('\\')) {
@@ -656,11 +651,11 @@ QString rewriteColor(const QString& s) {
       else if (c == QLatin1Char('&') && depth == 0) break;
       ++end;
     }
-    const QString rest = s.mid(close + 1, end - close - 1);
+    const QString rest = s.mid(at, end - at);
     if (rest.trimmed().isEmpty()) {  // `>{\color{red}}c` in a column spec
-      out += s.mid(i, close + 1 - i);
+      out += s.mid(i, at - i);
     } else {
-      out += QStringLiteral("\\textcolor") + s.mid(open, close + 1 - open) + QLatin1Char('{') + rewriteColor(rest) +
+      out += QStringLiteral("\\textcolor{") + color + QStringLiteral("}{") + rewriteColor(rest) +
              QLatin1Char('}');
     }
     i = end;
@@ -669,8 +664,8 @@ QString rewriteColor(const QString& s) {
 }
 
 // Takes `\tag{...}` / `\tag*{...}` out of the formula (the first one names the
-// tag) and drops `\notag` and `\nonumber`. Returns the tag as TeX to draw, or
-// an empty string.
+// tag) and drops `\notag` (`\nonumber` was already stripped by rewriteAliases).
+// Returns the tag as TeX to draw, or an empty string.
 QString takeTag(QString& s) {
   QString tag;
   QString out;
@@ -680,16 +675,15 @@ QString takeTag(QString& s) {
     if (s.at(i) != QLatin1Char('\\')) { out += s.at(i++); continue; }
     const int nameEnd = commandEnd(s, i);
     const QString name = s.mid(i, nameEnd - i);
-    if (name == QLatin1String("\\notag") || name == QLatin1String("\\nonumber")) { i = nameEnd; continue; }
+    if (name == QLatin1String("\\notag")) { i = nameEnd; continue; }
     if (name == QLatin1String("\\tag")) {
-      int open = nameEnd;
-      const bool starred = open < s.size() && s.at(open) == QLatin1Char('*');
-      if (starred) ++open;
-      while (open < s.size() && s.at(open).isSpace()) ++open;
-      const int close = open < s.size() && s.at(open) == QLatin1Char('{') ? matchingBrace(s, open) : -1;
-      if (close >= 0) {
+      int at = nameEnd;
+      const bool starred = at < s.size() && s.at(at) == QLatin1Char('*');
+      if (starred) ++at;
+      QString raw;
+      if (takeGroup(s, at, &raw)) {
         if (tag.isEmpty()) {
-          const QString text = s.mid(open + 1, close - open - 1).trimmed();
+          const QString text = raw.trimmed();
           if (!text.isEmpty()) {
             // `\text{2.1}` spaces the period like a sentence; plain labels stay upright math.
             static const QRegularExpression plain(QStringLiteral("^[0-9A-Za-z.]+$"));
@@ -698,7 +692,7 @@ QString takeTag(QString& s) {
             tag = starred ? label : QStringLiteral("(") + label + QStringLiteral(")");
           }
         }
-        i = close + 1;
+        i = at;
         continue;
       }
     }
@@ -718,20 +712,6 @@ std::shared_ptr<tex::TeXRender> layout(const QString& tex, bool display, qreal p
                                              .build(formula));
 }
 
-
-bool bracesBalanced(const QString& s) {
-  int depth = 0;
-  for (int i = 0; i < s.size(); ++i) {
-    const QChar c = s.at(i);
-    if (c == QLatin1Char('\\')) {
-      ++i;  // `\{` and `\}` are characters, not groups
-      continue;
-    }
-    if (c == QLatin1Char('{')) ++depth;
-    else if (c == QLatin1Char('}') && --depth < 0) return false;
-  }
-  return depth == 0;
-}
 
 bool environmentsBalanced(const QString& s) {
   static const QRegularExpression marker(QStringLiteral("\\\\(begin|end)\\s*\\{([^{}]*)\\}"));
@@ -770,6 +750,7 @@ QString normalized(const QString& source, QString* error) {
     }
   }
   int depth = 0, deepest = 0;
+  bool underflow = false;
   QString out;
   out.reserve(tex.size());
   for (int i = 0; i < tex.size(); ++i) {
@@ -780,7 +761,9 @@ QString normalized(const QString& source, QString* error) {
       continue;
     }
     if (c == QLatin1Char('{')) deepest = qMax(deepest, ++depth);
-    else if (c == QLatin1Char('}')) --depth;
+    else if (c == QLatin1Char('}')) {
+      if (--depth < 0) underflow = true;
+    }
     const auto letter = greek().constFind(c);
     if (letter != greek().cend()) {
       out += letter.value();
@@ -794,7 +777,7 @@ QString normalized(const QString& source, QString* error) {
   if (deepest > kMaxDepth) return fail(ui::tr("公式嵌套太深"));
   // The renderer reads past an unclosed group or environment (`\mathbb{`
   // while typing) and can crash, so those never reach it.
-  if (!bracesBalanced(out)) return fail(ui::tr("公式的花括号不配对"));
+  if (underflow || depth != 0) return fail(ui::tr("公式的花括号不配对"));
   if (!environmentsBalanced(out)) return fail(ui::tr("公式的 \\begin 与 \\end 不配对"));
   return rewriteColor(rewriteChemistry(rewriteAliases(out)));
 }
@@ -846,8 +829,6 @@ static Entry& entryFor(const QString& source, bool display, qreal pixelSize) {
       } else {
         entry.metrics.error = ui::tr("公式有误");
       }
-    } catch (const std::exception&) {
-      entry.metrics.error = ui::tr("公式有误");
     } catch (...) {
       entry.metrics.error = ui::tr("公式有误");
     }
@@ -870,17 +851,14 @@ void paint(QPainter* painter, const QPointF& origin, const QString& tex, bool di
   const tex::color foreground = tex::argb(qAlpha(rgba), qRed(rgba), qGreen(rgba), qBlue(rgba));
   tex::Graphics2D_qt graphics(painter);
   try {
-    if (entry.render) {
-      entry.render->setForeground(foreground);
-      const qreal ascent = entry.render->getHeight() - entry.render->getDepth();
-      entry.render->draw(graphics, qRound(origin.x()), qRound(origin.y() - ascent));
-    }
-    if (entry.tag) {
-      entry.tag->setForeground(foreground);
-      const qreal ascent = entry.tag->getHeight() - entry.tag->getDepth();
-      const qreal x = tagX >= 0 ? tagX : origin.x() + entry.metrics.width + entry.metrics.tagGap;
-      entry.tag->draw(graphics, qRound(x), qRound(origin.y() - ascent));
-    }
+    const auto drawPart = [&](const std::shared_ptr<tex::TeXRender>& part, qreal x) {
+      if (!part) return;
+      part->setForeground(foreground);
+      const qreal ascent = part->getHeight() - part->getDepth();
+      part->draw(graphics, qRound(x), qRound(origin.y() - ascent));
+    };
+    drawPart(entry.render, origin.x());
+    drawPart(entry.tag, tagX >= 0 ? tagX : origin.x() + entry.metrics.width + entry.metrics.tagGap);
   } catch (...) {
   }
   painter->restore();
