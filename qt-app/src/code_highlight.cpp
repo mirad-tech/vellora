@@ -110,6 +110,14 @@ qsizetype scanWord(const QString& text, qsizetype begin, QLatin1StringView extra
   return i;
 }
 
+// Letters, digits and '_' only: in C, C++, Java, Go, Rust and Python '$' ends a word.
+qsizetype scanIdentifier(const QString& text, qsizetype begin) {
+  const qsizetype size = text.size();
+  qsizetype i = begin + 1;
+  while (i < size && (text.at(i).isLetterOrNumber() || text.at(i) == QLatin1Char('_'))) ++i;
+  return i;
+}
+
 qsizetype scanNumberWithUnit(const QString& text, qsizetype begin) {
   const qsizetype size = text.size();
   qsizetype i = begin + 1;
@@ -538,17 +546,25 @@ qsizetype scanProgramNumber(const QString& text, qsizetype begin, bool quoteSepa
   const bool hex =
       text.at(begin) == QLatin1Char('0') && begin + 1 < size &&
       (text.at(begin + 1) == QLatin1Char('x') || text.at(begin + 1) == QLatin1Char('X'));
+  bool dot = text.at(begin) == QLatin1Char('.');
   qsizetype i = begin + 1;
   while (i < size) {
     const QChar c = text.at(i);
     const QChar previous = text.at(i - 1).toLower();
-    if (c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('.')) {
+    if (c.isLetterOrNumber() || c == QLatin1Char('_')) {
+      ++i;
+    } else if (c == QLatin1Char('.') && !dot && i + 1 < size && text.at(i + 1).isDigit()) {
+      dot = true;  // 1.5, but not 0..n or 10.to_string()
       ++i;
     } else if (quoteSeparators && c == QLatin1Char('\'') && i + 1 < size &&
                text.at(i + 1).isLetterOrNumber()) {
       i += 2;  // 1'000'000
     } else if ((c == QLatin1Char('+') || c == QLatin1Char('-')) &&
-               ((previous == QLatin1Char('e') && !hex) || (previous == QLatin1Char('p') && hex))) {
+               ((previous == QLatin1Char('e') && !hex) || (previous == QLatin1Char('p') && hex)) &&
+               i >= begin + 2 &&
+               (text.at(i - 2).isDigit() || text.at(i - 2) == QLatin1Char('_') ||
+                text.at(i - 2) == QLatin1Char('\'')) &&
+               i + 1 < size && text.at(i + 1).isDigit()) {
       ++i;  // 1e-9, 0x1p+3
     } else {
       break;
@@ -603,27 +619,35 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
     if (spec.preprocessor && ch == QLatin1Char('#') && atLineStartBefore(text, i)) {
       // The directive and its continuation lines; a trailing // comment stays italic.
       qsizetype end = scanEndOfLine(text, i);
-      while (end > i && end < size && text.at(end - 1) == QLatin1Char('\\'))
-        end = scanEndOfLine(text, end + 1);
-      qsizetype comment = text.indexOf(QStringLiteral("//"), i);
-      if (comment >= 0 && comment < end && text.lastIndexOf(QLatin1Char('"'), comment) < i) {
-        appendRange(result, begin, comment, fmt.muted);
-        appendRange(result, comment, end, fmt.comment);
-      } else if (comment >= 0 && comment < end) {
-        appendRange(result, begin, end, fmt.muted);
-      } else {
-        const qsizetype block = text.indexOf(QStringLiteral("/*"), i);
-        if (block >= 0 && block < end) {
-          appendRange(result, begin, block, fmt.muted);
-          i = block;
+      while (end > i && end < size && text.at(end - 1) == QLatin1Char('\\')) {
+        const bool crlf = text.at(end) == QLatin1Char('\r') && end + 1 < size &&
+                          text.at(end + 1) == QLatin1Char('\n');
+        end = scanEndOfLine(text, end + (crlf ? 2 : 1));
+      }
+      // One pass: skip "..." strings, then the first // or /* starts a comment.
+      qsizetype j = i + 1;
+      while (j < end) {
+        const QChar c = text.at(j);
+        if (c == QLatin1Char('"')) {
+          j = qMin(end, scanQuotedToken(text, j, true));
           continue;
         }
-        appendRange(result, begin, end, fmt.muted);
+        if (c == QLatin1Char('/') && j + 1 < end &&
+            (text.at(j + 1) == QLatin1Char('/') || text.at(j + 1) == QLatin1Char('*')))
+          break;
+        ++j;
       }
-      i = end;
+      appendRange(result, begin, j, fmt.muted);
+      if (j < end && text.at(j + 1) == QLatin1Char('/')) {
+        appendRange(result, j, end, fmt.comment);
+        i = end;
+      } else {
+        i = j;  // a /* block comment is lexed by the main loop
+      }
       continue;
     }
-    if (spec.annotations && ch == QLatin1Char('@') && i + 1 < size && wordStart(text.at(i + 1))) {
+    if (spec.annotations && ch == QLatin1Char('@') && i + 1 < size && wordStart(text.at(i + 1)) &&
+        (!spec.pythonStrings || atLineStartBefore(text, i))) {
       i = scanWord(text, i + 1, QLatin1StringView("."));
       appendRange(result, begin, i, fmt.muted);
       continue;
@@ -631,7 +655,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
     if (ch == QLatin1Char('"')) {
       i = spec.pythonStrings
               ? scanPythonString(text, i)
-              : scanQuotedToken(text, i, true, !spec.rustStrings && !spec.cppStrings);
+              : scanQuotedToken(text, i, true, !spec.rustStrings);
       appendRange(result, begin, i, fmt.muted);
       declarationName = false;
       continue;
@@ -648,8 +672,9 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
           if (after < size && text.at(after).isHighSurrogate()) ++after;
           if (after + 1 < size && text.at(after + 1) == QLatin1Char('\'')) {
             i = after + 2;
-          } else if (after < size && wordStart(text.at(after))) {
-            i = scanWord(text, after);
+          } else if (after < size &&
+                     (text.at(after).isLetter() || text.at(after) == QLatin1Char('_'))) {
+            i = scanIdentifier(text, after);
           } else {
             ++i;
             continue;
@@ -666,6 +691,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
       const qsizetype close = text.indexOf(QLatin1Char('`'), i + 1);
       i = close < 0 ? size : close + 1;
       appendRange(result, begin, i, fmt.muted);
+      declarationName = false;
       continue;
     }
     if (ch.isDigit() || (ch == QLatin1Char('.') && next.isDigit())) {
@@ -675,9 +701,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
       continue;
     }
     if (ch.isLetter() || ch == QLatin1Char('_')) {
-      i = scanWord(text, begin);
-      while (i > begin + 1 && text.at(i - 1) == QLatin1Char('$'))
-        --i;  // '$' is not part of these words
+      i = scanIdentifier(text, begin);
       const QString word = text.mid(begin, i - begin);
       const QChar after = i < size ? text.at(i) : QChar();
       // String prefixes glued to a quote.
@@ -686,11 +710,13 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
         i = word.endsWith(QLatin1Char('R')) ? scanCppRawString(text, i)
                                             : scanQuotedToken(text, i, true, true);
         appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
         continue;
       }
       if (spec.cppStrings && after == QLatin1Char('\'') && inList(word, {"L", "u", "U", "u8"})) {
         i = scanQuotedToken(text, i, true, true);
         appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
         continue;
       }
       if (spec.pythonStrings && (after == QLatin1Char('"') || after == QLatin1Char('\'')) &&
@@ -698,6 +724,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
           inList(word.toLower(), {"r", "u", "b", "f", "br", "rb", "fr", "rf"})) {
         i = scanPythonString(text, i);
         appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
         continue;
       }
       if (spec.rustStrings && inList(word, {"r", "br"}) &&
@@ -706,6 +733,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
         if (end > 0) {
           i = end;
           appendRange(result, begin, i, fmt.muted);
+          declarationName = false;
           continue;
         }
       }
@@ -713,6 +741,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
           (after == QLatin1Char('"') || after == QLatin1Char('\''))) {
         i = scanQuotedToken(text, i, true, after == QLatin1Char('\''));
         appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
         continue;
       }
       if (spec.rustStrings && after == QLatin1Char('!') &&
@@ -737,6 +766,7 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
       declarationName = spec.declarers.contains(word);
       continue;
     }
+    declarationName = false;
     ++i;
   }
   return result;
@@ -791,7 +821,7 @@ const ProgramSpec& javaSpec() {
         "abstract assert break case catch class const continue default do else enum extends final "
         "finally for goto if implements import instanceof interface native new package permits "
         "private protected public record return sealed static strictfp super switch synchronized "
-        "this throw throws transient try var void volatile while yield non-sealed");
+        "this throw throws transient try var void volatile while yield");
     s.types = wordSet(
         "boolean byte char short int long float double String Object Integer Long "
         "Double Boolean Character List Map Set Optional");

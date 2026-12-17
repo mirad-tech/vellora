@@ -136,6 +136,46 @@ class HighlightParity : public QObject {
     QVERIFY(isMuted(span(java, "String", "java")));
     QVERIFY(isStrong(span(java, "greet", "java")));
   }
+  void programNumbersStopAtRangesAndCalls() {
+    const QString rust = QStringLiteral("for i in 0..vec.len() { let s = 10.to_string(); let n = 10usize-1; let f = 1.5e-3; }");
+    QVERIFY(isMuted(span(rust, "0", "rs")));  // not "0..vec.len"
+    QVERIFY(isStrong(span(rust, "len", "rs")));
+    QVERIFY(isMuted(span(rust, "10", "rs")));  // not "10.to_string"
+    QVERIFY(isStrong(span(rust, "to_string", "rs")));
+    QVERIFY(isMuted(span(rust, "10usize", "rs")));  // not "10usize-1"
+    QVERIFY(isMuted(span(rust, "1.5e-3", "rs")));
+    QVERIFY(isMuted(span(QStringLiteral("int n = 0x1p+3;"), "0x1p+3", "java")));
+  }
+  void cppPreprocessorCommentsAndContinuations() {
+    const QString code = QStringLiteral("#include \"a.h\" // c\n#define P \"/*\"\nint x;\n#define X(a) \\\r\n  (a)\r\nreturn$x;");
+    QVERIFY(isMuted(span(code, "#include \"a.h\" ", "cpp")));
+    QVERIFY(isComment(span(code, "// c", "cpp")));
+    QVERIFY(isMuted(span(code, "#define P \"/*\"", "cpp")));
+    QVERIFY(isMuted(span(code, "int", "cpp")));  // not swallowed by the "/*" in the string
+    QVERIFY(isMuted(span(code, "#define X(a) \\\r\n  (a)", "cpp")));  // CRLF continuation
+    QVERIFY(isStrong(span(code, "return", "cpp")));  // '$' ends the word
+  }
+  void cppUnclosedStringStopsAtLineEnd() {
+    const QString code = QStringLiteral("const char* s = \"open\nint main() { return 0; }");
+    QVERIFY(isMuted(span(code, "\"open", "cpp")));
+    QVERIFY(isStrong(span(code, "main", "cpp")));
+    QVERIFY(isStrong(span(code, "return", "c")));
+  }
+  void declarationNameResetsAtPunctuation() {
+    const QString cpp = QStringLiteral("enum { Foo, Bar };\nnamespace { MyType y; }\ntemplate<class> Status f();");
+    QVERIFY(isStrong(span(cpp, "enum", "cpp")));
+    QVERIFY(!span(cpp, "Foo", "cpp"));
+    QVERIFY(!span(cpp, "MyType", "cpp"));
+    QVERIFY(!span(cpp, "Status", "cpp"));
+    QVERIFY(isStrong(span(cpp, "f", "cpp")));
+    const QString rust = QStringLiteral("let f: fn(arg: i32) = g;");
+    QVERIFY(!span(rust, "arg", "rs"));
+  }
+  void pythonDecoratorOnlyAtLineStart() {
+    const QString code = QStringLiteral("C = A@B\n  @dec\ndef f(): pass");
+    QVERIFY(!span(code, "@B", "py"));
+    QVERIFY(isMuted(span(code, "@dec", "py")));
+  }
   void newLexersStayInBounds() {
     const QList<QPair<QString, QString>> samples = {
         {"cpp", QStringLiteral("#define X(a) \\\n  (a)\nauto s = u8R\"d(x)d\"; char c = '\\n'; /* open")},
