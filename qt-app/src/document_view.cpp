@@ -183,6 +183,9 @@ constexpr int MathObjectType = QTextFormat::UserObject + 4;
 constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
 constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
+// Set on a display formula that is all of a top-level paragraph: only that one
+// can scroll sideways, so only it stops shrinking at kMathMinDisplayScale.
+constexpr int MathScrollableProperty = QTextFormat::UserProperty + 56;
 // YAML front matter (segment 0). Simple `key: value` lines are shown the way
 // GitHub renders them, as a two-column key/value table edited in place; the
 // cells hold the source text and save back through frontMatterMarkdown().
@@ -203,14 +206,15 @@ constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
 constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
-// A formula wider than the column shrinks to fit. A display formula stops
-// shrinking at kMathMinDisplayScale and scrolls sideways instead (#48), so a
-// very long one stays readable; an inline formula keeps fitting its line.
+// A formula wider than its room shrinks to fit. A scrollable display formula
+// (MathScrollableProperty) stops shrinking at kMathMinDisplayScale and scrolls
+// sideways instead (#48), so a very long one stays readable; every other
+// formula (inline, or in a quote, list or table) keeps fitting its room.
 constexpr qreal kMathMinDisplayScale = 0.75;
-qreal mathScale(qreal full, qreal available, bool display) {
+qreal mathScale(qreal full, qreal available, bool scrollable) {
   if (full <= available || full <= 0) return 1.0;
   const qreal fit = available / full;
-  return display ? qMax(fit, kMathMinDisplayScale) : fit;
+  return scrollable ? qMax(fit, kMathMinDisplayScale) : fit;
 }
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
@@ -325,7 +329,8 @@ QString displayMathMarkdown(const QTextFormat& format) {
 // The format text typed next to a formula gets: its marks, not the formula.
 QTextCharFormat plainAfterMath(QTextCharFormat format) {
   format.clearProperty(QTextFormat::ObjectType);
-  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty}) format.clearProperty(property);
+  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty, MathScrollableProperty})
+    format.clearProperty(property);
   format.setVerticalAlignment(QTextCharFormat::AlignNormal);
   return format;
 }
@@ -982,9 +987,9 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   blockImage->measure=inlineImage->measure;
   document_->documentLayout()->registerHandler(BlockImageObjectType,blockImage);
   auto* mathObject = new RawPreviewObject(this);
-  mathObject->measure = [this](const QTextFormat& format) { return mathObjectSize(format); };
-  mathObject->paint = [this](QPainter* painter, const QRectF& rect, const QTextFormat& format) {
-    paintMathObject(painter, rect, format);
+  mathObject->measureAt = [this](int position, const QTextFormat& format) { return mathObjectSize(format, position); };
+  mathObject->paintAt = [this](QPainter* painter, const QRectF& rect, int position, const QTextFormat& format) {
+    paintMathObject(painter, rect, format, position);
   };
   document_->documentLayout()->registerHandler(MathObjectType, mathObject);
   document_->setDocumentMargin(0);
@@ -1661,6 +1666,14 @@ struct DocumentView::BuildContext {
     }
     openBlock(format, segment);
     insertRuns(cursor, runs, bodyFormat());
+    // Only a top-level paragraph that is one display formula can scroll.
+    if (displayMath && depth == 0 && quoteDepth == 0 && currentListDepth < 0) {
+      QTextCursor math(cursor.block());
+      math.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      QTextCharFormat scrollable;
+      scrollable.setProperty(MathScrollableProperty, true);
+      math.mergeCharFormat(scrollable);
+    }
   }
 
   void insertHeadingBlock(const QJsonObject& block, int segment) {
@@ -2336,17 +2349,27 @@ QRectF DocumentView::codeTextBounds(const QTextBlock& block, const QRectF& block
 // when it is wider than the column; 0 otherwise. Only such a paragraph owns
 // its node, so scrolling it moves nothing else.
 qreal DocumentView::overflowingDisplayMathWidth(const QTextBlock& block) const {
+  if (!scrollableDisplayMathBlock(block)) return 0;
+  const QTextFragment math = singleMathFragment(block);
+  const qreal natural = mathObjectSize(math.charFormat(), math.position()).width();
+  return natural > contentWidth() ? natural : 0;
+}
+
+// Whether the block is a top-level paragraph that is one display formula
+// (marked scrollable, unless requireMark is false); anything else must fit
+// its room instead of overflowing.
+bool DocumentView::scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark) const {
+  if (!block.isValid()) return false;
   const QTextBlockFormat format = block.blockFormat();
   if (format.intProperty(RoleProperty) != RoleBody || format.intProperty(QuoteDepthProperty) > 0 ||
       format.hasProperty(ListDepthProperty) || format.hasProperty(TableRowProperty))
-    return 0;
+    return false;
   const int node = format.intProperty(NodeProperty);
   for (const QTextBlock& other : {block.previous(), block.next()})
-    if (other.isValid() && other.blockFormat().intProperty(NodeProperty) == node) return 0;
+    if (other.isValid() && other.blockFormat().intProperty(NodeProperty) == node) return false;
   const QTextFragment math = singleMathFragment(block);
-  if (!math.isValid() || !math.charFormat().boolProperty(MathDisplayProperty)) return 0;
-  const qreal natural = mathObjectSize(math.charFormat()).width();
-  return natural > contentWidth() ? natural : 0;
+  return math.isValid() && math.charFormat().boolProperty(MathDisplayProperty) &&
+         (!requireMark || math.charFormat().boolProperty(MathScrollableProperty));
 }
 
 qreal DocumentView::horizontalScrollForNode(int node) const {
@@ -4539,6 +4562,10 @@ void DocumentView::ensureCaretVisible() {
   if (caret.isEmpty()) return;
   for (const auto& region : horizontalRegions_) {
     if (region.node != cursor_.blockFormat().intProperty(NodeProperty) || region.maximum <= 0) continue;
+    // A scrolling formula is one character: its caret sits at either end, so
+    // following it would only throw the view to an edge (after an edit, to
+    // the far right). Keep where the reader scrolled it.
+    if (!region.rounded) break;
     qreal offset = region.scroll;
     if (caret.left() < 16) offset = qMax<qreal>(0, offset + caret.left() - 16);
     else if (caret.left() > region.rect.width() - 24) offset = qMin(region.maximum, offset + caret.left() - region.rect.width() + 24);
@@ -5671,7 +5698,8 @@ QImage DocumentView::decodedImage(const QString& path) {
   return image;
 }
 
-QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int, const QTextFormat& format) {
+QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int position, const QTextFormat& format) {
+  if (measureAt) return measureAt(position, format);
   return measure ? measure(format) : QSizeF();
 }
 
@@ -6126,7 +6154,25 @@ QTextCharFormat DocumentView::mathFormat(const QTextCharFormat& base, const QStr
   return format;
 }
 
-QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
+// The scrollable mark counts only while its paragraph still is a lone
+// top-level display formula (an edit can nest it or add text beside it).
+bool DocumentView::mathScrolls(const QTextFormat& format, int position) const {
+  if (!format.boolProperty(MathDisplayProperty) || !format.boolProperty(MathScrollableProperty)) return false;
+  return position < 0 || scrollableDisplayMathBlock(document_->findBlock(position));
+}
+
+// The room a display formula has: the column less its paragraph's quote and
+// list indents.
+qreal DocumentView::mathAvailableWidth(int position) const {
+  qreal width = contentWidth();
+  if (position >= 0) {
+    const QTextBlock block = document_->findBlock(position);
+    if (block.isValid()) width -= block.blockFormat().leftMargin() + block.blockFormat().rightMargin();
+  }
+  return qMax<qreal>(1, width);
+}
+
+QSizeF DocumentView::mathObjectSize(const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -6135,19 +6181,21 @@ QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
   if (!metrics.ok) {
     const QFontMetricsF label(theme::monoFont(kCode));
     const QString text = mathMarkdown(format);
-    return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
+    return QSizeF(qMin<qreal>(display ? mathAvailableWidth(position) : contentWidth(), label.horizontalAdvance(text) + 12),
+                  font.ascent() + font.descent());
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = mathScale(full, contentWidth(), display);
+  const qreal available = display ? mathAvailableWidth(position) : contentWidth();
+  const qreal scale = mathScale(full, available, mathScrolls(format, position));
   // A numbered display formula spans the line: body centered, tag at the right.
-  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
+  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(available, full * scale) : full * scale,
                              (metrics.ascent + metrics.depth) * scale + 16);
   // AlignBaseline puts font.descent() below the baseline; a deeper formula
   // (a fraction) draws its last pixels into the line gap.
   return QSizeF(full * scale, metrics.ascent * scale + font.descent());
 }
 
-void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const {
+void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -6170,7 +6218,7 @@ void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const 
     return;
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = mathScale(full, contentWidth(), display);
+  const qreal scale = mathScale(full, display ? mathAvailableWidth(position) : contentWidth(), mathScrolls(format, position));
   painter->save();
   painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
   painter->scale(scale, scale);
@@ -6211,7 +6259,7 @@ QRectF DocumentView::mathObjectViewportRect(int position) const {
   const QTextLine line = block.layout()->lineForTextPosition(local);
   if (!line.isValid()) return {};
   const QRectF bounds = document_->documentLayout()->blockBoundingRect(block);
-  const QSizeF size = mathObjectSize(format);
+  const QSizeF size = mathObjectSize(format, position);
   const qreal left = bounds.left() + line.cursorToX(local) - horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
   const qreal top = bounds.top() + line.y() + line.ascent() - (size.height() - QFontMetricsF(format.font()).descent());
   return QRectF(left + contentLeft(), top + topPadding() - verticalScrollBar()->value(), size.width(), size.height());
@@ -6373,6 +6421,10 @@ void DocumentView::commitMathEditor(bool apply) {
       QTextCharFormat changed = format;
       changed.setProperty(MathTexProperty, tex);
       changed.clearProperty(MathSourceProperty);
+      // Re-decide the scrollable mark: a formula just inserted on its own
+      // top-level line gets it, one that no longer stands alone loses it.
+      changed.setProperty(MathScrollableProperty, true);
+      if (!scrollableDisplayMathBlock(document_->findBlock(position), false)) changed.clearProperty(MathScrollableProperty);
       if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
       letLineFitMath(target);
       target.setCharFormat(changed);
