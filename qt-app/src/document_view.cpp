@@ -52,6 +52,8 @@
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QSyntaxHighlighter>
+#include <QSvgRenderer>
+#include <QTimer>
 #include "code_highlight.h"
 #include <QtMath>
 
@@ -260,11 +262,47 @@ int blockCalloutKind(const QTextBlock& block, int* markerLength = nullptr) {
   return kind;
 }
 
+// The callout a block sits in: its outermost quote's, decided by that quote's
+// first block. 0 outside a callout.
+int calloutOf(const QTextBlock& block) {
+  if (block.blockFormat().intProperty(QuoteDepthProperty) == 0) return 0;
+  QTextBlock first = block;
+  while (!startsOutermostQuote(first) && first.previous().isValid()) first = first.previous();
+  return blockCalloutKind(first);
+}
+
+// A callout is drawn as Obsidian draws it: a tinted, rounded box with an icon
+// and a title in place of the [!TYPE] marker. The marker stays in the text and
+// shows as typed while the caret is on its line, so it can be edited.
+constexpr qreal kCalloutIcon = 16;
+constexpr qreal kCalloutIconGap = 6;
+constexpr qreal kCalloutPadding = 6;
+
+// Lucide icons (ISC licence): info, lightbulb, message-square-warning,
+// triangle-alert, octagon-alert, as GitHub and Obsidian use them.
+void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
+  static const char* const kPaths[] = {
+      R"(<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>)",
+      R"(<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>)",
+      R"(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v2"/><path d="M12 13h.01"/>)",
+      R"(<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>)",
+      R"(<path d="M12 16h.01"/><path d="M12 8v4"/><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"/>)"};
+  if (kind < 1 || kind > 5) return;
+  const QString svg = QStringLiteral(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"%1\" "
+      "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
+      .arg(theme::callout(kind).name(), QString::fromLatin1(kPaths[kind - 1]));
+  QSvgRenderer renderer(svg.toUtf8());
+  renderer.render(&painter, rect);
+}
+
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
   // Whether a wiki link's note exists; unset, every link looks like one that does.
   std::function<bool(const QString& label)> wikiResolves;
+  // The callout whose marker shows as typed: the first block the caret is on.
+  int revealedCallout = -1;
  protected:
   void highlightBlock(const QString& text) override {
     if (text.isEmpty()) return;
@@ -283,7 +321,9 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
       return;
     }
 
-    const bool quoteMuted = format.intProperty(QuoteDepthProperty) > 0 ||
+    // A callout's own text is ordinary text, not a quote's muted grey.
+    const int depth = format.intProperty(QuoteDepthProperty);
+    const bool quoteMuted = (depth > 0 && !(depth == 1 && calloutOf(block) > 0)) ||
                             format.boolProperty(DisplayMutedProperty);
     const int blockPos = block.position();
     QTextCharFormat muted, codeFmt;
@@ -319,15 +359,50 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
         setFormat(start, len, cf.boolProperty(InlineCodeProperty) ? codeFmt : muted);
       }
     }
-    // A callout's marker, on the first line of its quote, in the callout's colour.
+    // A callout's first line: the marker in the callout's colour while the
+    // caret is on it; otherwise its title (the text after the marker, or the
+    // type's name, "Note") after room for the icon, with the marker hidden.
     int markerLength = 0;
     const int kind = blockCalloutKind(block, &markerLength);
-    if (kind > 0) {
-      QTextCharFormat label;
-      label.setForeground(theme::callout(kind));
-      label.setFontWeight(QFont::DemiBold);
+    if (kind == 0) return;
+    QTextCharFormat label;
+    label.setForeground(theme::callout(kind));
+    label.setFontWeight(QFont::DemiBold);
+    if (block.blockNumber() == revealedCallout) {
       setFormat(0, markerLength, label);
+      return;
     }
+    const int lineBreak = text.indexOf(QChar(0x2028));
+    const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
+    int titleStart = markerLength;
+    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    QTextCharFormat hidden;
+    hidden.setForeground(Qt::transparent);
+    hidden.setFontPointSize(1);
+    hidden.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+    hidden.setFontLetterSpacing(0);
+    // The hidden characters still take a sliver each; the icon's room takes
+    // that back so every title starts at the same place.
+    QFont tiny = theme::bodyFont(kBody);
+    tiny.setPointSizeF(1);
+    const int hiddenEnd = titleStart < lineEnd ? titleStart : 2;
+    const qreal sliver = QFontMetricsF(tiny).horizontalAdvance(text.mid(0, hiddenEnd));
+    QTextCharFormat slot = hidden;
+    slot.setFontLetterSpacing(qMax<qreal>(0, kCalloutIcon + kCalloutIconGap - sliver));
+    if (titleStart < lineEnd) {
+      setFormat(0, titleStart, hidden);
+      setFormat(titleStart, lineEnd - titleStart, label);
+    } else {
+      const int name = 2, nameEnd = int(text.indexOf(QLatin1Char(']')));
+      setFormat(0, name, hidden);
+      QTextCharFormat first = label, rest = label;
+      first.setFontCapitalization(QFont::AllUppercase);
+      rest.setFontCapitalization(QFont::AllLowercase);
+      setFormat(name, 1, first);
+      setFormat(name + 1, nameEnd - name - 1, rest);
+      setFormat(nameEnd, lineEnd - nameEnd, hidden);
+    }
+    setFormat(0, 1, slot);
   }
 };
 
@@ -2534,7 +2609,16 @@ void DocumentView::rebuildDecorations() {
           }
         }
         activeQuoteBars[level] = quoteBars_.size();
-        quoteBars_.append({bar, callout});
+        QuoteBar added{bar, callout};
+        if (callout > 0 && startsOutermostQuote(block) && block.layout()->lineCount() > 0) {
+          const QTextLine line = block.layout()->lineAt(0);
+          const QPointF origin = block.layout()->position();
+          added.revealed = block.blockNumber() == revealedCallout_;
+          added.icon = QRectF(origin.x() + line.cursorToX(0) + 1,
+                              origin.y() + line.y() + (line.height() - kCalloutIcon) / 2,
+                              kCalloutIcon, kCalloutIcon);
+        }
+        quoteBars_.append(added);
       }
     } else if (role == RoleRule) {
       const qreal y = blockRect.center().y();
@@ -2621,6 +2705,39 @@ void DocumentView::rebuildDecorations() {
   }
 }
 
+QRectF DocumentView::calloutBox(const QuoteBar& bar) const {
+  return QRectF(bar.rect.left(), bar.rect.top() - kCalloutPadding,
+                qMax<qreal>(0, contentWidth() - bar.rect.left()), bar.rect.height() + kCalloutPadding);
+}
+
+// Shows the callout marker the caret is on as typed, and every other one as
+// its title. Changes only when the caret enters or leaves a callout's first
+// line, and always after the current event: rehighlighting inside an edit
+// block would swallow its pending contentsChange (see inputMethodEvent).
+void DocumentView::syncCalloutReveal() {
+  if (calloutSyncPending_) return;
+  calloutSyncPending_ = true;
+  QTimer::singleShot(0, this, [this] { calloutSyncPending_ = false; applyCalloutReveal(); });
+}
+
+void DocumentView::applyCalloutReveal() {
+  if (isComposing()) return;  // the next paint asks again
+  int wanted = -1;
+  if (!empty_ && hasFocus() && !cursor_.isNull() && blockCalloutKind(cursor_.block()) > 0)
+    wanted = cursor_.block().blockNumber();
+  if (wanted == revealedCallout_) return;
+  const int previous = revealedCallout_;
+  revealedCallout_ = wanted;
+  if (!highlighter_) return;
+  static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = wanted;
+  for (int number : {previous, wanted}) {
+    const QTextBlock block = document_->findBlockByNumber(number);
+    if (number >= 0 && block.isValid()) highlighter_->rehighlightBlock(block);
+  }
+  rebuildDecorations();
+  viewport()->update();
+}
+
 void DocumentView::paintDecorations(QPainter& painter) {
   painter.save();
   painter.setClipRect(QRectF(0, scrollValue()-topPadding(), contentWidth(), viewport()->height()), Qt::IntersectClip);
@@ -2634,11 +2751,36 @@ void DocumentView::paintDecorations(QPainter& painter) {
     painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
   }
 
-  // Quote rule: 2px, 20% ink, spanning the whole quote; a callout's in its colour.
+  // Quote rule: 2px, 20% ink, spanning the whole quote. A callout is a box
+  // tinted with its colour instead, with its icon before the title.
   painter.setPen(Qt::NoPen);
+  // A callout's list items can start overlapping pieces; tint each area once.
+  QList<QuoteBar> bars;
   for (const QuoteBar& bar : quoteBars_) {
+    bool merged = false;
+    if (bar.callout > 0)
+      for (QuoteBar& earlier : bars)
+        if (earlier.callout == bar.callout && qAbs(earlier.rect.left() - bar.rect.left()) < 0.1 &&
+            bar.rect.top() <= earlier.rect.bottom() + 0.5 && bar.rect.bottom() >= earlier.rect.top() - 0.5) {
+          earlier.rect = earlier.rect.united(bar.rect);
+          merged = true;
+          break;
+        }
+    if (!merged) bars.append(bar);
+  }
+  for (const QuoteBar& bar : bars) {
+    if (bar.callout > 0) {
+      const QRectF box = calloutBox(bar);
+      if (!box.intersects(painter.clipBoundingRect())) continue;
+      QColor tint = theme::callout(bar.callout);
+      tint.setAlphaF(0.1);
+      painter.setBrush(tint);
+      painter.drawRoundedRect(box, 6, 6);
+      if (!bar.revealed && !bar.icon.isNull()) paintCalloutIcon(painter, bar.icon, bar.callout);
+      continue;
+    }
     if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
-    painter.setBrush(bar.callout > 0 ? theme::callout(bar.callout) : theme::borderStrong());
+    painter.setBrush(theme::borderStrong());
     painter.drawRect(bar.rect);
   }
 
@@ -2780,6 +2922,11 @@ void DocumentView::paintEmptyState(QPainter& painter) {
 
 void DocumentView::paintEvent(QPaintEvent*) {
   paintedImages_.clear();
+  // The caret moved onto or off a callout's first line by a path that did not
+  // sync it (a click, an edit): fix it up after this paint.
+  if (!empty_ && revealedCallout_ != (hasFocus() && !cursor_.isNull() && blockCalloutKind(cursor_.block()) > 0
+                                          ? cursor_.block().blockNumber() : -1))
+    syncCalloutReveal();
   QPainter painter(viewport());
   painter.fillRect(viewport()->rect(), theme::surface());
 
@@ -3231,6 +3378,7 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
   if (!wasDragging || event->button() != Qt::LeftButton) return;
   if (cursor_.hasSelection()) return;
   if (showPreviewsAwayFromCaret()) viewport()->update();
+  syncCalloutReveal();
   const QString href = linkAtCursor(cursor_);
   if (!href.isEmpty() && (event->modifiers() & Qt::ControlModifier)) { emit linkActivated(href); return; }
   if (previewMode_ && readOnly_ && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)))
@@ -4574,6 +4722,7 @@ void DocumentView::ensureCaretVisible() {
   if (empty_) return;
   const int node = cursor_.blockFormat().intProperty(NodeProperty);
   showPreviewsAwayFromCaret();
+  syncCalloutReveal();
   if (hasFocus() && rawSurfaces_.contains(node) && !rawSurfaces_[node].source) {
     const QTextCursor saved = cursor_;
     setRawSourceVisible(node, true); cursor_ = saved;
@@ -5348,12 +5497,14 @@ void DocumentView::focusInEvent(QFocusEvent* event) {
   if (previewMode_) emit rawPreviewFocusEntered();
   else refreshImagesOnFocus();
   resetCaretBlink();
+  syncCalloutReveal();
 }
 
 void DocumentView::focusOutEvent(QFocusEvent* event) {
   if (event->reason() != Qt::PopupFocusReason) finishComposition();
   QAbstractScrollArea::focusOutEvent(event);
   if (caretTimer_ != nullptr) caretTimer_->stop();
+  if (event->reason() != Qt::PopupFocusReason) syncCalloutReveal();
   viewport()->update();
 }
 
@@ -6116,7 +6267,19 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
       if (qAbs(bar.rect.left() - left) < 0.1 && bar.rect.top() <= rect.center().y() &&
           bar.rect.bottom() >= rect.center().y())
         current = bar.callout == kind;
-    if (!current) rebuildDecorations();
+    if (!current) {
+      // The quote's other blocks change between muted and ordinary text.
+      const int owner = quoteOwner(block.blockFormat());
+      QTimer::singleShot(0, this, [this, number = block.blockNumber(), owner] {
+        if (!highlighter_) return;
+        for (QTextBlock b = document_->findBlockByNumber(number).next();
+             b.isValid() && b.blockFormat().intProperty(QuoteDepthProperty) > 0 &&
+             quoteOwner(b.blockFormat()) == owner;
+             b = b.next())
+          highlighter_->rehighlightBlock(b);
+      });
+      rebuildDecorations();
+    }
   }
   updateScrollRange();layoutRawSurfaces();viewport()->update();
 }

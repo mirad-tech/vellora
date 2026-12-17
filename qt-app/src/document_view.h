@@ -177,6 +177,8 @@ class DocumentView : public QAbstractScrollArea {
   struct QuoteBar {
     QRectF rect;
     int callout = 0;  // 1..5 for a callout's outermost rule (theme::callout)
+    QRectF icon;      // where its icon goes, on the first line, before the title
+    bool revealed = false;  // the caret is on its first line: the marker shows as typed
   };
   struct ImageBox {
     QRectF rect;
@@ -221,6 +223,9 @@ class DocumentView : public QAbstractScrollArea {
   void layoutRawSurfaces();
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();
+  void syncCalloutReveal();
+  void applyCalloutReveal();
+  QRectF calloutBox(const QuoteBar& bar) const;
   int contentLeft() const;
   QSizeF mathObjectSize(const QTextFormat& format) const;
   void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const;
@@ -326,6 +331,8 @@ class DocumentView : public QAbstractScrollArea {
 
   QTextDocument* document_ = nullptr;
   QSyntaxHighlighter* highlighter_ = nullptr;
+  bool calloutSyncPending_ = false;
+  int revealedCallout_ = -1;  // block number whose callout marker shows as typed
   QTextCursor cursor_;
   QString documentPath_;
   QString previewContext_;

@@ -587,12 +587,7 @@ class FidelityRegressions : public QObject {
     DocumentView v; load(v, source);
     QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout);
     QCOMPARE(kinds, (QList<int>{4, 0, 2, 0}));
-    const QTextBlock first = v.document()->find("[!WARNING]").block();
-    bool coloured = false;
-    for (const auto& range : first.layout()->formats())
-      coloured |= range.start == 0 && range.length == 10 && range.format.fontWeight() == QFont::DemiBold &&
-                  range.format.foreground().color() == theme::callout(4);
-    QVERIFY(coloured);
+    QVERIFY(calloutLabelled(v, "[!WARNING]", 10, 4));
     QCOMPARE(save(v, source), source);
     QVERIFY(appendAfter(v, "Mind the gap."));
     QCOMPARE(save(v, source), QString(source).replace("Mind the gap.", "Mind the gap.!"));
@@ -600,13 +595,80 @@ class FidelityRegressions : public QObject {
   static QList<int> calloutKinds(DocumentView& v) {
     QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout); return kinds;
   }
+  // Whether the line starting at the marker shows a title in the callout's colour.
   static bool calloutLabelled(DocumentView& v, const QString& text, int length, int kind) {
     const QTextBlock block = v.document()->find(text).block();
     bool coloured = false;
     for (const auto& range : block.layout()->formats())
-      coloured |= range.start == 0 && range.length == length && range.format.fontWeight() == QFont::DemiBold &&
+      coloured |= range.start < length && range.length > 0 && range.format.fontWeight() == QFont::DemiBold &&
                   range.format.foreground().color() == theme::callout(kind);
     return coloured;
+  }
+  // The first line of a block as drawn: hidden characters dropped, capitals applied.
+  static QString shownFirstLine(const QTextBlock& block) {
+    const QString text = block.text().section(QChar(0x2028), 0, 0);
+    QString shown;
+    for (int i = 0; i < text.size(); ++i) {
+      bool hidden = false; QFont::Capitalization caps = QFont::MixedCase;
+      for (const auto& range : block.layout()->formats()) {
+        if (i < range.start || i >= range.start + range.length) continue;
+        if (range.format.hasProperty(QTextFormat::ForegroundBrush) && range.format.foreground().color() == Qt::transparent) hidden = true;
+        if (range.format.hasProperty(QTextFormat::FontCapitalization)) caps = range.format.fontCapitalization();
+      }
+      if (hidden) continue;
+      shown += caps == QFont::AllUppercase ? text.at(i).toUpper() : caps == QFont::AllLowercase ? text.at(i).toLower() : text.at(i);
+    }
+    return shown;
+  }
+  static bool muted(const QTextBlock& block, const QString& text) {
+    const int at = int(block.text().indexOf(text));
+    for (const auto& range : block.layout()->formats())
+      if (range.start <= at && at < range.start + range.length && range.format.foreground().color() == theme::muted()) return true;
+    return false;
+  }
+  // Obsidian's look: the marker gives way to an icon and a title (the type's
+  // name, or the text after it), the box is tinted, and the callout's text is
+  // not a quote's grey. With the caret on its first line the marker shows as typed.
+  void calloutsShowIconAndTitle() {
+    const QString source = "> [!NOTE]\n> Body text.\n>\n> Second.\n\n> [!tip]- My *own* title\n> Text.\n\n"
+                           "> Plain quote.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const QTextBlock tip = v.document()->find("[!tip]").block();
+    const QTextBlock after = v.document()->find("After.").block();
+    // The caret opens at the start, on the first callout's marker.
+    QCoreApplication::processEvents();
+    QVERIFY(v.hasFocus());
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    QVERIFY(!muted(note, "Body text."));
+    QVERIFY(!muted(v.document()->find("Second.").block(), "Second."));
+    QVERIFY(muted(v.document()->find("Plain quote.").block(), "Plain quote."));
+    QCOMPARE(calloutKinds(v), (QList<int>{1, 2, 0}));
+    for (int i = 0; i < 2; ++i) {
+      const auto& bar = v.quoteBars_.at(i);
+      QVERIFY(!bar.revealed);
+      QVERIFY(!bar.icon.isNull());
+      const QRectF box = v.calloutBox(bar);
+      QVERIFY(qAbs(box.right() - v.contentWidth()) < 0.5);
+      QVERIFY(box.top() < bar.icon.top() && bar.icon.bottom() < box.bottom());
+    }
+    // The title starts after the icon, not under it.
+    const QTextLine line = note.layout()->lineAt(0);
+    const qreal titleX = note.layout()->position().x() + line.cursorToX(2);
+    QVERIFY2(titleX >= v.quoteBars_.first().icon.right() + 4, qPrintable(QString::number(titleX)));
+
+    v.cursor_ = QTextCursor(note); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(v.quoteBars_.first().revealed);
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    QCOMPARE(save(v, source), source);
   }
   // A callout's paragraphs, lists and nested quotes all share its one coloured
   // rule; a later paragraph that starts with a marker opens nothing.
