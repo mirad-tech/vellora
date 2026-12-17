@@ -579,6 +579,110 @@ class FidelityRegressions : public QObject {
   void nestedQuoteBarsRespectAncestorOrder() {
     QFETCH(QString,source);QFETCH(qreal,base);DocumentView v;load(v,source);const auto xs=quoteXs(v);QCOMPARE(xs.size(),2);QVERIFY2(qAbs(xs.at(0)-base)<0.1,qPrintable(QString::number(xs.at(0))));QVERIFY(qAbs(xs.at(1)-(base+18))<0.1);QCOMPARE(save(v,source),source);
   }
+  // #49: GitHub alerts. The marker stays text and saves as written, also after
+  // an edit; the quote rule and the marker take the callout's colour.
+  void calloutsColourTheirRuleAndKeepTheirMarker() {
+    const QString source = "> [!WARNING]\n> Mind the gap.\n\nBetween.\n\n> Plain quote.\n\n"
+                           "> [!tip] Title\n> Text.\n\n> [!FOO]\n> Not a callout.\n";
+    DocumentView v; load(v, source);
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout);
+    QCOMPARE(kinds, (QList<int>{4, 0, 2, 0}));
+    const QTextBlock first = v.document()->find("[!WARNING]").block();
+    bool coloured = false;
+    for (const auto& range : first.layout()->formats())
+      coloured |= range.start == 0 && range.length == 10 && range.format.fontWeight() == QFont::DemiBold &&
+                  range.format.foreground().color() == theme::callout(4);
+    QVERIFY(coloured);
+    QCOMPARE(save(v, source), source);
+    QVERIFY(appendAfter(v, "Mind the gap."));
+    QCOMPARE(save(v, source), QString(source).replace("Mind the gap.", "Mind the gap.!"));
+  }
+  static QList<int> calloutKinds(DocumentView& v) {
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout); return kinds;
+  }
+  static bool calloutLabelled(DocumentView& v, const QString& text, int length, int kind) {
+    const QTextBlock block = v.document()->find(text).block();
+    bool coloured = false;
+    for (const auto& range : block.layout()->formats())
+      coloured |= range.start == 0 && range.length == length && range.format.fontWeight() == QFont::DemiBold &&
+                  range.format.foreground().color() == theme::callout(kind);
+    return coloured;
+  }
+  // A callout's paragraphs, lists and nested quotes all share its one coloured
+  // rule; a later paragraph that starts with a marker opens nothing.
+  void multiParagraphCalloutsKeepOneRule() {
+    const QString source = "> [!NOTE]\n>\n> First paragraph.\n>\n> Second paragraph.\n>\n"
+                           "> - item one\n> - item two\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    // List items may start an overlapping rule piece; every piece is the
+    // callout's and together they run unbroken from the marker to the list.
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 1);
+    const auto* layout = v.document()->documentLayout();
+    const QRectF top = layout->blockBoundingRect(v.document()->find("[!NOTE]").block());
+    const QRectF bottom = layout->blockBoundingRect(v.document()->find("item two").block());
+    QVERIFY(v.quoteBars_.first().rect.top() <= top.top() + 0.5);
+    for (int i = 1; i < v.quoteBars_.size(); ++i)
+      QVERIFY(v.quoteBars_.at(i).rect.top() <= v.quoteBars_.at(i - 1).rect.bottom() + 0.5);
+    QVERIFY(v.quoteBars_.last().rect.bottom() >= bottom.bottom() - 0.5);
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QCOMPARE(save(v, source), source);
+
+    const QString second = "> [!NOTE]\n>\n> [!TIP] Not a marker.\n\n> Plain.\n>\n> [!TIP] Not one either.\n";
+    DocumentView w; load(w, second);
+    QCOMPARE(calloutKinds(w), (QList<int>{1, 0}));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not a marker.", 6, 2));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not one either.", 6, 2));
+    QCOMPARE(save(w, second), second);
+
+    const QString nested = "> [!WARNING]\n> Top.\n>\n> > Nested.\n>\n> Back.\n";
+    DocumentView n; load(n, nested);
+    QList<int> outer; qreal left = 1e9;
+    for (const auto& bar : n.quoteBars_) left = qMin(left, bar.rect.left());
+    for (const auto& bar : n.quoteBars_) if (qAbs(bar.rect.left() - left) < 0.1) outer.append(bar.callout);
+    QCOMPARE(outer, (QList<int>{4}));
+    QCOMPARE(save(n, nested), nested);
+  }
+  // Rewriting or deleting the marker recolours the rule at once.
+  void editingCalloutMarkerRecoloursRule() {
+    const QString source = "> [!NOTE] Title\n> Body.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{1}));
+    auto found = v.document()->find("NOTE"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    commit(v, "TIP"); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QVERIFY(calloutLabelled(v, "[!TIP]", 6, 2));
+    QCOMPARE(save(v, source), QString(source).replace("NOTE", "TIP"));
+    found = v.document()->find("[!TIP] "); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    QTest::keyClick(&v, Qt::Key_Backspace); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    found = v.document()->find("Title"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionStart()});
+    commit(v, "[!CAUTION] "); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{5}));
+  }
+  // A marker in code, bold or a link is ordinary content, and keeps its look.
+  void formattedCalloutMarkersAreNotCallouts() {
+    const QString source = "> `[!NOTE]` is syntax.\n\n> **[!TIP]** bold.\n\n> [[!WARNING]](https://example.com/) link.\n";
+    DocumentView v; load(v, source);
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 0);
+    QVERIFY(!calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(!calloutLabelled(v, "[!TIP]", 6, 2));
+    QVERIFY(!calloutLabelled(v, "[!WARNING]", 10, 4));
+    QVERIFY(v.document()->find("[!TIP]").charFormat().fontWeight() > QFont::Normal);
+    QCOMPARE(save(v, source), source);
+  }
+  // An escaped look-alike with no space after it stays escaped once edited.
+  void escapedCalloutLookAlikeStaysEscaped() {
+    const QString source = "> \\[!NOTE\\]foo\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    QVERIFY(appendAfter(v, "foo"));
+    QCOMPARE(save(v, source), QString("> \\[!NOTE\\]foo!\n"));
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"

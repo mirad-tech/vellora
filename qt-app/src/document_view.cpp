@@ -201,7 +201,64 @@ constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
 // resolves to decide whether the note exists. The link's reference keeps the
 // authored inner text for saving.
 constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
+// Every block inside a quote: the nodeId of its outermost quote. A quote's
+// paragraphs, lists and code blocks each have their own node, so this is what
+// tells one quote (and its first block) from the next.
+constexpr int QuoteNodeProperty = QTextFormat::UserProperty + 56;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
+
+// GitHub alerts ("callouts"): a quote whose first line is [!NOTE], [!TIP],
+// [!IMPORTANT], [!WARNING] or [!CAUTION], any case, with Obsidian's optional
+// +/- fold mark. The marker stays ordinary text in the document, so it saves
+// as written; only its look and the quote rule's colour change.
+// Returns the kind (1 to 5 in that order, 0 for none) and the marker's length.
+int calloutKind(const QString& text, int* markerLength = nullptr) {
+  static const QRegularExpression marker(
+      QStringLiteral("^\\[!(note|tip|important|warning|caution)\\][+-]?(?=[\\s\\x{2028}]|$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = marker.match(text);
+  if (!match.hasMatch()) return 0;
+  if (markerLength) *markerLength = int(match.capturedLength(0));
+  static const QStringList kinds{"note", "tip", "important", "warning", "caution"};
+  return int(kinds.indexOf(match.captured(1).toLower())) + 1;
+}
+
+// The outermost quote a block belongs to; a block quoted while editing has no
+// QuoteNodeProperty and stands for itself.
+int quoteOwner(const QTextBlockFormat& format) {
+  return format.hasProperty(QuoteNodeProperty) ? format.intProperty(QuoteNodeProperty)
+                                               : format.intProperty(NodeProperty);
+}
+
+// Whether the block opens its outermost quote.
+bool startsOutermostQuote(const QTextBlock& block) {
+  const QTextBlockFormat format = block.blockFormat();
+  if (format.intProperty(QuoteDepthProperty) == 0) return false;
+  const QTextBlock previous = block.previous();
+  return !previous.isValid() || previous.blockFormat().intProperty(QuoteDepthProperty) == 0 ||
+         quoteOwner(previous.blockFormat()) != quoteOwner(format);
+}
+
+// The callout a block opens: only the first block of an outermost quote, and
+// only when its marker is plain text (not code, a link, bold or italic).
+int blockCalloutKind(const QTextBlock& block, int* markerLength = nullptr) {
+  if (block.blockFormat().intProperty(QuoteDepthProperty) != 1 || !startsOutermostQuote(block)) return 0;
+  int length = 0;
+  const int kind = calloutKind(block.text(), &length);
+  if (kind == 0) return 0;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto fragment = it.fragment();
+    if (!fragment.isValid()) continue;
+    if (fragment.position() - block.position() >= length) break;
+    const auto cf = fragment.charFormat();
+    if (cf.boolProperty(InlineCodeProperty) || cf.isAnchor() || cf.boolProperty(MarkBoldProperty) ||
+        cf.boolProperty(MarkItalicProperty) || cf.boolProperty(MarkStrikeProperty) ||
+        cf.fontWeight() > QFont::Normal || cf.fontItalic())
+      return 0;
+  }
+  if (markerLength) *markerLength = length;
+  return kind;
+}
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
@@ -261,6 +318,15 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
       } else if (quoteMuted) {
         setFormat(start, len, cf.boolProperty(InlineCodeProperty) ? codeFmt : muted);
       }
+    }
+    // A callout's marker, on the first line of its quote, in the callout's colour.
+    int markerLength = 0;
+    const int kind = blockCalloutKind(block, &markerLength);
+    if (kind > 0) {
+      QTextCharFormat label;
+      label.setForeground(theme::callout(kind));
+      label.setFontWeight(QFont::DemiBold);
+      setFormat(0, markerLength, label);
     }
   }
 };
@@ -1412,6 +1478,7 @@ struct DocumentView::BuildContext {
   QTextCursor cursor;
   int currentNode = -1;
   int quoteDepth = 0;
+  int quoteNode = -1;  // the outermost quote's nodeId while inside one
   QVariantList quoteListInsets;
   int currentListDepth = -1;
   bool firstContent = true;
@@ -1475,6 +1542,7 @@ struct DocumentView::BuildContext {
       format.setLeftMargin(format.leftMargin() + 24 * (currentListDepth + 1));
     }
     format.setProperty(QuoteDepthProperty, quoteDepth);
+    if (quoteDepth > 0) format.setProperty(QuoteNodeProperty, quoteNode);
     format.setProperty(QuoteListInsetsProperty, quoteListInsets);
     if (quoteDepth > 0) format.setLeftMargin(format.leftMargin() + quoteDepth * 18);
     cursor.insertBlock(format);
@@ -2097,11 +2165,12 @@ struct DocumentView::BuildContext {
         insertCodeOrRawBlock(block, type == QStringLiteral("raw"), segment);
       } else if (type == QStringLiteral("quote")) {
         ++quoteDepth;
+        if (quoteDepth == 1) quoteNode = currentNode;
         // Lists entered later live inside this quote and must not move its rule.
         quoteListInsets.append(24 * depth);
         insertBlocks(block.value(QStringLiteral("blocks")).toArray(), depth, segment);
         quoteListInsets.removeLast();
-        --quoteDepth;
+        if (--quoteDepth == 0) quoteNode = -1;
         // CSS blockquote contributes 0.2em padding on each side, in addition
         // to the collapsed paragraph margin. Keep that space out of the text.
         pendingInnerBottomPadding += 6.4;
@@ -2411,6 +2480,8 @@ void DocumentView::rebuildDecorations() {
   QAbstractTextDocumentLayout* layout = document_->documentLayout();
   const qreal width = contentWidth();
   QHash<int, int> activeQuoteBars;
+  // The callout the outermost quote rule belongs to, decided by its first block.
+  int calloutKindHere = 0;
 
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     if (!block.isVisible()) continue;
@@ -2420,6 +2491,11 @@ void DocumentView::rebuildDecorations() {
     blockRectCache_.insert(block.blockNumber(),blockRect);
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
+    if (quoteLevels == 0) {
+      calloutKindHere = 0;
+    } else if (startsOutermostQuote(block)) {
+      calloutKindHere = blockCalloutKind(block);
+    }
 
     if (role == RoleCode && !format.boolProperty(FrontMatterProperty)) {
       // blockBoundingRect starts at the document's left edge and already subtracts
@@ -2447,16 +2523,18 @@ void DocumentView::rebuildDecorations() {
       for (int level = 1; level <= quoteLevels; ++level) {
         const qreal listInset = level <= insets.size() ? insets.at(level - 1).toReal() : 0;
         const QRectF bar(listInset + (level - 1) * 18, blockRect.top(), 2, height);
+        const int callout = level == 1 ? calloutKindHere : 0;
         if (activeQuoteBars.contains(level)) {
           QuoteBar& previous = quoteBars_[activeQuoteBars.value(level)];
           const qreal gap = bar.top() - previous.rect.bottom();
-          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1) {
+          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1 &&
+              previous.callout == callout) {
             previous.rect.setBottom(qMax(previous.rect.bottom(), bar.bottom()));
             continue;
           }
         }
         activeQuoteBars[level] = quoteBars_.size();
-        quoteBars_.append({bar});
+        quoteBars_.append({bar, callout});
       }
     } else if (role == RoleRule) {
       const qreal y = blockRect.center().y();
@@ -2556,11 +2634,11 @@ void DocumentView::paintDecorations(QPainter& painter) {
     painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
   }
 
-  // Quote rule: 2px, 20% ink, spanning the whole quote.
+  // Quote rule: 2px, 20% ink, spanning the whole quote; a callout's in its colour.
   painter.setPen(Qt::NoPen);
-  painter.setBrush(theme::borderStrong());
   for (const QuoteBar& bar : quoteBars_) {
     if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
+    painter.setBrush(bar.callout > 0 ? theme::callout(bar.callout) : theme::borderStrong());
     painter.drawRect(bar.rect);
   }
 
@@ -4157,6 +4235,11 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
     }
     if (children.isEmpty()) return {};
     QString result = children.join(QStringLiteral("\n\n"));
+    // An edited callout's first line comes back escaped (\[!NOTE\]); keep the marker.
+    static const QRegularExpression escapedCallout(
+        QStringLiteral("^\\\\\\[!(note|tip|important|warning|caution)\\\\\\](?=[+-]?(?:\\s|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    result.replace(escapedCallout, QStringLiteral("[!\\1]"));
     result.replace(QStringLiteral("\n"), QStringLiteral("\n> "));
     return QStringLiteral("> ") + result;
   }
@@ -4997,6 +5080,8 @@ void DocumentView::splitBlockAtCursor() {
   format.setProperty(NodeProperty, block.blockFormat().intProperty(NodeProperty));
   format.setProperty(FlattenProperty, block.blockFormat().boolProperty(FlattenProperty));
   format.setProperty(QuoteDepthProperty, block.blockFormat().intProperty(QuoteDepthProperty));
+  if (block.blockFormat().hasProperty(QuoteNodeProperty))
+    format.setProperty(QuoteNodeProperty, block.blockFormat().intProperty(QuoteNodeProperty));
   format.setProperty(QuoteListInsetsProperty, block.blockFormat().property(QuoteListInsetsProperty));
   format.setLeftMargin(block.blockFormat().leftMargin());
   format.setProperty(SegmentProperty, segment);
@@ -6020,6 +6105,18 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
       region.track.moveTop(textBounds.bottom() + 7);
       updateHorizontalThumb(region.thumb, region.track, region.rect.width(), natural, region.scroll, region.maximum, 24);
     }
+  }
+  // Editing a quote's first line can make, change or undo a callout: its rule
+  // takes the new colour now, not at the next full layout.
+  if (block.blockFormat().intProperty(QuoteDepthProperty) == 1 && startsOutermostQuote(block)) {
+    const int kind = blockCalloutKind(block);
+    const qreal left = block.blockFormat().property(QuoteListInsetsProperty).toList().value(0).toReal();
+    bool current = false;
+    for (const QuoteBar& bar : quoteBars_)
+      if (qAbs(bar.rect.left() - left) < 0.1 && bar.rect.top() <= rect.center().y() &&
+          bar.rect.bottom() >= rect.center().y())
+        current = bar.callout == kind;
+    if (!current) rebuildDecorations();
   }
   updateScrollRange();layoutRawSurfaces();viewport()->update();
 }

@@ -176,6 +176,7 @@ class DocumentView : public QAbstractScrollArea {
   };
   struct QuoteBar {
     QRectF rect;
+    int callout = 0;  // 1..5 for a callout's outermost rule (theme::callout)
   };
   struct ImageBox {
     QRectF rect;
