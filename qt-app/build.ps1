@@ -56,6 +56,12 @@ if ($Test -and !$SkipRustTests) {
   & cargo test --manifest-path (Join-Path $native 'Cargo.toml') --locked -p vellora-core -p vellora-md -p vellora-bridge
   if ($LASTEXITCODE -ne 0) { throw "Rust regressions failed: $LASTEXITCODE" }
 }
+$useSccache = ($env:VELLORA_SCCACHE -eq '1') -and [bool](Get-Command 'sccache' -CommandType Application -ErrorAction SilentlyContinue)
+$jomCmd = Get-Command 'jom' -CommandType Application -ErrorAction SilentlyContinue
+$useJom = $useSccache -and [bool]$jomCmd
+if ($useJom) {
+  Write-Host "Build accelerator: jom ($($jomCmd.Source)) + sccache"
+}
 function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false) {
   New-Item -ItemType Directory -Force -Path $Output | Out-Null
   Push-Location $Output
@@ -66,17 +72,24 @@ function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = 
       if ($LASTEXITCODE -ne 0) { throw "Qt clean failed: $LASTEXITCODE" }
     }
     $defines = if ($TestHooks) { 'DEFINES+=VELLORA_ENABLE_TEST_HOOKS' } else { 'DEFINES-=VELLORA_ENABLE_TEST_HOOKS' }
-    & (Join-Path $QtRoot 'bin\qmake.exe') $Pro $defines "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$($bridge.Replace('\','/'))"
+    $qmakeArgs = @($Pro, $defines, "CONFIG+=$spec", 'CONFIG-=debug_and_release', "BRIDGE_DIR=$($bridge.Replace('\','/'))")
+    if ($useJom) {
+      # Single-file rules (no nmake batching) and no shared PDB -FS flag so
+      # sccache can cache every Release .cpp compilation under jom /J.
+      $qmakeArgs += @('CONFIG+=no_batch', 'QMAKE_CXXFLAGS-=-FS')
+    }
+    & (Join-Path $QtRoot 'bin\qmake.exe') @qmakeArgs
     if ($LASTEXITCODE -ne 0) { throw "qmake failed: $LASTEXITCODE" }
   } finally { Pop-Location }
 }
 # qmake's nmake Makefiles compile with batch rules (one cl call per source
 # directory), so cl /MP compiles those files in parallel; qmake's -FS keeps the
-# shared PDB safe. nmake itself still runs one command at a time.
+# shared PDB safe. When jom + sccache is enabled, jom /J provides parallelism
+# across single-file sccache cl invocations instead of /MP.
 function Use-ParallelCl([scriptblock]$Body) {
   $oldCl = $env:CL
   try {
-    if ($Jobs -gt 1) { $env:CL = ("/MP$Jobs " + $oldCl).Trim() }
+    if (!$useJom -and $Jobs -gt 1) { $env:CL = ("/MP$Jobs " + $oldCl).Trim() }
     & $Body
   } finally { $env:CL = $oldCl }
 }
@@ -85,12 +98,16 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
   Push-Location $Output
   try {
     Use-ParallelCl {
-      & nmake /NOLOGO
+      if ($useJom) {
+        & $jomCmd.Source /NOLOGO /J ([Math]::Max(1, $Jobs)) 'CC=sccache cl' 'CXX=sccache cl'
+      } else {
+        & nmake /NOLOGO
+      }
       if ($LASTEXITCODE -ne 0) { throw "Qt build failed: $LASTEXITCODE" }
     }
   } finally { Pop-Location }
 }
-# Independent projects: qmake one at a time, then up to $Concurrency nmake runs
+# Independent projects: qmake one at a time, then up to $Concurrency make runs
 # at once, each logging to build.log in its own output directory, which is
 # printed whole when that project finishes.
 function Build-QtProjects([object[]]$Projects, [int]$Concurrency = $SuiteJobs) {
@@ -101,13 +118,19 @@ function Build-QtProjects([object[]]$Projects, [int]$Concurrency = $SuiteJobs) {
   # A list, not an array: the block below runs in its own scope.
   $failed = [Collections.Generic.List[string]]::new()
   $limit = [Math]::Max(1, $Concurrency)
+  $perMakeJobs = [Math]::Max(1, [int][Math]::Ceiling($Jobs / $limit))
+  $makeCmd = if ($useJom) {
+    "/d /c `"`"$($jomCmd.Source)`" /NOLOGO /J $perMakeJobs `"CC=sccache cl`" `"CXX=sccache cl`" > build.log 2>&1`""
+  } else {
+    '/d /c nmake /NOLOGO > build.log 2>&1'
+  }
   Use-ParallelCl {
     $queue = [Collections.Generic.Queue[object]]::new([object[]]$Projects)
     $running = @()
     while ($queue.Count -or $running.Count) {
       while ($queue.Count -and $running.Count -lt $limit) {
         $p = $queue.Dequeue()
-        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c nmake /NOLOGO > build.log 2>&1')
+        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, $makeCmd)
         $info.WorkingDirectory = $p.Output
         $info.UseShellExecute = $false
         $running += [pscustomobject]@{ Project = $p; Process = [Diagnostics.Process]::Start($info) }

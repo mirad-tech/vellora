@@ -87,7 +87,15 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Cache Qt 6.12.1 MSVC 2022 x64
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ../Qt/6.12.1/msvc2022_64
+          key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
+
       - name: Install Qt 6.12.1 MSVC 2022 x64
+        if: steps.qt-cache.outputs.cache-hit != 'true'
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -98,14 +106,55 @@ jobs:
           # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
           aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
           modules: 'qtimageformats'
-          cache: 'true'
+          cache: 'false'
 
-      - name: Compute MicroTeX cache key
+      - name: Export cached Qt environment
+        if: steps.qt-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $qtRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\Qt\6.12.1\msvc2022_64'))
+          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Cache jom
+        id: jom-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jom
+          key: win-jom-1.1.4
+
+      - name: Setup jom
+        shell: pwsh
+        run: |
+          $jomDir = Join-Path $env:RUNNER_TEMP 'jom'
+          $jomExe = Join-Path $jomDir 'jom.exe'
+          if (!(Test-Path -LiteralPath $jomExe)) {
+            New-Item -ItemType Directory -Force -Path $jomDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'jom.zip'
+            Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom_1_1_4.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $jomDir -Force
+            Remove-Item -LiteralPath $zip -Force
+          }
+          $jomDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Compute Windows build cache key
         id: microtex-key
         shell: pwsh
         run: |
           $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache sccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
+          restore-keys: |
+            sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-
 
       - name: Cache MicroTeX static library
         uses: actions/cache@v4
@@ -117,11 +166,21 @@ jobs:
         shell: pwsh
         env:
           VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_SCCACHE: '1'
+          SCCACHE_DIR: ${{ runner.temp }}\sccache
+          SCCACHE_CACHE_SIZE: '1G'
           # On PRs, run the Windows-sensitive and end-to-end suites here (all 20
           # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
           # workflow_dispatch runs all 20 suites on Windows too.
           VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions' }}
-        run: ./tools/check.ps1 -Full -SkipRustChecks
+        run: |
+          sccache --zero-stats
+          try {
+            ./tools/check.ps1 -Full -SkipRustChecks
+          } finally {
+            sccache --show-stats
+            sccache --stop-server
+          }
 
       - name: Deploy app for the memory budget
         shell: pwsh
@@ -577,26 +636,45 @@ jobs:
           name: vellora-linux-x86_64-appimage
           path: appimage
 
-      - name: Prepare documents and apps
+      - name: Resolve latest release tag
+        id: prev
         if: needs.changes.outputs.code == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName) || previous=
+          echo "tag=$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Cache release memory baseline
+        id: baseline-cache
+        if: needs.changes.outputs.code == 'true' && steps.prev.outputs.tag != ''
+        uses: actions/cache@v4
+        with:
+          path: memory-baseline.json
+          key: memory-baseline-linux-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
+
+      - name: Prepare documents and apps
+        if: needs.changes.outputs.code == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
+          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
+        run: |
           python tools/memory/gen_docs.py "$RUNNER_TEMP/docs"
           extract() { (mkdir -p "$2" && cd "$2" && chmod +x "$1" && "$1" --appimage-extract >/dev/null); }
           extract "$(ls "$PWD"/appimage/*.AppImage)" "$RUNNER_TEMP/build"
-          previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName) || previous=
-          if [ -n "$previous" ] && gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
+          if [ "$BASELINE_HIT" != true ] && [ -n "$PREVIOUS" ] && gh release download "$PREVIOUS" --repo "$GITHUB_REPOSITORY" \
                --pattern '*-x86_64.AppImage' --dir "$RUNNER_TEMP/release-dl"; then
             extract "$(ls "$RUNNER_TEMP"/release-dl/*.AppImage)" "$RUNNER_TEMP/release"
-            echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+            echo "MEASURE_BASELINE=true" >> "$GITHUB_ENV"
           fi
 
       - name: Measure the latest release (baseline, not checked)
-        if: needs.changes.outputs.code == 'true' && env.PREVIOUS != ''
+        if: needs.changes.outputs.code == 'true' && env.MEASURE_BASELINE == 'true'
         continue-on-error: true
         env:
           QT_QPA_PLATFORM: xcb
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
         run: |
           xvfb-run -a -s "-screen 0 1920x1080x24" python tools/memory/measure.py \
             --app "$RUNNER_TEMP/release/squashfs-root/AppRun" --docs "$RUNNER_TEMP/docs" \
@@ -644,34 +722,57 @@ jobs:
           name: vellora-windows-app
           path: app
 
+      - name: Resolve latest release tag
+        id: prev
+        if: needs.changes.outputs.code == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0) { $previous = '' }
+          "tag=$previous" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $global:LASTEXITCODE = 0
+
+      - name: Cache release memory baseline
+        id: baseline-cache
+        if: needs.changes.outputs.code == 'true' && steps.prev.outputs.tag != ''
+        uses: actions/cache@v4
+        with:
+          path: memory-baseline.json
+          key: memory-baseline-windows-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
+
       - name: Prepare documents and apps
         if: needs.changes.outputs.code == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
+          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
         run: |
           python -m pip install psutil
           python tools/memory/gen_docs.py "$env:RUNNER_TEMP\docs"
           # Already deployed with windeployqt in the qt job.
           if (Test-Path -LiteralPath "$env:RUNNER_TEMP\build") { Remove-Item -LiteralPath "$env:RUNNER_TEMP\build" -Recurse -Force }
           Copy-Item -LiteralPath app -Destination "$env:RUNNER_TEMP\build" -Recurse
-          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
-          if ($LASTEXITCODE -eq 0 -and $previous) {
-            gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
+          if ($env:BASELINE_HIT -ne 'true' -and $env:PREVIOUS) {
+            gh release download $env:PREVIOUS --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
             if ($LASTEXITCODE -eq 0) {
               $zip = Get-ChildItem "$env:RUNNER_TEMP\release-dl" -Filter '*.zip' | Select-Object -First 1
               Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP\release"
               $exe = Get-ChildItem "$env:RUNNER_TEMP\release" -Recurse -Filter 'vellora.exe' | Select-Object -First 1
-              "PREVIOUS=$previous" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              "MEASURE_BASELINE=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
               "PREVIOUS_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             }
           }
           $global:LASTEXITCODE = 0
 
       - name: Measure the latest release (baseline, not checked)
-        if: needs.changes.outputs.code == 'true' && env.PREVIOUS != ''
+        if: needs.changes.outputs.code == 'true' && env.MEASURE_BASELINE == 'true'
         continue-on-error: true
         shell: pwsh
+        env:
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
         run: |
           python tools/memory/measure.py --app "$env:PREVIOUS_EXE" --docs "$env:RUNNER_TEMP\docs" `
             --label $env:PREVIOUS --results memory-baseline.json
