@@ -130,6 +130,17 @@ inline QColor linkUnderline() { return pick(QColor("#86b6ef"), QColor("#3b6ea5")
 // Kept for tests that prove it is never drawn: Vellora paints no focus ring,
 // outline or focus border anywhere (see AppStyle).
 inline QColor focusRing() { return pick(QColor("#2a78d6"), QColor("#5aa3f0")); }
+// GitHub alert colours for callouts: note, tip, important, warning, caution (1 to 5).
+inline QColor callout(int kind) {
+  switch (kind) {
+    case 1: return pick(QColor("#0969da"), QColor("#4493f8"));
+    case 2: return pick(QColor("#1a7f37"), QColor("#3fb950"));
+    case 3: return pick(QColor("#8250df"), QColor("#ab7df8"));
+    case 4: return pick(QColor("#9a6700"), QColor("#d29922"));
+    case 5: return pick(QColor("#d1242f"), QColor("#f85149"));
+    default: return pick(QColor("#52514e"), QColor("#c3c2b7"));
+  }
+}
 inline QColor codeBg() { return pick(QColor("#f3f3f0"), QColor("#20201f")); }
 // Vellora-specific warm selection, not an official Claude brand token. Search hits
 // deliberately retain their separate hit()/searchCurrentBg() colours.

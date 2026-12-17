@@ -579,6 +579,212 @@ class FidelityRegressions : public QObject {
   void nestedQuoteBarsRespectAncestorOrder() {
     QFETCH(QString,source);QFETCH(qreal,base);DocumentView v;load(v,source);const auto xs=quoteXs(v);QCOMPARE(xs.size(),2);QVERIFY2(qAbs(xs.at(0)-base)<0.1,qPrintable(QString::number(xs.at(0))));QVERIFY(qAbs(xs.at(1)-(base+18))<0.1);QCOMPARE(save(v,source),source);
   }
+  // #49: GitHub alerts. The marker stays text and saves as written, also after
+  // an edit; the quote rule and the marker take the callout's colour.
+  void calloutsColourTheirRuleAndKeepTheirMarker() {
+    const QString source = "> [!WARNING]\n> Mind the gap.\n\nBetween.\n\n> Plain quote.\n\n"
+                           "> [!tip] Title\n> Text.\n\n> [!FOO]\n> Not a callout.\n";
+    DocumentView v; load(v, source);
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout);
+    QCOMPARE(kinds, (QList<int>{4, 0, 2, 0}));
+    QVERIFY(calloutLabelled(v, "[!WARNING]", 10, 4));
+    QCOMPARE(save(v, source), source);
+    QVERIFY(appendAfter(v, "Mind the gap."));
+    QCOMPARE(save(v, source), QString(source).replace("Mind the gap.", "Mind the gap.!"));
+  }
+  static QList<int> calloutKinds(DocumentView& v) {
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout); return kinds;
+  }
+  // Whether the line starting at the marker shows a title in the callout's colour.
+  static bool calloutLabelled(DocumentView& v, const QString& text, int length, int kind) {
+    const QTextBlock block = v.document()->find(text).block();
+    bool coloured = false;
+    for (const auto& range : block.layout()->formats())
+      coloured |= range.start < length && range.length > 0 && range.format.fontWeight() == QFont::DemiBold &&
+                  range.format.foreground().color() == theme::callout(kind);
+    return coloured;
+  }
+  // The first line of a block as drawn: hidden characters dropped, capitals applied.
+  static QString shownFirstLine(const QTextBlock& block) {
+    const QString text = block.text().section(QChar(0x2028), 0, 0);
+    QString shown;
+    for (int i = 0; i < text.size(); ++i) {
+      bool hidden = false; QFont::Capitalization caps = QFont::MixedCase;
+      for (const auto& range : block.layout()->formats()) {
+        if (i < range.start || i >= range.start + range.length) continue;
+        if (range.format.hasProperty(QTextFormat::ForegroundBrush) && range.format.foreground().color() == Qt::transparent) hidden = true;
+        if (range.format.hasProperty(QTextFormat::FontCapitalization)) caps = range.format.fontCapitalization();
+      }
+      if (hidden) continue;
+      shown += caps == QFont::AllUppercase ? text.at(i).toUpper() : caps == QFont::AllLowercase ? text.at(i).toLower() : text.at(i);
+    }
+    return shown;
+  }
+  static bool muted(const QTextBlock& block, const QString& text) {
+    const int at = int(block.text().indexOf(text));
+    for (const auto& range : block.layout()->formats())
+      if (range.start <= at && at < range.start + range.length && range.format.foreground().color() == theme::muted()) return true;
+    return false;
+  }
+  // Obsidian's look: the marker gives way to an icon and a title (the type's
+  // name, or the text after it), the box is tinted, and the callout's text is
+  // not a quote's grey. With the caret on its first line the marker shows as typed.
+  void calloutsShowIconAndTitle() {
+    const QString source = "> [!NOTE]\n> Body text.\n>\n> Second.\n\n> [!tip]- My *own* title\n> Text.\n\n"
+                           "> Plain quote.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const QTextBlock tip = v.document()->find("[!tip]").block();
+    const QTextBlock after = v.document()->find("After.").block();
+    // The caret opens at the start, on the first callout's marker.
+    QCoreApplication::processEvents();
+    QVERIFY(v.hasFocus());
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    QVERIFY(!muted(note, "Body text."));
+    QVERIFY(!muted(v.document()->find("Second.").block(), "Second."));
+    QVERIFY(muted(v.document()->find("Plain quote.").block(), "Plain quote."));
+    QCOMPARE(calloutKinds(v), (QList<int>{1, 2, 0}));
+    for (int i = 0; i < 2; ++i) {
+      const auto& bar = v.quoteBars_.at(i);
+      QVERIFY(!bar.revealed);
+      QVERIFY(!bar.icon.isNull());
+      const QRectF box = v.calloutBox(bar);
+      QVERIFY(qAbs(box.right() - v.contentWidth()) < 0.5);
+      QVERIFY(box.top() < bar.icon.top() && bar.icon.bottom() < box.bottom());
+    }
+    // The title starts after the icon, not under it.
+    const QTextLine line = note.layout()->lineAt(0);
+    const qreal titleX = note.layout()->position().x() + line.cursorToX(2);
+    QVERIFY2(titleX >= v.quoteBars_.first().icon.right() + 4, qPrintable(QString::number(titleX)));
+
+    v.cursor_ = QTextCursor(note); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(v.quoteBars_.first().revealed);
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    QCOMPARE(save(v, source), source);
+  }
+  // A callout's paragraphs, lists and nested quotes all share its one coloured
+  // rule; a later paragraph that starts with a marker opens nothing.
+  void multiParagraphCalloutsKeepOneRule() {
+    const QString source = "> [!NOTE]\n>\n> First paragraph.\n>\n> Second paragraph.\n>\n"
+                           "> - item one\n> - item two\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    // List items may start an overlapping rule piece; every piece is the
+    // callout's and together they run unbroken from the marker to the list.
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 1);
+    const auto* layout = v.document()->documentLayout();
+    const QRectF top = layout->blockBoundingRect(v.document()->find("[!NOTE]").block());
+    const QRectF bottom = layout->blockBoundingRect(v.document()->find("item two").block());
+    QVERIFY(v.quoteBars_.first().rect.top() <= top.top() + 0.5);
+    for (int i = 1; i < v.quoteBars_.size(); ++i)
+      QVERIFY(v.quoteBars_.at(i).rect.top() <= v.quoteBars_.at(i - 1).rect.bottom() + 0.5);
+    QVERIFY(v.quoteBars_.last().rect.bottom() >= bottom.bottom() - 0.5);
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QCOMPARE(save(v, source), source);
+
+    const QString second = "> [!NOTE]\n>\n> [!TIP] Not a marker.\n\n> Plain.\n>\n> [!TIP] Not one either.\n";
+    DocumentView w; load(w, second);
+    QCOMPARE(calloutKinds(w), (QList<int>{1, 0}));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not a marker.", 6, 2));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not one either.", 6, 2));
+    QCOMPARE(save(w, second), second);
+
+    const QString nested = "> [!WARNING]\n> Top.\n>\n> > Nested.\n>\n> Back.\n";
+    DocumentView n; load(n, nested);
+    QList<int> outer; qreal left = 1e9;
+    for (const auto& bar : n.quoteBars_) left = qMin(left, bar.rect.left());
+    for (const auto& bar : n.quoteBars_) if (qAbs(bar.rect.left() - left) < 0.1) outer.append(bar.callout);
+    QCOMPARE(outer, (QList<int>{4}));
+    QCOMPARE(save(n, nested), nested);
+  }
+  // Rewriting or deleting the marker recolours the rule at once.
+  void editingCalloutMarkerRecoloursRule() {
+    const QString source = "> [!NOTE] Title\n> Body.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{1}));
+    auto found = v.document()->find("NOTE"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    commit(v, "TIP"); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QVERIFY(calloutLabelled(v, "[!TIP]", 6, 2));
+    QCOMPARE(save(v, source), QString(source).replace("NOTE", "TIP"));
+    found = v.document()->find("[!TIP] "); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    QTest::keyClick(&v, Qt::Key_Backspace); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    found = v.document()->find("Title"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionStart()});
+    commit(v, "[!CAUTION] "); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{5}));
+  }
+  // A marker in code, bold or a link is ordinary content, and keeps its look.
+  void formattedCalloutMarkersAreNotCallouts() {
+    const QString source = "> `[!NOTE]` is syntax.\n\n> **[!TIP]** bold.\n\n> [[!WARNING]](https://example.com/) link.\n";
+    DocumentView v; load(v, source);
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 0);
+    QVERIFY(!calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(!calloutLabelled(v, "[!TIP]", 6, 2));
+    QVERIFY(!calloutLabelled(v, "[!WARNING]", 10, 4));
+    QVERIFY(v.document()->find("[!TIP]").charFormat().fontWeight() > QFont::Normal);
+    QCOMPARE(save(v, source), source);
+  }
+  // An escaped look-alike with no space after it stays escaped once edited.
+  void escapedCalloutLookAlikeStaysEscaped() {
+    const QString source = "> \\[!NOTE\\]foo\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    QVERIFY(appendAfter(v, "foo"));
+    QCOMPARE(save(v, source), QString("> \\[!NOTE\\]foo!\n"));
+  }
+  // Clicking the second (body) line of a single-paragraph callout must not
+  // reveal [!NOTE], and loading another document clears any revealed state.
+  void calloutBodyLineDoesNotRevealAndLoadResets() {
+    const QString source = "> [!NOTE]\n> Body line.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const int bodyPos = v.document()->find("Body").selectionStart();
+    QVERIFY(bodyPos > note.position());
+    v.cursor_ = QTextCursor(v.document());
+    v.cursor_.setPosition(bodyPos);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    // Moving to the first line reveals the raw marker.
+    v.cursor_.setPosition(note.position() + 2);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(v.quoteBars_.first().revealed);
+    // Loading another document resets revealedCallout_ cleanly.
+    load(v, "Plain paragraph.\n\n> [!TIP]\n> Second doc.\n");
+    QCoreApplication::processEvents();
+    QVERIFY(!v.revealedCallout_.isValid());
+    QCOMPARE(shownFirstLine(v.document()->find("[!TIP]").block()), QString("Tip"));
+  }
+  // A code block inside a callout stays tucked inside one unbroken callout box.
+  void calloutWithNestedCodeBlockKeepsOneBox() {
+    const QString source = "> [!TIP] Code\n> Before.\n>\n> ```rust\n> let x = 1;\n> ```\n>\n> After.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QCOMPARE(v.codeBoxes_.size(), 1);
+    const QRectF calloutRect = v.calloutBox(v.quoteBars_.first());
+    const QRectF codeRect = v.codeBoxes_.first().rect;
+    QVERIFY2(codeRect.left() > calloutRect.left(), qPrintable(QString("%1 vs %2").arg(codeRect.left()).arg(calloutRect.left())));
+    QVERIFY2(codeRect.right() < calloutRect.right(), qPrintable(QString("%1 vs %2").arg(codeRect.right()).arg(calloutRect.right())));
+    QVERIFY2(codeRect.top() >= calloutRect.top() && codeRect.bottom() <= calloutRect.bottom(),
+             qPrintable(QString("code [%1,%2] vs callout [%3,%4]").arg(codeRect.top()).arg(codeRect.bottom()).arg(calloutRect.top()).arg(calloutRect.bottom())));
+    QCOMPARE(save(v, source), source);
+  }
   // #48: a display formula wider than the column shrinks only to 75% and then
   // scrolls sideways, starting at the column's left edge; inline math still fits.
   void longDisplayMathScrollsInsteadOfShrinkingAway() {
