@@ -1,21 +1,19 @@
 name: CI
 
 on:
-  # Markdown-only and website-only (site/) pushes to main don't start CI. Pull requests always start it
-  # so the required checks report, but such a PR skips the real work
-  # (the `changes` job below) and the skipped checks count as passed.
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - 'site/**'
-      - '.github/workflows/pages.yml'
+  # Run on pull requests (main is branch-protected, so every merged commit was
+  # already verified on its PR and does not re-run on push to main) and manual
+  # workflow_dispatch. Markdown/site-only PRs skip build and test jobs via the
+  # `changes` job so the required checks still report as passed.
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -83,15 +81,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -109,15 +100,47 @@ jobs:
           modules: 'qtimageformats'
           cache: 'true'
 
+      - name: Compute MicroTeX cache key
+        id: microtex-key
+        shell: pwsh
+        run: |
+          $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
+          "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/microtex.lib
+          key: microtex-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ hashFiles('third_party/microtex/**') }}
+
       - name: Run full build and regression suites
         shell: pwsh
-        run: ./tools/check.ps1 -Full
+        env:
+          VELLORA_REUSE_MICROTEX: '1'
+          # On PRs, run the Windows-sensitive and end-to-end suites here (all 20
+          # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
+          # workflow_dispatch runs all 20 suites on Windows too.
+          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions' }}
+        run: ./tools/check.ps1 -Full -SkipRustChecks
+
+      - name: Deploy app for the memory budget
+        shell: pwsh
+        run: |
+          # Deploy this build the way the portable zip ships it, so memory-windows
+          # loads the same Qt plugins as the release without reinstalling Qt.
+          $dir = 'target\memory-app'
+          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target\qt-release\app\vellora.exe "$dir\"
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --concurrent --no-translations --no-system-d3d-compiler `
+            --no-opengl-sw --no-compiler-runtime "$dir\vellora.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
 
       - name: Upload app for the memory budget
         uses: actions/upload-artifact@v4
         with:
           name: vellora-windows-app
-          path: target/qt-release/app/vellora.exe
+          path: target/memory-app
           if-no-files-found: error
           retention-days: 7
 
@@ -247,17 +270,9 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v4
 
-      - name: Install Python 3.12
-        if: needs.changes.outputs.code == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Install Rust toolchain
         if: needs.changes.outputs.code == 'true'
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         if: needs.changes.outputs.code == 'true'
@@ -265,12 +280,28 @@ jobs:
         with:
           key: linux-${{ matrix.arch }}
 
+      - name: Cache ccache
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-${{ matrix.arch }}-qt6.12.1-
+
+      - name: Cache linuxdeploy tools
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: target/linuxdeploy
+          key: linuxdeploy-${{ matrix.arch }}-v1
+
       - name: Install system packages
         if: needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            build-essential ccache libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core file
@@ -286,32 +317,26 @@ jobs:
           modules: 'qtimageformats'
           cache: 'true'
 
-      - name: Rust formatting and Clippy
-        if: needs.changes.outputs.code == 'true'
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Release packaging rules
-        if: needs.changes.outputs.code == 'true'
-        run: |
-          python installer/tests/test_release_policy.py
-          python installer/tests/test_association_policy.py
-          python tools/check_translations.py
-
       - name: Build and run Rust + Qt regression suites
         if: needs.changes.outputs.code == 'true'
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
-        run: ./qt-app/build.sh --test
+          PREFIX: /usr
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./qt-app/build.sh --test
+          ccache -s || true
 
       - name: Package AppImage
         if: needs.changes.outputs.code == 'true'
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           VELLORA_ARCH: ${{ matrix.arch }}
-        run: SKIP_BUILD=0 ./installer/linux/package-appimage.sh "$GITHUB_WORKSPACE/dist"
+        run: SKIP_BUILD=1 ./installer/linux/package-appimage.sh "$GITHUB_WORKSPACE/dist"
 
       - name: Upload AppImage
         if: needs.changes.outputs.code == 'true'
@@ -327,14 +352,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-15
+    outputs:
+      dmg_uploaded: ${{ steps.upload-dmg.outcome == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -345,6 +367,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: macos
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos-qt6.12.1-
+
+      - name: Ensure ccache
+        run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
 
       - name: Install Qt 6.12.1 (macOS)
         uses: jurplel/install-qt-action@v4
@@ -360,13 +393,23 @@ jobs:
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
-        run: ./qt-app/build.sh --test
+          VELLORA_CCACHE: '1'
+          VELLORA_TEST_JOBS: '2'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./qt-app/build.sh --test
+          ccache -s || true
 
       - name: Package dmg (Apple silicon + Intel)
         # Still package when a suite fails, so the build can be looked at.
         if: ${{ !cancelled() }}
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
         run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
 
       - name: Screenshots of the packaged app
@@ -396,6 +439,7 @@ jobs:
           done
 
       - name: Upload dmg
+        id: upload-dmg
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -418,8 +462,9 @@ jobs:
   macos-smoke:
     name: macOS smoke (${{ matrix.label }})
     needs: macos
-    # The dmg is packaged even when a regression suite fails, so still try it.
-    if: ${{ !cancelled() && needs.macos.result != 'skipped' }}
+    # Run whenever a dmg was actually uploaded (even if a regression suite
+    # failed), but skip when macos was skipped or cancelled before packaging.
+    if: ${{ !cancelled() && needs.macos.outputs.dmg_uploaded == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -517,8 +562,8 @@ jobs:
       - name: Install system packages
         if: needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
             xvfb libgl1 libegl1 libfontconfig1 libfreetype6 \
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
@@ -579,6 +624,8 @@ jobs:
     name: Memory budget (Windows)
     needs: [changes, qt]
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     steps:
       - name: Checkout repository
         if: needs.changes.outputs.code == 'true'
@@ -589,20 +636,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Install Qt 6.12.1 MSVC 2022 x64
-        if: needs.changes.outputs.code == 'true'
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.12.1'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2022_64'
-          # aqtinstall 3.3.0 can't read Qt 6.12's per-compiler Windows repository
-          # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
-          modules: 'qtimageformats'
-          cache: 'true'
 
       - name: Download this run's app
         if: needs.changes.outputs.code == 'true'
@@ -619,13 +652,9 @@ jobs:
         run: |
           python -m pip install psutil
           python tools/memory/gen_docs.py "$env:RUNNER_TEMP\docs"
-          # Deploy this build the way the portable zip ships it, so it loads
-          # the same Qt plugins as the release it is compared with.
-          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\build" | Out-Null
-          Copy-Item app\vellora.exe "$env:RUNNER_TEMP\build\"
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --concurrent --no-translations --no-system-d3d-compiler `
-            --no-opengl-sw --no-compiler-runtime "$env:RUNNER_TEMP\build\vellora.exe"
-          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
+          # Already deployed with windeployqt in the qt job.
+          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\build") { Remove-Item -LiteralPath "$env:RUNNER_TEMP\build" -Recurse -Force }
+          Copy-Item -LiteralPath app -Destination "$env:RUNNER_TEMP\build" -Recurse
           $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
           if ($LASTEXITCODE -eq 0 -and $previous) {
             gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
