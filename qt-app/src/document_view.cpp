@@ -1902,7 +1902,8 @@ struct DocumentView::BuildContext {
                                            : QStringLiteral("\u2610  "))
           : ordered ? QStringLiteral("%1. ").arg(start + index)
                     : (depth > 0 ? QStringLiteral("\u25e6  ") : QStringLiteral("\u2022  "));
-      format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+      const qreal markerWidth = QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker);
+      format.setTextIndent(task ? -qMin<qreal>(22.0, markerWidth) : -markerWidth);
       item.setBlockFormat(format);
       item.insertText(marker, listMarkerFormat());
     }
@@ -2804,12 +2805,14 @@ void DocumentView::paintEvent(QPaintEvent*) {
   if (cursor_.hasSelection() && !searchOwnedSelection) {
     addSelection(cursor_, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText));
   }
-  // CSS disc/circle markers are geometric shapes, not the much smaller bullet
-  // glyph in Segoe UI Variable. Hide only the generated marker's ink through
-  // the transient paint context; retain its document positions and list-editing
-  // semantics. Visit visible blocks only, including after incremental edits.
+  // CSS disc/circle markers and task checkboxes are geometric shapes, not
+  // font-dependent glyphs whose fallback width can clip past x=0. Hide only
+  // the generated marker's ink through the transient paint context; retain
+  // its document positions and list-editing semantics.
   struct VisibleBullet { QPointF centre; bool nested; QColor colour; };
+  struct VisibleCheckbox { QRectF rect; bool checked; QColor colour; };
   QVector<VisibleBullet> bullets;
+  QVector<VisibleCheckbox> checkboxes;
   auto* textLayout = document_->documentLayout();
   const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
   for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
@@ -2817,8 +2820,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     if (bounds.top() > context.clip.bottom()) break;
     const auto format = block.blockFormat();
     if (!block.isVisible() || !bounds.intersects(context.clip) ||
-        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty) ||
-        format.hasProperty(TaskCheckedProperty)) continue;
+        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty)) continue;
     auto fragment = block.begin().fragment();
     if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
     auto* lines = block.layout();
@@ -2832,12 +2834,19 @@ void DocumentView::paintEvent(QPaintEvent*) {
     context.selections.append(hidden);
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
+    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
     QColor colour = format.intProperty(QuoteDepthProperty) > 0 ? theme::muted() : theme::text();
     if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
-    bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
-                           bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2),
-                    format.intProperty(ListDepthProperty) > 0, colour});
+    if (format.hasProperty(TaskCheckedProperty)) {
+      const qreal size = 14;
+      const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
+      checkboxes.append({QRectF(left, centerY - size / 2, size, size),
+                         format.boolProperty(TaskCheckedProperty), colour});
+    } else {
+      bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
+                      format.intProperty(ListDepthProperty) > 0, colour});
+    }
   }
   // Paint scrolling blocks separately so horizontal movement never moves the
   // reading column, neighbouring prose, or the code-copy button.
@@ -2895,6 +2904,25 @@ void DocumentView::paintEvent(QPaintEvent*) {
     painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
     const qreal radius = bullet.nested ? 2.5 : 3;
     painter.drawEllipse(bullet.centre, radius, radius);
+  }
+  for (const auto& box : checkboxes) {
+    if (box.checked) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme::primaryFill());
+      painter.drawRoundedRect(box.rect, 3.5, 3.5);
+      QPen check(theme::surface(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      painter.setPen(check);
+      painter.setBrush(Qt::NoBrush);
+      QPainterPath tick;
+      tick.moveTo(box.rect.left() + 3.4, box.rect.top() + 7.2);
+      tick.lineTo(box.rect.left() + 6.0, box.rect.top() + 9.8);
+      tick.lineTo(box.rect.left() + 10.7, box.rect.top() + 4.4);
+      painter.drawPath(tick);
+    } else {
+      painter.setPen(QPen(theme::borderStrong(), 1.3));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(box.rect.adjusted(0.65, 0.65, -0.65, -0.65), 3.5, 3.5);
+    }
   }
   painter.restore();
   paintCaret(painter);

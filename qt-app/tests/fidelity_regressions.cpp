@@ -682,6 +682,17 @@ class FidelityRegressions : public QObject {
     QCOMPARE(math.charFormat().stringProperty(QTextFormat::UserProperty + 45), sum + " + y");
     QVERIFY(view.overflowingDisplayMathWidth(view.document()->findBlock(position)) > view.contentWidth());
   }
+  // Task list checkboxes never spill into negative x coordinates.
+  void taskListMarkerStaysInsideColumn() {
+    const QString source = "- [x] Done item\n- [ ] Open item\n";
+    DocumentView v; load(v, source);
+    for (QTextBlock b = v.document()->begin(); b.isValid(); b = b.next()) {
+      if (!b.blockFormat().hasProperty(QTextFormat::UserProperty + 36)) continue;
+      QVERIFY2(b.blockFormat().leftMargin() + b.blockFormat().textIndent() >= 0.0,
+               qPrintable(QString("margin=%1 indent=%2").arg(b.blockFormat().leftMargin()).arg(b.blockFormat().textIndent())));
+    }
+    QCOMPARE(save(v, source), source);
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"
