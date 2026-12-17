@@ -478,6 +478,7 @@ struct ProgramSpec {
   bool pythonStrings = false;        // r"", b'', f"""..."""
   bool rustStrings = false;          // b"", r#"..."#, lifetimes, macros!
   bool backtickRaw = false;          // Go `raw`
+  bool tripleDoubleQuote = false;    // Java """text block"""
   bool digitSeparatorQuote = false;  // C++14 1'000'000
 };
 
@@ -653,7 +654,9 @@ QList<QTextLayout::FormatRange> programRanges(const QString& text, const Program
       continue;
     }
     if (ch == QLatin1Char('"')) {
-      i = spec.pythonStrings
+      const bool triple = spec.tripleDoubleQuote && i + 2 < size &&
+                          text.at(i + 1) == QLatin1Char('"') && text.at(i + 2) == QLatin1Char('"');
+      i = (spec.pythonStrings || triple)
               ? scanPythonString(text, i)
               : scanQuotedToken(text, i, true, !spec.rustStrings);
       appendRange(result, begin, i, fmt.muted);
@@ -828,6 +831,7 @@ const ProgramSpec& javaSpec() {
     s.literals = wordSet("true false null");
     s.declarers = wordSet("class interface enum record extends implements new");
     s.annotations = true;
+    s.tripleDoubleQuote = true;
     return s;
   }();
   return s;

@@ -129,12 +129,14 @@ class HighlightParity : public QObject {
     QVERIFY(isMuted(span(go, "nil", "go")));
     QVERIFY(isMuted(span(go, "len", "go")));
     QVERIFY(isStrong(span(go, "Println", "go")));
-    const QString java = QStringLiteral("@Override\npublic class Greeter extends Base {\n  String greet() { return \"hi\"; }\n}");
+    const QString java = QStringLiteral("@Override\npublic class Greeter extends Base {\n  String greet() { return \"hi\"; }\n"
+                                        "  String block = \"\"\"\n    line // not comment\n    \\\"ok\\\"\n    \"\"\";\n}");
     QVERIFY(isMuted(span(java, "@Override", "java")));
     QVERIFY(isStrong(span(java, "class", "java")));
     QVERIFY(isStrong(span(java, "Greeter", "java")));
     QVERIFY(isMuted(span(java, "String", "java")));
     QVERIFY(isStrong(span(java, "greet", "java")));
+    QVERIFY(isMuted(span(java, "\"\"\"\n    line // not comment\n    \\\"ok\\\"\n    \"\"\"", "java")));
   }
   void programNumbersStopAtRangesAndCalls() {
     const QString rust = QStringLiteral("for i in 0..vec.len() { let s = 10.to_string(); let n = 10usize-1; let f = 1.5e-3; }");
