@@ -247,8 +247,9 @@ if [[ "$run_tests" == 1 ]]; then
     TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)/"
     export TMPDIR
   fi
-  test_jobs="${VELLORA_TEST_JOBS:-$jobs}"
-  (( test_jobs > 4 )) && test_jobs=4
+  default_test_jobs=$(( jobs > 1 ? jobs - 1 : 1 ))
+  test_jobs="${VELLORA_TEST_JOBS:-$default_test_jobs}"
+  (( test_jobs > 3 )) && test_jobs=3
   (( test_jobs < 1 )) && test_jobs=1
   t_pids=() t_pros=() t_outs=() t_exits=()
   reap_tests() {
@@ -287,13 +288,13 @@ if [[ "$run_tests" == 1 ]]; then
       sleep 0.1
     done
   }
-  # Timing-sensitive suites (sub-100ms animation frames / async-index races)
-  # run serially after the parallel pool finishes to avoid CPU contention flakes.
+  # Timing-sensitive suites (event-loop pause budget, sub-100ms animation frames,
+  # async-index races) run serially after the parallel pool to avoid CPU contention flakes.
   parallel_suites=()
   serial_suites=()
   for suite in "${active_suites[@]+"${active_suites[@]}"}"; do
     IFS=: read -r pro _ _ <<<"$suite"
-    if [[ "$pro" == "wikilink_regressions" || "$pro" == "parity_document_regressions" ]]; then
+    if [[ "$pro" == "regressions" || "$pro" == "wikilink_regressions" || "$pro" == "parity_document_regressions" ]]; then
       serial_suites+=("$suite")
     else
       parallel_suites+=("$suite")

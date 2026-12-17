@@ -16,7 +16,7 @@ param(
   # Test suite projects built at the same time (each still uses cl /MP).
   [int]$SuiteJobs = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor($Jobs / 2))),
   # Qt regression suites executed in parallel (each runs offscreen with isolated state).
-  [int]$TestJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
+  [int]$TestJobs = [Math]::Max(1, [Math]::Min(3, $Jobs - 1))
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -136,15 +136,51 @@ if ($env:VELLORA_REUSE_MICROTEX -eq '1' -and !$Clean -and (Test-Path -LiteralPat
   Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') $microtexDir
 }
 $exe = Join-Path $BuildRoot 'app\vellora.exe'
+$allSuites = @(
+  @{ Project = 'regressions'; Output = 'tests'; Exe = 'vellora-regressions'; Lib = 'app'; NeedsTestApp = $true },
+  @{ Project = 'conflict_regressions'; Output = 'conflict-tests'; Exe = 'vellora-conflict-regressions'; Lib = 'app' },
+  @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions'; Lib = 'app' },
+  @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions'; Lib = 'app' },
+  @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions'; Lib = 'app' },
+  @{ Project = 'code_copy_regressions'; Output = 'code-copy-tests'; Exe = 'vellora-code-copy-regressions'; Lib = 'app' },
+  @{ Project = 'chrome_ui_regressions'; Output = 'chrome-ui-tests'; Exe = 'vellora-chrome-ui-regressions'; Lib = '' },
+  @{ Project = 'ime_raw_regressions'; Output = 'ime-raw-tests'; Exe = 'vellora-ime-raw-regressions'; Lib = 'app' },
+  @{ Project = 'file_tree_regressions'; Output = 'file-tree-tests'; Exe = 'vellora-file-tree-regressions'; Lib = 'app' },
+  @{ Project = 'focused_ui_feedback'; Output = 'focused-ui-tests'; Exe = 'vellora-focused-ui-feedback'; Lib = '' },
+  @{ Project = 'fidelity_regressions'; Output = 'fidelity-tests'; Exe = 'vellora-fidelity-regressions'; Lib = 'docview' },
+  @{ Project = 'theme_regressions'; Output = 'theme-tests'; Exe = 'vellora-theme-regressions'; Lib = 'app' },
+  @{ Project = 'rename_regressions'; Output = 'rename-tests'; Exe = 'vellora-rename-regressions'; Lib = 'app' },
+  @{ Project = 'body_layout_regressions'; Output = 'body-layout-tests'; Exe = 'vellora-body-layout-regressions'; Lib = 'app' },
+  @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions'; Lib = 'docview' },
+  @{ Project = 'serialization_regressions'; Output = 'serialization-tests'; Exe = 'vellora-serialization-regressions'; Lib = 'docview' },
+  @{ Project = 'feedback_document_regressions'; Output = 'feedback-document-tests'; Exe = 'vellora-feedback-document-regressions'; Lib = 'app' },
+  @{ Project = 'chrome_accessibility_regressions'; Output = 'chrome-accessibility-tests'; Exe = 'vellora-chrome-accessibility-regressions'; Lib = '' },
+  @{ Project = 'parity_document_regressions'; Output = 'parity-document-tests'; Exe = 'vellora-parity-document-regressions'; Lib = 'app' },
+  @{ Project = 'highlight_parity'; Output = 'highlight-parity-tests'; Exe = 'vellora-highlight-parity'; Lib = '' }
+)
+$selectedRaw = if ($env:VELLORA_QT_SUITES) { $env:VELLORA_QT_SUITES.Trim() } else { '' }
+if ($selectedRaw) {
+  $selectedSet = @($selectedRaw -split '\s+' | Where-Object { $_ })
+  $suites = @($allSuites | Where-Object { $_.Project -in $selectedSet })
+  if (!$suites.Count) { throw "VELLORA_QT_SUITES matched no suites: $selectedRaw" }
+} else {
+  $suites = $allSuites
+}
 if ($Test) {
-  # app, test-app and the two shared test static libraries are independent once
-  # MicroTeX and the Rust bridge exist; build them concurrently.
-  Build-QtProjects @(
-    @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false },
-    @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'test-app'); TestHooks = $true },
-    @{ Pro = (Join-Path $project 'tests\test_lib_docview.pro'); Output = (Join-Path $BuildRoot 'test-lib-docview'); TestHooks = $false },
-    @{ Pro = (Join-Path $project 'tests\test_lib_app.pro'); Output = (Join-Path $BuildRoot 'test-lib-app'); TestHooks = $false }
-  ) $SuiteJobs
+  # app, test-app and the needed shared test static libraries are independent
+  # once MicroTeX and the Rust bridge exist; build them concurrently.
+  $coreProjects = [Collections.Generic.List[object]]::new()
+  $coreProjects.Add(@{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false })
+  if (@($suites | Where-Object { $_.NeedsTestApp }).Count) {
+    $coreProjects.Add(@{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'test-app'); TestHooks = $true })
+  }
+  if (@($suites | Where-Object { $_.Lib -eq 'docview' }).Count) {
+    $coreProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_docview.pro'); Output = (Join-Path $BuildRoot 'test-lib-docview'); TestHooks = $false })
+  }
+  if (@($suites | Where-Object { $_.Lib -eq 'app' }).Count) {
+    $coreProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_app.pro'); Output = (Join-Path $BuildRoot 'test-lib-app'); TestHooks = $false })
+  }
+  Build-QtProjects @($coreProjects) $SuiteJobs
 } else {
   Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'app')
 }
@@ -152,30 +188,6 @@ if (!(Test-Path -LiteralPath $exe)) { throw "Missing built app: $exe" }
 # Retain the installer script's established input path, never use it as input.
 if ($EmitLegacyOutput) { Copy-Item -LiteralPath $exe -Destination (Join-Path $project 'vellora.exe') -Force }
 if ($Test) {
-  # Slowest suites listed first (LPT scheduling) so parallel execution finishes
-  # without a long single-suite tail.
-  $suites = @(
-    @{ Project = 'regressions'; Output = 'tests'; Exe = 'vellora-regressions' },
-    @{ Project = 'conflict_regressions'; Output = 'conflict-tests'; Exe = 'vellora-conflict-regressions' },
-    @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions' },
-    @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions' },
-    @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions' },
-    @{ Project = 'code_copy_regressions'; Output = 'code-copy-tests'; Exe = 'vellora-code-copy-regressions' },
-    @{ Project = 'chrome_ui_regressions'; Output = 'chrome-ui-tests'; Exe = 'vellora-chrome-ui-regressions' },
-    @{ Project = 'ime_raw_regressions'; Output = 'ime-raw-tests'; Exe = 'vellora-ime-raw-regressions' },
-    @{ Project = 'file_tree_regressions'; Output = 'file-tree-tests'; Exe = 'vellora-file-tree-regressions' },
-    @{ Project = 'focused_ui_feedback'; Output = 'focused-ui-tests'; Exe = 'vellora-focused-ui-feedback' },
-    @{ Project = 'fidelity_regressions'; Output = 'fidelity-tests'; Exe = 'vellora-fidelity-regressions' },
-    @{ Project = 'theme_regressions'; Output = 'theme-tests'; Exe = 'vellora-theme-regressions' },
-    @{ Project = 'rename_regressions'; Output = 'rename-tests'; Exe = 'vellora-rename-regressions' },
-    @{ Project = 'body_layout_regressions'; Output = 'body-layout-tests'; Exe = 'vellora-body-layout-regressions' },
-    @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions' },
-    @{ Project = 'serialization_regressions'; Output = 'serialization-tests'; Exe = 'vellora-serialization-regressions' },
-    @{ Project = 'feedback_document_regressions'; Output = 'feedback-document-tests'; Exe = 'vellora-feedback-document-regressions' },
-    @{ Project = 'chrome_accessibility_regressions'; Output = 'chrome-accessibility-tests'; Exe = 'vellora-chrome-accessibility-regressions' },
-    @{ Project = 'parity_document_regressions'; Output = 'parity-document-tests'; Exe = 'vellora-parity-document-regressions' },
-    @{ Project = 'highlight_parity'; Output = 'highlight-parity-tests'; Exe = 'vellora-highlight-parity' }
-  )
   # Most suites compile a single .cpp and link against the prebuilt static test
   # library, so saturate all cores (up to 4) for their compile+link phase.
   $suiteLinkJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
@@ -189,9 +201,9 @@ if ($Test) {
     $env:QT_QPA_PLATFORM = 'offscreen'
     if (!$env:QT_QPA_FONTDIR -and $env:WINDIR) { $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts' }
     $failedSuites = [Collections.Generic.List[string]]::new()
-    # Timing-sensitive suites (sub-100ms animation frames / async-index races)
-    # run serially after the parallel pool finishes to avoid CPU contention flakes.
-    $serialNames = @('wikilink_regressions', 'parity_document_regressions')
+    # Timing-sensitive suites (event-loop pause budget, sub-100ms animation frames,
+    # async-index races) run serially after the parallel pool to avoid CPU contention flakes.
+    $serialNames = @('regressions', 'wikilink_regressions', 'parity_document_regressions')
     $parallelSuites = @($suites | Where-Object { $_.Project -notin $serialNames })
     $serialSuites = @($suites | Where-Object { $_.Project -in $serialNames })
     $testLimit = [Math]::Max(1, $TestJobs)

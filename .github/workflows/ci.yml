@@ -117,6 +117,10 @@ jobs:
         shell: pwsh
         env:
           VELLORA_REUSE_MICROTEX: '1'
+          # On PRs, run the Windows-sensitive and end-to-end suites here (all 20
+          # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
+          # workflow_dispatch runs all 20 suites on Windows too.
+          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions' }}
         run: ./tools/check.ps1 -Full -SkipRustChecks
 
       - name: Deploy app for the memory budget
@@ -295,8 +299,8 @@ jobs:
       - name: Install system packages
         if: needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
             build-essential ccache libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
@@ -558,8 +562,8 @@ jobs:
       - name: Install system packages
         if: needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
             xvfb libgl1 libegl1 libfontconfig1 libfreetype6 \
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
