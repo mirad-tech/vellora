@@ -189,8 +189,13 @@ if ($Test) {
     $env:QT_QPA_PLATFORM = 'offscreen'
     if (!$env:QT_QPA_FONTDIR -and $env:WINDIR) { $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts' }
     $failedSuites = [Collections.Generic.List[string]]::new()
+    # Timing-sensitive suites (sub-100ms animation frames / async-index races)
+    # run serially after the parallel pool finishes to avoid CPU contention flakes.
+    $serialNames = @('wikilink_regressions', 'parity_document_regressions')
+    $parallelSuites = @($suites | Where-Object { $_.Project -notin $serialNames })
+    $serialSuites = @($suites | Where-Object { $_.Project -in $serialNames })
     $testLimit = [Math]::Max(1, $TestJobs)
-    $testQueue = [Collections.Generic.Queue[object]]::new([object[]]$suites)
+    $testQueue = [Collections.Generic.Queue[object]]::new([object[]]$parallelSuites)
     $runningTests = @()
     while ($testQueue.Count -or $runningTests.Count) {
       while ($testQueue.Count -and $runningTests.Count -lt $testLimit) {
@@ -217,6 +222,13 @@ if ($Test) {
         if ($r.Process.ExitCode -ne 0) { $failedSuites.Add("$($r.Suite.Project): $($r.Process.ExitCode)") }
       }
       $runningTests = @($runningTests | Where-Object { !$_.Process.HasExited })
+    }
+    foreach ($suite in $serialSuites) {
+      $output = Join-Path $BuildRoot $suite.Output
+      & (Join-Path $output ($suite.Exe + '.exe')) -o "$(Join-Path $output 'results.xml'),junitxml" -o "$(Join-Path $output 'results.txt'),txt"
+      $suiteExit = $LASTEXITCODE
+      if (Test-Path -LiteralPath (Join-Path $output 'results.txt')) { Get-Content -LiteralPath (Join-Path $output 'results.txt') }
+      if ($suiteExit -ne 0) { $failedSuites.Add("$($suite.Project): $suiteExit") }
     }
     if ($failedSuites.Count) { throw ("Qt regressions failed: " + ($failedSuites -join '; ')) }
   } finally { $env:QT_QPA_PLATFORM = $oldPlatform; $env:QT_QPA_FONTDIR = $oldFontDir }

@@ -287,7 +287,19 @@ if [[ "$run_tests" == 1 ]]; then
       sleep 0.1
     done
   }
+  # Timing-sensitive suites (sub-100ms animation frames / async-index races)
+  # run serially after the parallel pool finishes to avoid CPU contention flakes.
+  parallel_suites=()
+  serial_suites=()
   for suite in "${active_suites[@]+"${active_suites[@]}"}"; do
+    IFS=: read -r pro _ _ <<<"$suite"
+    if [[ "$pro" == "wikilink_regressions" || "$pro" == "parity_document_regressions" ]]; then
+      serial_suites+=("$suite")
+    else
+      parallel_suites+=("$suite")
+    fi
+  done
+  for suite in "${parallel_suites[@]+"${parallel_suites[@]}"}"; do
     IFS=: read -r pro out bin <<<"$suite"
     while [[ ${#t_pids[@]} -ge "$test_jobs" ]]; do
       reap_tests 1
@@ -309,6 +321,16 @@ if [[ "$run_tests" == 1 ]]; then
   done
   while [[ ${#t_pids[@]} -gt 0 ]]; do
     reap_tests 1
+  done
+  for suite in "${serial_suites[@]+"${serial_suites[@]}"}"; do
+    IFS=: read -r pro out bin <<<"$suite"
+    output="$build_root/$out"
+    set +e
+    "$output/$bin" -o "$output/results.xml,junitxml" -o "$output/results.txt,txt"
+    status=$?
+    set -e
+    [[ -f "$output/results.txt" ]] && cat "$output/results.txt"
+    [[ "$status" == 0 ]] || failed+=("$pro: $status")
   done
   if [[ ${#failed[@]} -gt 0 ]]; then
     printf 'Qt regressions failed: %s\n' "${failed[*]}" >&2

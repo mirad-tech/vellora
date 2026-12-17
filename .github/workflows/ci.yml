@@ -398,6 +398,7 @@ jobs:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
           VELLORA_CCACHE: '1'
+          VELLORA_TEST_JOBS: '2'
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 500M
         run: |
@@ -627,6 +628,8 @@ jobs:
     name: Memory budget (Windows)
     needs: [changes, qt]
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     steps:
       - name: Checkout repository
         if: needs.changes.outputs.code == 'true'
