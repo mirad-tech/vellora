@@ -42,8 +42,13 @@ class RawPreviewObject final : public QObject, public QTextObjectInterface {
   explicit RawPreviewObject(QObject* parent) : QObject(parent) {}
   std::function<QSizeF(const QTextFormat&)> measure;
   std::function<void(QPainter*, const QRectF&, const QTextFormat&)> paint;
-  QSizeF intrinsicSize(QTextDocument*, int, const QTextFormat& format) override;
-  void drawObject(QPainter* painter, const QRectF& rect, QTextDocument*, int, const QTextFormat& format) override { if (paint) paint(painter, rect, format); }
+  // Set instead of measure/paint when the size depends on where the object sits.
+  std::function<QSizeF(int, const QTextFormat&)> measureAt;
+  std::function<void(QPainter*, const QRectF&, int, const QTextFormat&)> paintAt;
+  QSizeF intrinsicSize(QTextDocument*, int position, const QTextFormat& format) override;
+  void drawObject(QPainter* painter, const QRectF& rect, QTextDocument*, int position, const QTextFormat& format) override {
+    if (paintAt) paintAt(painter, rect, position, format); else if (paint) paint(painter, rect, format);
+  }
 };
 
 class DocumentView : public QAbstractScrollArea {
@@ -112,6 +117,30 @@ class DocumentView : public QAbstractScrollArea {
   static QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
                                     const QString& source, const QJsonObject& run = {});
   bool insertMath();
+
+  // Wiki links ([[note]]). The shell says which notes exist; a link to one that
+  // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
+  // them after the folder index changed; the paragraph an input method is
+  // composing in is redrawn once the composition ends.
+  void setWikiLinkResolver(std::function<bool(const QString& label)> resolves);
+  void refreshWikiLinks();
+  // Selects and shows the wiki link the core identified by `sourceId` (the
+  // index's link id, never negative), or the first link labelled `label` when
+  // ids moved.
+  bool revealWikiLink(qint64 sourceId, const QString& label = QString());
+  // The text of the caret's paragraph before the caret, for `[[` completion:
+  // empty (and false) when the caret is not in editable text or has a selection.
+  bool wikiCompletionContext(QString* before, QRect* caretGlobal) const;
+  // Replaces the `typed` characters before the caret with a wiki link whose
+  // inner text is `inner`, and puts the caret after it. Refused (false) while
+  // an input method is composing.
+  bool completeWikiLink(int typed, const QString& inner);
+  // Points wiki links at other notes: `retarget(label)` returns the new note
+  // for a link's label, or an empty string to keep it. Shown text follows when
+  // it was the target; an alias stays. One undo step. Returns links changed.
+  int retargetWikiLinks(const std::function<QString(const QString& label)>& retarget);
+  // Keys go here first while a completion list is open; true when taken.
+  std::function<bool(QKeyEvent*)> keyInterceptor;
   bool editMathAt(int position);
   bool mathEditorOpen() const { return mathEditor_ != nullptr; }
   void setMathEditorText(const QString& tex);
@@ -140,8 +169,10 @@ class DocumentView : public QAbstractScrollArea {
   // for its plan segment, in order, so "#id" links reach it; keeps the links
   // `linkAllowed` accepts, encoded for the PDF, and turns the rest into plain
   // text. Returns the headings, titled with the outline's text, by position.
-  QVector<ExportHeading> prepareExport(const std::function<ExportAnchor(int segment)>& anchorFor,
-                                       const std::function<bool(const QString&)>& linkAllowed);
+  QVector<ExportHeading> prepareExport(
+      const std::function<ExportAnchor(int segment)>& anchorFor,
+      const std::function<bool(const QString&)>& linkAllowed,
+      const std::function<QString(const QString&)>& wikiHeadingAnchor = {});
   // Paints `region` of the document (document coordinates; the caller
   // translates) without caret, selection, search hits or scroll controls.
   void paintExport(QPainter* painter, const QRectF& region);
@@ -184,6 +215,10 @@ class DocumentView : public QAbstractScrollArea {
   };
   struct QuoteBar {
     QRectF rect;
+    int callout = 0;  // 1..5 for a callout's outermost rule (theme::callout)
+    QRectF icon;      // where its icon goes, on the first line, before the title
+    bool revealed = false;  // the caret is on its first line: the marker shows as typed
+    int owner = -1;   // outermost quote node id so inner code blocks join one box
   };
   struct ImageBox {
     QRectF rect;
@@ -228,9 +263,16 @@ class DocumentView : public QAbstractScrollArea {
   void layoutRawSurfaces();
   void setRawSourceVisible(int node, bool source, bool focusEditor = true);
   bool showPreviewsAwayFromCaret();
+  void syncCalloutReveal();
+  void applyCalloutReveal();
+  QRectF calloutBox(const QuoteBar& bar) const;
   int contentLeft() const;
-  QSizeF mathObjectSize(const QTextFormat& format) const;
-  void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const;
+  // position: the object's document position, or -1 when unknown (then the
+  // column width is the room it has and its scrollable mark is trusted).
+  QSizeF mathObjectSize(const QTextFormat& format, int position = -1) const;
+  void paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position = -1) const;
+  bool mathScrolls(const QTextFormat& format, int position) const;
+  qreal mathAvailableWidth(int position) const;
   QTextFragment singleMathFragment(const QTextBlock& block) const;
   int mathObjectAt(const QPoint& viewportPosition) const;
   QRectF mathObjectViewportRect(int position) const;
@@ -251,6 +293,7 @@ class DocumentView : public QAbstractScrollArea {
     QRectF track;
     QRectF thumb;
     QRectF copy;
+    bool rounded = true;  // clipped to the code/table surface's rounded corners
   };
   QVector<HorizontalRegion> horizontalRegions_;
   QHash<int, qreal> horizontalOffsets_;
@@ -265,6 +308,8 @@ class DocumentView : public QAbstractScrollArea {
   void clearImageCaches();
   void releaseLayoutVectors();
   qreal horizontalScrollForNode(int node) const;
+  qreal overflowingDisplayMathWidth(const QTextBlock& block) const;
+  bool scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark = true) const;
   QRectF cachedBlockRect(const QTextBlock& block) const;
   QString rawBlockSource(int node) const;
   void shiftDecorationsBelow(const QRectF& oldRect, qreal delta, int afterBlockNumber, int skipTableIndex = -1);
@@ -281,20 +326,31 @@ class DocumentView : public QAbstractScrollArea {
   QPropertyAnimation* headingScroll_ = nullptr;
   void applySearchHighlight(const QString& query);
   void paintDecorations(QPainter& painter, const QRectF& clip);
-  // List bullets are painted shapes; their marker glyphs are hidden.
+  // List bullets and task checkboxes are painted shapes; their marker glyphs are hidden.
   struct VisibleBullet {
     QPointF centre;
     bool nested = false;
     QColor colour;
   };
-  QVector<VisibleBullet> hideBulletMarkers(QAbstractTextDocumentLayout::PaintContext& context) const;
-  static void paintBullets(QPainter& painter, const QVector<VisibleBullet>& bullets);
+  struct VisibleCheckbox {
+    QRectF rect;
+    bool checked = false;
+    QColor colour;
+  };
+  struct VisibleListMarkers {
+    QVector<VisibleBullet> bullets;
+    QVector<VisibleCheckbox> checkboxes;
+  };
+  VisibleListMarkers hideListMarkers(QAbstractTextDocumentLayout::PaintContext& context) const;
+  static void paintListMarkers(QPainter& painter, const VisibleListMarkers& markers);
   qreal exportWidth_ = 0;
   void paintCaret(QPainter& painter);
 
   int segmentOf(const QTextBlock& block) const;
   bool blockEditable(const QTextBlock& block) const;
   QString serializeSegment(int segment) const;
+  QString frontMatterMarkdown(int segment) const;
+  void fitFrontMatterKeyColumn();
   QString serializeNode(const QJsonObject& node) const;
   QString serializeFlatSegment(int segment) const;
   void changeListLevel(int delta, bool exitList = false);
@@ -317,6 +373,10 @@ class DocumentView : public QAbstractScrollArea {
   bool handleClipboardAndHistoryKey(QKeyEvent* event, bool editable);
   bool handleNavigationAndEditKey(QKeyEvent* event);
   void insertTyped(const QString& text);
+  void convertTypedWikiLink();
+  // Turns the `[[...]]` whose closing brackets end at `closeEnd` (a document
+  // position) into a wiki link; returns where the link now ends, or -1.
+  int convertWikiLinkEndingAt(int closeEnd);
   void deleteBackward();
   void deleteForward();
   void splitBlockAtCursor();
@@ -336,6 +396,8 @@ class DocumentView : public QAbstractScrollArea {
 
   QTextDocument* document_ = nullptr;
   QSyntaxHighlighter* highlighter_ = nullptr;
+  bool calloutSyncPending_ = false;
+  QTextBlock revealedCallout_;  // block whose callout marker shows as typed
   QTextCursor cursor_;
   QString documentPath_;
   QString previewContext_;
@@ -409,5 +471,7 @@ class DocumentView : public QAbstractScrollArea {
   bool preeditCursorVisible_ = true;
   QColor preeditCursorColor_;
   bool typingContinuation_ = false;
+  // Wiki link colours changed while an input method was composing.
+  bool wikiRefreshPending_ = false;
   int lastTypingPosition_ = -1;
 };

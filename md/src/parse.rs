@@ -23,6 +23,45 @@ pub const MAX_NESTING_DEPTH: usize = 64;
 
 const BOM: char = '\u{feff}';
 
+/// The text pulldown-cmark reads for `source`: line endings normalized, a
+/// leading byte order mark dropped and front matter blanked line for line, so
+/// every offset maps to the same line of the original (see `parse`).
+pub(crate) fn body_text(source: &str) -> String {
+  let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+  let content = normalized.strip_prefix(BOM).unwrap_or(&normalized);
+  let lines: Vec<&str> = content.split('\n').collect();
+  masked_body(content, &lines, frontmatter_end_line(&lines))
+}
+
+fn masked_body(content: &str, lines: &[&str], frontmatter_end: usize) -> String {
+  if frontmatter_end == 0 {
+    return content.to_string();
+  }
+  // Mask the header so token maps keep their original line offsets. Its source
+  // must not become a horizontal rule or a setext heading when the body is edited.
+  let mut masked = String::with_capacity(content.len());
+  for (index, line) in lines.iter().enumerate() {
+    if index < frontmatter_end {
+      masked.push('\n');
+    } else {
+      masked.push_str(line);
+      if index + 1 < lines.len() {
+        masked.push('\n');
+      }
+    }
+  }
+  masked
+}
+
+pub(crate) fn options() -> Options {
+  let mut options = Options::empty();
+  options.insert(Options::ENABLE_TABLES);
+  options.insert(Options::ENABLE_STRIKETHROUGH);
+  options.insert(Options::ENABLE_TASKLISTS);
+  options.insert(Options::ENABLE_MATH);
+  options
+}
+
 pub fn parse(source: &str) -> Document {
   parse_with(source, false)
 }
@@ -44,36 +83,17 @@ fn parse_with(source: &str, footnotes: bool) -> Document {
   let lines: Vec<&str> = content.split('\n').collect();
 
   let frontmatter_end = frontmatter_end_line(&lines);
-  let body = if frontmatter_end > 0 {
-    // Mask the header so token maps keep their original line offsets. Its source
-    // must not become a horizontal rule or a setext heading when the body is edited.
-    let mut masked = String::with_capacity(normalized.len());
-    for (index, line) in lines.iter().enumerate() {
-      if index < frontmatter_end {
-        masked.push('\n');
-      } else {
-        masked.push_str(line);
-        if index + 1 < lines.len() {
-          masked.push('\n');
-        }
-      }
-    }
-    masked
-  } else {
-    content.to_string()
-  };
+  let body = masked_body(content, &lines, frontmatter_end);
 
-  let mut options = Options::empty();
-  options.insert(Options::ENABLE_TABLES);
-  options.insert(Options::ENABLE_STRIKETHROUGH);
-  options.insert(Options::ENABLE_TASKLISTS);
-  options.insert(Options::ENABLE_MATH);
+  let mut opts = options();
   if footnotes {
-    options.insert(Options::ENABLE_FOOTNOTES);
+    opts.insert(Options::ENABLE_FOOTNOTES);
   }
 
   let events: Vec<(Event, std::ops::Range<usize>)> =
-    Parser::new_ext(&body, options).into_offset_iter().collect();
+    Parser::new_ext(&body, opts).into_offset_iter().collect();
+  // `[[...]]` spans that are wiki links (ordinary text, not code or a link).
+  let wiki_spans = crate::wikilink::spans(&body, &events);
   let footnote_numbers = if footnotes { footnote_numbers(&events) } else { HashMap::new() };
 
   let ranges = top_level_ranges(&events);
@@ -94,7 +114,7 @@ fn parse_with(source: &str, footnotes: bool) -> Document {
     if !lines[cursor_line..start_line].join("\n").trim().is_empty() {
       entries.push((cursor_line, Block::RawSource(lines[cursor_line..start_line].join("\n"))));
     }
-    let block = convert_block(&events[start_idx..=end_idx], &body, &footnote_numbers)
+    let block = convert_block(&events[start_idx..=end_idx], &body, &wiki_spans, &footnote_numbers)
       .unwrap_or_else(|| Block::RawSource(lines[start_line..end_line].join("\n")));
     entries.push((start_line, block));
     cursor_line = end_line;
@@ -133,6 +153,89 @@ fn parse_with(source: &str, footnotes: bool) -> Document {
   Document { segments }
 }
 
+/// Whether the leading `---` block `frontmatter_end_line` finds is YAML front
+/// matter and not Markdown that merely starts and ends with a thematic break
+/// (`---\n\n# Title\n\nBody\n\n---`). The opening `---` must be followed
+/// directly by content, every line up to the closing `---`/`...` must look like
+/// YAML (a `key:`/`key: value` entry, an indented continuation or `- item`
+/// after a key, a blank line or a `#` comment) and at least one line must be a
+/// key. Lines opening with an unquoted Markdown marker (`>`, `*`, `[`, `` ` ``
+/// and the other YAML indicators) are not keys.
+pub fn is_yaml_frontmatter(lines: &[&str]) -> bool {
+  let end = frontmatter_end_line(lines);
+  if end < 3 || lines[1].trim().is_empty() {
+    return false;
+  }
+  let mut keys = 0usize;
+  for line in &lines[1..end - 1] {
+    let line = line.trim_end();
+    let content = line.trim_start();
+    if content.is_empty() || content.starts_with('#') {
+      continue;
+    }
+    if content.len() != line.len()
+      || content == "-"
+      || content.starts_with("- ")
+      || content.starts_with("-\t")
+    {
+      // Indented continuations and list items belong to a key above them.
+      if keys == 0 {
+        return false;
+      }
+      continue;
+    }
+    if !is_yaml_key_line(line) {
+      return false;
+    }
+    keys += 1;
+  }
+  keys > 0
+}
+
+/// A `key:` or `key: value` mapping entry with a plain or quoted key.
+fn is_yaml_key_line(line: &str) -> bool {
+  let Some(first) = line.chars().next() else {
+    return false;
+  };
+  let after_key = if first == '"' || first == '\'' {
+    let mut chars = line.char_indices().skip(1).peekable();
+    let mut close = None;
+    while let Some((index, c)) = chars.next() {
+      if first == '"' && c == '\\' {
+        chars.next();
+      } else if c == first {
+        if first == '\'' && chars.peek().is_some_and(|(_, next)| *next == '\'') {
+          chars.next();
+        } else {
+          close = Some(index + c.len_utf8());
+          break;
+        }
+      }
+    }
+    match close {
+      Some(close) => &line[close..],
+      None => return false,
+    }
+  } else {
+    if first.is_whitespace() || "#-[]{}?:,&*!|>%@`".contains(first) {
+      return false;
+    }
+    let bytes = line.as_bytes();
+    let Some(colon) = (0..bytes.len())
+      .find(|&i| bytes[i] == b':' && matches!(bytes.get(i + 1), None | Some(b' ') | Some(b'\t')))
+    else {
+      return false;
+    };
+    let key = &line[..colon];
+    if key.contains(" #") || key.contains("\t#") {
+      return false;
+    }
+    &line[colon..]
+  };
+  let mut rest = after_key.chars();
+  rest.next() == Some(':') && matches!(rest.next(), None | Some(' ') | Some('\t'))
+}
+
 /// Index of the first body line after a leading frontmatter block (0 when none).
 pub fn frontmatter_end_line(lines: &[&str]) -> usize {
   let Some(first) = lines.first() else {
@@ -152,54 +255,14 @@ pub fn frontmatter_end_line(lines: &[&str]) -> usize {
 }
 
 /// Index of the first body line after a leading YAML header that an export
-/// leaves out (0 when none): HTML and PDF share this rule. Stricter than
-/// [`frontmatter_end_line`], which only decides what the editor keeps verbatim:
-/// the opening `---` is not followed by a blank line and every line before the
-/// closing `---` or `...` reads as YAML (`key: value`, an indented
-/// continuation, a `- item` or a `# comment`), with at least one key. Anything
-/// else is the document's own text, which an export must not drop.
+/// leaves out (0 when none): HTML, PDF and the editor's front-matter table all
+/// share [`is_yaml_frontmatter`].
 pub fn yaml_header_end_line(lines: &[&str]) -> usize {
-  let end = frontmatter_end_line(lines);
-  if end < 3 || lines[1].trim().is_empty() {
-    return 0;
-  }
-  let mut keys = 0usize;
-  for line in &lines[1..end - 1] {
-    let line = line.trim_end();
-    if line.is_empty() || line.starts_with(['#', ' ', '\t']) || line == "-" || line.starts_with("- ") {
-      continue;
-    }
-    if !is_yaml_key_line(line) {
-      return 0;
-    }
-    keys += 1;
-  }
-  if keys > 0 {
-    end
+  if is_yaml_frontmatter(lines) {
+    frontmatter_end_line(lines)
   } else {
     0
   }
-}
-
-/// `key:` or `key: value` (the first colon followed by white space or the end).
-/// Rejects obvious Markdown block/inline prefixes in unquoted keys so plain
-/// text between two `---` rules (e.g. `> Tip: ...` or `**Note:** ...`) is not
-/// mistaken for YAML front matter.
-fn is_yaml_key_line(line: &str) -> bool {
-  let bytes = line.as_bytes();
-  let Some(colon) = bytes.iter().enumerate().find_map(|(index, byte)| {
-    (*byte == b':' && index > 0 && bytes.get(index + 1).is_none_or(|next| *next == b' ' || *next == b'\t'))
-      .then_some(index)
-  }) else {
-    return false;
-  };
-  let key = line[..colon].trim();
-  if key.is_empty() {
-    return false;
-  }
-  let quoted = (key.starts_with('"') && key.ends_with('"') && key.len() >= 2)
-    || (key.starts_with('\'') && key.ends_with('\'') && key.len() >= 2);
-  quoted || !key.chars().any(|c| matches!(c, '>' | '*' | '[' | ']' | '`' | '!' | '#'))
 }
 
 fn byte_lines(body: &str, range: std::ops::Range<usize>, offsets: &[usize]) -> (usize, usize) {
@@ -327,12 +390,20 @@ struct Builder<'a> {
 fn convert_block(
   events: &[(Event, std::ops::Range<usize>)],
   source: &str,
+  wiki_spans: &[std::ops::Range<usize>],
   footnotes: &HashMap<String, usize>,
 ) -> Option<Block> {
   let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], footnotes, depth: 0, lost: false };
   for (event, range) in events {
     let authored = &source[range.clone()];
     match event {
+      Event::Text(text)
+        if !matches!(builder.stack.last(), Some(Frame::CodeBlock { .. } | Frame::ImageAlt { .. }))
+          && touches_span(wiki_spans, range) =>
+      {
+        builder.push_wiki_text(text, range.clone(), source, wiki_spans)?;
+        continue;
+      }
       Event::InlineMath(tex) | Event::DisplayMath(tex)
         if !matches!(builder.stack.last(), Some(Frame::ImageAlt { .. })) =>
       {
@@ -775,6 +846,64 @@ impl Builder<'_> {
         }
       }
     }
+  }
+}
+
+fn touches_span(spans: &[std::ops::Range<usize>], range: &std::ops::Range<usize>) -> bool {
+  let index = spans.partition_point(|span| span.end <= range.start);
+  spans.get(index).is_some_and(|span| span.start < range.end)
+}
+
+impl Builder<'_> {
+  /// A text event that covers part of one or more wiki link spans: the text
+  /// outside them stays text, and each span that starts here becomes one link
+  /// run. Its reference keeps the authored inner text, so an unedited link is
+  /// written back as it was (see `document_view.cpp`).
+  fn push_wiki_text(
+    &mut self,
+    text: &str,
+    range: std::ops::Range<usize>,
+    source: &str,
+    spans: &[std::ops::Range<usize>],
+  ) -> Option<()> {
+    let literal = source.get(range.clone()) == Some(text);
+    let mut at = range.start;
+    let mut index = spans.partition_point(|span| span.end <= range.start);
+    while let Some(span) = spans.get(index) {
+      if span.start >= range.end {
+        break;
+      }
+      if span.start > at && literal {
+        self.push_text(&source[at..span.start]);
+      }
+      if span.start >= range.start {
+        let inner = &source[span.start + 2..span.end - 2];
+        if let Some(target) = crate::wikilink::parse_inner(inner) {
+          let label = target.label(inner);
+          let display = target.display(inner);
+          let link = Link {
+            href: format!("{}{}", crate::wikilink::WIKILINK_SCHEME, label),
+            title: None,
+            reference: Some(Reference {
+              kind: ReferenceKind::Wiki,
+              label,
+              text_source: inner.to_string(),
+              source_id: span.start,
+            }),
+          };
+          self.push_inline(|mut marks| {
+            marks.link = Some(link);
+            Inline::Text { text: display, marks }
+          })?;
+        }
+      }
+      at = span.end.min(range.end).max(at);
+      index += 1;
+    }
+    if at < range.end && literal {
+      self.push_text(&source[at..range.end]);
+    }
+    Some(())
   }
 }
 

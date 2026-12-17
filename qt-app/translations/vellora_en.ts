@@ -783,8 +783,8 @@ Move anyway?</translation>
         <translation>%1 s</translation>
     </message>
     <message>
-        <source>Vellora 是一个原生的 Markdown 编辑器。</source>
-        <translation>Vellora is a native Markdown editor.</translation>
+        <source>Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，直接在上面编辑。</source>
+        <translation>Vellora is a native Markdown editor: write headings, lists, tables and links with simple symbols, open a document that is already typeset, and edit it in place.</translation>
     </message>
     <message>
         <source>“%1”已被其他程序修改。
@@ -1151,14 +1151,6 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Save As</translation>
     </message>
     <message>
-        <source>阅读宽度预览</source>
-        <translation>Reading width preview</translation>
-    </message>
-    <message>
-        <source>Markdown 是一种轻量的标记语言，用简单的符号写出标题、列表和链接。在这里调整字号和阅读宽度时，这段文字会按正文的实际排版换行：宽度越大，每行容纳的字越多，行数越少。</source>
-        <translation>Markdown is a lightweight markup language that uses simple symbols for headings, lists and links. As you change the text size and reading width here, this paragraph wraps the way the document does: the wider the column, the more words fit on each line and the fewer lines it takes.</translation>
-    </message>
-    <message>
         <source>所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。</source>
         <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can't be undone.</translation>
     </message>
@@ -1337,6 +1329,161 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>无法写入“%1”：%2</source>
         <translation>Can't write “%1”: %2</translation>
+    </message>
+    <message>
+        <source>链接补全</source>
+        <translation>Link suggestions</translation>
+    </message>
+    <message>
+        <source>反向链接</source>
+        <translation>Backlinks</translation>
+    </message>
+    <message>
+        <source>查看反向链接</source>
+        <translation>Show backlinks</translation>
+    </message>
+    <message>
+        <source>文件夹里的笔记太多，只索引了前 20000 篇。</source>
+        <translation>This folder has too many notes. Only the first 20,000 are indexed.</translation>
+    </message>
+    <message>
+        <source>其他笔记里有指向“%1”的链接。</source>
+        <translation>Other notes link to “%1”.</translation>
+    </message>
+    <message>
+        <source>将更新 %1中的 %2：</source>
+        <translation>Update %2 in %1:</translation>
+    </message>
+    <message>
+        <source>移动笔记</source>
+        <translation>Move Note</translation>
+    </message>
+    <message>
+        <source>重命名笔记</source>
+        <translation>Rename Note</translation>
+    </message>
+    <message>
+        <source>更新链接</source>
+        <translation>Update Links</translation>
+    </message>
+    <message>
+        <source>%1：%2</source>
+        <translation>%1: %2</translation>
+    </message>
+    <message>
+        <source>部分链接没有更新</source>
+        <translation>Some Links Weren't Updated</translation>
+    </message>
+    <message>
+        <source>这些文件里的链接没有更新，仍是原来的名称：</source>
+        <translation>The links in these files weren't updated and still use the old name:</translation>
+    </message>
+    <message>
+        <source>正在建立链接索引，请稍后再试。</source>
+        <translation>Still indexing links. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>新建笔记</source>
+        <translation>New Note</translation>
+    </message>
+    <message>
+        <source>“%1”还不存在。要在“%2”里新建这篇笔记吗？</source>
+        <translation>“%1” doesn't exist yet. Create it in “%2”?</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用</source>
+        <translation>
+            <numerusform>%n link</numerusform>
+            <numerusform>%n links</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个文件</source>
+        <translation>
+            <numerusform>%n file</numerusform>
+            <numerusform>%n files</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>“%1”含有 #、[、] 或 |，链接里写不出这个名称。</source>
+        <translation>“%1” contains #, [, ] or |, which a link can't spell.</translation>
+    </message>
+    <message numerus="yes">
+        <source>指向它的 %n 处引用无法自动更新，之后会找不到这篇笔记。</source>
+        <translation>
+            <numerusform>%n link to it can't be updated automatically and won't find this note afterwards.</numerusform>
+            <numerusform>%n links to it can't be updated automatically and won't find this note afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>文件夹顶层和子文件夹里有同名笔记，链接写不出只指向“%1”的名称。</source>
+        <translation>A note with the same name is at the top of the folder and in a subfolder, so a link can't name only “%1”.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 处引用无法自动更新，之后会指向另一篇同名笔记。</source>
+        <translation>
+            <numerusform>%n link can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+            <numerusform>%n links can't be updated automatically and will point at the other note with that name afterwards.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>这个文件夹的笔记太多，链接索引只收录了一部分。</source>
+        <translation>This folder has too many notes; the link index covers only some of them.</translation>
+    </message>
+    <message>
+        <source>链接索引还在建立中。</source>
+        <translation>The link index is still being built.</translation>
+    </message>
+    <message>
+        <source>未收录的笔记里指向“%1”的链接不会自动更新。</source>
+        <translation>Links to “%1” in notes it hasn't read won't be updated automatically.</translation>
+    </message>
+    <message>
+        <source>仍要继续吗？</source>
+        <translation>Continue anyway?</translation>
+    </message>
+    <message>
+        <source>仍然重命名</source>
+        <translation>Rename Anyway</translation>
+    </message>
+    <message numerus="yes">
+        <source>文件在此期间被修改，%n 处引用没有更新</source>
+        <translation>
+            <numerusform>the file changed in the meantime, so %n link wasn't updated</numerusform>
+            <numerusform>the file changed in the meantime, so %n links weren't updated</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>链接里的文件夹“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>The folder “%1” in the link isn't inside the open folder, so a note can't be created there.</translation>
+    </message>
+    <message>
+        <source>文件夹“%1”不存在。请先在文件列表里新建这个文件夹，再按住 Ctrl 点击链接新建笔记。</source>
+        <translation>The folder “%1” doesn't exist. Create it in the file list first, then Ctrl+click the link again to create the note.</translation>
+    </message>
+    <message>
+        <source>“%1”不在打开的文件夹内，无法在那里新建笔记。</source>
+        <translation>“%1” isn't inside the open folder, so a note can't be created there.</translation>
+    </message>
+    <message>
+        <source>更新内容</source>
+        <translation>What's new</translation>
+    </message>
+    <message>
+        <source>关闭更新内容</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>查看完整更新日志</source>
+        <translation>View full release notes</translation>
+    </message>
+    <message>
+        <source>不再显示</source>
+        <translation>Don't show again</translation>
+    </message>
+    <message>
+        <source>Vellora %1 更新内容</source>
+        <translation>What's new in Vellora %1</translation>
     </message>
 </context>
 </TS>

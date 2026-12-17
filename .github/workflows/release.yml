@@ -37,6 +37,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+
       - name: Install Qt 6.12.1 MSVC 2022 x64
         uses: jurplel/install-qt-action@v4
         with:
@@ -90,6 +95,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-${{ matrix.arch }}
+
       - name: Install system packages
         run: |
           sudo apt-get update
@@ -123,6 +133,40 @@ jobs:
             dist/*.AppImage.zsync
           if-no-files-found: error
 
+  flatpak:
+    name: Linux x86_64 Flatpak
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Validate metadata
+        run: |
+          appstreamcli validate --no-net installer/linux/io.github.mirad_tech.Vellora.metainfo.xml
+          desktop-file-validate installer/linux/vellora.desktop
+
+      - name: Build Flatpak bundle
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --repo=repo --force-clean build-dir packaging/flatpak/io.github.mirad_tech.Vellora.yml
+          flatpak build-bundle repo "dist/Vellora-$VERSION-x86_64.flatpak" io.github.mirad_tech.Vellora \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-flatpak-x86_64
+          path: dist/*.flatpak
+          if-no-files-found: error
+
   macos:
     name: macOS dmg
     needs: version
@@ -133,6 +177,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
 
       - name: Install Qt 6.12.1 (macOS)
         uses: jurplel/install-qt-action@v4
@@ -158,7 +207,7 @@ jobs:
 
   draft:
     name: Draft GitHub release
-    needs: [version, windows, linux, macos]
+    needs: [version, windows, linux, flatpak, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,6 +231,7 @@ jobs:
           test -f "Vellora-$VERSION-aarch64.AppImage"
           test -s "Vellora-$VERSION-x86_64.AppImage.zsync"
           test -s "Vellora-$VERSION-aarch64.AppImage.zsync"
+          test -f "Vellora-$VERSION-x86_64.flatpak"
           test -f "Vellora-$VERSION-macos.dmg"
           sha256sum * | awk '{ print $2; print toupper($1); print "" }' > ../SHA256.txt
           { echo "# Vellora $VERSION"; echo; echo "Draft. Release notes to be written."; echo; echo '```text'; cat ../SHA256.txt; echo '```'; } > ../notes.md

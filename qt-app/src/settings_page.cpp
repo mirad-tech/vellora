@@ -37,6 +37,7 @@
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
+#include "whats_new.h"
 
 namespace {
 
@@ -476,6 +477,7 @@ namespace {
 const QString kBackIcon = QStringLiteral("<path d='M16 10H4m5-5-5 5 5 5'/>");
 const QString kResetIcon = QStringLiteral("<path d='M4 10a6 6 0 1 0 1.8-4.3M4 3.5V7h3.5'/>");
 const QString kSearchIcon = QStringLiteral("<circle cx='9' cy='9' r='5.5'/><path d='m13 13 3.5 3.5'/>");
+const QString kChevronIcon = QStringLiteral("<path d='M8 6l4 4-4 4'/>");
 
 // Category icons in the toolbar's 20-unit, 1.5 px stroke. %1 is the colour,
 // for the one shape that is filled.
@@ -1030,59 +1032,75 @@ class ShortcutRow final : public QWidget {
   QPushButton* dismiss_ = nullptr;
 };
 
-// A scaled-down page for the reading width preview. The paragraph is laid out
-// at the real text size and the real column width, then drawn smaller so the
-// widest setting fills the box: its line breaks and words per line match the
-// document, and switching widths visibly widens or narrows the column.
-class WidthPreview final : public QWidget {
+// The reading preview. The paragraphs are drawn at the real text size, while
+// the reading widths use the canvas as a 1000 px page: 680 / 800 / 1000 become
+// 68 / 80 / 100 % of the canvas, so the column visibly widens or narrows.
+// Chinese paragraphs start with the document's first-line indent, matching the
+// document view. The settings column is too narrow for a 1:1 page, and this
+// keeps the text readable while both the text size and the reading width shape
+// one view.
+class ReadingPreview final : public QWidget {
  public:
-  explicit WidthPreview(const QString& text, QWidget* parent) : QWidget(parent), text_(text) {
-    setObjectName(QStringLiteral("widthPreview"));
+  explicit ReadingPreview(const QStringList& paragraphs, QWidget* parent)
+      : QWidget(parent), paragraphs_(paragraphs) {
+    setObjectName(QStringLiteral("readingPreview"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    setAccessibleName(ui::tr("阅读宽度预览"));
+    setAccessibleName(ui::tr("预览"));
+    setAccessibleDescription(paragraphs_.join(QStringLiteral("\n\n")));
   }
   void setLayoutParameters(int columnWidth, qreal textScale) {
     columnWidth_ = columnWidth;
     textScale_ = textScale;
     relayout();
   }
-  qreal drawScale() const { return width() > 0 ? width() / qreal(kWidest) : 0; }
+  // The canvas stands for a 1000 px wide page; before first layout, estimate
+  // with the standard settings card canvas width to avoid an initial jump.
+  qreal pageScale() const { return (width() > 0 ? width() : kEstimatedWidth) / qreal(kWidest); }
 
  protected:
   void resizeEvent(QResizeEvent* event) override {
     QWidget::resizeEvent(event);
-    updateHeight();
+    // The text is not scaled with the canvas, so a width change re-wraps it.
+    if (event->size().width() != event->oldSize().width())
+      relayout();
+    else
+      updateHeight();
   }
   void paintEvent(QPaintEvent*) override {
+    if (width() <= 0) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::TextAntialiasing);
-    const qreal scale = drawScale();
-    if (scale <= 0) return;
-    const qreal column = columnWidth_ * scale;
+    const qreal scale = pageScale();
+    const qreal column = qMax<qreal>(1, columnWidth_ * scale);
     const qreal left = (width() - column) / 2;
     // The window edges, then the text column the document uses. At Wide the
     // column fills the whole preview, so clip it to the rounded corners.
+    const qreal radius = theme::radiusControl();
     QPainterPath frame;
-    frame.addRoundedRect(QRectF(0, 0, width(), height()), 4, 4);
+    frame.addRoundedRect(QRectF(0, 0, width(), height()), radius, radius);
     painter.setClipPath(frame);
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::hover());
     painter.drawRect(rect());
     painter.setBrush(theme::bg());
     painter.drawRect(QRectF(left, 0, column, height()));
+    // Keep painted text inside the reading column even at very narrow widths.
+    painter.setClipRect(QRectF(left, 0, column, height()), Qt::IntersectClip);
     painter.setPen(theme::text());
-    painter.translate(left + textInset() * scale, kPadding);
-    painter.scale(scale, scale);
-    for (int i = 0; i < lines_.size(); ++i) {
-      const QPointF origin(0, i * lineHeight() + (lineHeight() - metrics().height()) / 2 + metrics().ascent());
-      painter.setFont(font());
-      painter.drawText(origin, lines_.at(i));
-    }
+    painter.translate(left + textInset() * scale, 0);
+    painter.setFont(font());
+    for (const Line& line : lines_) painter.drawText(QPointF(line.x, line.baseline), line.text);
   }
 
  private:
+  struct Line {
+    QString text;
+    qreal x = 0;
+    qreal baseline = 0;
+  };
   static constexpr int kWidest = 1000;
+  static constexpr int kEstimatedWidth = 560;
   static constexpr int kPadding = 8;
   // The setting being previewed, not the scale the document uses right now.
   QFont font() const {
@@ -1090,34 +1108,63 @@ class WidthPreview final : public QWidget {
     body.setPixelSize(qRound(16 * textScale_));
     return body;
   }
-  QFontMetricsF metrics() const { return QFontMetricsF(font()); }
   qreal lineHeight() const { return 28 * textScale_; }
+  // Matches the document's chineseFirstLineIndent: two full-width spaces for
+  // Chinese paragraphs, none for English or paragraphs with leading spaces.
+  qreal firstLineIndent(const QString& text) const {
+    if (text.isEmpty() || text.front().isSpace()) return 0;
+    for (const QChar ch : text)
+      if (ch.script() == QChar::Script_Han)
+        return QFontMetricsF(font()).horizontalAdvance(QString(2, QChar(0x3000)));
+    return 0;
+  }
+  qreal paragraphGap() const { return 16 * textScale_; }
   // The document keeps this much space on each side of the text column.
   static int textInset() { return theme::documentPaddingInline(); }
   void relayout() {
     lines_.clear();
-    QTextLayout layout(text_, font());
-    QTextOption option;
-    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    layout.setTextOption(option);
-    layout.beginLayout();
-    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
-      line.setLineWidth(qMax(160, columnWidth_ - 2 * textInset()));
-      lines_.append(text_.mid(line.textStart(), line.textLength()).trimmed());
+    const QFont textFont = font();
+    const QFontMetricsF metrics(textFont);
+    const qreal scale = pageScale();
+    const qreal column = qMax<qreal>(1, columnWidth_ * scale);
+    const qreal available = qMax<qreal>(1, column - 2 * textInset() * scale);
+    qreal y = kPadding;
+    for (int i = 0; i < paragraphs_.size(); ++i) {
+      if (i > 0) y += paragraphGap();
+      const QString& paragraph = paragraphs_.at(i);
+      const qreal paragraphIndent = qMin(firstLineIndent(paragraph), available * 0.5);
+      QTextLayout layout(paragraph, textFont);
+      QTextOption option;
+      option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+      layout.setTextOption(option);
+      layout.beginLayout();
+      bool firstLine = true;
+      for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        const qreal indent = firstLine ? paragraphIndent : 0;
+        line.setLineWidth(qMax<qreal>(1, available - indent));
+        Line previewLine;
+        previewLine.text = paragraph.mid(line.textStart(), line.textLength()).trimmed();
+        previewLine.x = indent;
+        previewLine.baseline = y + (lineHeight() - metrics.height()) / 2 + metrics.ascent();
+        lines_.append(previewLine);
+        y += lineHeight();
+        firstLine = false;
+      }
+      layout.endLayout();
     }
-    layout.endLayout();
+    contentHeight_ = qCeil(y) + kPadding;
     updateHeight();
     update();
   }
   void updateHeight() {
-    const int wanted = qCeil(lines_.size() * lineHeight() * drawScale()) + 2 * kPadding;
-    if (height() != wanted) setFixedHeight(wanted);
+    if (height() != contentHeight_) setFixedHeight(contentHeight_);
   }
 
-  QString text_;
+  QStringList paragraphs_;
   int columnWidth_ = 800;
   qreal textScale_ = 1;
-  QStringList lines_;
+  QList<Line> lines_;
+  int contentHeight_ = 2 * kPadding;
 };
 
 // ---------------------------------------------------------------- SettingsPage
@@ -1444,27 +1491,23 @@ void SettingsPage::buildAppearance() {
                              {ui::tr("窄"), ui::tr("标准"), ui::tr("宽")},
                              "readingWidthChoice", &app_settings::Preferences::readingWidth,
                              [this] { refreshPreview(); });
-  QWidget* previewRow = nullptr;
-  auto* previewRowLayout = makeCardRow<QVBoxLayout>(card, previewRow, 12, 12);
-  auto* previewBox = new QFrame(previewRow);
-  previewBox->setObjectName(QStringLiteral("previewBox"));
-  hairline::set(previewBox, theme::HairlineAll, theme::radiusControl());
-  auto* previewLayout = new QVBoxLayout(previewBox);
-  previewLayout->setContentsMargins(16, 12, 16, 14);
-  previewLayout->setSpacing(4);
-  auto* previewTitle = new QLabel(ui::tr("预览"), previewBox);
-  previewTitle->setObjectName(QStringLiteral("previewTitle"));
-  previewLayout->addWidget(previewTitle);
-  preview_ = plainLabel(ui::tr("Vellora 是一个原生的 Markdown 编辑器。"), previewBox);
-  preview_->setObjectName(QStringLiteral("previewText"));
-  previewLayout->addWidget(preview_);
-  previewLayout->addSpacing(6);
-  widthPreview_ = new WidthPreview(
-      ui::tr("Markdown 是一种轻量的标记语言，用简单的符号写出标题、列表和链接。在这里调整字号和阅读宽度时，"
-             "这段文字会按正文的实际排版换行：宽度越大，每行容纳的字越多，行数越少。"),
-      previewBox);
-  previewLayout->addWidget(widthPreview_);
-  previewRowLayout->addWidget(previewBox);
+  previewMeta_ = plainLabel(QString(), card);
+  previewMeta_->setObjectName(QStringLiteral("previewMeta"));
+  previewMeta_->setProperty("hint", true);
+  addRow(card, ui::tr("预览"), QString(), previewMeta_);
+  readingPreview_ = new ReadingPreview(
+      {ui::tr("Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，"
+              "直接在上面编辑。")},
+      card);
+  hairline::set(readingPreview_, theme::HairlineAll, theme::radiusControl());
+  // The canvas sits in its own holder, not a card row, so the hairline above
+  // separates the preview from the settings but not the label from its body.
+  auto* previewCanvas = new QWidget(card);
+  auto* previewCanvasLayout = new QVBoxLayout(previewCanvas);
+  previewCanvasLayout->setContentsMargins(16, 0, 16, 16);
+  previewCanvasLayout->setSpacing(0);
+  previewCanvasLayout->addWidget(readingPreview_);
+  card->layout()->addWidget(previewCanvas);
   updateRowDividers(card);
 }
 
@@ -1778,6 +1821,21 @@ void SettingsPage::buildAbout() {
   namesLayout->addWidget(edition);
   identityLayout->addWidget(names, 1);
 
+  // This version's notes, the card that comes up once after an update; only
+  // when there are notes for this version or an earlier one.
+  if (whats_new::latestUpTo(QCoreApplication::applicationVersion()).isValid()) {
+    auto* whatsNew = actionButton(ui::tr("更新内容"), card, 48, "whatsNewRow");
+    whatsNewRow_ = whatsNew;
+    whatsNew->setProperty("cardLink", true);
+    whatsNew->setProperty("cardRow", true);
+    whatsNew->setAccessibleName(ui::tr("更新内容"));
+    whatsNew->setIcon(chromeStrokeIcon(kChevronIcon));
+    whatsNew->setIconSize(QSize(14, 14));
+    whatsNew->setLayoutDirection(Qt::RightToLeft);
+    connect(whatsNew, &QPushButton::clicked, this, &SettingsPage::whatsNewRequested);
+    card->layout()->addWidget(whatsNew);
+  }
+
   QWidget* storageRow = nullptr;
   auto* storageLayout = makeCardRow<QVBoxLayout>(card, storageRow, 12, 14, 8);
   auto* storageTitle = plainLabel(ui::tr("设置保存位置"), storageRow);
@@ -1812,15 +1870,11 @@ void SettingsPage::buildAbout() {
 }
 
 void SettingsPage::refreshPreview() {
-  if (!preview_) return;
   const qreal scale = app_settings::textScale(preferences_.textSize);
-  QFont font = theme::bodyFont(16);
-  font.setPixelSize(qRound(16 * scale));
-  preview_->setFont(font);
-  // The page style sheet sets every label's size; this one follows the setting.
-  preview_->setStyleSheet(QStringLiteral("font-size: %1px;").arg(qRound(16 * scale)));
-  if (widthPreview_)
-    widthPreview_->setLayoutParameters(app_settings::readingWidthPixels(preferences_.readingWidth), scale);
+  const int width = app_settings::readingWidthPixels(preferences_.readingWidth);
+  if (readingPreview_) readingPreview_->setLayoutParameters(width, scale);
+  if (previewMeta_)
+    previewMeta_->setText(QStringLiteral("%1 px · %2 px").arg(qRound(16 * scale)).arg(width));
 }
 
 void SettingsPage::setPreferences(const app_settings::Preferences& preferences) {
@@ -1939,11 +1993,9 @@ void SettingsPage::applyTheme() {
           "QLabel#updateStatus[error=\"true\"] { color: %7; }"
           "QLabel#shortcutTag { color: %4; font-size: 11px; background: %5; border-radius: 4px; padding: 1px 6px; }"
           "QLabel#shortcutConflict { color: %7; font-size: 12px; }"
-          "QLabel#previewTitle { font-size: 13px; font-weight: 600; }"
           // Edges and dividers are hairlines painted on top (hairline.h); the
           // transparent 1px borders keep their room.
           "QFrame#card { background: %12; border: 1px solid transparent; border-radius: 12px; }"
-          "QFrame#previewBox { background: %1; border: 1px solid transparent; border-radius: 8px; }"
           "QWidget[cardRow=\"true\"] { background: transparent; border: 0; }"
           "QWidget[cardRow=\"true\"][divided=\"true\"] { border-top: 1px solid transparent; }"
           // Secondary buttons: the borderless CDS fill.
@@ -2000,6 +2052,8 @@ css += QStringLiteral(
     row->resetButton()->setStyleSheet(backCss);
   }
   if (searchAction_) searchAction_->setIcon(chromeStrokeIcon(kSearchIcon, theme::faint()));
+  if (whatsNewRow_) whatsNewRow_->setIcon(chromeStrokeIcon(kChevronIcon));
+  if (readingPreview_) readingPreview_->update();
   list_->viewport()->update();
   update();
 }

@@ -262,7 +262,274 @@ class FidelityRegressions : public QObject {
     const QString source="<!-- retained -->\n";DocumentView v;load(v,source);commit(v,QStringLiteral("正文"));const QString saved=save(v,source);QVERIFY2(saved.contains("<!-- retained -->"),qPrintable(saved));QVERIFY2(saved.contains(QStringLiteral("正文")),qPrintable(saved));QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
   }
   void unknownRawRemainsAccessible() {
-    const QString source="---\ncustom: preserved\n---\n\nbody\n";DocumentView v;load(v,source);QVERIFY(!blocks(source).first().toObject().value("hidden").toBool());QVERIFY(v.revealText("custom: preserved"));QVERIFY(visibleText(v).contains("custom: preserved"));QCOMPARE(save(v,source),source);
+    const QString source="---\ncustom: preserved\n---\n\nbody\n";DocumentView v;load(v,source);QVERIFY(!blocks(source).first().toObject().value("hidden").toBool());QVERIFY(v.revealText("preserved"));QVERIFY(visibleText(v).contains("custom\n"));QVERIFY(visibleText(v).contains("preserved\n"));QCOMPARE(save(v,source),source);
+  }
+  void frontMatterEditsInPlaceOnItsTable_data() {
+    QTest::addColumn<QString>("source");
+    QTest::newRow("lf")<<QString("---\nname: demo-skill\ndescription: Metadata the reader edits right on the rendered table, long enough that the value cell wraps onto a second line.\nlicense: \"MIT\"\n---\n\n# Title\n\nbody text\n");
+    QTest::newRow("crlf-bom")<<(QString(QChar(0xFEFF))+"---\r\nname: demo-skill\r\ndescription: kept\r\n---\r\n\r\nbody text\r\n");
+  }
+  void frontMatterEditsInPlaceOnItsTable() {
+    QFETCH(QString,source);
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();
+    QVERIFY(blocks(source).first().toObject().value("frontMatter").toBool());
+    for(const auto& item:bridge::planFor(source).value("plan").toObject().value("outline").toArray())
+      QVERIFY2(!item.toObject().value("text").toString().contains("name"),qPrintable(item.toObject().value("text").toString()));
+    // Reading view: GitHub's look, a key/value table with bold keys. No `---`,
+    // no `key: value` source lines, no code surface, no preview to swap with.
+    for(auto b=v.document()->begin();b.isValid();b=b.next())
+      if(b.isVisible())QVERIFY2(!b.text().startsWith("---")&&!b.text().contains("name:")&&!b.text().contains("description:"),qPrintable(b.text()));
+    QVERIFY(v.rawSurfaces_.isEmpty());QVERIFY(v.codeBoxes_.isEmpty());
+    QCOMPARE(v.tableBoxes_.size(),1);QVERIFY(!v.tableBoxes_.first().header);
+    QVERIFY(v.tableBoxes_.first().rect.width()>=v.contentWidth()-1);
+    QTextTable* table=v.tableRefs_.first().table;QVERIFY(table);
+    const int rows=source.contains("license")?3:2;QCOMPARE(table->rows(),rows);QCOMPARE(table->columns(),2);
+    auto cell=[&](int row,int column){return table->cellAt(row,column).lastCursorPosition().block();};
+    auto fontAt=[](const QTextBlock& b){return b.begin().fragment().charFormat().font();};
+    QCOMPARE(v.cursor_.block(),cell(0,0));  // the caret starts in the table, never in its unsaved anchor
+    QCOMPARE(cell(0,0).text(),QString("name"));QCOMPARE(cell(0,1).text(),QString("demo-skill"));QCOMPARE(cell(1,0).text(),QString("description"));
+    if(rows==3){QCOMPARE(cell(2,0).text(),QString("license"));QCOMPARE(cell(2,1).text(),QString("MIT"));
+      QVERIFY(cell(1,1).layout()->lineCount()>1);}  // a long value wraps in its cell
+    QVERIFY(fontAt(cell(0,0)).weight()>=QFont::DemiBold);QCOMPARE(fontAt(cell(0,1)).weight(),int(QFont::Normal));
+    QCOMPARE(fontAt(cell(0,1)).pixelSize(),fontAt(v.document()->find("body text").block()).pixelSize());
+    const QString description=cell(1,1).text();
+    const QRectF tableBefore=v.tableBoxes_.first().rect;const QString shown=visibleText(v);
+    const QRectF valueBefore=v.document()->documentLayout()->blockBoundingRect(cell(0,1));
+    auto unchanged=[&]{
+      v.relayout();QVERIFY(v.rawSurfaces_.isEmpty());QVERIFY(v.codeBoxes_.isEmpty());QCOMPARE(v.tableBoxes_.size(),1);
+      QCOMPARE(v.tableBoxes_.first().rect.topLeft(),tableBefore.topLeft());QCOMPARE(v.tableBoxes_.first().rect.width(),tableBefore.width());
+      QCOMPARE(v.document()->documentLayout()->blockBoundingRect(cell(0,1)).topLeft(),valueBefore.topLeft());
+      QCOMPARE(table->rows(),rows);
+    };
+    // Clicking a cell puts the caret exactly where clicked.
+    auto click=[&](const QTextBlock& block,int offset){
+      const QRectF rect=v.document()->documentLayout()->blockBoundingRect(block);
+      const QTextLine line=block.layout()->lineForTextPosition(offset);
+      const QPoint point(qRound(rect.left()+line.cursorToX(offset)+v.contentLeft()+1),qRound(rect.top()+line.y()+line.height()/2+v.topPadding()-v.scrollValue()));
+      QTest::mouseClick(v.viewport(),Qt::LeftButton,Qt::NoModifier,point);QApplication::processEvents();
+      QCOMPARE(v.cursor_.position(),block.position()+offset);
+    };
+    click(cell(0,1),5);unchanged();QCOMPARE(visibleText(v),shown);
+    // One character in the name value, one in the description value and one in
+    // a key change exactly those characters of the saved file.
+    QTest::keyClicks(&v,"X");QApplication::processEvents();
+    click(cell(1,1),2);QTest::keyClicks(&v,"Y");QApplication::processEvents();
+    click(cell(0,0),2);QTest::keyClicks(&v,"Z");QApplication::processEvents();
+    QString expected=source;expected.insert(source.indexOf("demo-")+5,QLatin1Char('X'));
+    expected.insert(expected.indexOf("description: ")+15,QLatin1Char('Y'));
+    expected.insert(expected.indexOf("name: ")+2,QLatin1Char('Z'));
+    QCOMPARE(save(v,source),expected);unchanged();
+    QVERIFY(fontAt(cell(0,0)).weight()>=QFont::DemiBold);QCOMPARE(fontAt(cell(0,1)).weight(),int(QFont::Normal));
+    // Inline marks do not apply to source text.
+    QTest::keyClick(&v,Qt::Key_B,Qt::ControlModifier);QTest::keyClicks(&v,"");QCOMPARE(save(v,source),expected);
+    // Return never splits a YAML line: it moves to the next row's value, and
+    // from the last row into the body. Tab never adds a row.
+    const int blockCount=v.document()->blockCount();
+    click(cell(0,1),1);QTest::keyClick(&v,Qt::Key_Return);
+    QCOMPARE(v.cursor_.block(),cell(1,1));QCOMPARE(v.cursor_.position(),cell(1,1).position()+cell(1,1).length()-1);
+    v.cursor_=QTextCursor(cell(rows-1,1));QTest::keyClick(&v,Qt::Key_Return);
+    QVERIFY(!v.cursor_.blockFormat().hasProperty(QTextFormat::UserProperty+24));
+    v.cursor_=QTextCursor(cell(rows-1,1));QTest::keyClick(&v,Qt::Key_Tab);QCOMPARE(v.cursor_.block(),cell(rows-1,1));
+    QCOMPARE(v.document()->blockCount(),blockCount);QCOMPARE(save(v,source),expected);unchanged();
+    // Undo restores the file byte for byte.
+    for(int i=0;i<3;++i)QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);
+    QCOMPARE(save(v,source),source);QCOMPARE(cell(0,0).text(),QString("name"));QCOMPARE(cell(1,1).text(),description);unchanged();
+  }
+  void frontMatterOutsideKeyValueStaysSourceLines() {
+    const QString source="---\ntags:\n  - one\n---\n\nbody text\n";
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();
+    QVERIFY(v.tableBoxes_.isEmpty());QVERIFY(v.rawSurfaces_.isEmpty());
+    const QTextCursor found=v.document()->find("tags:");QVERIFY(!found.isNull());QVERIFY(found.block().isVisible());
+    v.cursor_.setPosition(found.selectionStart()+4);QTest::keyClicks(&v,"X");
+    QCOMPARE(save(v,source),QString(source).insert(source.indexOf("tags")+4,QLatin1Char('X')));
+    QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+  }
+  void frontMatterTableNeverLocksTheDocument() {
+    const QString source="---\ntitle: Demo\nauthor: Ann\n---\n\n# Heading\n\nbody text\n";
+    const QString typed=QString(source).replace("title:","Qtitle:");
+    auto open=[&](DocumentView& v){test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();};
+    auto firstCell=[](DocumentView& v){return v.tableRefs_.first().table->cellAt(0,0).lastCursorPosition().block();};
+    auto undoAll=[&](DocumentView& v){for(int i=0;i<8&&save(v,source)!=source;++i)QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);};
+    // At (0,0), Left and Up keep the caret in the first cell, where typing saves.
+    for(const Qt::Key key:{Qt::Key_Left,Qt::Key_Up}){
+      DocumentView v;open(v);QCOMPARE(v.tableRefs_.size(),1);
+      QCOMPARE(v.cursor_.position(),firstCell(v).position());
+      for(int i=0;i<3;++i){QTest::keyClick(&v,key);QCOMPARE(v.cursor_.block(),firstCell(v));QCOMPARE(v.cursor_.position(),firstCell(v).position());}
+      QTest::keyClicks(&v,"Q");QCOMPARE(save(v,source),typed);undoAll(v);
+    }
+    // Ctrl+Home from the body lands in the first cell, never in the table's anchor.
+    {
+      DocumentView v;open(v);QVERIFY(v.revealText("body text"));
+      QTest::keyClick(&v,Qt::Key_Home,Qt::ControlModifier);
+      QCOMPARE(v.cursor_.block(),firstCell(v));QCOMPARE(v.cursor_.position(),firstCell(v).position());
+      QVERIFY(v.blockEditable(v.cursor_.block()));
+      QTest::keyClicks(&v,"Q");QCOMPARE(save(v,source),typed);undoAll(v);
+    }
+    // Ctrl+A then Backspace, or Ctrl+A then typing, leaves one editable paragraph that saves.
+    for(const bool backspace:{true,false}){
+      DocumentView v;open(v);
+      QTest::keyClick(&v,Qt::Key_A,Qt::ControlModifier);QVERIFY(v.cursor_.hasSelection());
+      QVERIFY(v.cursor_.selectionStart()<=firstCell(v).position());
+      if(backspace){QTest::keyClick(&v,Qt::Key_Backspace);QVERIFY(!v.cursor_.hasSelection());QVERIFY(v.blockEditable(v.cursor_.block()));}
+      QTest::keyClicks(&v,"fresh start");
+      QVERIFY(v.blockEditable(v.cursor_.block()));
+      QString saved=save(v,source);QCOMPARE(saved.trimmed(),QString("fresh start"));
+      const auto planned=blocks(saved);QCOMPARE(planned.size(),1);QCOMPARE(planned.first().toObject().value("type").toString(),QString("paragraph"));
+      QTest::keyClick(&v,Qt::Key_Home,Qt::ControlModifier);QTest::keyClicks(&v,"X");
+      QCOMPARE(save(v,source).trimmed(),QString("Xfresh start"));
+      QTest::keyClick(&v,Qt::Key_A,Qt::ControlModifier);QTest::keyClick(&v,Qt::Key_Backspace);QTest::keyClicks(&v,"again");
+      QCOMPARE(save(v,source).trimmed(),QString("again"));
+      undoAll(v);v.relayout();QCOMPARE(v.tableRefs_.size(),1);QCOMPARE(v.tableRefs_.first().table->rows(),2);
+    }
+  }
+  void frontMatterTypedTextSavesAsValidYaml_data() {
+    QTest::addColumn<QString>("line");QTest::addColumn<int>("column");QTest::addColumn<int>("mode");
+    QTest::addColumn<QString>("typed");QTest::addColumn<QString>("expectedLine");QTest::addColumn<QString>("shown");
+    enum { Append, Replace, Prepend };
+    // Harmless edits keep the authored quotes and spacing byte for byte.
+    QTest::newRow("double-plain-char")<<QString("title:  \"Quoted\"  ")<<1<<int(Append)<<QString("X")<<QString("title:  \"QuotedX\"  ")<<QString("QuotedX");
+    QTest::newRow("single-plain-char")<<QString("note: 'single'")<<1<<int(Append)<<QString(" x")<<QString("note: 'single x'")<<QString("single x");
+    QTest::newRow("plain-backslash")<<QString("path: C")<<1<<int(Append)<<QString(":\\dir")<<QString("path: C:\\dir")<<QString("C:\\dir");
+    QTest::newRow("plain-negative")<<QString("offset: 5")<<1<<int(Replace)<<QString("-6")<<QString("offset: -6")<<QString("-6");
+    // Quotes and backslashes inside quoted values are escaped in the line's own style.
+    QTest::newRow("double-quote-backslash")<<QString("title: \"Quoted\"")<<1<<int(Append)<<QString(" say \"hi\" \\o/")<<QString("title: \"Quoted say \\\"hi\\\" \\\\o/\"")<<QString("Quoted say \"hi\" \\o/");
+    QTest::newRow("single-apostrophe")<<QString("note: 'single'")<<1<<int(Append)<<QString(" it's")<<QString("note: 'single it''s'")<<QString("single it's");
+    // Plain values that YAML would read differently become double quoted.
+    QTest::newRow("plain-comment")<<QString("plain: value")<<1<<int(Append)<<QString(" # comment")<<QString("plain: \"value # comment\"")<<QString("value # comment");
+    QTest::newRow("plain-tab-comment")<<QString("plain: value")<<1<<int(Append)<<QString("\t#c")<<QString("plain: \"value\t#c\"")<<QString("value\t#c");
+    QTest::newRow("plain-mapping")<<QString("plain: value")<<1<<int(Append)<<QString(": more")<<QString("plain: \"value: more\"")<<QString("value: more");
+    QTest::newRow("plain-trailing-colon")<<QString("plain: value")<<1<<int(Append)<<QString(":")<<QString("plain: \"value:\"")<<QString("value:");
+    QTest::newRow("bare-mapping")<<QString("bare:")<<1<<int(Append)<<QString("a: b")<<QString("bare: \"a: b\"")<<QString("a: b");
+    QTest::newRow("plain-list-start")<<QString("plain: value")<<1<<int(Replace)<<QString("- item")<<QString("plain: \"- item\"")<<QString("- item");
+    QTest::newRow("plain-flow-start")<<QString("plain: value")<<1<<int(Replace)<<QString("[x]")<<QString("plain: \"[x]\"")<<QString("[x]");
+    QTest::newRow("plain-quote-start")<<QString("plain: value")<<1<<int(Replace)<<QString("\"q\" \\")<<QString("plain: \"\\\"q\\\" \\\\\"")<<QString("\"q\" \\");
+    QTest::newRow("plain-at-start")<<QString("plain: value")<<1<<int(Prepend)<<QString("@")<<QString("plain: \"@value\"")<<QString("@value");
+    // Keys never save as an empty, cut short or commented key: they are quoted.
+    QTest::newRow("key-empty")<<QString("title: value")<<0<<int(Replace)<<QString()<<QString("\"\": value")<<QString();
+    QTest::newRow("key-colon")<<QString("title: value")<<0<<int(Append)<<QString(": x")<<QString("\"title: x\": value")<<QString("title: x");
+    QTest::newRow("key-trailing-colon")<<QString("title: value")<<0<<int(Append)<<QString(":")<<QString("\"title:\": value")<<QString("title:");
+    QTest::newRow("key-leading-space")<<QString("title: value")<<0<<int(Prepend)<<QString(" ")<<QString("\" title\": value")<<QString(" title");
+    QTest::newRow("key-comment")<<QString("title: value")<<0<<int(Append)<<QString(" #c")<<QString("\"title #c\": value")<<QString("title #c");
+    QTest::newRow("key-quoted-stays")<<QString("\"my key\": value")<<0<<int(Append)<<QString("\"")<<QString("\"my key\\\"\": value")<<QString("my key\"");
+  }
+  void frontMatterTypedTextSavesAsValidYaml() {
+    QFETCH(QString,line);QFETCH(int,column);QFETCH(int,mode);QFETCH(QString,typed);QFETCH(QString,expectedLine);QFETCH(QString,shown);
+    const QString source="---\n"+line+"\nnext: kept\n---\n\nbody\n";
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();
+    QCOMPARE(v.tableRefs_.size(),1);QCOMPARE(v.tableRefs_.first().table->rows(),2);
+    const QTextBlock cell=v.tableRefs_.first().table->cellAt(0,column).lastCursorPosition().block();
+    QTextCursor caret(cell);
+    if(mode==0)caret.setPosition(cell.position()+cell.length()-1);
+    if(mode==1)caret.setPosition(cell.position()+cell.length()-1,QTextCursor::KeepAnchor);
+    v.cursor_=caret;
+    if(typed.isEmpty())QTest::keyClick(&v,Qt::Key_Backspace);else commit(v,typed);
+    const QString saved=save(v,source);
+    QCOMPARE(saved,"---\n"+expectedLine+"\nnext: kept\n---\n\nbody\n");
+    // The saved line reads back as what was typed, still as a table row, and
+    // saving the reopened table again changes only what is typed there.
+    QVERIFY(blocks(saved).first().toObject().value("frontMatter").toBool());
+    DocumentView reopened;test_helpers::loadDocument(reopened,saved,{},QSize(820,700));reopened.relayout();
+    QCOMPARE(reopened.tableRefs_.size(),1);QTextTable* again=reopened.tableRefs_.first().table;QCOMPARE(again->rows(),2);
+    QCOMPARE(again->cellAt(0,column).lastCursorPosition().block().text(),shown);
+    reopened.cursor_=again->cellAt(1,1).lastCursorPosition();commit(reopened,"Z");
+    QCOMPARE(save(reopened,saved),QString(saved).replace("next: kept","next: keptZ"));
+    // Undo restores the file byte for byte.
+    QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+  }
+  void frontMatterCellsKeepOneLineThroughReplaceAndDeletes() {
+    const QString source="---\ntitle: alpha one\nsummary: alpha two\n---\n\nbody text\n";
+    auto rowsOf=[](DocumentView& v){v.relayout();return v.tableRefs_.isEmpty()?-1:v.tableRefs_.first().table->rows();};
+    {
+      // Find and replace: a line break in the replacement becomes a space in a cell.
+      DocumentView v;load(v,source);const int blockCount=v.document()->blockCount();
+      v.setSearchQuery("alpha",true);
+      QVERIFY(v.replaceCurrent("new\nline"));
+      QCOMPARE(save(v,source),QString(source).replace("title: alpha one","title: new line one"));
+      QCOMPARE(v.replaceAll("x\r\ny"),1);
+      const QString saved=save(v,source);
+      QCOMPARE(saved,QString("---\ntitle: new line one\nsummary: x y two\n---\n\nbody text\n"));
+      QCOMPARE(rowsOf(v),2);QCOMPARE(v.document()->blockCount(),blockCount);
+      DocumentView reopened;load(reopened,saved);QCOMPARE(rowsOf(reopened),2);
+      QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+    }
+    {
+      DocumentView v;load(v,source);QTextTable* table=v.tableRefs_.first().table;
+      auto cell=[&](int r,int c){return table->cellAt(r,c).lastCursorPosition().block();};
+      auto end=[&](int r,int c){return table->cellAt(r,c).lastCursorPosition();};
+      const int blockCount=v.document()->blockCount();
+      // Backspace at a cell's start and Delete at its end never join cells.
+      v.cursor_=QTextCursor(cell(1,1));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=QTextCursor(cell(1,0));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=QTextCursor(cell(0,0));QTest::keyClick(&v,Qt::Key_Backspace);
+      v.cursor_=end(1,0);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=end(0,1);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=end(1,1);QTest::keyClick(&v,Qt::Key_Delete);
+      v.cursor_=QTextCursor(cell(1,1));QTest::keyClick(&v,Qt::Key_Backspace,Qt::ControlModifier);
+      v.cursor_=end(0,1);QTest::keyClick(&v,Qt::Key_Delete,Qt::ControlModifier);
+      QCOMPARE(save(v,source),source);QCOMPARE(v.document()->blockCount(),blockCount);QCOMPARE(rowsOf(v),2);
+      table=v.tableRefs_.first().table;
+      // A selection across cells, or from a cell into the body, is neither
+      // deleted nor typed over.
+      QTextCursor across(cell(0,1));across.setPosition(cell(1,1).position()+3,QTextCursor::KeepAnchor);
+      QTextCursor intoBody(cell(1,1));intoBody.setPosition(v.document()->find("body").selectionEnd(),QTextCursor::KeepAnchor);
+      QTextCursor fromBody(v.document()->find("body").block());fromBody.setPosition(cell(1,0).position()+2,QTextCursor::KeepAnchor);
+      for(const QTextCursor& selection:{across,intoBody,fromBody}){
+        v.cursor_=selection;QTest::keyClick(&v,Qt::Key_Backspace);QCOMPARE(save(v,source),source);
+        v.cursor_=selection;QTest::keyClick(&v,Qt::Key_Delete);QCOMPARE(save(v,source),source);
+        v.cursor_=selection;commit(v,"typed");QCOMPARE(save(v,source),source);
+        QCOMPARE(v.document()->blockCount(),blockCount);QCOMPARE(rowsOf(v),2);table=v.tableRefs_.first().table;
+      }
+      // Inside one cell a selection is still deleted normally.
+      QTextCursor inside(cell(0,1));inside.setPosition(cell(0,1).position()+6,QTextCursor::KeepAnchor);
+      v.cursor_=inside;QTest::keyClick(&v,Qt::Key_Backspace);
+      QCOMPARE(save(v,source),QString(source).replace("title: alpha one","title: one"));QCOMPARE(rowsOf(v),2);
+      QTest::keyClick(&v,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(save(v,source),source);
+    }
+  }
+  void frontMatterKeyColumnFitsNarrowWindows() {
+    const QString source="---\nshort: one\nan_unusually_long_front_matter_key_that_keeps_going: a value long enough to wrap in a narrow column\n---\n\nbody text\n";
+    auto keyWidth=[](DocumentView& view){return view.tableRefs_.first().table->format().columnWidthConstraints().first().rawValue();};
+    auto check=[&](DocumentView& view){
+      view.relayout();
+      QCOMPARE(view.tableRefs_.size(),1);QCOMPARE(view.tableBoxes_.size(),1);
+      const auto constraints=view.tableRefs_.first().table->format().columnWidthConstraints();
+      QCOMPARE(constraints.size(),2);QCOMPARE(constraints.first().type(),QTextLength::FixedLength);
+      const qreal width=view.contentWidth();
+      QVERIFY2(keyWidth(view)>0&&keyWidth(view)<=qMax(width*0.4,qMin(96.0,width*0.5))+0.5,qPrintable(QString("%1 of %2").arg(keyWidth(view)).arg(width)));
+      const auto& box=view.tableBoxes_.first();
+      QVERIFY2(box.rect.width()<=width+1,qPrintable(QString("table %1 > column %2").arg(box.rect.width()).arg(width)));
+      QCOMPARE(box.columns.size(),3);
+      for(int i=1;i<box.columns.size();++i)QVERIFY(box.columns.at(i)>=box.columns.at(i-1));
+      QVERIFY(box.columns.first()>=box.rect.left()-0.5);QVERIFY(box.columns.last()<=box.rect.right()+0.5);
+      QVERIFY2(box.columns.at(2)-box.columns.at(1)>0,qPrintable(QString::number(box.columns.at(2)-box.columns.at(1))));
+      for(const QLineF& line:box.grid){
+        QVERIFY(qMin(line.x1(),line.x2())>=box.rect.left()-0.5);QVERIFY(qMax(line.x1(),line.x2())<=box.rect.right()+0.5);
+      }
+      QTextTable* table=view.tableRefs_.first().table;
+      for(int row=0;row<table->rows();++row){
+        const QRectF value=view.document()->documentLayout()->blockBoundingRect(table->cellAt(row,1).lastCursorPosition().block());
+        QVERIFY2(value.width()>0&&value.right()<=box.rect.right()+11,qPrintable(QString("row %1: %2..%3 in %4").arg(row).arg(value.left()).arg(value.right()).arg(box.rect.right())));
+      }
+    };
+    DocumentView v;test_helpers::loadDocument(v,source,{},QSize(820,700));v.relayout();QApplication::processEvents();
+    check(v);const qreal wide=keyWidth(v);
+    // Narrower windows and a narrower reading width shrink the key column.
+    v.resize(QSize(360,700));QApplication::processEvents();check(v);
+    QVERIFY2(keyWidth(v)<wide,qPrintable(QString("%1 vs %2").arg(keyWidth(v)).arg(wide)));
+    v.resize(QSize(220,700));QApplication::processEvents();check(v);
+    v.resize(QSize(820,700));QApplication::processEvents();check(v);QCOMPARE(keyWidth(v),wide);
+    const int reading=theme::documentMaxWidth();
+    theme::setDocumentMaxWidth(480);v.relayout();check(v);QVERIFY(keyWidth(v)<wide);
+    theme::setDocumentMaxWidth(reading);v.relayout();check(v);QCOMPARE(keyWidth(v),wide);
+    QCOMPARE(save(v,source),source);
+    // A key typed longer in place widens the column at once; Undo puts both back.
+    const QString small="---\na: one\nb: two\n---\n\nbody text\n";
+    DocumentView w;test_helpers::loadDocument(w,small,{},QSize(820,700));w.relayout();QApplication::processEvents();
+    check(w);const qreal before=keyWidth(w);
+    w.cursor_=w.tableRefs_.first().table->cellAt(0,0).lastCursorPosition();commit(w,"_much_longer_key_name");QApplication::processEvents();
+    QVERIFY2(keyWidth(w)>before,qPrintable(QString("%1 vs %2").arg(keyWidth(w)).arg(before)));check(w);
+    QTest::keyClick(&w,Qt::Key_Z,Qt::ControlModifier);QApplication::processEvents();check(w);
+    QCOMPARE(save(w,small),small);QCOMPARE(keyWidth(w),before);
   }
   void nestedQuoteEnterKeepsAncestorOrder_data() {
     QTest::addColumn<QString>("source");
@@ -311,6 +578,326 @@ class FidelityRegressions : public QObject {
   }
   void nestedQuoteBarsRespectAncestorOrder() {
     QFETCH(QString,source);QFETCH(qreal,base);DocumentView v;load(v,source);const auto xs=quoteXs(v);QCOMPARE(xs.size(),2);QVERIFY2(qAbs(xs.at(0)-base)<0.1,qPrintable(QString::number(xs.at(0))));QVERIFY(qAbs(xs.at(1)-(base+18))<0.1);QCOMPARE(save(v,source),source);
+  }
+  // #49: GitHub alerts. The marker stays text and saves as written, also after
+  // an edit; the quote rule and the marker take the callout's colour.
+  void calloutsColourTheirRuleAndKeepTheirMarker() {
+    const QString source = "> [!WARNING]\n> Mind the gap.\n\nBetween.\n\n> Plain quote.\n\n"
+                           "> [!tip] Title\n> Text.\n\n> [!FOO]\n> Not a callout.\n";
+    DocumentView v; load(v, source);
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout);
+    QCOMPARE(kinds, (QList<int>{4, 0, 2, 0}));
+    QVERIFY(calloutLabelled(v, "[!WARNING]", 10, 4));
+    QCOMPARE(save(v, source), source);
+    QVERIFY(appendAfter(v, "Mind the gap."));
+    QCOMPARE(save(v, source), QString(source).replace("Mind the gap.", "Mind the gap.!"));
+  }
+  static QList<int> calloutKinds(DocumentView& v) {
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout); return kinds;
+  }
+  // Whether the line starting at the marker shows a title in the callout's colour.
+  static bool calloutLabelled(DocumentView& v, const QString& text, int length, int kind) {
+    const QTextBlock block = v.document()->find(text).block();
+    bool coloured = false;
+    for (const auto& range : block.layout()->formats())
+      coloured |= range.start < length && range.length > 0 && range.format.fontWeight() == QFont::DemiBold &&
+                  range.format.foreground().color() == theme::callout(kind);
+    return coloured;
+  }
+  // The first line of a block as drawn: hidden characters dropped, capitals applied.
+  static QString shownFirstLine(const QTextBlock& block) {
+    const QString text = block.text().section(QChar(0x2028), 0, 0);
+    QString shown;
+    for (int i = 0; i < text.size(); ++i) {
+      bool hidden = false; QFont::Capitalization caps = QFont::MixedCase;
+      for (const auto& range : block.layout()->formats()) {
+        if (i < range.start || i >= range.start + range.length) continue;
+        if (range.format.hasProperty(QTextFormat::ForegroundBrush) && range.format.foreground().color() == Qt::transparent) hidden = true;
+        if (range.format.hasProperty(QTextFormat::FontCapitalization)) caps = range.format.fontCapitalization();
+      }
+      if (hidden) continue;
+      shown += caps == QFont::AllUppercase ? text.at(i).toUpper() : caps == QFont::AllLowercase ? text.at(i).toLower() : text.at(i);
+    }
+    return shown;
+  }
+  static bool muted(const QTextBlock& block, const QString& text) {
+    const int at = int(block.text().indexOf(text));
+    for (const auto& range : block.layout()->formats())
+      if (range.start <= at && at < range.start + range.length && range.format.foreground().color() == theme::muted()) return true;
+    return false;
+  }
+  // Obsidian's look: the marker gives way to an icon and a title (the type's
+  // name, or the text after it), the box is tinted, and the callout's text is
+  // not a quote's grey. With the caret on its first line the marker shows as typed.
+  void calloutsShowIconAndTitle() {
+    const QString source = "> [!NOTE]\n> Body text.\n>\n> Second.\n\n> [!tip]- My *own* title\n> Text.\n\n"
+                           "> Plain quote.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const QTextBlock tip = v.document()->find("[!tip]").block();
+    const QTextBlock after = v.document()->find("After.").block();
+    // The caret opens at the start, on the first callout's marker.
+    QCoreApplication::processEvents();
+    QVERIFY(v.hasFocus());
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    QVERIFY(!muted(note, "Body text."));
+    QVERIFY(!muted(v.document()->find("Second.").block(), "Second."));
+    QVERIFY(muted(v.document()->find("Plain quote.").block(), "Plain quote."));
+    QCOMPARE(calloutKinds(v), (QList<int>{1, 2, 0}));
+    for (int i = 0; i < 2; ++i) {
+      const auto& bar = v.quoteBars_.at(i);
+      QVERIFY(!bar.revealed);
+      QVERIFY(!bar.icon.isNull());
+      const QRectF box = v.calloutBox(bar);
+      QVERIFY(qAbs(box.right() - v.contentWidth()) < 0.5);
+      QVERIFY(box.top() < bar.icon.top() && bar.icon.bottom() < box.bottom());
+    }
+    // The title starts after the icon, not under it.
+    const QTextLine line = note.layout()->lineAt(0);
+    const qreal titleX = note.layout()->position().x() + line.cursorToX(2);
+    QVERIFY2(titleX >= v.quoteBars_.first().icon.right() + 4, qPrintable(QString::number(titleX)));
+
+    v.cursor_ = QTextCursor(note); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(v.quoteBars_.first().revealed);
+    QCOMPARE(shownFirstLine(tip), QString("My own title"));
+    v.cursor_ = QTextCursor(after); v.ensureCaretVisible(); QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    QCOMPARE(save(v, source), source);
+  }
+  // A callout's paragraphs, lists and nested quotes all share its one coloured
+  // rule; a later paragraph that starts with a marker opens nothing.
+  void multiParagraphCalloutsKeepOneRule() {
+    const QString source = "> [!NOTE]\n>\n> First paragraph.\n>\n> Second paragraph.\n>\n"
+                           "> - item one\n> - item two\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    // List items may start an overlapping rule piece; every piece is the
+    // callout's and together they run unbroken from the marker to the list.
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 1);
+    const auto* layout = v.document()->documentLayout();
+    const QRectF top = layout->blockBoundingRect(v.document()->find("[!NOTE]").block());
+    const QRectF bottom = layout->blockBoundingRect(v.document()->find("item two").block());
+    QVERIFY(v.quoteBars_.first().rect.top() <= top.top() + 0.5);
+    for (int i = 1; i < v.quoteBars_.size(); ++i)
+      QVERIFY(v.quoteBars_.at(i).rect.top() <= v.quoteBars_.at(i - 1).rect.bottom() + 0.5);
+    QVERIFY(v.quoteBars_.last().rect.bottom() >= bottom.bottom() - 0.5);
+    QVERIFY(calloutLabelled(v, "[!NOTE]", 7, 1));
+    QCOMPARE(save(v, source), source);
+
+    const QString second = "> [!NOTE]\n>\n> [!TIP] Not a marker.\n\n> Plain.\n>\n> [!TIP] Not one either.\n";
+    DocumentView w; load(w, second);
+    QCOMPARE(calloutKinds(w), (QList<int>{1, 0}));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not a marker.", 6, 2));
+    QVERIFY(!calloutLabelled(w, "[!TIP] Not one either.", 6, 2));
+    QCOMPARE(save(w, second), second);
+
+    const QString nested = "> [!WARNING]\n> Top.\n>\n> > Nested.\n>\n> Back.\n";
+    DocumentView n; load(n, nested);
+    QList<int> outer; qreal left = 1e9;
+    for (const auto& bar : n.quoteBars_) left = qMin(left, bar.rect.left());
+    for (const auto& bar : n.quoteBars_) if (qAbs(bar.rect.left() - left) < 0.1) outer.append(bar.callout);
+    QCOMPARE(outer, (QList<int>{4}));
+    QCOMPARE(save(n, nested), nested);
+  }
+  // Rewriting or deleting the marker recolours the rule at once.
+  void editingCalloutMarkerRecoloursRule() {
+    const QString source = "> [!NOTE] Title\n> Body.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{1}));
+    auto found = v.document()->find("NOTE"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    commit(v, "TIP"); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QVERIFY(calloutLabelled(v, "[!TIP]", 6, 2));
+    QCOMPARE(save(v, source), QString(source).replace("NOTE", "TIP"));
+    found = v.document()->find("[!TIP] "); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionEnd()});
+    QTest::keyClick(&v, Qt::Key_Backspace); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    found = v.document()->find("Title"); QVERIFY(!found.isNull());
+    v.restoreSelectionState({found.selectionStart(), found.selectionStart()});
+    commit(v, "[!CAUTION] "); QCoreApplication::processEvents();
+    QCOMPARE(calloutKinds(v), (QList<int>{5}));
+  }
+  // A marker in code, bold or a link is ordinary content, and keeps its look.
+  void formattedCalloutMarkersAreNotCallouts() {
+    const QString source = "> `[!NOTE]` is syntax.\n\n> **[!TIP]** bold.\n\n> [[!WARNING]](https://example.com/) link.\n";
+    DocumentView v; load(v, source);
+    QVERIFY(!v.quoteBars_.isEmpty());
+    for (const auto& bar : v.quoteBars_) QCOMPARE(bar.callout, 0);
+    QVERIFY(!calloutLabelled(v, "[!NOTE]", 7, 1));
+    QVERIFY(!calloutLabelled(v, "[!TIP]", 6, 2));
+    QVERIFY(!calloutLabelled(v, "[!WARNING]", 10, 4));
+    QVERIFY(v.document()->find("[!TIP]").charFormat().fontWeight() > QFont::Normal);
+    QCOMPARE(save(v, source), source);
+  }
+  // An escaped look-alike with no space after it stays escaped once edited.
+  void escapedCalloutLookAlikeStaysEscaped() {
+    const QString source = "> \\[!NOTE\\]foo\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{0}));
+    QVERIFY(appendAfter(v, "foo"));
+    QCOMPARE(save(v, source), QString("> \\[!NOTE\\]foo!\n"));
+  }
+  // Clicking the second (body) line of a single-paragraph callout must not
+  // reveal [!NOTE], and loading another document clears any revealed state.
+  void calloutBodyLineDoesNotRevealAndLoadResets() {
+    const QString source = "> [!NOTE]\n> Body line.\n\nAfter.\n";
+    DocumentView v; load(v, source);
+    const QTextBlock note = v.document()->find("[!NOTE]").block();
+    const int bodyPos = v.document()->find("Body").selectionStart();
+    QVERIFY(bodyPos > note.position());
+    v.cursor_ = QTextCursor(v.document());
+    v.cursor_.setPosition(bodyPos);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("Note"));
+    QVERIFY(!v.quoteBars_.first().revealed);
+    // Moving to the first line reveals the raw marker.
+    v.cursor_.setPosition(note.position() + 2);
+    v.ensureCaretVisible();
+    QCoreApplication::processEvents();
+    QCOMPARE(shownFirstLine(note), QString("[!NOTE]"));
+    QVERIFY(v.quoteBars_.first().revealed);
+    // Loading another document resets revealedCallout_ cleanly.
+    load(v, "Plain paragraph.\n\n> [!TIP]\n> Second doc.\n");
+    QCoreApplication::processEvents();
+    QVERIFY(!v.revealedCallout_.isValid());
+    QCOMPARE(shownFirstLine(v.document()->find("[!TIP]").block()), QString("Tip"));
+  }
+  // A code block inside a callout stays tucked inside one unbroken callout box.
+  void calloutWithNestedCodeBlockKeepsOneBox() {
+    const QString source = "> [!TIP] Code\n> Before.\n>\n> ```rust\n> let x = 1;\n> ```\n>\n> After.\n";
+    DocumentView v; load(v, source);
+    QCOMPARE(calloutKinds(v), (QList<int>{2}));
+    QCOMPARE(v.codeBoxes_.size(), 1);
+    const QRectF calloutRect = v.calloutBox(v.quoteBars_.first());
+    const QRectF codeRect = v.codeBoxes_.first().rect;
+    QVERIFY2(codeRect.left() > calloutRect.left(), qPrintable(QString("%1 vs %2").arg(codeRect.left()).arg(calloutRect.left())));
+    QVERIFY2(codeRect.right() < calloutRect.right(), qPrintable(QString("%1 vs %2").arg(codeRect.right()).arg(calloutRect.right())));
+    QVERIFY2(codeRect.top() >= calloutRect.top() && codeRect.bottom() <= calloutRect.bottom(),
+             qPrintable(QString("code [%1,%2] vs callout [%3,%4]").arg(codeRect.top()).arg(codeRect.bottom()).arg(calloutRect.top()).arg(calloutRect.bottom())));
+    QCOMPARE(save(v, source), source);
+  }
+  // #48: a display formula wider than the column shrinks only to 75% and then
+  // scrolls sideways, starting at the column's left edge; inline math still fits.
+  void longDisplayMathScrollsInsteadOfShrinkingAway() {
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n$$\n" + sum + "\n$$\n\nShort $" + sum + "$ inline.\n\n$$\na + b\n$$\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QList<QTextBlock> display;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      if (view.singleMathFragment(block).isValid()) display.append(block);
+    QCOMPARE(display.size(), 2);
+    const QTextBlock longBlock = display.first();
+    const qreal natural = view.overflowingDisplayMathWidth(longBlock);
+    QVERIFY2(natural > view.contentWidth(), qPrintable(QString::number(natural)));
+    QCOMPARE(view.overflowingDisplayMathWidth(display.last()), 0.0);
+    QList<const DocumentView::HorizontalRegion*> scrolling;
+    for (const auto& region : view.horizontalRegions_) if (!region.rounded) scrolling.append(&region);
+    QCOMPARE(scrolling.size(), 1);
+    QVERIFY(qAbs(scrolling.first()->maximum - (natural - view.contentWidth())) < 0.5);
+    const int position = view.singleMathFragment(longBlock).position();
+    const QRectF before = view.mathObjectViewportRect(position);
+    QVERIFY2(qAbs(before.left() - view.contentLeft()) < 1, qPrintable(QString("%1 vs %2").arg(before.left()).arg(view.contentLeft())));
+    view.horizontalOffsets_[scrolling.first()->node] = 1e6;
+    view.rebuildDecorations();
+    const QRectF after = view.mathObjectViewportRect(position);
+    QVERIFY(qAbs(before.left() - after.left() - (natural - view.contentWidth())) < 1);
+    // The inline copy still shrinks to the line.
+    const QTextBlock inlineBlock = view.document()->find(QStringLiteral("Short")).block();
+    for (auto it = inlineBlock.begin(); !it.atEnd(); ++it)
+      if (it.fragment().text() == QString(QChar::ObjectReplacementCharacter))
+        QVERIFY(view.mathObjectSize(it.fragment().charFormat()).width() <= view.contentWidth() + 0.5);
+    QCOMPARE(save(view, source), source);
+  }
+  void nestedLongDisplayMathFitsItsRoom() {
+    // A quote or list cannot scroll a formula sideways, so it must not stop
+    // shrinking at 75% and get its right side clipped.
+    // (At 75% this formula is wider than the whole column; see above.)
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n> $$\n> " + sum + "\n> $$\n\n- item\n\n  $$\n  " + sum + "\n  $$\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QList<QTextBlock> display;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next()) {
+      const QTextFragment math = view.singleMathFragment(block);
+      if (math.isValid() && math.charFormat().boolProperty(QTextFormat::UserProperty + 46)) display.append(block);
+    }
+    QCOMPARE(display.size(), 2);
+    for (const QTextBlock& block : display) {
+      const QTextFragment math = view.singleMathFragment(block);
+      const int position = math.position();
+      QVERIFY(!math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
+      QVERIFY(!view.scrollableDisplayMathBlock(block));
+      QCOMPARE(view.overflowingDisplayMathWidth(block), 0.0);
+      const qreal room = view.mathAvailableWidth(position);
+      QVERIFY2(room < view.contentWidth(), qPrintable(QString::number(room)));
+      const qreal width = view.mathObjectSize(math.charFormat(), position).width();
+      QVERIFY2(width <= room + 0.5, qPrintable(QString("%1 > %2").arg(width).arg(room)));
+      const QRectF rect = view.mathObjectViewportRect(position);
+      QVERIFY2(rect.right() <= view.contentLeft() + view.contentWidth() + 0.5,
+               qPrintable(QString("%1 vs %2").arg(rect.right()).arg(view.contentLeft() + view.contentWidth())));
+    }
+    for (const auto& region : view.horizontalRegions_) QVERIFY(region.rounded);
+    QCOMPARE(save(view, source), source);
+  }
+  void editingWideDisplayMathKeepsHorizontalScroll() {
+    QString sum = "x_{1}";
+    for (int i = 2; i <= 60; ++i) sum += QString(" + x_{%1}").arg(i);
+    const QString source = "Intro.\n\n$$\n" + sum + "\n$$\n\nAfter.\n";
+    DocumentView view; test_helpers::loadDocument(view, source, {}, QSize(640, 900), true, false); view.relayout();
+    QTextBlock longBlock;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next())
+      if (view.singleMathFragment(block).isValid()) longBlock = block;
+    QVERIFY(longBlock.isValid());
+    const int position = view.singleMathFragment(longBlock).position();
+    const auto region = [&]() -> const DocumentView::HorizontalRegion* {
+      for (const auto& r : view.horizontalRegions_) if (!r.rounded) return &r;
+      return nullptr;
+    };
+    QVERIFY(region());
+    const qreal maximum = region()->maximum;
+    QVERIFY(maximum > 48);
+    const qreal scrolled = qRound(maximum / 3);
+    view.horizontalOffsets_[region()->node] = scrolled;
+    view.rebuildDecorations();
+    QCOMPARE(region()->scroll, scrolled);
+    // Committing an unchanged formula and then an edited one: the caret lands
+    // after the one-character formula, which must not drag the view right.
+    for (const QString& tex : {sum, sum + " + y"}) {
+      QVERIFY(view.editMathAt(position));
+      view.setMathEditorText(tex);
+      view.commitMathEditor(true);
+      QCOMPARE(view.cursor_.position(), position + 1);
+      view.relayout();
+      QVERIFY(region());
+      QVERIFY2(qAbs(region()->scroll - scrolled) < 0.5, qPrintable(QString("%1 vs %2 (max %3)").arg(region()->scroll).arg(scrolled).arg(region()->maximum)));
+      QVERIFY(region()->scroll < region()->maximum);
+    }
+    // The edited formula is still the scrollable top-level one.
+    const QTextFragment math = view.singleMathFragment(view.document()->findBlock(position));
+    QVERIFY(math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
+    QCOMPARE(math.charFormat().stringProperty(QTextFormat::UserProperty + 45), sum + " + y");
+    QVERIFY(view.overflowingDisplayMathWidth(view.document()->findBlock(position)) > view.contentWidth());
+  }
+  // Task list checkboxes never spill into negative x coordinates.
+  void taskListMarkerStaysInsideColumn() {
+    const QString source = "- [x] Done item\n- [ ] Open item\n";
+    DocumentView v; load(v, source);
+    for (QTextBlock b = v.document()->begin(); b.isValid(); b = b.next()) {
+      if (!b.blockFormat().hasProperty(QTextFormat::UserProperty + 36)) continue;
+      QVERIFY2(b.blockFormat().leftMargin() + b.blockFormat().textIndent() >= 0.0,
+               qPrintable(QString("margin=%1 indent=%2").arg(b.blockFormat().leftMargin()).arg(b.blockFormat().textIndent())));
+    }
+    QCOMPARE(save(v, source), source);
   }
 };
 QTEST_MAIN(FidelityRegressions)

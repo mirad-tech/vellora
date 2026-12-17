@@ -1,3 +1,4 @@
+#include <QtMath>
 #include <QtTest>
 #include <QtWidgets>
 #include <QNetworkAccessManager>
@@ -17,6 +18,7 @@
 #include "ui_text.h"
 #include "app_update.h"
 #include "update_check.h"
+#include "whats_new.h"
 
 using app_settings::LanguageChoice;
 using app_settings::Preferences;
@@ -29,6 +31,15 @@ using app_settings::ThemeChoice;
 // at once and persist through app_settings (Vellora.ini when portable).
 // Settings is a page in place of the document area, laid out by width.
 // VELLORA_SETTINGS_SHOTS=<folder> saves screenshots of the page and bar.
+namespace {
+// While it lives, the app reports the version the newest notes were written
+// for (what's new); the suite's own version after.
+struct RunningNotesVersion {
+  RunningNotesVersion() { QCoreApplication::setApplicationVersion(whats_new::entries().first().version); }
+  ~RunningNotesVersion() { QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0")); }
+};
+}  // namespace
+
 class SettingsRegressions : public QObject {
   Q_OBJECT
   QTemporaryDir files_;
@@ -501,17 +512,25 @@ class SettingsRegressions : public QObject {
   }
 
   void cardLinkHoverFollowsTheCardCorners() {
-    MainWindow w;
-    w.resize(1000, 700);
-    w.show();
-    w.openSettings();
-    SettingsPage* page = w.settingsPage();
-    QVERIFY(page);
-    QStringList edges;
-    for (auto* button : page->findChildren<QPushButton*>())
-      if (button->property("cardLink").toBool()) edges << button->property("edge").toString();
-    // Homepage, issues, licence: the top and bottom rows round their hover fill.
-    QCOMPARE(edges, (QStringList{QStringLiteral("first"), QString(), QStringLiteral("last")}));
+    auto cardLinkEdges = [] {
+      MainWindow w;
+      w.resize(1000, 700);
+      w.show();
+      w.openSettings();
+      QStringList edges;
+      SettingsPage* page = w.settingsPage();
+      if (!page) return QStringList{QStringLiteral("no settings page")};
+      for (auto* button : page->findChildren<QPushButton*>())
+        if (button->property("cardLink").toBool()) edges << button->property("edge").toString();
+      return edges;
+    };
+    // Homepage, issues, licence: the top and bottom rows round their hover
+    // fill. The suite's own version has no notes, so About has no "更新内容".
+    QCOMPARE(cardLinkEdges(), (QStringList{QStringLiteral("first"), QString(), QStringLiteral("last")}));
+    // With notes for the running version, "更新内容" sits between two rows of
+    // About's first card: square.
+    const RunningNotesVersion version;
+    QCOMPARE(cardLinkEdges(), (QStringList{QString(), QStringLiteral("first"), QString(), QStringLiteral("last")}));
   }
 
   void wideLayoutListsCategoriesBesideContent() {
@@ -1026,6 +1045,54 @@ class SettingsRegressions : public QObject {
     small.autoHideToolbarNow();
     QVERIFY(!small.toolbarHidden());
     QCOMPARE(shortView->viewport()->mapTo(&small, QPoint(0, 0)).y(), shortTop);
+
+    // A slightly longer document whose maximum is between 1x and 2x the bar's
+    // height: scrolling to the bottom stays at the bottom without bouncing or
+    // flickering the bar.
+    const QString mediumPath = files_.filePath(QStringLiteral("just_over_one_page.md"));
+    QString mediumText = QStringLiteral("# Just Over One Page\n\n");
+    for (int i = 0; i < 16; ++i) mediumText += QStringLiteral("Paragraph %1 with a few words to fill a line.\n\n").arg(i);
+    write(mediumPath, mediumText.toUtf8());
+    MainWindow med;
+    med.resize(1100, 700);
+    med.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&med));
+    med.openPath(mediumPath);
+    waitIdle(med);
+    med.setPreferences(prefs);
+    pointAtDocument(med);
+    auto* medView = med.findChild<DocumentView*>();
+    auto* medToolbar = med.findChild<Toolbar*>();
+    QScrollBar* medBar = medView->verticalScrollBar();
+    const int barH = medToolbar->height();
+    // Adjust window height so maximum sits strictly between barH and 2 * barH.
+    const int desiredMax = barH + barH / 2;
+    const int deltaH = medBar->maximum() - desiredMax;
+    med.resize(1100, qMax(420, med.height() + deltaH));
+    QCoreApplication::processEvents();
+    QTRY_VERIFY(medBar->maximum() > barH && medBar->maximum() < 2 * barH);
+    const int targetBottom = medBar->maximum();
+    medBar->setValue(targetBottom);
+    QCoreApplication::processEvents();
+    QCOMPARE(medBar->value(), targetBottom);
+    QVERIFY(!med.toolbarHidden());
+    QVERIFY(medToolbar->isVisible());
+
+    // Scrolling straight to the bottom of a document tall enough to hide the
+    // bar (>= 2x barH): hides once, stays at the bottom (no double-shift or
+    // bounce back), and keeps the text at the same screen position.
+    med.resize(1100, qMax(420, med.height() - barH - 24));
+    QCoreApplication::processEvents();
+    QTRY_VERIFY(medBar->maximum() >= 2 * barH);
+    medBar->setValue(0);
+    QCoreApplication::processEvents();
+    const int tallBottom = medBar->maximum();
+    const int textTopBeforeHide = medView->viewport()->mapTo(&med, QPoint(0, 0)).y() - tallBottom;
+    medBar->setValue(tallBottom);
+    QCoreApplication::processEvents();
+    QVERIFY(med.toolbarHidden());
+    QCOMPARE(medBar->value(), medBar->maximum());
+    QCOMPARE(medView->viewport()->mapTo(&med, QPoint(0, 0)).y() - medBar->value(), textTopBeforeHide);
   }
 
   void autoHideBarNeverCoversTheFloatingSidebar() {
@@ -1388,6 +1455,75 @@ class SettingsRegressions : public QObject {
     QTest::qWait(20);
   }
 
+  // The appearance page has one preview canvas: text size and reading width
+  // both feed it, the value label names the current settings, and switching
+  // either one changes that same preview.
+  void appearancePreviewUsesOneCanvasForBothSettings() {
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1100, 900), false, 50, true));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Appearance);
+    QCoreApplication::processEvents();
+    QTest::qWait(300);  // let the page come in before measuring and grabbing it
+
+    auto* meta = page->findChild<QLabel*>(QStringLiteral("previewMeta"));
+    auto* canvas = page->findChild<QWidget*>(QStringLiteral("readingPreview"));
+    auto* size = page->findChild<SelectBox*>(QStringLiteral("textSizeChoice"));
+    auto* width = page->findChild<SelectBox*>(QStringLiteral("readingWidthChoice"));
+    QVERIFY(meta && canvas && size && width);
+    QVERIFY(!page->findChild<QLabel*>(QStringLiteral("previewText")));
+    QVERIFY(canvas->isVisible());
+    QCOMPARE(meta->text(), QStringLiteral("16 px · 800 px"));
+    shot(&w, QStringLiteral("appearance-preview"));
+
+    const int canvasWidth = canvas->width();
+    const int defaultHeight = canvas->height();
+    size->setCurrent(3);  // Larger
+    QTRY_COMPARE(meta->text(), QStringLiteral("20 px · 800 px"));
+    QCOMPARE(canvas->width(), canvasWidth);
+
+    width->setCurrent(0);  // Narrow
+    QTRY_COMPARE(meta->text(), QStringLiteral("20 px · 680 px"));
+    QCOMPARE(canvas->width(), canvasWidth);
+    QVERIFY2(canvas->height() > defaultHeight, "the larger text and narrower column need more lines");
+    QTest::qWait(100);
+    shot(&w, QStringLiteral("appearance-preview-large-narrow"));
+
+    // The painted paragraph is still exposed to assistive technology.
+    QVERIFY(!canvas->accessibleName().isEmpty());
+    QVERIFY(!canvas->accessibleDescription().isEmpty());
+    QVERIFY2(clipped(page).isEmpty(), qPrintable(clipped(page).join(QLatin1Char('\n'))));
+
+    // A narrow settings column with Larger + Narrow wraps tighter and keeps
+    // painted text clipped inside the reading column, leaving outer margins clean.
+    Preferences narrowPrefs;
+    narrowPrefs.textSize = TextSize::Larger;
+    narrowPrefs.readingWidth = ReadingWidth::Narrow;
+    SettingsPage narrowPage(narrowPrefs);
+    narrowPage.resize(300, 700);
+    narrowPage.show();
+    narrowPage.setCurrentCategory(SettingsPage::Appearance);
+    QCoreApplication::processEvents();
+    auto* narrowCanvas = narrowPage.findChild<QWidget*>(QStringLiteral("readingPreview"));
+    QVERIFY(narrowCanvas);
+    QTRY_VERIFY(narrowCanvas->width() > 0 && narrowCanvas->width() < canvasWidth);
+    QTRY_VERIFY2(narrowCanvas->height() > canvas->height(), "narrower canvas wraps into more lines");
+    QCoreApplication::processEvents();
+    const QImage narrowShot = narrowCanvas->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+    const qreal dpr = narrowShot.devicePixelRatio();
+    const int columnPx = qRound(680.0 * (narrowCanvas->width() / 1000.0) * dpr);
+    const int leftMarginPx = qMax(0, (narrowShot.width() - columnPx) / 2 - qCeil(4 * dpr));
+    const int rightStartPx = qMin(narrowShot.width(), (narrowShot.width() + columnPx) / 2 + qCeil(4 * dpr));
+    QVERIFY(leftMarginPx > qCeil(6 * dpr) && rightStartPx < narrowShot.width() - qCeil(6 * dpr));
+    const QRgb marginColor = narrowShot.pixel(qCeil(4 * dpr), narrowShot.height() / 2);
+    for (int y = qCeil(6 * dpr); y < narrowShot.height() - qCeil(6 * dpr); y += 2) {
+      QCOMPARE(narrowShot.pixel(leftMarginPx - 1, y), marginColor);
+      QCOMPARE(narrowShot.pixel(rightStartPx, y), marginColor);
+    }
+  }
+
   // At 150 % the open menu's rows (33 px apart, half a device pixel) keep
   // hard edges: down a column between the label and the check every device
   // row is the card or the highlight, never a half-tone of the two, for each
@@ -1616,6 +1752,558 @@ class SettingsRegressions : public QObject {
     page.setUpdateInstallable(false);
     page.setUpdateState(SettingsPage::UpdateState::NewVersion, QStringLiteral("9.0.0"));
     QCOMPARE(button->text(), ui::tr("查看新版本"));
+  }
+
+  // -------------------------------------------------------------- what's new
+  // Once after an update, a card with the new version's notes (whats_new.h).
+
+  static QString notesVersion() { return whats_new::entries().first().version; }
+  static WhatsNewDialog* whatsNewCard(QWidget* host) {
+    for (auto* card : host->window()->findChildren<WhatsNewDialog*>())
+      if (card->isVisible()) return card;
+    return nullptr;
+  }
+  // Calls `open` (which shows the card and waits for it) and does `act` on
+  // the card as soon as it is up. Whatever happens, the card is gone in 5 s.
+  static void whileWhatsNewIsUp(QWidget* host, std::function<void(WhatsNewDialog*)> act,
+                                const std::function<void()>& open) {
+    auto* poll = new QTimer(host);
+    poll->setInterval(20);
+    connect(poll, &QTimer::timeout, host, [host, poll, act] {
+      if (auto* card = whatsNewCard(host)) {
+        poll->stop();
+        poll->deleteLater();
+        act(card);
+      }
+    });
+    poll->start();
+    QTimer::singleShot(5000, host, [host] {
+      if (auto* card = whatsNewCard(host)) card->close();
+    });
+    open();
+  }
+
+
+  void whatsNewComesUpOnceAfterAnUpdateOnly() {
+    const QString version = notesVersion();
+    QVERIFY(whats_new::entryFor(version).isValid());
+    QSettings settings;
+    // A fresh install: nothing shows, and this version counts as seen.
+    QVERIFY(settings.allKeys().isEmpty());
+    QVERIFY(!whats_new::checkAtStartup(settings, version));
+    QCOMPARE(whats_new::lastSeen(settings), version);
+    QVERIFY(!whats_new::checkAtStartup(settings, version));
+    // An update from a version that recorded one: it shows, and deciding
+    // records nothing (only "不再显示" does).
+    whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    QVERIFY(whats_new::checkAtStartup(settings, version));
+    QVERIFY(whats_new::checkAtStartup(settings, version));
+    QCOMPARE(whats_new::lastSeen(settings), QStringLiteral("0.0.1"));
+    // An update from before "what's new": settings, but no version recorded.
+    settings.clear();
+    settings.setValue(QStringLiteral("window/geometry"), QByteArray("x"));
+    QVERIFY(whats_new::checkAtStartup(settings, version));
+    // A release without notes, and a downgrade, show nothing.
+    whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    QVERIFY(!whats_new::checkAtStartup(settings, QStringLiteral("99.0.0")));
+    whats_new::markSeen(settings, QStringLiteral("99.0.0"));
+    QVERIFY(!whats_new::checkAtStartup(settings, version));
+    QCOMPARE(whats_new::releaseNotesUrl(QStringLiteral("0.5.0")),
+             QUrl(QStringLiteral("https://github.com/mirad-tech/vellora/releases/tag/v0.5.0")));
+  }
+
+  void whatsNewDontShowAgainRecordsTheVersion() {
+    const RunningNotesVersion version;
+    {
+      QSettings settings;
+      whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+    bool shown = false, acted = false;
+    whileWhatsNewIsUp(&w, [&acted](WhatsNewDialog* card) {
+      acted = true;
+      QTest::mouseClick(card->dontShowAgainButton(), Qt::LeftButton);
+    }, [&] { shown = w.showWhatsNew(); });
+    QVERIFY(shown);
+    QVERIFY(acted);
+    QTRY_VERIFY(!whatsNewCard(&w));
+    QSettings settings;
+    QCOMPARE(whats_new::lastSeen(settings), notesVersion());
+    QVERIFY(!whats_new::checkAtStartup(settings, notesVersion()));
+  }
+
+  void whatsNewClosedAnyOtherWayRecordsNothing() {
+    const RunningNotesVersion version;
+    {
+      QSettings settings;
+      whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+    // ×
+    bool shown = false;
+    whileWhatsNewIsUp(&w, [](WhatsNewDialog* card) { QTest::mouseClick(card->closeButton(), Qt::LeftButton); },
+                      [&] { shown = w.showWhatsNew(); });
+    QVERIFY(shown);
+    QTRY_VERIFY(!whatsNewCard(&w));
+    {
+      QSettings settings;
+      QCOMPARE(whats_new::lastSeen(settings), QStringLiteral("0.0.1"));
+      QVERIFY(whats_new::checkAtStartup(settings, notesVersion()));
+    }
+    // Esc, and a click on the dimming outside the card.
+    const whats_new::Entry entry = whats_new::entryFor(notesVersion());
+    whats_new::Result result = whats_new::DontShowAgain;
+    whileWhatsNewIsUp(&w, [](WhatsNewDialog* card) { QTest::keyClick(card->dontShowAgainButton(), Qt::Key_Escape); },
+                      [&] { result = whats_new::show(&w, entry); });
+    QCOMPARE(result, whats_new::Closed);
+    result = whats_new::DontShowAgain;
+    whileWhatsNewIsUp(&w, [](WhatsNewDialog* card) {
+      QTest::mouseClick(card->parentWidget(), Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+    }, [&] { result = whats_new::show(&w, entry); });
+    QCOMPARE(result, whats_new::Closed);
+    // A click on the card itself (not a button) keeps it open.
+    bool stayed = false;
+    whileWhatsNewIsUp(&w, [&stayed](WhatsNewDialog* card) {
+      QTest::mouseClick(card, Qt::LeftButton, Qt::NoModifier, QPoint(card->width() / 2, card->height() / 2));
+      QCoreApplication::processEvents();
+      stayed = card->isVisible();
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { whats_new::show(&w, entry); });
+    QVERIFY(stayed);
+    QSettings settings;
+    QCOMPARE(whats_new::lastSeen(settings), QStringLiteral("0.0.1"));
+  }
+
+  void whatsNewMatchesTheDesignInBothThemes() {
+    QVERIFY(ui_language::apply(*qApp, ui_language::Language::Chinese));
+    const whats_new::Entry entry = whats_new::entryFor(notesVersion());
+    for (const auto mode : {theme::Mode::Light, theme::Mode::Dark}) {
+      theme::setMode(mode);
+      const bool dark = mode == theme::Mode::Dark;
+      MainWindow w;
+      VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+      QStringList problems;
+      whileWhatsNewIsUp(&w, [&](WhatsNewDialog* card) {
+        QTest::qWait(kSurfaceMotionMs + 150);  // the way in has finished
+        if (card->width() != 480) problems << QStringLiteral("width %1").arg(card->width());
+        if (card->property("velloraCardRadius").toInt() != 12) problems << QStringLiteral("card radius");
+        // A quiet eyebrow with the running version; no pill, no icon tiles.
+        if (card->findChild<QLabel*>(QStringLiteral("whatsNewEyebrow"))->text() !=
+            ui::tr("Vellora %1 更新内容").arg(notesVersion()))
+          problems << QStringLiteral("eyebrow");
+        if (card->findChild<QLabel*>(QStringLiteral("whatsNewVersion")) ||
+            card->findChild<QLabel*>(QStringLiteral("whatsNewIcon")))
+          problems << QStringLiteral("pill or icon tiles");
+        if (card->findChildren<QWidget*>(QStringLiteral("whatsNewDot")).size() != entry.features.size())
+          problems << QStringLiteral("a dot per feature");
+        problems << clipped(card);
+        const QPixmap shot = w.grab();
+        const QImage image = shot.toImage();
+        const qreal ratio = shot.devicePixelRatio();
+        auto at = [&](QWidget* widget, QPoint p) {
+          const QPoint q = widget->mapTo(&w, p);
+          return QColor(image.pixel(qRound(q.x() * ratio), qRound(q.y() * ratio)));
+        };
+        // The card's surface, the dimming beside it and the primary fill.
+        const QColor surface = at(card, QPoint(card->width() / 2, card->height() - 4));
+        const QColor dimmed = at(card->parentWidget(), QPoint(6, card->parentWidget()->height() / 2));
+        auto* primary = card->dontShowAgainButton();
+        const QColor fill = at(primary, QPoint(4, primary->height() / 2));
+        if (surface != theme::raised())
+          problems << QStringLiteral("surface %1, expected %2").arg(surface.name(), theme::raised().name());
+        // No header band: the top of the card is the card's surface too.
+        const QColor top = at(card, QPoint(card->width() / 2, 6));
+        if (top != theme::raised()) problems << QStringLiteral("header band %1").arg(top.name());
+        // Each feature's dot is solid, in the text colour.
+        auto* dot = card->findChild<QWidget*>(QStringLiteral("whatsNewDot"));
+        const QColor dotColor = at(dot, QPoint(4 + 3, dot->height() / 2));
+        if (qAbs(dotColor.lightness() - theme::text().lightness()) > 40)
+          problems << QStringLiteral("dot %1").arg(dotColor.name());
+        if (dark ? fill.lightness() < 200 : fill.lightness() > 40)
+          problems << QStringLiteral("primary fill %1").arg(fill.name());
+        if (!dark && dimmed.lightness() >= surface.lightness() - 20)
+          problems << QStringLiteral("dimming %1 vs card %2").arg(dimmed.name(), surface.name());
+        if (dark && surface.lightness() > 60) problems << QStringLiteral("dark surface %1").arg(surface.name());
+        test_helpers::saveEnvScreenshot("VELLORA_WHATS_NEW_SHOTS", &w,
+                                        dark ? QStringLiteral("whatsnew-dark.png") : QStringLiteral("whatsnew-light.png"));
+        QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+      }, [&] { whats_new::show(&w, entry); });
+      QVERIFY2(problems.isEmpty(), qPrintable((dark ? QStringLiteral("dark: ") : QStringLiteral("light: ")) +
+                                              problems.join(QStringLiteral("; "))));
+    }
+    theme::setMode(theme::Mode::System);
+  }
+
+  void whatsNewScrollsInASmallWindow() {
+    const whats_new::Entry entry = whats_new::entryFor(notesVersion());
+    QWidget host;
+    host.resize(420, 300);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QStringList problems;
+    int scrolledTo = 0;
+    whileWhatsNewIsUp(&host, [&](WhatsNewDialog* card) {
+      QTest::qWait(kSurfaceMotionMs + 150);  // the way in has finished
+      if (!host.rect().contains(QRect(card->mapTo(&host, QPoint(0, 0)), card->size())))
+        problems << QStringLiteral("card %1x%2 outside the window").arg(card->width()).arg(card->height());
+      auto* bar = card->body()->verticalScrollBar();
+      if (bar->maximum() <= 0 || !bar->isVisible()) problems << QStringLiteral("body does not scroll");
+      if (!card->dontShowAgainButton()->isVisible() || !card->closeButton()->isVisible())
+        problems << QStringLiteral("controls hidden");
+      problems << clipped(card);
+      QTest::keyClick(card->dontShowAgainButton(), Qt::Key_PageDown);
+      scrolledTo = bar->value();
+      test_helpers::saveEnvScreenshot("VELLORA_WHATS_NEW_SHOTS", &host, QStringLiteral("whatsnew-small.png"));
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { whats_new::show(&host, entry); });
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
+    QVERIFY(scrolledTo > 0);
+  }
+
+  void whatsNewIsTranslatedAndLinksToTheRelease() {
+    // init() applies the system's language, English on most CI machines.
+    QVERIFY(ui_language::apply(*qApp, ui_language::Language::Chinese));
+    const whats_new::Entry chinese = whats_new::entryFor(notesVersion());
+    QVERIFY(ui_language::apply(*qApp, ui_language::Language::English));
+    const auto restore = qScopeGuard([] {
+      ui_language::apply(*qApp, ui_language::Language::Chinese);
+      setUrlOpenerForTesting({});
+    });
+    const whats_new::Entry entry = whats_new::entryFor(notesVersion());
+    QVERIFY(entry.title != chinese.title);
+    QList<QUrl> opened;
+    setUrlOpenerForTesting([&opened](const QUrl& url) { opened << url; return true; });
+    QWidget host;
+    host.resize(900, 700);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QStringList problems;
+    whileWhatsNewIsUp(&host, [&](WhatsNewDialog* card) {
+      if (card->dontShowAgainButton()->text() != QStringLiteral("Don't show again")) problems << QStringLiteral("primary");
+      if (card->releaseNotesButton()->text() != QStringLiteral("View full release notes")) problems << QStringLiteral("link");
+      if (card->findChild<QLabel*>(QStringLiteral("whatsNewEyebrow"))->text() !=
+          QStringLiteral("What's new in Vellora %1").arg(notesVersion()))
+        problems << QStringLiteral("eyebrow");
+      if (card->closeButton()->accessibleName() != QStringLiteral("Close")) problems << QStringLiteral("close name");
+      static const QRegularExpression han(QStringLiteral("[\\x{3000}-\\x{303f}\\x{4e00}-\\x{9fff}\\x{ff00}-\\x{ffef}]"));
+      for (auto* label : card->findChildren<QLabel*>())
+        if (han.match(label->text()).hasMatch()) problems << QStringLiteral("Chinese left: ") + label->text();
+      problems << clipped(card);
+      QTest::qWait(kSurfaceMotionMs + 150);
+      test_helpers::saveEnvScreenshot("VELLORA_WHATS_NEW_SHOTS", &host, QStringLiteral("whatsnew-en.png"));
+      QTest::mouseClick(card->releaseNotesButton(), Qt::LeftButton);
+      if (!card->isVisible()) problems << QStringLiteral("the link closed the card");
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { whats_new::show(&host, entry); });
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
+    QCOMPARE(opened, QList<QUrl>{whats_new::releaseNotesUrl(notesVersion())});
+  }
+
+  void aboutOpensWhatsNew() {
+    const RunningNotesVersion version;
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::About);
+    QCoreApplication::processEvents();
+    auto* row = page->findChild<QPushButton*>(QStringLiteral("whatsNewRow"));
+    QVERIFY(row);
+    QVERIFY(row->isVisible());
+    QCOMPARE(row->text(), ui::tr("更新内容"));
+    bool acted = false;
+    whileWhatsNewIsUp(&w, [&acted](WhatsNewDialog* card) {
+      acted = true;
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { row->click(); });
+    QTRY_VERIFY(acted);
+    QTRY_VERIFY(!whatsNewCard(&w));
+    // A test window never writes the store, whatever was pressed.
+    QSettings settings;
+    QVERIFY(whats_new::lastSeen(settings).isEmpty());
+    QVERIFY(w.settingsPage());
+  }
+
+  void whatsNewNeverOffersNotesForALaterRelease() {
+    const QString newest = notesVersion();
+    // A build older than every entry (0.4.2, or the suite's own 0.2.0) has
+    // no notes: never the newer release's.
+    QVERIFY(!whats_new::latestUpTo(QStringLiteral("0.4.2")).isValid());
+    QVERIFY(!whats_new::latestUpTo(QCoreApplication::applicationVersion()).isValid());
+    QVERIFY(!whats_new::latestUpTo(QString()).isValid());
+    QVERIFY(!whats_new::latestUpTo(QStringLiteral("nightly")).isValid());
+    QCOMPARE(whats_new::latestUpTo(newest).version, newest);
+    QCOMPARE(whats_new::latestUpTo(QStringLiteral("99.0.0")).version, newest);
+    // So the window opens no card, and About has no row for one.
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+    bool shown = true, appeared = false;
+    whileWhatsNewIsUp(&w, [&appeared](WhatsNewDialog* card) {
+      appeared = true;
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { shown = w.showWhatsNew(); });
+    QVERIFY(!shown);
+    QVERIFY(!appeared);
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::About);
+    QVERIFY(!page->findChild<QPushButton*>(QStringLiteral("whatsNewRow")));
+  }
+
+  void whatsNewMatchesVersionsAsTheUpdateCheckDoes() {
+    const QString newest = notesVersion();
+    QCOMPARE(whats_new::entryFor(QStringLiteral("v") + newest).version, newest);
+    QCOMPARE(whats_new::entryFor(newest + QStringLiteral(".0")).version, newest);
+    // A pre-release of it is older than the release (update_check), so it
+    // has no notes of its own yet; nor has text that is no version.
+    const QString preRelease = newest + QStringLiteral("-rc1");
+    QCOMPARE(update_check::compareVersions(preRelease, newest), -1);
+    QVERIFY(!whats_new::entryFor(preRelease).isValid());
+    QVERIFY(whats_new::latestUpTo(preRelease).version != newest);
+    QVERIFY(!whats_new::entryFor(QString()).isValid());
+    QVERIFY(!whats_new::entryFor(QStringLiteral("nightly")).isValid());
+    // The startup check agrees: the pre-release shows nothing, the release does.
+    QSettings settings;
+    whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    QVERIFY(!whats_new::checkAtStartup(settings, preRelease));
+    QVERIFY(whats_new::checkAtStartup(settings, newest));
+  }
+
+  void whatsNewOnAPatchReleaseNamesTheNotesOwnVersion() {
+    const QString newest = notesVersion();
+    QVector<int> parts = update_check::parseVersion(newest);
+    while (parts.size() < 3) parts << 0;
+    const QString patch = QStringLiteral("%1.%2.%3").arg(parts.at(0)).arg(parts.at(1)).arg(parts.at(2) + 1);
+    QCoreApplication::setApplicationVersion(patch);
+    const auto restore = qScopeGuard([] {
+      QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+      setUrlOpenerForTesting({});
+    });
+    QVERIFY(!whats_new::entryFor(patch).isValid());
+    QCOMPARE(whats_new::latestUpTo(patch).version, newest);
+    QList<QUrl> opened;
+    setUrlOpenerForTesting([&opened](const QUrl& url) { opened << url; return true; });
+    {
+      QSettings settings;
+      whats_new::markSeen(settings, QStringLiteral("0.0.1"));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(900, 640), false, 50, true));
+    QString eyebrow, tip;
+    bool shown = false;
+    whileWhatsNewIsUp(&w, [&](WhatsNewDialog* card) {
+      eyebrow = card->findChild<QLabel*>(QStringLiteral("whatsNewEyebrow"))->text();
+      tip = card->releaseNotesButton()->toolTip();
+      QTest::mouseClick(card->releaseNotesButton(), Qt::LeftButton);
+      QTest::mouseClick(card->dontShowAgainButton(), Qt::LeftButton);
+    }, [&] { shown = w.showWhatsNew(); });
+    QVERIFY(shown);
+    QTRY_VERIFY(!whatsNewCard(&w));
+    // The card names the notes' release and links to its page...
+    QCOMPARE(eyebrow, ui::tr("Vellora %1 更新内容").arg(newest));
+    QCOMPARE(tip, whats_new::releaseNotesUrl(newest).toString());
+    QCOMPARE(opened, QList<QUrl>{whats_new::releaseNotesUrl(newest)});
+    // ...while "不再显示" records the version that is running.
+    QSettings settings;
+    QCOMPARE(whats_new::lastSeen(settings), patch);
+  }
+
+  void whatsNewFreshInstallIgnoresFallbackStores() {
+    // A key only in a store QSettings falls back on (here the organisation's
+    // file; on macOS the system's NSGlobalDomain) is not the app's own.
+    QSettings organisation(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName());
+    const auto cleanup = qScopeGuard([&organisation] {
+      organisation.clear();
+      organisation.sync();
+    });
+    organisation.setValue(QStringLiteral("AppleLocale"), QStringLiteral("en_US"));
+    organisation.sync();
+    const QString version = notesVersion();
+    {
+      QSettings settings;
+      QVERIFY(settings.fallbacksEnabled());
+      QVERIFY(settings.allKeys().contains(QStringLiteral("AppleLocale")));
+      // Still a fresh install: nothing shows, this version counts as seen,
+      // and the store's fallbacks are on again afterwards.
+      QVERIFY(!whats_new::checkAtStartup(settings, version));
+      QCOMPARE(whats_new::lastSeen(settings), version);
+      QVERIFY(settings.fallbacksEnabled());
+      QVERIFY(settings.allKeys().contains(QStringLiteral("AppleLocale")));
+    }
+    clearStore();
+    {
+      // A store whose fallbacks were off keeps them off.
+      QSettings settings;
+      settings.setFallbacksEnabled(false);
+      QVERIFY(!whats_new::checkAtStartup(settings, version));
+      QCOMPARE(whats_new::lastSeen(settings), version);
+      QVERIFY(!settings.fallbacksEnabled());
+    }
+  }
+
+  void whatsNewEyebrowStaysClearOfCloseInANarrowWindow() {
+    const auto restore = qScopeGuard([] { ui_language::apply(*qApp, ui_language::Language::Chinese); });
+    QStringList problems;
+    for (const auto language : {ui_language::Language::Chinese, ui_language::Language::English}) {
+      QVERIFY(ui_language::apply(*qApp, language));
+      const whats_new::Entry entry = whats_new::entryFor(notesVersion());
+      for (const int width : {240, 300, 900}) {
+        QWidget host;
+        host.resize(width, 480);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        whileWhatsNewIsUp(&host, [&](WhatsNewDialog* card) {
+          QTest::qWait(kSurfaceMotionMs + 150);  // the way in has finished
+          auto* eyebrow = card->findChild<QLabel*>(QStringLiteral("whatsNewEyebrow"));
+          auto* close = card->closeButton();
+          const QRect text(eyebrow->mapTo(card, QPoint(0, 0)), eyebrow->size());
+          const QRect cross(close->mapTo(card, QPoint(0, 0)), close->size());
+          // The eyebrow's lines are laid out in its own width: it ends left of ×.
+          if (text.right() >= cross.left())
+            problems << QStringLiteral("%1 px: eyebrow ends at %2, × starts at %3")
+                            .arg(width).arg(text.right()).arg(cross.left());
+          // And is tall enough for the lines it wraps into at that width.
+          if (eyebrow->height() < eyebrow->heightForWidth(eyebrow->width()))
+            problems << QStringLiteral("%1 px: eyebrow clipped").arg(width);
+          QTest::mouseClick(close, Qt::LeftButton);
+        }, [&] { whats_new::show(&host, entry); });
+      }
+    }
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
+  }
+
+  // The 12.5 px "还有这些" line is set in points at the card's own DPI (its
+  // window's screen), not at the parentless body's fallback, and is set
+  // again when the window moves to another screen.
+  void whatsNewSmallLineFollowsTheWindowsScreen() {
+    QWidget host;
+    host.resize(900, 640);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QStringList problems;
+    whileWhatsNewIsUp(&host, [&](WhatsNewDialog* card) {
+      auto* more = card->findChild<QLabel*>(QStringLiteral("whatsNewMore"));
+      if (!more) {
+        problems << QStringLiteral("no whatsNewMore line");
+      } else {
+        const qreal expected = 12.5 * 72.0 / card->logicalDpiY();
+        if (!qFuzzyCompare(more->font().pointSizeF(), expected))
+          problems << QStringLiteral("line at %1 pt, card DPI wants %2 pt").arg(more->font().pointSizeF()).arg(expected);
+        // Moved to another screen: the line is set again for it.
+        QFont wrong = more->font();
+        wrong.setPointSizeF(30);
+        more->setFont(wrong);
+        if (QWindow* handle = host.windowHandle()) {
+          emit handle->screenChanged(handle->screen());
+          if (!qFuzzyCompare(more->font().pointSizeF(), expected))
+            problems << QStringLiteral("after a screen change the line is %1 pt").arg(more->font().pointSizeF());
+          if (more->height() < more->heightForWidth(more->width()))
+            problems << QStringLiteral("line clipped after a screen change");
+        } else {
+          problems << QStringLiteral("host has no window handle");
+        }
+      }
+      QTest::mouseClick(card->closeButton(), Qt::LeftButton);
+    }, [&] { whats_new::show(&host, whats_new::entryFor(notesVersion())); });
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
+  }
+
+  void whatsNewRowIconFollowsTheTheme() {
+    const RunningNotesVersion version;
+    const QString chevron = QStringLiteral("<path d='M8 6l4 4-4 4'/>");
+    auto image = [](const QIcon& icon) { return icon.pixmap(QSize(14, 14)).toImage(); };
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    Preferences light;
+    light.theme = ThemeChoice::Light;
+    w.setPreferences(light);
+    QCoreApplication::processEvents();
+    w.openSettings();
+    QVERIFY(w.settingsPage());
+    auto* row = w.settingsPage()->findChild<QPushButton*>(QStringLiteral("whatsNewRow"));
+    QVERIFY(row);
+    const QImage lightIcon = image(row->icon());
+    QCOMPARE(lightIcon, image(chromeStrokeIcon(chevron)));
+    Preferences dark;
+    dark.theme = ThemeChoice::Dark;
+    w.setPreferences(dark);
+    QCoreApplication::processEvents();
+    QVERIFY(theme::isDark());
+    QVERIFY(w.settingsPage());
+    row = w.settingsPage()->findChild<QPushButton*>(QStringLiteral("whatsNewRow"));
+    QVERIFY(row);
+    // Redrawn in the dark theme's colour, like the page's other icons.
+    QCOMPARE(image(row->icon()), image(chromeStrokeIcon(chevron)));
+    QVERIFY(image(row->icon()) != lightIcon);
+    theme::setMode(theme::Mode::System);
+  }
+
+  // The offscreen platform has a single screen, so the placement rules are
+  // checked on made-up layouts. Seen on Windows, Qt 6.12.1: no saved geometry,
+  // the cursor on a 150% monitor beside a 100% one, and Qt's own placement
+  // put the window at (-1281, -31), off every screen.
+  void windowPlacementKeepsTheTitleBarOnAScreen() {
+    using namespace window_placement;
+    const QRect scaled(0, 0, 1707, 1019);       // 2560x1600 at 150%, taskbar off
+    const QRect plain(1707, 0, 2560, 1400);     // 2560x1440 at 100%
+    const QList<QRect> screens{scaled, plain};
+    auto inside = [](const QRect& rect, const QRect& screen) {
+      return screen.adjusted(kMargin, kMargin + kTitleBar, -kMargin, -kMargin).contains(rect);
+    };
+
+    // A first launch: 820x900 centred on the cursor's screen, shrunk on a small one.
+    const QRect first = centered(QSize(820, 900), plain);
+    QCOMPARE(first.size(), QSize(820, 900));
+    QVERIFY(inside(first, plain));
+    QVERIFY(qAbs(first.center().x() - plain.center().x()) <= 1);
+    const QRect small(0, 0, 1280, 680);
+    const QRect fitted = centered(QSize(820, 900), small);
+    QCOMPARE(fitted.width(), 820);
+    QCOMPARE(fitted.height(), 680 - 2 * kMargin - kTitleBar);
+    QVERIFY(inside(fitted, small));
+    QVERIFY(titleBarVisible(fitted, {small}));
+
+    // Restored where it was: on screen, or only partly (the title bar shows), left alone.
+    const QRect onScreen(300, 120, 820, 900);
+    QCOMPARE(keepVisible(onScreen, screens, QPoint(10, 10)), onScreen);
+    const QRect hangingOff(1500, 400, 820, 900);  // across both screens and the bottom edge
+    QCOMPARE(keepVisible(hangingOff, screens, QPoint(10, 10)), hangingOff);
+
+    // The reported position: brought onto the cursor's screen, centred there.
+    const QRect lost(-1273, 0, 820, 900);
+    QVERIFY(!titleBarVisible(lost, screens));
+    const QRect back = keepVisible(lost, screens, plain.center());
+    QCOMPARE(back.size(), lost.size());
+    QVERIFY(inside(back, plain));
+    QVERIFY(titleBarVisible(back, screens));
+    // With the cursor on no screen, the nearest screen takes it.
+    QVERIFY(inside(keepVisible(lost, screens, QPoint(-5000, -5000)), scaled));
+    const QRect farRight(9000, 200, 820, 900);
+    QVERIFY(inside(keepVisible(farRight, screens, QPoint(-5000, -5000)), plain));
+
+    // Title bar above the top edge: moved down just enough, x kept.
+    const QRect tooHigh(400, 5, 820, 900);
+    QVERIFY(!titleBarVisible(tooHigh, screens));
+    const QRect lowered = keepVisible(tooHigh, screens, QPoint(10, 10));
+    QCOMPARE(lowered.left(), 400);
+    QCOMPARE(lowered.top(), kMargin + kTitleBar);
+    QVERIFY(titleBarVisible(lowered, screens));
+
+    // A window from a bigger monitor that is gone: shrunk to fit the one left.
+    const QRect huge(-3000, -200, 2400, 1500);
+    const QRect shrunk = keepVisible(huge, {scaled}, QPoint(10, 10));
+    QVERIFY(inside(shrunk, scaled));
+    QVERIFY(titleBarVisible(shrunk, {scaled}));
+    // No screens at all (nothing to measure against): left as it is.
+    QCOMPARE(keepVisible(lost, {}, QPoint()), lost);
   }
 
 };

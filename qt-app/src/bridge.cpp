@@ -38,6 +38,7 @@ char* vellora_inspect_link(const char* documentPath, const char* href);
 char* vellora_open_link(const char* documentPath, const char* href);
 char* vellora_session_matches(const char* path);
 char* vellora_rename(const char* path, const char* newName);
+char* vellora_inspect_rename(const char* path, const char* newName);
 char* vellora_create_markdown(const char* directory, const char* name);
 char* vellora_remove_empty_markdown(const char* path);
 char* vellora_inspect_move(const char* path, const char* directory, const uint8_t* draft, size_t draftLen,
@@ -48,6 +49,12 @@ char* vellora_delete_entry(const char* path, int permanent, int (*remove)(const 
 char* vellora_version();
 char* vellora_set_language(const char* tag);
 char* vellora_splice_text_n(const uint8_t* content, size_t contentLen, const char* edits);
+char* vellora_wiki_scan_n(const uint8_t* content, size_t contentLen);
+char* vellora_wiki_list(const char* root);
+char* vellora_wiki_read(const char* path);
+char* vellora_wiki_headings(const char* path);
+char* vellora_wiki_rewrite_n(const uint8_t* content, size_t contentLen, const char* edits);
+char* vellora_wiki_rewrite_file(const char* path, const char* edits);
 void vellora_free(char* pointer);
 }
 
@@ -273,9 +280,29 @@ QJsonObject spliceSegments(const QString& content, const QJsonArray& edits) {
   return consume(vellora_splice_text_n(bytes(draft), length(draft), payload.constData()));
 }
 
+QJsonObject wikiScan(const QString& markdown) {
+  const QByteArray content = utf8(markdown);
+  return consume(vellora_wiki_scan_n(bytes(content), length(content)));
+}
+QJsonObject wikiList(const QString& root) { return consume(vellora_wiki_list(utf8(root).constData())); }
+QJsonObject wikiRead(const QString& path) { return consume(vellora_wiki_read(utf8(path).constData())); }
+QJsonObject wikiHeadings(const QString& path) { return consume(vellora_wiki_headings(utf8(path).constData())); }
+QJsonObject wikiRewrite(const QString& markdown, const QJsonArray& edits) {
+  const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
+  const QByteArray content = utf8(markdown);
+  return consume(vellora_wiki_rewrite_n(bytes(content), length(content), payload.constData()));
+}
+QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits) {
+  const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
+  return consume(vellora_wiki_rewrite_file(utf8(path).constData(), payload.constData()));
+}
+
 QJsonObject sessionMatches(const QString& path) { return consume(vellora_session_matches(utf8(path).constData())); }
 QJsonObject renameEntry(const QString& path, const QString& newName) {
   return consume(vellora_rename(utf8(path).constData(), utf8(newName).constData()));
+}
+QJsonObject inspectRename(const QString& path, const QString& newName) {
+  return consume(vellora_inspect_rename(utf8(path).constData(), utf8(newName).constData()));
 }
 QJsonObject createMarkdown(const QString& directory, const QString& name) {
   return consume(vellora_create_markdown(utf8(directory).constData(), utf8(name).constData()));

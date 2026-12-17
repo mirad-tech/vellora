@@ -24,7 +24,7 @@
 namespace shortcuts {
 
 enum class Action {
-  Open, Save, Export, Settings, ToggleMode, ToggleSidebar, RevealFile,
+  Open, Save, Export, Settings, ToggleMode, ToggleSidebar, RevealFile, Backlinks,
   Find, Replace,
   Bold, Italic, InlineCode, Strike, Math, Quote, CodeBlock, OrderedList, BulletList,
   Paragraph, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
@@ -58,6 +58,8 @@ inline const ActionSpec& spec(Action action) {
       {"toggleMode", Group::FileAndWindow, [] { return ui::tr("切换文档 / 源码"); }, QKeyCombination(Qt::Key_F6)},
       {"toggleSidebar", Group::FileAndWindow, [] { return ui::tr("显示或隐藏侧边栏"); }, ctrl | Qt::Key_Backslash},
       {"revealFile", Group::FileAndWindow, [] { return ui::tr("在侧边栏显示文件"); }, (ctrl | shift) | Qt::Key_R},
+      // Ctrl+Shift+B is the quote format below.
+      {"backlinks", Group::FileAndWindow, [] { return ui::tr("查看反向链接"); }, (ctrl | shift) | Qt::Key_L},
       {"find", Group::Find, [] { return ui::tr("查找"); }, ctrl | Qt::Key_F},
       {"replace", Group::Find, [] { return ui::tr("替换"); }, ctrl | Qt::Key_H},
       {"bold", Group::Format, [] { return ui::tr("粗体"); }, ctrl | Qt::Key_B},

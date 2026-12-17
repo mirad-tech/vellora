@@ -16,6 +16,7 @@ pub mod model;
 pub mod outline;
 pub mod parse;
 pub mod preview;
+pub mod wikilink;
 
 pub use edit::splice_markdown;
 pub use model::{

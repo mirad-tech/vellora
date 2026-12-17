@@ -28,6 +28,11 @@
 在配置好 MSVC/Windows SDK 环境后，在独立输出目录执行：
 
 ```powershell
+# 共享的文档视图源文件先编成静态库，放在套件输出目录的同级 test-lib-docview 下
+cd <build-root>/test-lib-docview
+qmake <repo>/qt-app/tests/test_lib_docview.pro CONFIG+=release BRIDGE_DIR=<bridge-directory>
+nmake /NOLOGO
+cd <build-root>/accessibility-tests
 qmake <repo>/qt-app/tests/accessibility_regressions.pro CONFIG+=release BRIDGE_DIR=<bridge-directory>
 nmake /NOLOGO
 $env:QT_QPA_PLATFORM = 'offscreen'

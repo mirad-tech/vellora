@@ -110,6 +110,14 @@ qsizetype scanWord(const QString& text, qsizetype begin, QLatin1StringView extra
   return i;
 }
 
+// Letters, digits and '_' only: in C, C++, Java, Go, Rust and Python '$' ends a word.
+qsizetype scanIdentifier(const QString& text, qsizetype begin) {
+  const qsizetype size = text.size();
+  qsizetype i = begin + 1;
+  while (i < size && (text.at(i).isLetterOrNumber() || text.at(i) == QLatin1Char('_'))) ++i;
+  return i;
+}
+
 qsizetype scanNumberWithUnit(const QString& text, qsizetype begin) {
   const qsizetype size = text.size();
   qsizetype i = begin + 1;
@@ -451,6 +459,461 @@ QList<QTextLayout::FormatRange> cssRanges(const QString& text) {
   return result;
 }
 
+// C, C++, Java, Go, Rust and Python: one lexer, a spec per language. Same
+// token weights as the legacy grammars above: keywords, declared names and
+// calls semibold; types, literals, numbers, strings and meta (preprocessor
+// lines, annotations, decorators, macros) muted; comments italic.
+struct ProgramSpec {
+  QSet<QString> keywords;
+  QSet<QString> types;      // primitive and standard type names: muted
+  QSet<QString> literals;   // true/false/null-likes: muted
+  QSet<QString> builtins;   // well-known functions: muted, not semibold
+  QSet<QString> declarers;  // the word after one of these is a declared name
+  bool slashComments = true;
+  bool nestedBlockComments = false;  // Rust
+  bool hashComments = false;         // Python
+  bool preprocessor = false;         // C, C++: '#' at line start
+  bool annotations = false;          // Java @Name, Python @decorator
+  bool cppStrings = false;           // L"", u8"", R"delim(...)delim"
+  bool pythonStrings = false;        // r"", b'', f"""..."""
+  bool rustStrings = false;          // b"", r#"..."#, lifetimes, macros!
+  bool backtickRaw = false;          // Go `raw`
+  bool tripleDoubleQuote = false;    // Java """text block"""
+  bool digitSeparatorQuote = false;  // C++14 1'000'000
+};
+
+bool atLineStartBefore(const QString& text, qsizetype at) {
+  for (qsizetype j = at - 1; j >= 0; --j) {
+    const QChar c = text.at(j);
+    if (lineBreak(c)) return true;
+    if (!c.isSpace()) return false;
+  }
+  return true;
+}
+
+// From an opening quote at `at`: a string that may span lines (triple quotes)
+// or not. Returns the end offset.
+qsizetype scanPythonString(const QString& text, qsizetype at) {
+  const qsizetype size = text.size();
+  const QChar quote = text.at(at);
+  if (at + 2 < size && text.at(at + 1) == quote && text.at(at + 2) == quote) {
+    qsizetype i = at + 3;
+    while (i < size) {
+      if (text.at(i) == QLatin1Char('\\')) {
+        i = qMin(size, i + 2);
+        continue;
+      }
+      if (text.at(i) == quote && i + 2 < size && text.at(i + 1) == quote && text.at(i + 2) == quote)
+        return i + 3;
+      ++i;
+    }
+    return size;
+  }
+  return scanQuotedToken(text, at, true, true);
+}
+
+// Rust raw string from the 'r' at `at`: r"..." or r#"..."#, any number of #.
+qsizetype scanRustRawString(const QString& text, qsizetype at) {
+  const qsizetype size = text.size();
+  qsizetype i = at + 1;
+  int hashes = 0;
+  while (i < size && text.at(i) == QLatin1Char('#')) {
+    ++hashes;
+    ++i;
+  }
+  if (i >= size || text.at(i) != QLatin1Char('"')) return -1;
+  const QString close = QLatin1Char('"') + QString(hashes, QLatin1Char('#'));
+  const qsizetype end = text.indexOf(close, i + 1);
+  return end < 0 ? size : end + close.size();
+}
+
+// C++ raw string from the opening quote at `at` (after the R): "delim( ... )delim".
+qsizetype scanCppRawString(const QString& text, qsizetype at) {
+  const qsizetype size = text.size();
+  const qsizetype open = text.indexOf(QLatin1Char('('), at + 1);
+  if (open < 0 || open - at - 1 > 16) return scanQuotedToken(text, at, true, true);
+  const QString delimiter = text.mid(at + 1, open - at - 1);
+  for (const QChar c : delimiter) {
+    if (c.isSpace() || c == QLatin1Char('\\') || c == QLatin1Char(')') || c == QLatin1Char('"'))
+      return scanQuotedToken(text, at, true, true);
+  }
+  const QString close = QLatin1Char(')') + delimiter + QLatin1Char('"');
+  const qsizetype end = text.indexOf(close, open + 1);
+  return end < 0 ? size : end + close.size();
+}
+
+qsizetype scanProgramNumber(const QString& text, qsizetype begin, bool quoteSeparators) {
+  const qsizetype size = text.size();
+  const bool hex =
+      text.at(begin) == QLatin1Char('0') && begin + 1 < size &&
+      (text.at(begin + 1) == QLatin1Char('x') || text.at(begin + 1) == QLatin1Char('X'));
+  bool dot = text.at(begin) == QLatin1Char('.');
+  qsizetype i = begin + 1;
+  while (i < size) {
+    const QChar c = text.at(i);
+    const QChar previous = text.at(i - 1).toLower();
+    if (c.isLetterOrNumber() || c == QLatin1Char('_')) {
+      ++i;
+    } else if (c == QLatin1Char('.') && !dot && i + 1 < size && text.at(i + 1).isDigit()) {
+      dot = true;  // 1.5, but not 0..n or 10.to_string()
+      ++i;
+    } else if (quoteSeparators && c == QLatin1Char('\'') && i + 1 < size &&
+               text.at(i + 1).isLetterOrNumber()) {
+      i += 2;  // 1'000'000
+    } else if ((c == QLatin1Char('+') || c == QLatin1Char('-')) &&
+               ((previous == QLatin1Char('e') && !hex) || (previous == QLatin1Char('p') && hex)) &&
+               i >= begin + 2 &&
+               (text.at(i - 2).isDigit() || text.at(i - 2) == QLatin1Char('_') ||
+                text.at(i - 2) == QLatin1Char('\'')) &&
+               i + 1 < size && text.at(i + 1).isDigit()) {
+      ++i;  // 1e-9, 0x1p+3
+    } else {
+      break;
+    }
+  }
+  return i;
+}
+
+QList<QTextLayout::FormatRange> programRanges(const QString& text, const ProgramSpec& spec) {
+  QList<QTextLayout::FormatRange> result;
+  const LexerFormats fmt;
+  const qsizetype size = text.size();
+  qsizetype i = 0;
+  bool declarationName = false;
+
+  while (i < size) {
+    const qsizetype begin = i;
+    const QChar ch = text.at(i);
+    if (ch.isSpace() || lineBreak(ch)) {
+      ++i;
+      continue;
+    }
+    const QChar next = i + 1 < size ? text.at(i + 1) : QChar();
+    if (spec.slashComments && ch == QLatin1Char('/') && next == QLatin1Char('/')) {
+      i = scanEndOfLine(text, i + 2);
+      appendRange(result, begin, i, fmt.comment);
+      continue;
+    }
+    if (spec.slashComments && ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+      i += 2;
+      int depth = 1;
+      while (i < size && depth > 0) {
+        if (text.at(i) == QLatin1Char('*') && i + 1 < size && text.at(i + 1) == QLatin1Char('/')) {
+          --depth;
+          i += 2;
+        } else if (spec.nestedBlockComments && text.at(i) == QLatin1Char('/') && i + 1 < size &&
+                   text.at(i + 1) == QLatin1Char('*')) {
+          ++depth;
+          i += 2;
+        } else {
+          ++i;
+        }
+      }
+      appendRange(result, begin, i, fmt.comment);
+      continue;
+    }
+    if (spec.hashComments && ch == QLatin1Char('#')) {
+      i = scanEndOfLine(text, i);
+      appendRange(result, begin, i, fmt.comment);
+      continue;
+    }
+    if (spec.preprocessor && ch == QLatin1Char('#') && atLineStartBefore(text, i)) {
+      // The directive and its continuation lines; a trailing // comment stays italic.
+      qsizetype end = scanEndOfLine(text, i);
+      while (end > i && end < size && text.at(end - 1) == QLatin1Char('\\')) {
+        const bool crlf = text.at(end) == QLatin1Char('\r') && end + 1 < size &&
+                          text.at(end + 1) == QLatin1Char('\n');
+        end = scanEndOfLine(text, end + (crlf ? 2 : 1));
+      }
+      // One pass: skip "..." strings, then the first // or /* starts a comment.
+      qsizetype j = i + 1;
+      while (j < end) {
+        const QChar c = text.at(j);
+        if (c == QLatin1Char('"')) {
+          j = qMin(end, scanQuotedToken(text, j, true));
+          continue;
+        }
+        if (c == QLatin1Char('/') && j + 1 < end &&
+            (text.at(j + 1) == QLatin1Char('/') || text.at(j + 1) == QLatin1Char('*')))
+          break;
+        ++j;
+      }
+      appendRange(result, begin, j, fmt.muted);
+      if (j < end && text.at(j + 1) == QLatin1Char('/')) {
+        appendRange(result, j, end, fmt.comment);
+        i = end;
+      } else {
+        i = j;  // a /* block comment is lexed by the main loop
+      }
+      continue;
+    }
+    if (spec.annotations && ch == QLatin1Char('@') && i + 1 < size && wordStart(text.at(i + 1)) &&
+        (!spec.pythonStrings || atLineStartBefore(text, i))) {
+      i = scanWord(text, i + 1, QLatin1StringView("."));
+      appendRange(result, begin, i, fmt.muted);
+      continue;
+    }
+    if (ch == QLatin1Char('"')) {
+      const bool triple = spec.tripleDoubleQuote && i + 2 < size &&
+                          text.at(i + 1) == QLatin1Char('"') && text.at(i + 2) == QLatin1Char('"');
+      i = (spec.pythonStrings || triple)
+              ? scanPythonString(text, i)
+              : scanQuotedToken(text, i, true, !spec.rustStrings);
+      appendRange(result, begin, i, fmt.muted);
+      declarationName = false;
+      continue;
+    }
+    if (ch == QLatin1Char('\'')) {
+      if (spec.pythonStrings) {
+        i = scanPythonString(text, i);
+      } else if (spec.rustStrings) {
+        // 'a' '\n' '\u{1F600}' are chars; 'a and 'static are lifetimes.
+        qsizetype after = i + 1;
+        if (after < size && text.at(after) == QLatin1Char('\\')) {
+          i = scanQuotedToken(text, i, true, true);
+        } else {
+          if (after < size && text.at(after).isHighSurrogate()) ++after;
+          if (after + 1 < size && text.at(after + 1) == QLatin1Char('\'')) {
+            i = after + 2;
+          } else if (after < size &&
+                     (text.at(after).isLetter() || text.at(after) == QLatin1Char('_'))) {
+            i = scanIdentifier(text, after);
+          } else {
+            ++i;
+            continue;
+          }
+        }
+      } else {
+        i = scanQuotedToken(text, i, true, true);
+      }
+      appendRange(result, begin, i, fmt.muted);
+      declarationName = false;
+      continue;
+    }
+    if (spec.backtickRaw && ch == QLatin1Char('`')) {
+      const qsizetype close = text.indexOf(QLatin1Char('`'), i + 1);
+      i = close < 0 ? size : close + 1;
+      appendRange(result, begin, i, fmt.muted);
+      declarationName = false;
+      continue;
+    }
+    if (ch.isDigit() || (ch == QLatin1Char('.') && next.isDigit())) {
+      i = scanProgramNumber(text, i, spec.digitSeparatorQuote);
+      appendRange(result, begin, i, fmt.muted);
+      declarationName = false;
+      continue;
+    }
+    if (ch.isLetter() || ch == QLatin1Char('_')) {
+      i = scanIdentifier(text, begin);
+      const QString word = text.mid(begin, i - begin);
+      const QChar after = i < size ? text.at(i) : QChar();
+      // String prefixes glued to a quote.
+      if (spec.cppStrings && after == QLatin1Char('"') &&
+          inList(word, {"L", "u", "U", "u8", "R", "LR", "uR", "UR", "u8R"})) {
+        i = word.endsWith(QLatin1Char('R')) ? scanCppRawString(text, i)
+                                            : scanQuotedToken(text, i, true, true);
+        appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
+        continue;
+      }
+      if (spec.cppStrings && after == QLatin1Char('\'') && inList(word, {"L", "u", "U", "u8"})) {
+        i = scanQuotedToken(text, i, true, true);
+        appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
+        continue;
+      }
+      if (spec.pythonStrings && (after == QLatin1Char('"') || after == QLatin1Char('\'')) &&
+          word.size() <= 2 &&
+          inList(word.toLower(), {"r", "u", "b", "f", "br", "rb", "fr", "rf"})) {
+        i = scanPythonString(text, i);
+        appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
+        continue;
+      }
+      if (spec.rustStrings && inList(word, {"r", "br"}) &&
+          (after == QLatin1Char('"') || after == QLatin1Char('#'))) {
+        const qsizetype end = scanRustRawString(text, i - 1);
+        if (end > 0) {
+          i = end;
+          appendRange(result, begin, i, fmt.muted);
+          declarationName = false;
+          continue;
+        }
+      }
+      if (spec.rustStrings && word == QLatin1StringView("b") &&
+          (after == QLatin1Char('"') || after == QLatin1Char('\''))) {
+        i = scanQuotedToken(text, i, true, after == QLatin1Char('\''));
+        appendRange(result, begin, i, fmt.muted);
+        declarationName = false;
+        continue;
+      }
+      if (spec.rustStrings && after == QLatin1Char('!') &&
+          !(i + 1 < size && text.at(i + 1) == QLatin1Char('='))) {
+        ++i;  // println! vec! macro_rules!
+        appendRange(result, begin, i, fmt.muted);
+        declarationName = word == QLatin1StringView("macro_rules");
+        continue;
+      }
+      qsizetype ahead = i;
+      while (ahead < size && text.at(ahead).isSpace() && !lineBreak(text.at(ahead)))
+        ++ahead;
+      const bool call = ahead < size && text.at(ahead) == QLatin1Char('(');
+      if (spec.keywords.contains(word)) {
+        appendRange(result, begin, i, fmt.strong);
+      } else if (spec.types.contains(word) || spec.literals.contains(word) ||
+                 spec.builtins.contains(word)) {
+        appendRange(result, begin, i, fmt.muted);
+      } else if (declarationName || call) {
+        appendRange(result, begin, i, fmt.strong);
+      }
+      declarationName = spec.declarers.contains(word);
+      continue;
+    }
+    declarationName = false;
+    ++i;
+  }
+  return result;
+}
+
+const ProgramSpec& cSpec(bool cpp) {
+  static const ProgramSpec c = [] {
+    ProgramSpec s;
+    s.keywords = wordSet(
+        "auto break case const continue default do else enum extern for goto if inline register "
+        "restrict return sizeof static struct switch typedef union volatile while _Alignas "
+        "_Alignof "
+        "_Atomic _Generic _Noreturn _Static_assert _Thread_local alignas alignof static_assert "
+        "thread_local typeof constexpr");
+    s.types = wordSet(
+        "void char short int long float double signed unsigned bool _Bool _Complex size_t ssize_t "
+        "ptrdiff_t intptr_t uintptr_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t "
+        "uint64_t wchar_t FILE");
+    s.literals = wordSet("true false NULL nullptr");
+    s.builtins = wordSet(
+        "printf fprintf sprintf snprintf scanf malloc calloc realloc free memcpy "
+        "memset strlen strcmp strcpy fopen fclose assert exit");
+    s.declarers = wordSet("struct enum union");
+    s.preprocessor = true;
+    s.cppStrings = true;
+    return s;
+  }();
+  static const ProgramSpec cxx = [] {
+    ProgramSpec s = c;
+    s.keywords.unite(wordSet(
+        "alignas alignof and and_eq asm bitand bitor catch class co_await co_return co_yield compl "
+        "concept consteval constinit const_cast decltype delete dynamic_cast explicit export final "
+        "friend mutable namespace new noexcept not not_eq operator or or_eq override private "
+        "protected public reinterpret_cast requires static_cast template this throw try typeid "
+        "typename using virtual xor xor_eq"));
+    s.types.unite(
+        wordSet("char8_t char16_t char32_t string string_view vector map unordered_map set "
+                "unordered_set array optional variant unique_ptr shared_ptr weak_ptr pair tuple "
+                "function std"));
+    s.builtins.unite(wordSet("cout cin cerr endl move forward make_unique make_shared"));
+    s.declarers.unite(wordSet("class namespace concept"));
+    s.digitSeparatorQuote = true;
+    return s;
+  }();
+  return cpp ? cxx : c;
+}
+
+const ProgramSpec& javaSpec() {
+  static const ProgramSpec s = [] {
+    ProgramSpec s;
+    s.keywords = wordSet(
+        "abstract assert break case catch class const continue default do else enum extends final "
+        "finally for goto if implements import instanceof interface native new package permits "
+        "private protected public record return sealed static strictfp super switch synchronized "
+        "this throw throws transient try var void volatile while yield");
+    s.types = wordSet(
+        "boolean byte char short int long float double String Object Integer Long "
+        "Double Boolean Character List Map Set Optional");
+    s.literals = wordSet("true false null");
+    s.declarers = wordSet("class interface enum record extends implements new");
+    s.annotations = true;
+    s.tripleDoubleQuote = true;
+    return s;
+  }();
+  return s;
+}
+
+const ProgramSpec& goSpec() {
+  static const ProgramSpec s = [] {
+    ProgramSpec s;
+    s.keywords = wordSet(
+        "break case chan const continue default defer else fallthrough for func go goto if import "
+        "interface map package range return select struct switch type var");
+    s.types = wordSet(
+        "bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune "
+        "string "
+        "uint uint8 uint16 uint32 uint64 uintptr any comparable");
+    s.literals = wordSet("true false nil iota");
+    s.builtins = wordSet(
+        "append cap clear close complex copy delete imag len make max min new panic "
+        "print println real recover");
+    s.declarers = wordSet("type");
+    s.backtickRaw = true;
+    return s;
+  }();
+  return s;
+}
+
+const ProgramSpec& rustSpec() {
+  static const ProgramSpec s = [] {
+    ProgramSpec s;
+    s.keywords = wordSet(
+        "as async await break const continue crate dyn else enum extern fn for if impl in let loop "
+        "match mod move mut pub ref return self Self static struct super trait type union unsafe "
+        "use "
+        "where while yield");
+    s.types = wordSet(
+        "i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str String Vec "
+        "Option "
+        "Result Box Rc Arc HashMap HashSet");
+    s.literals = wordSet("true false Some None Ok Err");
+    s.declarers = wordSet("fn struct enum trait type mod union");
+    s.nestedBlockComments = true;
+    s.rustStrings = true;
+    return s;
+  }();
+  return s;
+}
+
+const ProgramSpec& pythonSpec() {
+  static const ProgramSpec s = [] {
+    ProgramSpec s;
+    s.keywords = wordSet(
+        "and as assert async await break class continue def del elif else except finally for from "
+        "global if import in is lambda nonlocal not or pass raise return try while with yield "
+        "match "
+        "case");
+    s.types = wordSet("int float complex str bytes bool list dict set tuple object type");
+    s.literals = wordSet("True False None");
+    s.builtins = wordSet(
+        "print len range enumerate zip map filter sorted open isinstance super abs min max sum any "
+        "all "
+        "iter next repr hasattr getattr setattr input self cls");
+    s.declarers = wordSet("def class");
+    s.slashComments = false;
+    s.hashComments = true;
+    s.annotations = true;
+    s.pythonStrings = true;
+    return s;
+  }();
+  return s;
+}
+
+const ProgramSpec* programSpec(const QString& tag) {
+  if (inList(tag, {"c", "h"})) return &cSpec(false);
+  if (inList(tag, {"cpp", "c++", "cc", "cxx", "hpp", "hh", "hxx", "h++", "ino"}))
+    return &cSpec(true);
+  if (inList(tag, {"java", "jsp"})) return &javaSpec();
+  if (inList(tag, {"go", "golang"})) return &goSpec();
+  if (inList(tag, {"rust", "rs"})) return &rustSpec();
+  if (inList(tag, {"python", "py", "gyp", "ipython", "python3", "py3"})) return &pythonSpec();
+  return nullptr;
+}
+
 struct LexerEntry {
   QLatin1StringView tag;
   QList<QTextLayout::FormatRange> (*run)(const QString&);
@@ -467,7 +930,8 @@ constexpr LexerEntry kOtherLexers[] = {
 
 bool supports(const QString& language) {
   const QString tag = normalizedLanguage(language);
-  return isJavaScript(tag) || inList(tag, {"json", "jsonc", "bash", "css", "markdown", "xml"});
+  return isJavaScript(tag) || programSpec(tag) ||
+         inList(tag, {"json", "jsonc", "bash", "css", "markdown", "xml"});
 }
 
 QList<QTextLayout::FormatRange> ranges(const QString& text, const QString& language) {
@@ -476,6 +940,7 @@ QList<QTextLayout::FormatRange> ranges(const QString& text, const QString& langu
   for (const auto& entry : kOtherLexers) {
     if (tag == entry.tag) return entry.run(text);
   }
+  if (const ProgramSpec* spec = programSpec(tag)) return programRanges(text, *spec);
   const bool javascript = isJavaScript(tag);
   if (!javascript && !inList(tag, {"json", "jsonc"})) return result;
 

@@ -1,5 +1,6 @@
 """Static release guards. No installer execution, registry writes or UI."""
 from pathlib import Path
+import json
 import re
 import unittest
 import tomllib
@@ -9,11 +10,11 @@ V = S.split('Function VerifyDestination\n', 1)[1].split('FunctionEnd', 1)[0]
 PKG = (R / 'installer/package-qt.ps1').read_text(encoding='utf-8')
 class ReleasePolicy(unittest.TestCase):
     def test_workspace_and_lock_versions(self):
-        self.assertEqual(tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version'], '0.4.0')
+        self.assertEqual(tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version'], '0.5.1')
         lock=tomllib.loads((R/'Cargo.lock').read_text())
         own=[p for p in lock['package'] if p['name'].startswith('vellora-')]
         self.assertEqual({p['name'] for p in own}, {'vellora-core','vellora-md','vellora-bridge'})
-        self.assertTrue(all(p['version']=='0.4.0' for p in own))
+        self.assertTrue(all(p['version']=='0.5.1' for p in own))
     def test_website_matches_release_version(self):
         # The site deploys from main, so it must name the version being released.
         v=tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version']
@@ -26,13 +27,13 @@ class ReleasePolicy(unittest.TestCase):
         self.assertTrue(labels)
         self.assertEqual(set(labels),{v})
     def test_all_release_labels_agree(self):
-        for f, needle in [('qt-app/vellora.pro','VERSION = 0.4.0'),('qt-app/src/main.cpp','setApplicationVersion(QStringLiteral("0.4.0"))'),('installer/package-qt.ps1',"$Version = '0.4.0'")]:
+        for f, needle in [('qt-app/vellora.pro','VERSION = 0.5.1'),('qt-app/src/main.cpp','setApplicationVersion(QStringLiteral("0.5.1"))'),('installer/package-qt.ps1',"$Version = '0.5.1'")]:
             self.assertIn(needle,(R/f).read_text(encoding='utf-8'))
-        self.assertIn('!define APP_VERSION "0.4.0"',S)
+        self.assertIn('!define APP_VERSION "0.5.1"',S)
         self.assertIn('VIAddVersionKey "ProductName" "Vellora"',S)
     def test_explicit_upgrade_allowlist_with_registered_directory(self):
-        branch=V.split('!if "${APP_VERSION}" == "0.4.0"',1)[1].split('!endif',1)[0]
-        self.assertEqual(re.findall(r'\$0 == "([0-9.]+)"',branch), ['0.1.0','0.1.1','0.1.2','0.1.3','0.1.4','0.1.5','0.1.6','0.1.7','0.1.8','0.2.0','0.2.1','0.2.2','0.2.3','0.2.4','0.2.5','0.2.6','0.2.7','0.2.8','0.2.9','0.2.10','0.2.11','0.2.12','0.2.13','0.3.0','0.3.1'])
+        branch=V.split('!if "${APP_VERSION}" == "0.5.1"',1)[1].split('!endif',1)[0]
+        self.assertEqual(re.findall(r'\$0 == "([0-9.]+)"',branch), ['0.1.0','0.1.1','0.1.2','0.1.3','0.1.4','0.1.5','0.1.6','0.1.7','0.1.8','0.2.0','0.2.1','0.2.2','0.2.3','0.2.4','0.2.5','0.2.6','0.2.7','0.2.8','0.2.9','0.2.10','0.2.11','0.2.12','0.2.13','0.3.0','0.3.1','0.4.0','0.4.1','0.4.2','0.5.0'])
         self.assertIn('${If} $2 == $INSTDIR\n        StrCpy $3 1\n      ${EndIf}',branch)
         self.assertIn('ReadRegStr $2 HKCU "${INSTALL_KEY}" "InstallDir"',branch)
     def test_marker_version_and_foreign_directory_guards(self):
@@ -95,4 +96,39 @@ class InstallerLanguages(unittest.TestCase):
             uninstall=S.split('Section "Uninstall"',1)[1]
             self.assertIn('Delete "$SMPROGRAMS\\Vellora\\'+name+'"',uninstall)
         self.assertIn('!define UNINSTALL_LINK_ZH "卸载 Vellora.lnk"',S)
+class WhatsNewNotes(unittest.TestCase):
+    """qt-app/whats-new/<version>.json: one release's notes in both languages, compiled in via resources.qrc."""
+    DIR=R/'qt-app/whats-new'
+    def files(self):
+        files=sorted(self.DIR.glob('*.json'))
+        self.assertTrue(files)
+        return files
+    def test_every_file_is_complete_in_both_languages(self):
+        for f in self.files():
+            with self.subTest(f.name):
+                self.assertRegex(f.stem,r'^\d+\.\d+\.\d+$')
+                notes=json.loads(f.read_text(encoding='utf-8'))
+                self.assertIsInstance(notes,dict)
+                self.assertEqual(set(notes),{'zh','en'})
+                counts=set()
+                for lang in ('zh','en'):
+                    part=notes[lang]
+                    self.assertLessEqual(set(part),{'title','items','extra'},lang)
+                    self.assertTrue(isinstance(part.get('title'),str) and part['title'].strip(),lang)
+                    if 'extra' in part:
+                        self.assertTrue(isinstance(part['extra'],str) and part['extra'].strip(),lang)
+                    items=part.get('items')
+                    self.assertTrue(isinstance(items,list) and items,lang)
+                    for item in items:
+                        self.assertEqual(set(item),{'title','description'},lang)
+                        self.assertTrue(all(isinstance(v,str) and v.strip() for v in item.values()),lang)
+                    counts.add(len(items))
+                self.assertEqual(len(counts),1,'zh and en list a different number of items')
+                self.assertEqual('extra' in notes['zh'],'extra' in notes['en'])
+                self.assertNotRegex(json.dumps(notes['en'],ensure_ascii=False),r'[\u4e00-\u9fff]')
+    def test_every_file_is_in_the_qrc(self):
+        qrc=(R/'qt-app/resources.qrc').read_text(encoding='utf-8')
+        listed=re.findall(r'<file>whats-new/([^<]+)</file>',qrc)
+        self.assertEqual(sorted(listed),[f.name for f in self.files()])
+        self.assertIn('<qresource prefix="/vellora">',qrc)
 if __name__=='__main__': unittest.main(verbosity=2)

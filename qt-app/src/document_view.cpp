@@ -6,6 +6,7 @@
 #include "math_render.h"
 
 #include <cmath>
+#include <memory>
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
@@ -14,6 +15,7 @@
 #include <qt_windows.h>
 #endif
 #include <cstring>
+#include <utility>
 #include <QMimeData>
 #include <QTextDocumentFragment>
 #include <QInputMethodEvent>
@@ -30,6 +32,7 @@
 #include <QToolTip>
 #include <QCryptographicHash>
 #include <QKeyEvent>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -51,6 +54,8 @@
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QSyntaxHighlighter>
+#include <QSvgRenderer>
+#include <QTimer>
 #include "code_highlight.h"
 #include <QtMath>
 
@@ -182,10 +187,155 @@ constexpr int MathObjectType = QTextFormat::UserObject + 4;
 constexpr int MathTexProperty = QTextFormat::UserProperty + 45;
 constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
+// Set on a display formula that is all of a top-level paragraph: only that one
+// can scroll sideways, so only it stops shrinking at kMathMinDisplayScale.
+// (+56 is reserved by QuoteNodeProperty in the callout PR.)
+constexpr int MathScrollableProperty = QTextFormat::UserProperty + 57;
+// YAML front matter (segment 0). Simple `key: value` lines are shown the way
+// GitHub renders them, as a two-column key/value table edited in place; the
+// cells hold the source text and save back through frontMatterMarkdown().
+// Anything else is shown as its own muted source lines (a raw-source block).
+constexpr int FrontMatterProperty = QTextFormat::UserProperty + 48;
+// Per table cell: the authored pieces of its line that are not shown, so the
+// line saves byte for byte: the delimiter lines, the `:` with its spacing, a
+// quote pair around the value, and trailing blanks.
+constexpr int FrontMatterOpenProperty = QTextFormat::UserProperty + 49;
+constexpr int FrontMatterCloseProperty = QTextFormat::UserProperty + 50;
+constexpr int FrontMatterSeparatorProperty = QTextFormat::UserProperty + 51;
+constexpr int FrontMatterQuoteProperty = QTextFormat::UserProperty + 52;
+constexpr int FrontMatterTrailProperty = QTextFormat::UserProperty + 53;
+constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
+// A wiki link run ([[note]]): its label (`note#heading`), what the shell
+// resolves to decide whether the note exists. The link's reference keeps the
+// authored inner text for saving.
+constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
+// Every block inside a quote: the nodeId of its outermost quote. A quote's
+// paragraphs, lists and code blocks each have their own node, so this is what
+// tells one quote (and its first block) from the next.
+constexpr int QuoteNodeProperty = QTextFormat::UserProperty + 56;
+const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
+
+// GitHub alerts ("callouts"): a quote whose first line is [!NOTE], [!TIP],
+// [!IMPORTANT], [!WARNING] or [!CAUTION], any case, with Obsidian's optional
+// +/- fold mark. The marker stays ordinary text in the document, so it saves
+// as written; only its look and the quote rule's colour change.
+// Returns the kind (1 to 5 in that order, 0 for none) and the marker's length.
+int calloutKind(const QString& text, int* markerLength = nullptr) {
+  static const QRegularExpression marker(
+      QStringLiteral("^\\[!(note|tip|important|warning|caution)\\][+-]?(?=[\\s\\x{2028}]|$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = marker.match(text);
+  if (!match.hasMatch()) return 0;
+  if (markerLength) *markerLength = int(match.capturedLength(0));
+  static const QStringList kinds{"note", "tip", "important", "warning", "caution"};
+  return int(kinds.indexOf(match.captured(1).toLower())) + 1;
+}
+
+// The outermost quote a block belongs to; a block quoted while editing has no
+// QuoteNodeProperty and stands for itself.
+int quoteOwner(const QTextBlockFormat& format) {
+  return format.hasProperty(QuoteNodeProperty) ? format.intProperty(QuoteNodeProperty)
+                                               : format.intProperty(NodeProperty);
+}
+
+// Whether the block opens its outermost quote.
+bool startsOutermostQuote(const QTextBlock& block) {
+  const QTextBlockFormat format = block.blockFormat();
+  if (format.intProperty(QuoteDepthProperty) == 0) return false;
+  const QTextBlock previous = block.previous();
+  return !previous.isValid() || previous.blockFormat().intProperty(QuoteDepthProperty) == 0 ||
+         quoteOwner(previous.blockFormat()) != quoteOwner(format);
+}
+
+// The callout a block opens: only the first block of an outermost quote, and
+// only when its marker is plain text (not code, a link, bold or italic).
+int blockCalloutKind(const QTextBlock& block, int* markerLength = nullptr) {
+  if (block.blockFormat().intProperty(QuoteDepthProperty) != 1 || !startsOutermostQuote(block)) return 0;
+  int length = 0;
+  const int kind = calloutKind(block.text(), &length);
+  if (kind == 0) return 0;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto fragment = it.fragment();
+    if (!fragment.isValid()) continue;
+    if (fragment.position() - block.position() >= length) break;
+    const auto cf = fragment.charFormat();
+    if (cf.boolProperty(InlineCodeProperty) || cf.isAnchor() || cf.boolProperty(MarkBoldProperty) ||
+        cf.boolProperty(MarkItalicProperty) || cf.boolProperty(MarkStrikeProperty) ||
+        cf.fontWeight() > QFont::Normal || cf.fontItalic())
+      return 0;
+  }
+  if (markerLength) *markerLength = length;
+  return kind;
+}
+
+// The callout a block sits in: its outermost quote's, decided by that quote's
+// first block. 0 outside a callout.
+int calloutOf(const QTextBlock& block) {
+  if (block.blockFormat().intProperty(QuoteDepthProperty) == 0) return 0;
+  QTextBlock first = block;
+  while (!startsOutermostQuote(first) && first.previous().isValid()) first = first.previous();
+  return blockCalloutKind(first);
+}
+
+// A callout is drawn as Obsidian draws it: a tinted, rounded box with an icon
+// and a title in place of the [!TYPE] marker. The marker stays in the text and
+// shows as typed while the caret is on its line, so it can be edited.
+constexpr qreal kCalloutIcon = 16;
+constexpr qreal kCalloutIconGap = 6;
+constexpr qreal kCalloutPadding = 6;
+
+// Whether the caret sits on a callout's first line (before any U+2028 break).
+bool cursorOnCalloutFirstLine(const QTextCursor& cursor) {
+  if (cursor.isNull()) return false;
+  const QTextBlock block = cursor.block();
+  if (blockCalloutKind(block) == 0) return false;
+  const int lineBreak = block.text().indexOf(QChar(0x2028));
+  const int local = cursor.position() - block.position();
+  return lineBreak < 0 || local <= lineBreak;
+}
+
+// Lucide icons (ISC licence): info, lightbulb, message-square-warning,
+// triangle-alert, octagon-alert, as GitHub and Obsidian use them.
+void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
+  static const char* const kPaths[] = {
+      R"(<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>)",
+      R"(<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>)",
+      R"(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v2"/><path d="M12 13h.01"/>)",
+      R"(<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>)",
+      R"(<path d="M12 16h.01"/><path d="M12 8v4"/><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"/>)"};
+  if (kind < 1 || kind > 5) return;
+  const QColor colour = theme::callout(kind);
+  const quint64 key = (quint64(kind) << 32) | quint64(colour.rgba());
+  static QHash<quint64, std::shared_ptr<QSvgRenderer>> cache;
+  auto& renderer = cache[key];
+  if (!renderer) {
+    const QString svg = QStringLiteral(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"%1\" "
+        "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
+        .arg(colour.name(), QString::fromLatin1(kPaths[kind - 1]));
+    renderer = std::make_shared<QSvgRenderer>(svg.toUtf8());
+  }
+  renderer->render(&painter, rect);
+}
+
+// A formula wider than its room shrinks to fit. A scrollable display formula
+// (MathScrollableProperty) stops shrinking at kMathMinDisplayScale and scrolls
+// sideways instead (#48), so a very long one stays readable; every other
+// formula (inline, or in a quote, list or table) keeps fitting its room.
+constexpr qreal kMathMinDisplayScale = 0.75;
+qreal mathScale(qreal full, qreal available, bool scrollable) {
+  if (full <= available || full <= 0) return 1.0;
+  const qreal fit = available / full;
+  return scrollable ? qMax(fit, kMathMinDisplayScale) : fit;
+}
 
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
+  // Whether a wiki link's note exists; unset, every link looks like one that does.
+  std::function<bool(const QString& label)> wikiResolves;
+  // The callout whose marker shows as typed: the first block whose first line holds the caret.
+  QTextBlock revealedCallout;
  protected:
   void highlightBlock(const QString& text) override {
     if (text.isEmpty()) return;
@@ -204,7 +354,9 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
       return;
     }
 
-    const bool quoteMuted = format.intProperty(QuoteDepthProperty) > 0 ||
+    // A callout's own text is ordinary text, not a quote's muted grey.
+    const int depth = format.intProperty(QuoteDepthProperty);
+    const bool quoteMuted = (depth > 0 && !(depth == 1 && calloutOf(block) > 0)) ||
                             format.boolProperty(DisplayMutedProperty);
     const int blockPos = block.position();
     QTextCharFormat muted, codeFmt;
@@ -225,11 +377,87 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
           linkFmt.setFontUnderline(true);
           linkFmt.setUnderlineColor(theme::linkUnderline());
         }
+        // A wiki link to a note that does not exist yet: the link colour,
+        // faded, over a dashed line. Ctrl+click, as on every link, offers to
+        // create the note; a plain click only places the caret.
+        if (cf.hasProperty(WikiLinkProperty) && wikiResolves && !wikiResolves(cf.stringProperty(WikiLinkProperty))) {
+          QColor faded = theme::accent();
+          faded.setAlphaF(0.62);
+          linkFmt.setForeground(faded);
+          linkFmt.setUnderlineStyle(QTextCharFormat::DashUnderline);
+          linkFmt.setUnderlineColor(theme::linkUnderline());
+        }
         setFormat(start, len, linkFmt);
       } else if (quoteMuted) {
         setFormat(start, len, cf.boolProperty(InlineCodeProperty) ? codeFmt : muted);
       }
     }
+    // A callout's first line: the marker in the callout's colour while the
+    // caret is on it; otherwise its title (the text after the marker, or the
+    // type's name, "Note") after room for the icon, with the marker hidden.
+    int markerLength = 0;
+    const int kind = blockCalloutKind(block, &markerLength);
+    if (kind == 0) return;
+    QTextCharFormat label;
+    label.setForeground(theme::callout(kind));
+    label.setFontWeight(QFont::DemiBold);
+    if (block == revealedCallout) {
+      setFormat(0, markerLength, label);
+      return;
+    }
+    const int lineBreak = text.indexOf(QChar(0x2028));
+    const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
+    int titleStart = markerLength;
+    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    QTextCharFormat hidden;
+    hidden.setForeground(Qt::transparent);
+    hidden.setFontPointSize(1);
+    hidden.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+    hidden.setFontLetterSpacing(0);
+    // The hidden characters still take a sliver each; the icon's room takes
+    // that back so every title starts at the same place.
+    QFont tiny = theme::bodyFont(kBody);
+    tiny.setPointSizeF(1);
+    const int hiddenEnd = titleStart < lineEnd ? titleStart : 2;
+    const qreal sliver = QFontMetricsF(tiny).horizontalAdvance(text.mid(0, hiddenEnd));
+    QTextCharFormat slot = hidden;
+    slot.setFontLetterSpacing(qMax<qreal>(0, kCalloutIcon + kCalloutIconGap - sliver));
+    if (titleStart < lineEnd) {
+      setFormat(0, titleStart, hidden);
+      setFormat(titleStart, lineEnd - titleStart, label);
+      // Keep link and inline-code foreground distinctions inside custom callout titles.
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int start = qMax(titleStart, fragment.position() - block.position());
+        const int end = qMin(lineEnd, fragment.position() - block.position() + fragment.length());
+        if (end <= start) continue;
+        const auto cf = fragment.charFormat();
+        if (cf.isAnchor()) {
+          QTextCharFormat linkTitle = label;
+          const QString wiki = cf.stringProperty(WikiLinkProperty);
+          const bool missing = !wiki.isEmpty() && wikiResolves && !wikiResolves(wiki);
+          linkTitle.setForeground(missing ? theme::muted() : theme::accent());
+          linkTitle.setUnderlineStyle(missing ? QTextCharFormat::DashUnderline : QTextCharFormat::SingleUnderline);
+          linkTitle.setUnderlineColor(missing ? theme::borderStrong() : theme::linkUnderline());
+          setFormat(start, end - start, linkTitle);
+        } else if (cf.boolProperty(InlineCodeProperty)) {
+          QTextCharFormat codeTitle = label;
+          codeTitle.setForeground(theme::text());
+          setFormat(start, end - start, codeTitle);
+        }
+      }
+    } else {
+      const int name = 2, nameEnd = int(text.indexOf(QLatin1Char(']')));
+      setFormat(0, name, hidden);
+      QTextCharFormat first = label, rest = label;
+      first.setFontCapitalization(QFont::AllUppercase);
+      rest.setFontCapitalization(QFont::AllLowercase);
+      setFormat(name, 1, first);
+      setFormat(name + 1, nameEnd - name - 1, rest);
+      setFormat(nameEnd, lineEnd - nameEnd, hidden);
+    }
+    setFormat(0, 1, slot);
   }
 };
 
@@ -283,7 +511,8 @@ QString displayMathMarkdown(const QTextFormat& format) {
 // The format text typed next to a formula gets: its marks, not the formula.
 QTextCharFormat plainAfterMath(QTextCharFormat format) {
   format.clearProperty(QTextFormat::ObjectType);
-  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty}) format.clearProperty(property);
+  for (int property : {MathTexProperty, MathDisplayProperty, MathSourceProperty, MathScrollableProperty})
+    format.clearProperty(property);
   format.setVerticalAlignment(QTextCharFormat::AlignNormal);
   return format;
 }
@@ -372,7 +601,12 @@ void applyRunMarks(QTextCharFormat& format, const QJsonObject& run) {
   const auto link=run.value("link").toObject();
   if (!link.isEmpty()) {
     format.setAnchor(true);format.setAnchorHref(link.value("href").toString());format.setProperty(LinkTitleProperty,link.value("title").toString());
-    if (link.value("reference").isObject()) format.setProperty(LinkReferenceProperty,link.value("reference").toObject().toVariantMap());
+    if (link.value("reference").isObject()) {
+      const QJsonObject reference = link.value("reference").toObject();
+      format.setProperty(LinkReferenceProperty,reference.toVariantMap());
+      if (reference.value("kind").toString() == QStringLiteral("wiki"))
+        format.setProperty(WikiLinkProperty, reference.value("label").toString());
+    }
   }
   if (run.value("kind").toString() == "image") {
     if (run.contains("altSource")) format.setProperty(ImageAltSourceProperty,run.value("altSource").toString());
@@ -427,6 +661,106 @@ QString referenceMarkdown(const QString& text, const QJsonObject& reference) {
   }
   return head + QLatin1Char('[') + reference.value("label").toString() + QLatin1Char(']');
 }
+// A wiki link's inner text, its target (`note#heading`) and what it shows:
+// the alias after the first `|` (`\\|` in a table cell), else the target.
+// Mirrors md/src/wikilink.rs.
+int wikiAliasSplit(const QString& inner, int* after = nullptr) {
+  const int bar = inner.indexOf(QLatin1Char('|'));
+  if (bar < 0) return -1;
+  const int at = bar > 0 && inner.at(bar - 1) == QLatin1Char('\\') ? bar - 1 : bar;
+  if (after) *after = bar + 1;
+  return at;
+}
+QString wikiDisplay(const QString& inner) {
+  int after = 0;
+  const int at = wikiAliasSplit(inner, &after);
+  if (at >= 0) {
+    const QString alias = inner.mid(after).trimmed();
+    if (!alias.isEmpty()) return alias;
+    return inner.left(at).trimmed();
+  }
+  return inner.trimmed();
+}
+QString wikiLabel(const QString& inner) {
+  const int at = wikiAliasSplit(inner);
+  return (at >= 0 ? inner.left(at) : inner).trimmed();
+}
+// The inner text with its note part replaced, spacing, #heading and |alias kept.
+QString wikiRetarget(const QString& inner, const QString& note) {
+  const int aliasAt = wikiAliasSplit(inner);
+  const int targetEnd = aliasAt >= 0 ? aliasAt : int(inner.size());
+  int noteEnd = inner.left(targetEnd).indexOf(QLatin1Char('#'));
+  if (noteEnd < 0) noteEnd = targetEnd;
+  const QString part = inner.left(noteEnd);
+  int lead = 0;
+  while (lead < part.size() && part.at(lead).isSpace()) ++lead;
+  int tail = part.size();
+  while (tail > lead && part.at(tail - 1).isSpace()) --tail;
+  return part.left(lead) + note + part.mid(tail) + inner.mid(noteEnd);
+}
+bool validWikiInner(const QString& inner) {
+  // The core's parser: no brackets, no line break, no closing backslash.
+  if (inner.contains(QLatin1Char('[')) || inner.contains(QLatin1Char(']')) || inner.contains(QLatin1Char('\n')) ||
+      inner.contains(QLatin1Char('\r')) || inner.endsWith(QLatin1Char('\\')) ||
+      inner.contains(QChar::LineSeparator) || inner.contains(QChar::ParagraphSeparator) ||
+      inner.contains(QChar::ObjectReplacementCharacter))
+    return false;
+  const QString label = wikiLabel(inner);
+  const int hash = label.indexOf(QLatin1Char('#'));
+  return !(hash < 0 ? label : label.left(hash)).trimmed().isEmpty() ||
+         (hash >= 0 && !label.mid(hash + 1).trimmed().isEmpty());
+}
+void setWikiLinkFormat(QTextCharFormat& format, const QString& inner, qlonglong sourceId) {
+  const QString label = wikiLabel(inner);
+  format.setAnchor(true);
+  format.setAnchorHref(kWikiScheme + label);
+  format.setProperty(LinkTitleProperty, QString());
+  format.setProperty(LinkReferenceProperty, QVariantMap{{QStringLiteral("kind"), QStringLiteral("wiki")},
+                                                        {QStringLiteral("label"), label},
+                                                        {QStringLiteral("textSource"), inner},
+                                                        {QStringLiteral("sourceId"), sourceId}});
+  format.setProperty(WikiLinkProperty, label);
+}
+void clearLinkFormat(QTextCharFormat& format) {
+  format.setAnchor(false);
+  format.setFontUnderline(false);
+  for (int prop : {int(QTextFormat::AnchorHref), LinkTitleProperty, LinkReferenceProperty, WikiLinkProperty,
+                   int(QTextFormat::ForegroundBrush), int(QTextFormat::TextUnderlineColor)})
+    format.clearProperty(prop);
+}
+// A run that is a wiki link now: code, formulas and images may still carry an
+// old link's properties, and are never links.
+bool isWikiLinkFormat(const QTextCharFormat& format) {
+  return format.hasProperty(WikiLinkProperty) && format.isAnchor() && !format.boolProperty(InlineCodeProperty) &&
+         !isMathFormat(format) && !format.hasProperty(ImageSourceProperty);
+}
+// What a wiki link is written with (its inner text, without [[ ]]) while it
+// shows `shown`: edited text becomes the alias, cleaned of what would end the
+// link or the line; an alias left blank falls back to the target itself.
+// `inTable` gives a table cell's `\|` back as `|`.
+QString wikiInnerAsShown(const QVariantMap& reference, const QString& shown, bool inTable) {
+  QString inner = reference.value(QStringLiteral("textSource")).toString();
+  if (shown != wikiDisplay(inner)) {
+    QString alias = shown;
+    for (const QChar c : {QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator), QChar(QLatin1Char('\r')),
+                          QChar(QLatin1Char('\n')), QChar(QLatin1Char('|')), QChar(QLatin1Char('[')),
+                          QChar(QLatin1Char(']'))})
+      alias.replace(c, QLatin1Char(' '));
+    // A closing backslash would escape the link's own `]]`.
+    int end = int(alias.size());
+    while (end > 0 && alias.at(end - 1).isSpace()) --end;
+    if (end > 0 && alias.at(end - 1) == QLatin1Char('\\')) {
+      while (end > 0 && (alias.at(end - 1) == QLatin1Char('\\') || alias.at(end - 1).isSpace())) --end;
+      alias.truncate(end);
+    }
+    const QString label = reference.value(QStringLiteral("label")).toString();
+    const QString edited = alias.trimmed().isEmpty() ? label : label + QLatin1Char('|') + alias;
+    if (validWikiInner(edited)) inner = edited;
+  }
+  if (inTable) inner.replace(QStringLiteral("\\|"), QStringLiteral("|"));
+  return inner;
+}
+
 QString wrapMark(const QString& text, const QString& delimiter) {
   int begin=0,end=text.size();
   while(begin<end && text.at(begin).isSpace()) ++begin;
@@ -548,6 +882,152 @@ QTextCharFormat listMarkerFormat() {
 
 QString blockTextWithNewlines(const QTextBlock& block) {
   return block.text().replace(QChar::LineSeparator, QLatin1Char('\n'));
+}
+
+bool isFrontMatterBlock(const QTextBlock& block) {
+  return block.isValid() && block.blockFormat().boolProperty(FrontMatterProperty);
+}
+
+bool isFrontMatterCell(const QTextBlock& block) {
+  return isFrontMatterBlock(block) && block.blockFormat().hasProperty(TableRowProperty);
+}
+
+// One front matter line split into what the key/value table shows (key and
+// value) and what it keeps aside (separator, quotes, trailing blanks).
+struct FrontMatterLine {
+  QString keyQuote, key, separator, quote, value, trail;
+};
+
+// YAML starts a plain scalar with `-`, `?` or `:` only when a non-blank
+// follows; every other indicator needs quotes.
+bool plainYamlStartSafe(const QString& text) {
+  const QChar first = text.at(0);
+  if (QStringLiteral("#[]{},&*!|>'\"%@`").contains(first)) return false;
+  if (QStringLiteral("-?:").contains(first))
+    return text.size() > 1 && text.at(1) != QLatin1Char(' ') && text.at(1) != QLatin1Char('\t');
+  return true;
+}
+
+// Plain text that reads back as itself after `key: `: no comment, no nested
+// mapping, no indicator up front and no blanks YAML would strip.
+bool plainYamlValueSafe(const QString& text) {
+  if (text.isEmpty()) return true;
+  if (text.front().isSpace() || text.back().isSpace() || !plainYamlStartSafe(text)) return false;
+  return !text.contains(QStringLiteral(": ")) && !text.contains(QStringLiteral(":\t")) &&
+         !text.endsWith(QLatin1Char(':')) && !text.contains(QStringLiteral(" #")) &&
+         !text.contains(QStringLiteral("\t#"));
+}
+
+// A key written without quotes: not empty, no blanks at either end, no `:`
+// that would end it early, no comment and no indicator up front.
+bool plainYamlKeySafe(const QString& key) {
+  return !key.isEmpty() && !key.front().isSpace() && !key.back().isSpace() &&
+         !QStringLiteral("#-[]{}?:,&*!|>'\"%@`").contains(key.front()) &&
+         !key.contains(QStringLiteral(": ")) && !key.contains(QStringLiteral(":\t")) &&
+         !key.endsWith(QLatin1Char(':')) && !key.contains(QStringLiteral(" #")) &&
+         !key.contains(QStringLiteral("\t#"));
+}
+
+// Reads the quoted YAML scalar whose opening quote is text[from]. Only the
+// escapes quoteYaml() writes are accepted: \" and \\ in double quotes, '' in
+// single quotes. Returns the index after the closing quote, or -1.
+int readQuotedYaml(const QString& text, int from, QString& out) {
+  const QChar quote = text.at(from);
+  out.clear();
+  for (int i = from + 1; i < text.size(); ++i) {
+    const QChar c = text.at(i);
+    if (quote == QLatin1Char('"') && c == QLatin1Char('\\')) {
+      if (i + 1 >= text.size() || (text.at(i + 1) != QLatin1Char('"') && text.at(i + 1) != QLatin1Char('\\'))) return -1;
+      out += text.at(++i);
+    } else if (c == quote) {
+      if (quote == QLatin1Char('\'') && i + 1 < text.size() && text.at(i + 1) == quote) {
+        out += quote;
+        ++i;
+        continue;
+      }
+      return i + 1;
+    } else {
+      out += c;
+    }
+  }
+  return -1;
+}
+
+QString quoteYaml(QString text, const QString& quote) {
+  if (quote == QStringLiteral("'")) {
+    text.replace(QLatin1Char('\''), QStringLiteral("''"));
+  } else {
+    text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    text.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+  }
+  return quote + text + quote;
+}
+
+// A front matter cell holds one YAML line: line breaks become spaces.
+QString singleYamlLine(QString text) {
+  text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+  for (const QChar breakChar : {QChar(u'\r'), QChar(u'\n'), QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator)})
+    text.replace(breakChar, QLatin1Char(' '));
+  return text;
+}
+
+// Only a plain one-line `key: value` mapping entry becomes a table row: its
+// key and value are plain text frontMatterMarkdown() writes back unchanged,
+// or quoted with only the escapes it writes. Block scalars, flow collections,
+// lists, nesting, anchors, tags, comments and blank lines return false, and
+// the whole front matter stays as source lines.
+bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterLine& out) {
+  int end = line.size();
+  while (end > 0 && (line.at(end - 1) == QLatin1Char(' ') || line.at(end - 1) == QLatin1Char('\t'))) --end;
+  const QString body = line.left(end);
+  out.trail = line.mid(end);
+  out.keyQuote.clear();
+  if (body.isEmpty() || body.at(0).isSpace()) return false;
+  int colon = -1;
+  if (body.at(0) == QLatin1Char('"') || body.at(0) == QLatin1Char('\'')) {
+    colon = readQuotedYaml(body, 0, out.key);
+    if (colon < 0 || colon >= body.size() || body.at(colon) != QLatin1Char(':') ||
+        (colon + 1 < body.size() && body.at(colon + 1) != QLatin1Char(' ') && body.at(colon + 1) != QLatin1Char('\t')))
+      return false;
+    out.keyQuote = body.at(0);
+  } else {
+    for (int i = 0; i < body.size(); ++i) {
+      if (body.at(i) != QLatin1Char(':')) continue;
+      if (i + 1 == body.size() || body.at(i + 1) == QLatin1Char(' ') || body.at(i + 1) == QLatin1Char('\t')) { colon = i; break; }
+    }
+    if (colon <= 0) return false;
+    out.key = body.left(colon);
+    if (!plainYamlKeySafe(out.key)) return false;
+  }
+  int value = colon + 1;
+  while (value < body.size() && (body.at(value) == QLatin1Char(' ') || body.at(value) == QLatin1Char('\t'))) ++value;
+  out.separator = body.mid(colon, value - colon);
+  out.value = body.mid(value);
+  out.quote.clear();
+  if (out.value.isEmpty()) {
+    // `key:` followed by an indented block or a list is a nested value.
+    return next.isEmpty() || !(next.at(0).isSpace() || next.startsWith(QLatin1Char('-')));
+  }
+  const QChar first = out.value.at(0);
+  if (first == QLatin1Char('\'') || first == QLatin1Char('"')) {
+    QString inner;
+    if (readQuotedYaml(out.value, 0, inner) != out.value.size()) return false;
+    out.quote = first;
+    out.value = inner;
+    return true;
+  }
+  return plainYamlValueSafe(out.value);
+}
+
+// The key column fits the longest bold key plus the cells' 10px padding each
+// side, at least 96px, and at most 40% of the reading column (half of a very
+// narrow one), so the value column always keeps room.
+qreal frontMatterKeyWidth(const QStringList& keys, qreal contentWidth) {
+  const QFontMetricsF boldMetrics(theme::bodyFont(kBody, QFont::Bold));
+  qreal keyWidth = 96.0;
+  for (const QString& key : keys) keyWidth = qMax(keyWidth, std::ceil(boldMetrics.horizontalAdvance(key)) + 1 + 20);
+  const qreal cap = qMax(qMin<qreal>(96.0, contentWidth * 0.5), contentWidth * 0.4);
+  return qMax<qreal>(0, qMin(keyWidth, cap));
 }
 
 QJsonObject findRawPreview(const QJsonArray& blocks, const QString& source) {
@@ -689,9 +1169,9 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   blockImage->measure=inlineImage->measure;
   document_->documentLayout()->registerHandler(BlockImageObjectType,blockImage);
   auto* mathObject = new RawPreviewObject(this);
-  mathObject->measure = [this](const QTextFormat& format) { return mathObjectSize(format); };
-  mathObject->paint = [this](QPainter* painter, const QRectF& rect, const QTextFormat& format) {
-    paintMathObject(painter, rect, format);
+  mathObject->measureAt = [this](int position, const QTextFormat& format) { return mathObjectSize(format, position); };
+  mathObject->paintAt = [this](QPainter* painter, const QRectF& rect, int position, const QTextFormat& format) {
+    paintMathObject(painter, rect, format, position);
   };
   document_->documentLayout()->registerHandler(MathObjectType, mathObject);
   document_->setDocumentMargin(0);
@@ -730,7 +1210,9 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
       removed<blockSnapshot_[changedIndex].end-blockSnapshot_[changedIndex].start+1;
     if(segmentOf(changed)>=0)dirtySegments_.insert(segmentOf(changed));
     const bool fast=sameBlock && blockRectCache_.contains(changed.blockNumber()) &&
-      (role==RoleBody || role==RoleHeading || role==RoleListItem || role==RoleTable || (role==RoleCode && !format.boolProperty(RawProperty)));
+      (role==RoleBody || role==RoleHeading || role==RoleListItem || role==RoleTable || (role==RoleCode && !format.boolProperty(RawProperty))) &&
+      // A front matter key can change the width of its whole column.
+      !(isFrontMatterCell(changed) && format.intProperty(TableColumnProperty)==0);
     if(!fast || (pendingGeometryBlock_.isValid() && pendingGeometryBlock_!=changed))fullGeometryPending_=true;
     else pendingGeometryBlock_=changed;
     if(sameBlock) {
@@ -847,6 +1329,7 @@ void DocumentView::clearRawSurfaces() {
 
 void DocumentView::setEmptyState() {
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
+  wikiRefreshPending_ = false;
   stopHeadingScroll();
   resetCodeCopyFeedback();
   // Closing a document is a lifecycle boundary, not an editing operation.
@@ -890,6 +1373,7 @@ void DocumentView::setReadOnly(bool readOnly) {
 void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   clearPreeditLayout(); preedit_.clear();
+  wikiRefreshPending_ = false;
   stopHeadingScroll();
   resetCodeCopyFeedback();
   errorMessage_.clear();
@@ -919,6 +1403,9 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
     }
   }
   typingContinuation_ = false;
+  calloutSyncPending_ = false;
+  revealedCallout_ = QTextBlock();
+  if (highlighter_) static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = QTextBlock();
   cachedDocumentHeight_=-1; pendingGeometryBlock_=QTextBlock(); fullGeometryPending_=false;
   horizontalOffsets_.clear();
   horizontalRegions_.clear();
@@ -970,6 +1457,12 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   building_ = false;
   cursor_ = QTextCursor(document_);
   cursor_.movePosition(QTextCursor::NextBlock);
+  if (!cursor_.blockFormat().hasProperty(SegmentProperty)) {
+    // A document opening with its front matter table starts in the first cell.
+    QTextBlock next = cursor_.block().next();
+    while (next.isValid() && !next.blockFormat().hasProperty(SegmentProperty)) next = next.next();
+    if (isFrontMatterCell(next)) cursor_ = QTextCursor(next);
+  }
   relayout();
   verticalScrollBar()->setValue(0);
   if (!query_.isEmpty()) applySearchHighlight(query_);
@@ -1131,6 +1624,8 @@ struct DocumentView::BuildContext {
   int quoteDepth = 0;
   // Inside a footnote definition (Export as PDF): no first-line indent.
   bool inFootnote = false;
+  int quoteNode = -1;  // the outermost quote's nodeId while inside one
+  bool inCallout = false;  // true while building an outermost callout quote
   QVariantList quoteListInsets;
   int currentListDepth = -1;
   bool firstContent = true;
@@ -1194,8 +1689,10 @@ struct DocumentView::BuildContext {
       format.setLeftMargin(format.leftMargin() + 24 * (currentListDepth + 1));
     }
     format.setProperty(QuoteDepthProperty, quoteDepth);
+    if (quoteDepth > 0) format.setProperty(QuoteNodeProperty, quoteNode);
     format.setProperty(QuoteListInsetsProperty, quoteListInsets);
     if (quoteDepth > 0) format.setLeftMargin(format.leftMargin() + quoteDepth * 18);
+    if (inCallout && format.rightMargin() < 14) format.setRightMargin(14);
     cursor.insertBlock(format);
     // The block's own character format is used when its last character is
     // removed. Reset it explicitly: insertBlock(format) otherwise inherits the
@@ -1391,6 +1888,14 @@ struct DocumentView::BuildContext {
     }
     openBlock(format, segment);
     insertRuns(cursor, runs, bodyFormat());
+    // Only a top-level paragraph that is one display formula can scroll.
+    if (displayMath && depth == 0 && quoteDepth == 0 && currentListDepth < 0) {
+      QTextCursor math(cursor.block());
+      math.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      QTextCharFormat scrollable;
+      scrollable.setProperty(MathScrollableProperty, true);
+      math.mergeCharFormat(scrollable);
+    }
   }
 
   void insertHeadingBlock(const QJsonObject& block, int segment) {
@@ -1410,7 +1915,111 @@ struct DocumentView::BuildContext {
     insertRuns(cursor, block.value(QStringLiteral("runs")).toArray(), heading);
   }
 
+  // Front matter that is not a simple key/value list is source text the reader
+  // edits like any paragraph: body font,
+  // body line box and wrapping, no code surface and no preview to swap with.
+  // It keeps the raw-source role so it still saves verbatim and Return, Tab and
+  // paste stay inside it as plain lines.
+  void insertFrontMatterBlock(const QJsonObject& block, int segment) {
+    QTextBlockFormat format = bodyBlock();
+    format.setTopMargin(firstContent ? 0 : 16);
+    format.setProperty(RoleProperty, RoleCode);
+    format.setProperty(RawProperty, true);
+    format.setProperty(FrontMatterProperty, true);
+    openBlock(format, segment);
+    QString text = block.value(QStringLiteral("text")).toString();
+    text.replace(QLatin1Char('\n'), QChar::LineSeparator);
+    cursor.insertText(text, bodyFormat());
+    pendingInnerBottomPadding = 0;
+  }
+
+  // Simple front matter looks the way GitHub renders it: a key/value table
+  // with the keys bold, edited in place like any table cell. The cells hold
+  // the source text; the line's other pieces ride on the cell blocks, so the
+  // segment saves verbatim except for what the reader typed.
+  bool insertFrontMatterTable(const QJsonObject& block, int segment) {
+    const QStringList lines = block.value(QStringLiteral("text")).toString().split(QLatin1Char('\n'));
+    int close = 1;
+    auto delimiter = [](QString line) {
+      while (!line.isEmpty() && line.back().isSpace()) line.chop(1);
+      return line == QStringLiteral("---") || line == QStringLiteral("...");
+    };
+    while (close < lines.size() && !delimiter(lines.at(close))) ++close;
+    if (close >= lines.size() || close < 2) return false;
+    QVector<FrontMatterLine> entries;
+    for (int line = 1; line < close; ++line) {
+      FrontMatterLine entry;
+      if (!parseFrontMatterLine(lines.at(line), line + 1 < close ? lines.at(line + 1) : QString(), entry)) return false;
+      entries.append(entry);
+    }
+    const QString open = lines.first();
+    const QString closing = QLatin1Char('\n') + lines.mid(close).join(QLatin1Char('\n'));
+
+    QStringList keys;
+    for (const auto& entry : entries) keys.append(entry.key);
+    const qreal keyWidth = frontMatterKeyWidth(keys, view.contentWidth());
+
+    QTextTableFormat tableFormat;
+    tableFormat.setBorder(0);
+    tableFormat.setMargin(0);
+    tableFormat.setAlignment(Qt::AlignLeft);
+    tableFormat.setBorderBrush(Qt::NoBrush);
+    tableFormat.setCellSpacing(0);
+    tableFormat.setCellPadding(0);
+    // The full reading column, so long values wrap instead of scrolling.
+    tableFormat.setWidth(QTextLength(QTextLength::PercentageLength, 100));
+    tableFormat.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, keyWidth),
+                                           QTextLength(QTextLength::VariableLength, 0)});
+    tableFormat.setProperty(RoleProperty, RoleTable);
+    tableFormat.setProperty(NodeProperty, currentNode);
+    tableFormat.setProperty(SegmentProperty, segment);
+    tableFormat.setProperty(HeaderIsBodyProperty, true);
+    tableFormat.setProperty(FrontMatterProperty, true);
+
+    QTextBlockFormat format = bodyBlock();
+    format.setTopMargin(firstContent ? 0 : 16);
+    format.setBottomMargin(32);
+    // The table's anchor block owns no source: text typed there could not be
+    // saved, so it is not editable (the caret starts in the first cell).
+    openBlock(format, -1);
+    QTextTable* table = cursor.insertTable(entries.size(), 2, tableFormat);
+    view.tableRefs_.append({table});
+    for (int row = 0; row < entries.size(); ++row) {
+      const auto& entry = entries.at(row);
+      const QString texts[2] = {entry.key, entry.value};
+      for (int column = 0; column < 2; ++column) {
+        QJsonArray runs;
+        if (!texts[column].isEmpty())
+          runs.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")}, {QStringLiteral("text"), texts[column]}});
+        fillTableCell(table, row, column, runs, column == 0, segment, {}, {});
+        if (column == 0) {
+          auto cellFormat = table->cellAt(row, 0).format();
+          cellFormat.setProperty(CellScopeProperty, QStringLiteral("row"));
+          table->cellAt(row, 0).setFormat(cellFormat);
+        }
+        QTextCursor cell = table->cellAt(row, column).lastCursorPosition();
+        QTextBlockFormat pieces;
+        pieces.setProperty(FrontMatterProperty, true);
+        pieces.setProperty(FrontMatterOpenProperty, open);
+        pieces.setProperty(FrontMatterCloseProperty, closing);
+        pieces.setProperty(FrontMatterSeparatorProperty, entry.separator);
+        pieces.setProperty(FrontMatterQuoteProperty, entry.quote);
+        pieces.setProperty(FrontMatterKeyQuoteProperty, entry.keyQuote);
+        pieces.setProperty(FrontMatterTrailProperty, entry.trail);
+        cell.mergeBlockFormat(pieces);
+      }
+    }
+    cursor = table->lastCursorPosition();
+    cursor.movePosition(QTextCursor::NextBlock);
+    insertSpacerBlock(cursor, 16);
+    return true;
+  }
+
   void insertCodeOrRawBlock(const QJsonObject& block, bool raw, int segment) {
+    if (raw && block.value(QStringLiteral("frontMatter")).toBool()) {
+      if (!insertFrontMatterTable(block, segment)) insertFrontMatterBlock(block, segment);
+      return;
+    }
     QTextBlockFormat format = bodyBlock();
     // 16px padding above/below plus the stylesheet's 16px margin.
     format.setTopMargin(firstContent ? 16 : 32);
@@ -1514,7 +2123,8 @@ struct DocumentView::BuildContext {
                                            : QStringLiteral("\u2610  "))
           : ordered ? QStringLiteral("%1. ").arg(start + index)
                     : (depth > 0 ? QStringLiteral("\u25e6  ") : QStringLiteral("\u2022  "));
-      format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+      const qreal markerWidth = QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker);
+      format.setTextIndent(task ? -qMin<qreal>(22.0, markerWidth) : -markerWidth);
       item.setBlockFormat(format);
       item.insertText(marker, listMarkerFormat());
     }
@@ -1756,11 +2366,36 @@ struct DocumentView::BuildContext {
         insertCodeOrRawBlock(block, type == QStringLiteral("raw"), segment);
       } else if (type == QStringLiteral("quote")) {
         ++quoteDepth;
+        const QJsonArray innerBlocks = block.value(QStringLiteral("blocks")).toArray();
+        if (quoteDepth == 1) {
+          quoteNode = currentNode;
+          inCallout = false;
+          if (!innerBlocks.isEmpty()) {
+            const QJsonObject first = innerBlocks.first().toObject();
+            if (first.value(QStringLiteral("type")).toString() == QStringLiteral("paragraph")) {
+              const QJsonArray runs = first.value(QStringLiteral("runs")).toArray();
+              if (!runs.isEmpty()) {
+                const QJsonObject firstRun = runs.first().toObject();
+                const bool plain = firstRun.value(QStringLiteral("type")).toString() == QStringLiteral("text") &&
+                                   !firstRun.value(QStringLiteral("code")).toBool() &&
+                                   !firstRun.value(QStringLiteral("bold")).toBool() &&
+                                   !firstRun.value(QStringLiteral("italic")).toBool() &&
+                                   !firstRun.value(QStringLiteral("strike")).toBool() &&
+                                   firstRun.value(QStringLiteral("href")).toString().isEmpty();
+                if (plain && calloutKind(firstRun.value(QStringLiteral("text")).toString()) > 0)
+                  inCallout = true;
+              }
+            }
+          }
+        }
         // Lists entered later live inside this quote and must not move its rule.
         quoteListInsets.append(24 * depth);
-        insertBlocks(block.value(QStringLiteral("blocks")).toArray(), depth, segment);
+        insertBlocks(innerBlocks, depth, segment);
         quoteListInsets.removeLast();
-        --quoteDepth;
+        if (--quoteDepth == 0) {
+          quoteNode = -1;
+          inCallout = false;
+        }
         // CSS blockquote contributes 0.2em padding on each side, in addition
         // to the collapsed paragraph margin. Keep that space out of the text.
         pendingInnerBottomPadding += 6.4;
@@ -1859,6 +2494,7 @@ void DocumentView::relayout() {
     }
   };
   collectTables(document_->rootFrame());
+  fitFrontMatterKeyColumn();
 
   // Object intrinsic sizes follow viewport/image metadata without editing undo history.
   document_->markContentsDirty(0,document_->characterCount());
@@ -1921,6 +2557,42 @@ void DocumentView::relayout() {
   viewport()->update();
 }
 
+// A front matter table's key column follows the text size, the longest key
+// and the reading width, so a narrower window or column, or a longer key typed
+// in place, never pushes the value column off the page.
+void DocumentView::fitFrontMatterKeyColumn() {
+  for (const TableRef& ref : tableRefs_) {
+    QTextTable* table = ref.table;
+    if (table == nullptr || !table->format().boolProperty(FrontMatterProperty) || table->columns() != 2) continue;
+    QStringList keys;
+    for (int row = 0; row < table->rows(); ++row) keys.append(table->cellAt(row, 0).lastCursorPosition().block().text());
+    const qreal keyWidth = frontMatterKeyWidth(keys, contentWidth());
+    QTextTableFormat format = table->format();
+    const QList<QTextLength> current = format.columnWidthConstraints();
+    if (current.size() == 2 && current.first().type() == QTextLength::FixedLength &&
+        qAbs(current.first().rawValue() - keyWidth) < 0.5)
+      continue;
+    // Layout, not an edit: never its own undo step, and never at the cost of
+    // the redo history (the next relayout after an edit fits it then).
+    if (document_->isRedoAvailable()) continue;
+    format.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, keyWidth),
+                                      QTextLength(QTextLength::VariableLength, 0)});
+    const bool previous = suppressEdits_;
+    suppressEdits_ = true;
+    if (document_->isUndoAvailable()) {
+      QTextCursor transaction(document_);
+      transaction.joinPreviousEditBlock();
+      table->setFormat(format);
+      transaction.endEditBlock();
+    } else {
+      document_->setUndoRedoEnabled(false);
+      table->setFormat(format);
+      document_->setUndoRedoEnabled(true);
+    }
+    suppressEdits_ = previous;
+  }
+}
+
 void DocumentView::updateScrollRange() {
   const qreal contentHeight = empty_ ? 0 : cachedDocumentHeight_>=0?cachedDocumentHeight_:document_->size().height();
   const int total = qCeil(contentHeight) + topPadding() + bottomPadding();
@@ -1944,6 +2616,33 @@ QRectF DocumentView::codeTextBounds(const QTextBlock& block, const QRectF& block
       bottom = qMax(bottom, blockRect.top() + layout->lineCount() * theme::scaled(25.6));
   }
   return QRectF(blockRect.left(), top, blockRect.width(), bottom - top);
+}
+
+// The width of the display formula that is all of a top-level paragraph,
+// when it is wider than the column; 0 otherwise. Only such a paragraph owns
+// its node, so scrolling it moves nothing else.
+qreal DocumentView::overflowingDisplayMathWidth(const QTextBlock& block) const {
+  if (!scrollableDisplayMathBlock(block)) return 0;
+  const QTextFragment math = singleMathFragment(block);
+  const qreal natural = mathObjectSize(math.charFormat(), math.position()).width();
+  return natural > contentWidth() ? natural : 0;
+}
+
+// Whether the block is a top-level paragraph that is one display formula
+// (marked scrollable, unless requireMark is false); anything else must fit
+// its room instead of overflowing.
+bool DocumentView::scrollableDisplayMathBlock(const QTextBlock& block, bool requireMark) const {
+  if (!block.isValid()) return false;
+  const QTextBlockFormat format = block.blockFormat();
+  if (format.intProperty(RoleProperty) != RoleBody || format.intProperty(QuoteDepthProperty) > 0 ||
+      format.hasProperty(ListDepthProperty) || format.hasProperty(TableRowProperty))
+    return false;
+  const int node = format.intProperty(NodeProperty);
+  for (const QTextBlock& other : {block.previous(), block.next()})
+    if (other.isValid() && other.blockFormat().intProperty(NodeProperty) == node) return false;
+  const QTextFragment math = singleMathFragment(block);
+  return math.isValid() && math.charFormat().boolProperty(MathDisplayProperty) &&
+         (!requireMark || math.charFormat().boolProperty(MathScrollableProperty));
 }
 
 qreal DocumentView::horizontalScrollForNode(int node) const {
@@ -1981,7 +2680,7 @@ void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF& 
 
 void DocumentView::clipHorizontalRegion(QPainter& painter, const HorizontalRegion& region) const {
   painter.setClipRect(region.rect, Qt::IntersectClip);
-  if (region.copy.isEmpty()) {
+  if (region.copy.isEmpty() && region.rounded) {
     qreal width = region.rect.width();
     for (const auto& table : tableBoxes_) {
       if (qAbs(table.rect.top() - region.rect.top()) < 0.5) {
@@ -2035,6 +2734,8 @@ void DocumentView::rebuildDecorations() {
   QAbstractTextDocumentLayout* layout = document_->documentLayout();
   const qreal width = contentWidth();
   QHash<int, int> activeQuoteBars;
+  // The callout the outermost quote rule belongs to, decided by its first block.
+  int calloutKindHere = 0;
 
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     if (!block.isVisible()) continue;
@@ -2044,43 +2745,86 @@ void DocumentView::rebuildDecorations() {
     blockRectCache_.insert(block.blockNumber(),blockRect);
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
+    if (quoteLevels == 0) {
+      calloutKindHere = 0;
+    } else if (startsOutermostQuote(block)) {
+      calloutKindHere = blockCalloutKind(block);
+    }
 
-    if (role == RoleCode) {
+    if (const qreal natural = overflowingDisplayMathWidth(block); natural > width) {
+      // A display formula that still overflows at its smallest scale scrolls
+      // like a code block, with the thumb under it and no track.
+      HorizontalRegion region;
+      region.node = format.intProperty(NodeProperty);
+      region.rounded = false;
+      region.rect = QRectF(0, blockRect.top(), width, blockRect.height());
+      region.maximum = natural - width;
+      region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
+      region.track = QRectF(12, blockRect.bottom() - 2, qMax<qreal>(24, width - 24), 4);
+      updateHorizontalThumb(region.thumb, region.track, width, natural, region.scroll, region.maximum, 24);
+      horizontalRegions_.append(region);
+    }
+    const bool isCodeBlock = role == RoleCode && !format.boolProperty(FrontMatterProperty);
+    QRectF codeOuterRect;
+    if (isCodeBlock) {
       // blockBoundingRect starts at the document's left edge and already subtracts
       // the block's horizontal margins, so the surface is the full reading column
-      // expanded by the 16px code padding.
+      // expanded by the 16px code padding. Inside a quote/callout, keep the box
+      // tucked inside its container.
       const QRectF textBounds = codeTextBounds(block, blockRect);
-      codeBoxes_.append({QRectF(0, textBounds.top() - 16, width, textBounds.height() + 32)});
+      const qreal boxLeft = quoteLevels > 0 ? qMax<qreal>(0, format.leftMargin() - 16) : 0;
+      const qreal boxRight = calloutKindHere > 0 ? qMax<qreal>(boxLeft + 48, width - 12) : width;
+      const qreal boxWidth = qMax<qreal>(32, boxRight - boxLeft);
+      codeOuterRect = QRectF(boxLeft, textBounds.top() - 16, boxWidth, textBounds.height() + 32);
+      codeBoxes_.append({codeOuterRect});
       HorizontalRegion region;
       region.node = format.intProperty(NodeProperty);
       region.blockPosition = block.position();
-      const qreal textWidth = format.boolProperty(RawProperty) ? width : qMax<qreal>(32, width - 52);
-      region.rect = QRectF(0, textBounds.top(), textWidth, textBounds.height());
+      const qreal textWidth = format.boolProperty(RawProperty) ? boxWidth : qMax<qreal>(32, boxWidth - 52);
+      region.rect = QRectF(boxLeft, textBounds.top(), textWidth, textBounds.height());
       const qreal natural = codeNaturalWidth(block);
       region.maximum = qMax<qreal>(0, natural - textWidth);
       region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
-      region.track = QRectF(12, textBounds.bottom() + 11, width - 24, 4);
+      region.track = QRectF(boxLeft + 12, textBounds.bottom() + 11, qMax<qreal>(24, boxWidth - 24), 4);
       updateHorizontalThumb(region.thumb, region.track, textWidth, natural, region.scroll, region.maximum, 24);
-      if (!format.boolProperty(RawProperty)) region.copy = QRectF(width - 40, textBounds.top(), 28, 28);
+      if (!format.boolProperty(RawProperty)) region.copy = QRectF(boxRight - 40, textBounds.top(), 28, 28);
       horizontalRegions_.append(region);
-    } else if (quoteLevels > 0) {
+    }
+    if (quoteLevels > 0) {
       // Each nesting level owns its border. Outer borders continue through
-      // deeper children instead of collapsing all quote depths onto x=0.
-      const qreal height = qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
+      // deeper children (including nested code blocks) instead of splitting a callout.
+      const qreal top = isCodeBlock ? codeOuterRect.top() : blockRect.top();
+      const qreal height = isCodeBlock
+          ? codeOuterRect.height()
+          : qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
       const QVariantList insets = format.property(QuoteListInsetsProperty).toList();
+      const int owner = quoteOwner(format);
       for (int level = 1; level <= quoteLevels; ++level) {
         const qreal listInset = level <= insets.size() ? insets.at(level - 1).toReal() : 0;
-        const QRectF bar(listInset + (level - 1) * 18, blockRect.top(), 2, height);
+        const QRectF bar(listInset + (level - 1) * 18, top, 2, height);
+        const int callout = level == 1 ? calloutKindHere : 0;
         if (activeQuoteBars.contains(level)) {
           QuoteBar& previous = quoteBars_[activeQuoteBars.value(level)];
           const qreal gap = bar.top() - previous.rect.bottom();
-          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1) {
+          const qreal maxGap = (callout > 0 && previous.owner == owner) ? 48.0 : 24.0;
+          if (gap >= -1 && gap <= maxGap && qAbs(previous.rect.left() - bar.left()) < 0.1 &&
+              previous.callout == callout && (callout == 0 || previous.owner == owner)) {
             previous.rect.setBottom(qMax(previous.rect.bottom(), bar.bottom()));
             continue;
           }
         }
         activeQuoteBars[level] = quoteBars_.size();
-        quoteBars_.append({bar});
+        QuoteBar added{bar, callout};
+        added.owner = owner;
+        if (callout > 0 && startsOutermostQuote(block) && block.layout()->lineCount() > 0) {
+          const QTextLine line = block.layout()->lineAt(0);
+          const QPointF origin = block.layout()->position();
+          added.revealed = (block == revealedCallout_);
+          added.icon = QRectF(origin.x() + line.cursorToX(0) + 1,
+                              origin.y() + line.y() + (line.height() - kCalloutIcon) / 2,
+                              kCalloutIcon, kCalloutIcon);
+        }
+        quoteBars_.append(added);
       }
     } else if (role == RoleRule) {
       const qreal y = blockRect.center().y();
@@ -2134,9 +2878,13 @@ void DocumentView::rebuildDecorations() {
     const QList<QTextLength> constraints = tableFormat.columnWidthConstraints();
     for (int column = 0; column < columns; ++column) {
       colX.append(x);
-      const qreal columnWidth = column < constraints.size()
-                                    ? constraints.at(column).rawValue()
-                                    : rect.width() / columns;
+      // A variable column (front matter values) takes the rest of the frame,
+      // never less than nothing; front matter columns stay inside the frame.
+      qreal columnWidth = column < constraints.size() && constraints.at(column).type() == QTextLength::FixedLength
+                              ? constraints.at(column).rawValue()
+                              : (rect.right() - x) / (columns - column);
+      columnWidth = qMax<qreal>(0, columnWidth);
+      if (tableFormat.boolProperty(FrontMatterProperty)) columnWidth = qMin(columnWidth, qMax<qreal>(0, rect.right() - x));
       x += columnWidth;
     }
     colX.append(x);
@@ -2163,10 +2911,78 @@ void DocumentView::rebuildDecorations() {
   }
 }
 
+QRectF DocumentView::calloutBox(const QuoteBar& bar) const {
+  return QRectF(bar.rect.left(), bar.rect.top() - kCalloutPadding,
+                qMax<qreal>(0, contentWidth() - bar.rect.left()), bar.rect.height() + kCalloutPadding * 2);
+}
+
+// Shows the callout marker the caret is on as typed, and every other one as
+// its title. Changes only when the caret enters or leaves a callout's first
+// line, and always after the current event: rehighlighting inside an edit
+// block would swallow its pending contentsChange (see inputMethodEvent).
+void DocumentView::syncCalloutReveal() {
+  if (calloutSyncPending_) return;
+  calloutSyncPending_ = true;
+  QTimer::singleShot(0, this, [this] { calloutSyncPending_ = false; applyCalloutReveal(); });
+}
+
+void DocumentView::applyCalloutReveal() {
+  if (isComposing()) return;  // the next paint asks again
+  QTextBlock wanted;
+  if (!empty_ && hasFocus() && cursorOnCalloutFirstLine(cursor_)) wanted = cursor_.block();
+  if (wanted == revealedCallout_) return;
+  const QTextBlock previous = revealedCallout_;
+  revealedCallout_ = wanted;
+  if (!highlighter_) return;
+  static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = wanted;
+  for (const QTextBlock& block : {previous, wanted}) {
+    if (block.isValid() && block.document() == document_) highlighter_->rehighlightBlock(block);
+  }
+  updateScrollRange();
+  rebuildDecorations();
+  layoutRawSurfaces();
+  viewport()->update();
+}
+
 void DocumentView::paintDecorations(QPainter& painter, const QRectF& clip) {
   painter.save();
   painter.setClipRect(clip, Qt::IntersectClip);
   painter.setRenderHint(QPainter::Antialiasing, true);
+
+  // Quote rule: 2px, 20% ink, spanning the whole quote. A callout is a box
+  // tinted with its colour instead, with its icon before the title. Drawn
+  // before code blocks so code blocks nested inside a callout sit on top.
+  painter.setPen(Qt::NoPen);
+  // A callout's list items can start overlapping pieces; tint each area once.
+  QList<QuoteBar> bars;
+  for (const QuoteBar& bar : quoteBars_) {
+    bool merged = false;
+    if (bar.callout > 0)
+      for (QuoteBar& earlier : bars)
+        if (earlier.callout == bar.callout && earlier.owner == bar.owner &&
+            qAbs(earlier.rect.left() - bar.rect.left()) < 0.1 &&
+            bar.rect.top() <= earlier.rect.bottom() + 0.5 && bar.rect.bottom() >= earlier.rect.top() - 0.5) {
+          earlier.rect = earlier.rect.united(bar.rect);
+          merged = true;
+          break;
+        }
+    if (!merged) bars.append(bar);
+  }
+  for (const QuoteBar& bar : bars) {
+    if (bar.callout > 0) {
+      const QRectF box = calloutBox(bar);
+      if (!box.intersects(painter.clipBoundingRect())) continue;
+      QColor tint = theme::callout(bar.callout);
+      tint.setAlphaF(0.1);
+      painter.setBrush(tint);
+      painter.drawRoundedRect(box, 6, 6);
+      if (!bar.revealed && !bar.icon.isNull()) paintCalloutIcon(painter, bar.icon, bar.callout);
+      continue;
+    }
+    if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
+    painter.setBrush(theme::borderStrong());
+    painter.drawRect(bar.rect);
+  }
 
   // Code blocks: 12px rounded surface with 16px padding.
   for (const CodeBox& box : codeBoxes_) {
@@ -2174,14 +2990,6 @@ void DocumentView::paintDecorations(QPainter& painter, const QRectF& clip) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme::codeBg());
     painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
-  }
-
-  // Quote rule: 2px, 20% ink, spanning the whole quote.
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(theme::borderStrong());
-  for (const QuoteBar& bar : quoteBars_) {
-    if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
-    painter.drawRect(bar.rect);
   }
 
   // Horizontal rules: 1px hairline across the reading column.
@@ -2321,6 +3129,11 @@ void DocumentView::paintEmptyState(QPainter& painter) {
 
 void DocumentView::paintEvent(QPaintEvent*) {
   paintedImages_.clear();
+  // The caret moved onto or off a callout's first line by a path that did not
+  // sync it (a click, an edit): fix it up after this paint.
+  if (!empty_ && revealedCallout_ != (hasFocus() && cursorOnCalloutFirstLine(cursor_)
+                                          ? cursor_.block() : QTextBlock()))
+    syncCalloutReveal();
   QPainter painter(viewport());
   painter.fillRect(viewport()->rect(), theme::surface());
 
@@ -2358,7 +3171,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
   if (cursor_.hasSelection() && !searchOwnedSelection) {
     addSelection(cursor_, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText));
   }
-  const QVector<VisibleBullet> bullets = hideBulletMarkers(context);
+  const VisibleListMarkers listMarkers = hideListMarkers(context);
   // Paint scrolling blocks separately so horizontal movement never moves the
   // reading column, neighbouring prose, or the code-copy button.
   painter.save();
@@ -2367,7 +3180,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
     // Code reserves the right edge for copy controls. Remove that entire strip
     // from ordinary painting too, otherwise unscrolled long text leaks beneath it.
     const QRectF excluded = region.blockPosition >= 0
-        ? QRectF(0, region.rect.top(), contentWidth(), region.rect.height()) : region.rect;
+        ? QRectF(region.rect.left(), region.rect.top(), contentWidth() - region.rect.left(), region.rect.height()) : region.rect;
     ordinary -= QRegion(excluded.toAlignedRect());
   }
   painter.setClipRegion(ordinary, Qt::IntersectClip);
@@ -2382,8 +3195,33 @@ void DocumentView::paintEvent(QPaintEvent*) {
     if (local.clip.isEmpty()) { painter.restore(); continue; }
     document_->documentLayout()->draw(&painter, local);
     painter.restore();
+    // Subtle edge fades on horizontally overflowing display formulas so clipped
+    // ends visibly invite sideways scrolling.
+    if (!region.rounded && region.maximum > 0) {
+      const qreal fade = qMin<qreal>(20, region.rect.width() / 6);
+      const QColor bg = theme::surface();
+      QColor clear = bg;
+      clear.setAlpha(0);
+      painter.save();
+      painter.setPen(Qt::NoPen);
+      if (region.scroll < region.maximum - 0.5) {
+        const QRectF rightEdge(region.rect.right() - fade, region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(rightEdge.left(), 0, rightEdge.right(), 0);
+        grad.setColorAt(0, clear);
+        grad.setColorAt(1, bg);
+        painter.fillRect(rightEdge, grad);
+      }
+      if (region.scroll > 0.5) {
+        const QRectF leftEdge(region.rect.left(), region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(leftEdge.left(), 0, leftEdge.right(), 0);
+        grad.setColorAt(0, bg);
+        grad.setColorAt(1, clear);
+        painter.fillRect(leftEdge, grad);
+      }
+      painter.restore();
+    }
   }
-  paintBullets(painter, bullets);
+  paintListMarkers(painter, listMarkers);
   paintCaret(painter);
   const QPointF pointer = toDocument(viewport()->mapFromGlobal(QCursor::pos()));
   for (const auto& region : horizontalRegions_) {
@@ -2509,13 +3347,18 @@ void DocumentView::copyCodeText(int node, const QString& text) {
 }
 
 // The first block is the zero-height layout spacer inserted by
-// BuildContext::insertLeadingZeroHeightBlock; it has no segment. A caret or
-// selection end inside it lets an edit merge text into a block that belongs to no
-// segment, and that text is dropped on save. Returns 0 when there is no spacer.
+// BuildContext::insertLeadingZeroHeightBlock; it has no segment, and neither
+// have a leading front matter table's anchor block and its cells' spacers. A
+// caret or selection end inside one lets an edit merge text into a block that
+// belongs to no segment, and that text is dropped on save. Returns the first
+// block with a segment (where setPlan() puts the caret), or 0 when there is no
+// spacer.
 static int contentStartPosition(const QTextDocument* document) {
   const QTextBlock first = document->begin();
   const QTextBlock next = first.next();
   if (!next.isValid() || first.blockFormat().hasProperty(SegmentProperty)) return 0;
+  for (QTextBlock block = next; block.isValid(); block = block.next())
+    if (block.blockFormat().hasProperty(SegmentProperty)) return block.position();
   return next.position();
 }
 
@@ -2568,6 +3411,8 @@ void DocumentView::finishComposition() {
     clearPreeditLayout();
     preedit_.clear();
     relayout();
+    // The links skipped while the paragraph was being composed.
+    if (std::exchange(wikiRefreshPending_, false)) refreshWikiLinks();
     emit contentEdited();
   }
 }
@@ -2723,6 +3568,7 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
   if (!wasDragging || event->button() != Qt::LeftButton) return;
   if (cursor_.hasSelection()) return;
   if (showPreviewsAwayFromCaret()) viewport()->update();
+  syncCalloutReveal();
   const QString href = linkAtCursor(cursor_);
   if (!href.isEmpty() && (event->modifiers() & Qt::ControlModifier)) { emit linkActivated(href); return; }
   if (previewMode_ && readOnly_ && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)))
@@ -3071,6 +3917,7 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   }
   const Action mark = shortcuts::matchAny(event, {Action::Bold, Action::Italic, Action::InlineCode, Action::Strike});
   if (mark == Action::Count) return false;
+  if (isFrontMatterBlock(cursor_.block())) return true;  // plain source text: no marks
 
   QTextCharFormat format;
   const int property = mark == Action::InlineCode ? InlineCodeProperty
@@ -3100,7 +3947,63 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   }
   if (property == MarkItalicProperty) format.setFontItalic(enabled);
   if (property == MarkStrikeProperty) format.setFontStrikeOut(enabled);
+  // Code is never a link: a merge cannot remove a link's properties, so the
+  // code text loses them one piece at a time (a renamed note's link would
+  // otherwise come back to life inside it). The pieces are found before the
+  // merge, which already turns the anchor off: wiki links, and Markdown links
+  // by their reference, title or address.
+  const auto linkPiece = [](const QTextCharFormat& piece) {
+    return piece.isAnchor() || piece.hasProperty(WikiLinkProperty) || piece.hasProperty(LinkReferenceProperty) ||
+           piece.hasProperty(LinkTitleProperty) || !piece.anchorHref().isEmpty();
+  };
+  QVector<QPair<int, int>> linkRanges;
+  const bool clearLinks = property == InlineCodeProperty && enabled;
+  if (clearLinks && cursor_.hasSelection()) {
+    const int from = cursor_.selectionStart(), to = cursor_.selectionEnd();
+    for (QTextBlock block = document_->findBlock(from); block.isValid() && block.position() < to; block = block.next()) {
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int start = qMax(from, fragment.position());
+        const int end = qMin(to, fragment.position() + fragment.length());
+        if (start < end && linkPiece(fragment.charFormat())) linkRanges.append({start, end});
+      }
+    }
+  }
+  cursor_.beginEditBlock();
   cursor_.mergeCharFormat(format);
+  if (clearLinks) {
+    if (cursor_.hasSelection()) {
+      QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+      for (const auto& range : linkRanges) {
+        // The merged formats, piece by piece (the merge may have split them).
+        for (QTextBlock block = document_->findBlock(range.first); block.isValid() && block.position() < range.second;
+             block = block.next()) {
+          for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid()) continue;
+            const int start = qMax(range.first, fragment.position());
+            const int end = qMin(range.second, fragment.position() + fragment.length());
+            if (start >= end) continue;
+            QTextCharFormat piece = fragment.charFormat();
+            clearLinkFormat(piece);
+            pieces.append({{start, end}, piece});
+          }
+        }
+      }
+      QTextCursor edit(document_);
+      for (const auto& piece : pieces) {
+        edit.setPosition(piece.first.first);
+        edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
+        edit.setCharFormat(piece.second);
+      }
+    } else {
+      QTextCharFormat typing = cursor_.charFormat();
+      clearLinkFormat(typing);
+      cursor_.setCharFormat(typing);
+    }
+  }
+  cursor_.endEditBlock();
   viewport()->update();
   return true;
 }
@@ -3199,6 +4102,36 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
   const bool isReturn = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
   const bool isTab = event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab;
 
+  // A front matter value is one YAML line, so Return never breaks it: like a
+  // form, it moves to the end of the next row's value, and from the last row
+  // to the start of the document body. The file is not changed.
+  if (isReturn && isFrontMatterCell(cursor_.block())) {
+    QTextTable* table = cursor_.currentTable();
+    const int row = table ? table->cellAt(cursor_).row() : -1;
+    if (table && row + 1 < table->rows()) {
+      cursor_ = table->cellAt(row + 1, 1).lastCursorPosition();
+    } else if (table) {
+      QTextBlock next = table->lastCursorPosition().block().next();
+      while (next.isValid() && (!holdsEditableText(next) || segmentOf(next) == segmentOf(cursor_.block()))) next = next.next();
+      if (next.isValid()) cursor_ = QTextCursor(next);
+    }
+    typingContinuation_ = false;
+    finishCaretAction();
+    return true;
+  }
+  if (isTab && isFrontMatterCell(cursor_.block())) {
+    // Tab moves between cells but never adds a row the file has no line for.
+    QTextTable* table = cursor_.currentTable();
+    const auto cell = table ? table->cellAt(cursor_) : QTextTableCell();
+    const int index = cell.row() * 2 + cell.column() + (shift || event->key() == Qt::Key_Backtab ? -1 : 1);
+    if (table && index >= 0 && index < table->rows() * 2) {
+      cursor_ = table->cellAt(index / 2, index % 2).lastCursorPosition();
+      cursor_.movePosition(QTextCursor::StartOfBlock);
+    }
+    finishCaretAction();
+    return true;
+  }
+
   // Ctrl+Return (with or without Shift) leaves a code block; elsewhere it and Shift+Return break the line.
   if (isReturn && editable && (control ? cursor_.blockFormat().intProperty(RoleProperty) != RoleCode : shift)) {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return true;
@@ -3290,7 +4223,8 @@ bool DocumentView::handleClipboardAndHistoryKey(QKeyEvent* event, bool editable)
   }
   if (event->matches(QKeySequence::SelectAll)) {
     QTextCursor cursor(document_);
-    cursor.movePosition(QTextCursor::NextBlock);
+    const int start = contentStartPosition(document_);
+    if (start > 0) cursor.setPosition(start); else cursor.movePosition(QTextCursor::NextBlock);
     cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
     cursor_ = cursor;
     viewport()->update();
@@ -3330,7 +4264,8 @@ bool DocumentView::handleNavigationAndEditKey(QKeyEvent* event) {
         moveCursor(QTextCursor::StartOfLine, moveMode);
       } else {
         moveCursor(QTextCursor::Start, moveMode);
-        if (segmentOf(cursor_.block()) < 0) moveCursor(QTextCursor::NextBlock, moveMode);
+        while (segmentOf(cursor_.block()) < 0 && cursor_.block().next().isValid())
+          moveCursor(QTextCursor::NextBlock, moveMode);
       }
       return true;
     case Qt::Key_End:
@@ -3377,6 +4312,8 @@ bool DocumentView::handleNavigationAndEditKey(QKeyEvent* event) {
 }
 
 void DocumentView::keyPressEvent(QKeyEvent* event) {
+  // While an input method composes, its keys are its own, not the list's.
+  if (keyInterceptor && !isComposing() && keyInterceptor(event)) return;
   searchSelection_ = false;
   stopHeadingScroll();
   if (handleReadOnlyOrEmptyKey(event)) return;
@@ -3507,6 +4444,28 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
       runs.last().first+=fragment.text();
     else runs.append({fragment.text(),format});
   }
+  // A wiki link is written back as authored while it shows what it showed:
+  // `[[` + its inner text + `]]`. Edited text becomes the alias. Marks around
+  // it stay outside the brackets, where they were written.
+  const bool inTable = block.blockFormat().hasProperty(TableRowProperty);
+  QJsonObject activeWiki;
+  QString wikiText;
+  QTextCharFormat wikiFormat;
+  const auto flushWiki = [&] {
+    if (activeWiki.isEmpty()) return;
+    const QString shown = wikiText;
+    // The table writer escapes every `|` itself.
+    const QString inner = wikiInnerAsShown(activeWiki.toVariantMap(), shown, inTable);
+    QString text = shown.isEmpty() ? QString() : QStringLiteral("[[") + inner + QStringLiteral("]]");
+    if (!text.isEmpty()) {
+      if (wikiFormat.boolProperty(MarkBoldProperty)) text = wrapMark(text, QStringLiteral("**"));
+      if (wikiFormat.boolProperty(MarkItalicProperty)) text = wrapMark(text, QStringLiteral("*"));
+      if (wikiFormat.boolProperty(MarkStrikeProperty)) text = wrapMark(text, QStringLiteral("~~"));
+    }
+    out += text;
+    activeWiki = QJsonObject();
+    wikiText.clear();
+  };
   QString referenceText, referenceHref;
   QByteArray currentReferenceFingerprint;
   QJsonObject activeReference;
@@ -3524,6 +4483,19 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     QString text = run.first;
     const QTextCharFormat format = run.second;
     if (text.isEmpty() || format.boolProperty(ListMarkerProperty)) continue;
+    if (format.hasProperty(WikiLinkProperty) && format.isAnchor() && !isMathFormat(format) &&
+        !format.hasProperty(ImageSourceProperty) && !format.boolProperty(InlineCodeProperty)) {
+      const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
+      if (reference != activeWiki) {
+        flushReference();
+        flushWiki();
+        activeWiki = reference;
+        wikiFormat = format;
+      }
+      wikiText += text;
+      continue;
+    }
+    flushWiki();
     const bool code = format.boolProperty(InlineCodeProperty);
     // Visual heading/table weight is not an inline Markdown mark.
     const bool bold = format.boolProperty(MarkBoldProperty);
@@ -3585,6 +4557,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     }
   }
   flushReference();
+  flushWiki();
   return resolveDollars(out, besideMath);
 }
 
@@ -3600,6 +4573,11 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
     }
     if (children.isEmpty()) return {};
     QString result = children.join(QStringLiteral("\n\n"));
+    // An edited callout's first line comes back escaped (\[!NOTE\]); keep the marker.
+    static const QRegularExpression escapedCallout(
+        QStringLiteral("^\\\\\\[!(note|tip|important|warning|caution)\\\\\\](?=[+-]?(?:\\s|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    result.replace(escapedCallout, QStringLiteral("[!\\1]"));
     result.replace(QStringLiteral("\n"), QStringLiteral("\n> "));
     return QStringLiteral("> ") + result;
   }
@@ -3686,7 +4664,51 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
   return parts.join(QStringLiteral("\n\n"));
 }
 
+// The front matter table back to its source: each row is its line, the shown
+// key and value with the separator, quotes and trailing blanks kept aside.
+QString DocumentView::frontMatterMarkdown(int segment) const {
+  QMap<int, QPair<QString, QString>> cells;
+  QMap<int, QTextBlockFormat> pieces;
+  QString open, close;
+  for (const QTextBlock& block : segmentBlocks_.value(segment)) {
+    if (!isFrontMatterCell(block)) continue;
+    const auto format = block.blockFormat();
+    const int row = format.intProperty(TableRowProperty);
+    QString text = block.text();
+    text.replace(QChar::LineSeparator, QLatin1Char(' '));
+    (format.intProperty(TableColumnProperty) == 0 ? cells[row].first : cells[row].second) += text;
+    if (format.intProperty(TableColumnProperty) == 1 || !pieces.contains(row)) pieces[row] = format;
+    open = format.stringProperty(FrontMatterOpenProperty);
+    close = format.stringProperty(FrontMatterCloseProperty);
+  }
+  QStringList lines{open};
+  for (auto it = cells.cbegin(); it != cells.cend(); ++it) {
+    const auto format = pieces.value(it.key());
+    QString separator = format.stringProperty(FrontMatterSeparatorProperty);
+    const QString quote = format.stringProperty(FrontMatterQuoteProperty);
+    const QString keyQuote = format.stringProperty(FrontMatterKeyQuoteProperty);
+    const QString& key = it.value().first;
+    const QString& value = it.value().second;
+    // What the reader typed is written as YAML that reads back the same: in
+    // the line's own quotes (escaped where needed), as plain text where plain
+    // YAML keeps it, and in double quotes otherwise. Untouched rows and
+    // harmless edits keep every authored byte.
+    const QString keyText = !keyQuote.isEmpty()       ? quoteYaml(key, keyQuote)
+                            : plainYamlKeySafe(key)   ? key
+                                                      : quoteYaml(key, QStringLiteral("\""));
+    const QString valueText = !quote.isEmpty()           ? quoteYaml(value, quote)
+                              : plainYamlValueSafe(value) ? value
+                                                          : quoteYaml(value, QStringLiteral("\""));
+    // A value typed after a bare `key:` needs the space YAML requires.
+    if (separator == QStringLiteral(":") && !valueText.isEmpty()) separator += QLatin1Char(' ');
+    lines.append(keyText + separator + valueText + format.stringProperty(FrontMatterTrailProperty));
+  }
+  return lines.join(QLatin1Char('\n')) + close;
+}
+
 QString DocumentView::serializeSegment(int segment) const {
+  for (const QTextBlock& block : segmentBlocks_.value(segment))
+    if (isFrontMatterCell(block)) return frontMatterMarkdown(segment);
   const QJsonObject model = segmentModels_.value(segment);
   if (model.value("type").toString() == "raw" && model.value("hidden").toBool()) {
     QString original = model.value("text").toString();
@@ -3758,7 +4780,9 @@ static void intersectCharFormat(QTextCharFormat& target, const QTextCharFormat& 
   }
 }
 
-void DocumentView::replaceRange(QTextCursor& range, const QString& text) {
+void DocumentView::replaceRange(QTextCursor& range, const QString& replacement) {
+  // Like typing, a replacement never breaks a front matter cell's YAML line.
+  const QString text = isFrontMatterCell(document_->findBlock(range.selectionStart())) ? singleYamlLine(replacement) : replacement;
   QTextCharFormat format;
   bool first = true;
   for (int position = range.selectionStart(); position < range.selectionEnd(); ++position) {
@@ -3779,8 +4803,9 @@ bool DocumentView::replaceCurrent(const QString& replacement) {
   if (readOnly_ || isComposing() || activeMatch_ < 0 || activeMatch_ >= matches_.size()) return false;
   QTextCursor range = matches_.at(activeMatch_);
   if (replacesBlockStructure(range, replacement) && protectNestedStructure(range)) return false;
-  const bool changed = range.selectedText() != replacement;
-  const int delta = changed ? replacement.size() - (range.selectionEnd() - range.selectionStart()) : 0;
+  const QString text = isFrontMatterCell(range.block()) ? singleYamlLine(replacement) : replacement;
+  const bool changed = range.selectedText() != text;
+  const int delta = changed ? text.size() - (range.selectionEnd() - range.selectionStart()) : 0;
   QVector<QPair<int,int>> following;
   for (int i = activeMatch_ + 1; i < matches_.size(); ++i)
     following.append({matches_[i].selectionStart() + delta, matches_[i].selectionEnd() + delta});
@@ -3812,7 +4837,9 @@ int DocumentView::replaceAll(const QString& replacement) {
   if (changes == 0) return 0;
   QTextCursor transaction(document_); transaction.beginEditBlock();
   for (int i = ranges.size() - 1; i >= 0; --i) {
-    QTextCursor range = ranges.at(i); if (range.selectedText() != replacement) replaceRange(range, replacement);
+    QTextCursor range = ranges.at(i);
+    const QString text = isFrontMatterCell(range.block()) ? singleYamlLine(replacement) : replacement;
+    if (range.selectedText() != text) replaceRange(range, text);
   }
   transaction.endEditBlock();
   refreshAfterEdit();
@@ -3885,6 +4912,7 @@ void DocumentView::ensureCaretVisible() {
   if (empty_) return;
   const int node = cursor_.blockFormat().intProperty(NodeProperty);
   showPreviewsAwayFromCaret();
+  syncCalloutReveal();
   if (hasFocus() && rawSurfaces_.contains(node) && !rawSurfaces_[node].source) {
     const QTextCursor saved = cursor_;
     setRawSourceVisible(node, true); cursor_ = saved;
@@ -3893,6 +4921,10 @@ void DocumentView::ensureCaretVisible() {
   if (caret.isEmpty()) return;
   for (const auto& region : horizontalRegions_) {
     if (region.node != cursor_.blockFormat().intProperty(NodeProperty) || region.maximum <= 0) continue;
+    // A scrolling formula is one character: its caret sits at either end, so
+    // following it would only throw the view to an edge (after an edit, to
+    // the far right). Keep where the reader scrolled it.
+    if (!region.rounded) break;
     qreal offset = region.scroll;
     if (caret.left() < 16) offset = qMax<qreal>(0, offset + caret.left() - 16);
     else if (caret.left() > region.rect.width() - 24) offset = qMin(region.maximum, offset + caret.left() - region.rect.width() + 24);
@@ -3980,7 +5012,17 @@ static bool isPlaceholderBlock(const QTextBlock& block) {
 
 static bool selectsWholeDocument(const QTextDocument* document, int start, int end) {
   const QTextBlock firstContent = document->begin().next();
-  return firstContent.isValid() && start <= firstContent.position() && end >= document->characterCount() - 1;
+  // A leading front matter table puts blocks without a segment before the
+  // first text; Select All starts after them.
+  return firstContent.isValid() && start <= qMax(firstContent.position(), contentStartPosition(document)) &&
+         end >= document->characterCount() - 1;
+}
+
+// The front matter key/value table, which is always the document's first frame.
+static QTextTable* frontMatterTable(const QTextDocument* document) {
+  const QList<QTextFrame*> frames = document->rootFrame()->childFrames();
+  auto* table = frames.isEmpty() ? nullptr : qobject_cast<QTextTable*>(frames.first());
+  return table && table->format().boolProperty(FrontMatterProperty) ? table : nullptr;
 }
 
 static void setOrderedSelection(QTextCursor& range, int start, int end, bool backward) {
@@ -4051,6 +5093,15 @@ DocumentView::SelectionEdit DocumentView::prepareSelectionEdit(QTextCursor& rang
   const bool backward = range.position() < range.anchor();
   const int originalStart = range.selectionStart(), originalEnd = range.selectionEnd();
   if (selectsWholeDocument(document_, originalStart, originalEnd)) return SelectionEdit::Ready;
+  // Each front matter row is one YAML line. A selection reaching past one cell
+  // (into another cell, the table's anchor or the body) would clear cells or
+  // drop rows, so only a selection inside a single cell is edited there.
+  if (QTextTable* frontMatter = frontMatterTable(document_)) {
+    if (originalStart <= frontMatter->lastPosition() && originalEnd >= frontMatter->firstPosition()) {
+      const QTextBlock first = document_->findBlock(originalStart), last = document_->findBlock(originalEnd);
+      if (!sameCell(first, last) || QTextCursor(first).currentTable() != frontMatter) return SelectionEdit::Refused;
+    }
+  }
   int start = originalStart, end = originalEnd;
   // Trim leading and trailing edges so selections never start/end inside a
   // placeholder or cross a non-mergeable boundary.
@@ -4101,7 +5152,16 @@ bool DocumentView::removeSelectionForEdit(QTextCursor& range) {
   QTextCursor edit(document_);
   edit.beginEditBlock();
   if (selectsWholeDocument(document_, start, end)) {
-    const int firstSegment = segmentOf(document_->begin().next());
+    // The block after the spacer may own no segment (a front matter table's
+    // anchor), so the text left behind takes the first segment that exists.
+    int firstSegment = -1;
+    for (QTextBlock block = document_->begin(); block.isValid() && firstSegment < 0; block = block.next())
+      firstSegment = segmentOf(block);
+    if (firstSegment < 0)
+      for (int segment : editableSegments_)
+        if (firstSegment < 0 || segment < firstSegment) firstSegment = segment;
+    range.setPosition(qMin(start, document_->begin().next().position()));
+    range.setPosition(end, QTextCursor::KeepAnchor);
     range.removeSelectedText();
     if (firstSegment >= 0) {
       QTextBlockFormat format = bodyBlock();
@@ -4177,23 +5237,55 @@ void DocumentView::insertTyped(const QString& text) {
   if (cursor_.hasSelection()) deleteBackward();
   if (cursor_.hasSelection()) { cursor_.endEditBlock(); return; }  // never insertText over a joined range
   QTextCharFormat format = selectedLink ? selectedFormat : cursor_.charFormat();
-  if (replacedSelection && !selectedLink && format.isAnchor()) {
-    format.setAnchor(false);
-    format.setFontUnderline(false);
-    for (int prop : {int(QTextFormat::AnchorHref), LinkTitleProperty, LinkReferenceProperty,
-                     int(QTextFormat::ForegroundBrush), int(QTextFormat::TextUnderlineColor)}) {
-      format.clearProperty(prop);
-    }
+  if (replacedSelection && !selectedLink && format.isAnchor()) clearLinkFormat(format);
+  // Typing right after a wiki link continues the text, not the link.
+  if (!selectedLink && format.hasProperty(WikiLinkProperty)) {
+    QTextCursor next(document_);
+    next.setPosition(cursor_.position());
+    next.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCharFormat after = next.hasSelection() ? next.charFormat() : QTextCharFormat();
+    if (next.selectedText().contains(QChar::ParagraphSeparator) ||
+        after.property(LinkReferenceProperty) != format.property(LinkReferenceProperty))
+      clearLinkFormat(format);
   }
   if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
   if (isMathFormat(format)) format = plainAfterMath(format);
   QString normalized = text;
   normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-  if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
+  if (isFrontMatterCell(cursor_.block()))
+    normalized.replace(QLatin1Char('\n'), QLatin1Char(' '));  // a value stays one YAML line
+  else if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
     normalized.replace(QLatin1Char('\n'), QChar::LineSeparator);
+  const int insertedFrom = cursor_.position();
   cursor_.insertText(normalized, format);
   normalizeBlockImage(cursor_);
+  // `[[note]]` typed out becomes a wiki link as its last bracket lands. Text
+  // pasted or committed at once converts every link it closes, its own and
+  // one it finishes that began before it.
+  if (normalized.size() > 1 && normalized.contains(QLatin1Char(']'))) {
+    const int insertedTo = cursor_.position();
+    // Only the paragraphs the text landed in: a closing pair never spans two.
+    const int scanFrom = qMax(0, insertedFrom - 1);
+    QVector<int> ends;
+    const QTextBlock last = document_->findBlock(insertedTo);
+    for (QTextBlock block = document_->findBlock(scanFrom); block.isValid(); block = block.next()) {
+      const QString text = block.text();
+      const int base = block.position();
+      for (int at = text.indexOf(QStringLiteral("]]"), qMax(0, scanFrom - base));
+           at >= 0 && base + at + 2 <= insertedTo + 1; at = text.indexOf(QStringLiteral("]]"), at + 1))
+        if (base + at + 2 > insertedFrom) ends.prepend(base + at + 2);
+      if (block == last) break;
+    }
+    // Right to left: a conversion never moves the positions before it.
+    for (const int end : std::as_const(ends)) {
+      const bool atCaret = end == cursor_.position();
+      const int linkEnd = convertWikiLinkEndingAt(end);
+      if (linkEnd >= 0 && atCaret) cursor_.setPosition(linkEnd);
+    }
+  } else if (normalized.endsWith(QLatin1Char(']'))) {
+    convertTypedWikiLink();
+  }
   cursor_.endEditBlock();
   typingContinuation_ = true; lastTypingPosition_ = cursor_.position();
   finishCaretAction();
@@ -4331,6 +5423,8 @@ void DocumentView::splitBlockAtCursor() {
   format.setProperty(NodeProperty, block.blockFormat().intProperty(NodeProperty));
   format.setProperty(FlattenProperty, block.blockFormat().boolProperty(FlattenProperty));
   format.setProperty(QuoteDepthProperty, block.blockFormat().intProperty(QuoteDepthProperty));
+  if (block.blockFormat().hasProperty(QuoteNodeProperty))
+    format.setProperty(QuoteNodeProperty, block.blockFormat().intProperty(QuoteNodeProperty));
   format.setProperty(QuoteListInsetsProperty, block.blockFormat().property(QuoteListInsetsProperty));
   format.setLeftMargin(block.blockFormat().leftMargin());
   format.setProperty(SegmentProperty, segment);
@@ -4349,8 +5443,23 @@ void DocumentView::splitBlockAtCursor() {
     format.setTopMargin(4);
     if (format.hasProperty(TaskCheckedProperty)) format.setProperty(TaskCheckedProperty, false);
   }
+  // Enter inside a wiki link: the part after the caret leaves the link, so
+  // the two lines never hold two links with one source identity.
+  QVariant splitLink;
+  if (cursor_.position() > block.position() && cursor_.position() < block.position() + block.length() - 1) {
+    QTextCursor left(document_), right(document_);
+    left.setPosition(cursor_.position() - 1);
+    left.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
+    right.setPosition(cursor_.position());
+    right.setPosition(cursor_.position() + 1, QTextCursor::KeepAnchor);
+    const QTextCharFormat leftFormat = left.charFormat(), rightFormat = right.charFormat();
+    if (leftFormat.hasProperty(WikiLinkProperty) && rightFormat.hasProperty(WikiLinkProperty) &&
+        leftFormat.property(LinkReferenceProperty) == rightFormat.property(LinkReferenceProperty))
+      splitLink = leftFormat.property(LinkReferenceProperty);
+  }
   QTextCharFormat continuation=cursor_.charFormat();
   continuation.clearProperty(ListMarkerProperty);
+  if (continuation.hasProperty(WikiLinkProperty)) clearLinkFormat(continuation);
   if(!splitHeading) {
     QFont font=continuation.boolProperty(InlineCodeProperty)?theme::monoFont(kCode):theme::bodyFont(kBody);
     font.setWeight(continuation.boolProperty(MarkBoldProperty)?QFont::DemiBold:QFont::Normal);
@@ -4360,6 +5469,23 @@ void DocumentView::splitBlockAtCursor() {
     continuation.clearProperty(QTextFormat::TextUnderlineColor);
   }
   cursor_.insertBlock(format, continuation);
+  if (splitLink.isValid()) {
+    QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+    for (auto it = cursor_.block().begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || fragment.charFormat().property(LinkReferenceProperty) != splitLink) break;
+      QTextCharFormat piece = fragment.charFormat();
+      clearLinkFormat(piece);
+      pieces.append({{fragment.position(), fragment.position() + fragment.length()}, piece});
+    }
+    QTextCursor edit(document_);
+    for (const auto& piece : pieces) {
+      edit.setPosition(piece.first.first);
+      edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
+      edit.setCharFormat(piece.second);
+    }
+    cursor_.setCharFormat(continuation);
+  }
   if (list) {
     const QString marker = format.hasProperty(TaskCheckedProperty) ? QStringLiteral("\u2610  ") :
         format.boolProperty(ListOrderedProperty) ? QStringLiteral("%1. ").arg(format.intProperty(ListNumberProperty)) : QStringLiteral("\u2022  ");
@@ -4459,6 +5585,7 @@ void DocumentView::inputMethodEvent(QInputMethodEvent* event) {
     document_->markContentsDirty(preeditBlock_.position(), preeditBlock_.length());
   }
   relayout(); ensureCaretVisible();
+  if (wasComposing && preedit_.isEmpty() && std::exchange(wikiRefreshPending_, false)) refreshWikiLinks();
   if (wasComposing && preedit_.isEmpty()) emit contentEdited();
   resetCaretBlink(); viewport()->update(); event->accept();
   if (auto* method = QGuiApplication::inputMethod()) method->update(Qt::ImQueryAll);
@@ -4564,12 +5691,14 @@ void DocumentView::focusInEvent(QFocusEvent* event) {
   if (previewMode_) emit rawPreviewFocusEntered();
   else refreshImagesOnFocus();
   resetCaretBlink();
+  syncCalloutReveal();
 }
 
 void DocumentView::focusOutEvent(QFocusEvent* event) {
   if (event->reason() != Qt::PopupFocusReason) finishComposition();
   QAbstractScrollArea::focusOutEvent(event);
   if (caretTimer_ != nullptr) caretTimer_->stop();
+  if (event->reason() != Qt::PopupFocusReason) syncCalloutReveal();
   viewport()->update();
 }
 
@@ -4934,7 +6063,8 @@ QImage DocumentView::decodedImage(const QString& path) {
   return image;
 }
 
-QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int, const QTextFormat& format) {
+QSizeF RawPreviewObject::intrinsicSize(QTextDocument*, int position, const QTextFormat& format) {
+  if (measureAt) return measureAt(position, format);
   return measure ? measure(format) : QSizeF();
 }
 
@@ -5110,8 +6240,47 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   if (!href.isEmpty()) {
     menu.addSeparator();
     connect(menu.addAction(ui::tr("打开链接")), &QAction::triggered, this, [this, href] { emit linkActivated(href); });
-    connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [href] {
-      if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(href);
+    // A wiki link copies as written ([[note|alias]]), never as the
+    // internal vellora-wikilink: address.
+    QString copied = href;
+    if (href.startsWith(kWikiScheme)) {
+      // The character the link is under: before the caret, or after it.
+      QTextCharFormat format = cursor_.charFormat();
+      int at = cursor_.position() - 1;
+      if (format.anchorHref() != href) {
+        QTextCursor probe = cursor_;
+        probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        format = probe.charFormat();
+        at = cursor_.position();
+      }
+      const QVariant identity = format.property(LinkReferenceProperty);
+      const QVariantMap reference = identity.toMap();
+      // As the document would write it now: the link's pieces as they read,
+      // an edited text being its alias (what saving writes, too).
+      const QTextBlock block = document_->findBlock(qMax(0, at));
+      QString shown;
+      bool found = false;
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        const bool part = fragment.isValid() && isWikiLinkFormat(fragment.charFormat()) &&
+                          fragment.charFormat().property(LinkReferenceProperty) == identity;
+        if (!part) {
+          if (found) break;
+          shown.clear();
+          continue;
+        }
+        shown += fragment.text();
+        if (at >= fragment.position() && at < fragment.position() + fragment.length()) found = true;
+      }
+      QString inner = reference.value(QStringLiteral("textSource")).toString();
+      if (found && !inner.isEmpty())
+        inner = wikiInnerAsShown(reference, shown, block.blockFormat().hasProperty(TableRowProperty));
+      if (inner.isEmpty()) inner = reference.value(QStringLiteral("label")).toString();
+      if (inner.isEmpty()) inner = href.mid(kWikiScheme.size());
+      copied = QStringLiteral("[[") + inner + QStringLiteral("]]");
+    }
+    connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [copied] {
+      if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(copied);
     });
   }
   if (!previewMode_ && exportWidth_ <= 0) {
@@ -5275,7 +6444,16 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
   // Refresh just this paragraph's inline pills; later paragraphs translate.
   for(int i=inlineBoxes_.size()-1;i>=0;--i){auto& box=inlineBoxes_[i];if(box.rect.center().y()>=old.top() && box.rect.center().y()<=old.bottom())inlineBoxes_.removeAt(i);else if(box.rect.top()>=old.bottom()-0.1)box.rect.translate(0,delta);}
   appendInlineCodeBoxes(block, rect);
-  if (block.blockFormat().intProperty(RoleProperty) == RoleCode) {
+  // A formula that starts or stops overflowing gains or loses its scroll region.
+  const int node = block.blockFormat().intProperty(NodeProperty);
+  const bool scrolling = std::any_of(horizontalRegions_.cbegin(), horizontalRegions_.cend(),
+                                     [&](const HorizontalRegion& region) { return region.node == node && !region.rounded; });
+  if (scrolling || overflowingDisplayMathWidth(block) > 0) {
+    rebuildDecorations(); updateScrollRange(); layoutRawSurfaces(); viewport()->update();
+    return;
+  }
+  if (block.blockFormat().intProperty(RoleProperty) == RoleCode &&
+      !block.blockFormat().boolProperty(FrontMatterProperty)) {
     const QRectF textBounds = codeTextBounds(block, rect);
     for (auto& box : codeBoxes_) if (qAbs(box.rect.top() - (old.top() - 16)) < 0.5)
       box.rect = QRectF(0, textBounds.top() - 16, contentWidth(), textBounds.height() + 32);
@@ -5287,6 +6465,30 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
       region.scroll = qBound<qreal>(0, region.scroll, region.maximum);
       region.track.moveTop(textBounds.bottom() + 7);
       updateHorizontalThumb(region.thumb, region.track, region.rect.width(), natural, region.scroll, region.maximum, 24);
+    }
+  }
+  // Editing a quote's first line can make, change or undo a callout: its rule
+  // takes the new colour now, not at the next full layout.
+  if (block.blockFormat().intProperty(QuoteDepthProperty) == 1 && startsOutermostQuote(block)) {
+    const int kind = blockCalloutKind(block);
+    const qreal left = block.blockFormat().property(QuoteListInsetsProperty).toList().value(0).toReal();
+    bool current = false;
+    for (const QuoteBar& bar : quoteBars_)
+      if (qAbs(bar.rect.left() - left) < 0.1 && bar.rect.top() <= rect.center().y() &&
+          bar.rect.bottom() >= rect.center().y())
+        current = bar.callout == kind;
+    if (!current) {
+      // The quote's other blocks change between muted and ordinary text.
+      const int owner = quoteOwner(block.blockFormat());
+      QTimer::singleShot(0, this, [this, number = block.blockNumber(), owner] {
+        if (!highlighter_) return;
+        for (QTextBlock b = document_->findBlockByNumber(number).next();
+             b.isValid() && b.blockFormat().intProperty(QuoteDepthProperty) > 0 &&
+             quoteOwner(b.blockFormat()) == owner;
+             b = b.next())
+          highlighter_->rehighlightBlock(b);
+      });
+      rebuildDecorations();
     }
   }
   updateScrollRange();layoutRawSurfaces();viewport()->update();
@@ -5346,7 +6548,27 @@ QTextCharFormat DocumentView::mathFormat(const QTextCharFormat& base, const QStr
   return format;
 }
 
-QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
+// The scrollable mark counts only while its paragraph still is a lone
+// top-level display formula (an edit can nest it or add text beside it).
+bool DocumentView::mathScrolls(const QTextFormat& format, int position) const {
+  // Printed PDF pages cannot scroll horizontally: shrink wide formulas to fit.
+  if (exportWidth_ > 0) return false;
+  if (!format.boolProperty(MathDisplayProperty) || !format.boolProperty(MathScrollableProperty)) return false;
+  return position < 0 || scrollableDisplayMathBlock(document_->findBlock(position));
+}
+
+// The room a display formula has: the column less its paragraph's quote and
+// list indents.
+qreal DocumentView::mathAvailableWidth(int position) const {
+  qreal width = contentWidth();
+  if (position >= 0) {
+    const QTextBlock block = document_->findBlock(position);
+    if (block.isValid()) width -= block.blockFormat().leftMargin() + block.blockFormat().rightMargin();
+  }
+  return qMax<qreal>(1, width);
+}
+
+QSizeF DocumentView::mathObjectSize(const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -5355,19 +6577,21 @@ QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
   if (!metrics.ok) {
     const QFontMetricsF label(theme::monoFont(kCode));
     const QString text = mathMarkdown(format);
-    return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
+    return QSizeF(qMin<qreal>(display ? mathAvailableWidth(position) : contentWidth(), label.horizontalAdvance(text) + 12),
+                  font.ascent() + font.descent());
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal available = display ? mathAvailableWidth(position) : contentWidth();
+  const qreal scale = mathScale(full, available, mathScrolls(format, position));
   // A numbered display formula spans the line: body centered, tag at the right.
-  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
+  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(available, full * scale) : full * scale,
                              (metrics.ascent + metrics.depth) * scale + 16);
   // AlignBaseline puts font.descent() below the baseline; a deeper formula
   // (a fraction) draws its last pixels into the line gap.
   return QSizeF(full * scale, metrics.ascent * scale + font.descent());
 }
 
-void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format) const {
+void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position) const {
   const QString tex = format.stringProperty(MathTexProperty);
   const bool display = format.boolProperty(MathDisplayProperty);
   const qreal size = mathPixelSize(format);
@@ -5390,7 +6614,7 @@ void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const 
     return;
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal scale = mathScale(full, display ? mathAvailableWidth(position) : contentWidth(), mathScrolls(format, position));
   painter->save();
   painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
   painter->scale(scale, scale);
@@ -5431,7 +6655,7 @@ QRectF DocumentView::mathObjectViewportRect(int position) const {
   const QTextLine line = block.layout()->lineForTextPosition(local);
   if (!line.isValid()) return {};
   const QRectF bounds = document_->documentLayout()->blockBoundingRect(block);
-  const QSizeF size = mathObjectSize(format);
+  const QSizeF size = mathObjectSize(format, position);
   const qreal left = bounds.left() + line.cursorToX(local) - horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
   const qreal top = bounds.top() + line.y() + line.ascent() - (size.height() - QFontMetricsF(format.font()).descent());
   return QRectF(left + contentLeft(), top + topPadding() - verticalScrollBar()->value(), size.width(), size.height());
@@ -5453,7 +6677,7 @@ bool DocumentView::insertMath() {
   const QTextBlock block = cursor_.block();
   if (!blockEditable(block)) return false;
   const int role = block.blockFormat().intProperty(RoleProperty);
-  if (role == RoleCode || role == RoleRule || role == RoleImage) return false;
+  if (role == RoleCode || role == RoleRule || role == RoleImage || isFrontMatterBlock(block)) return false;
   if (cursor_.hasSelection()) {
     if (document_->findBlock(cursor_.selectionStart()) != document_->findBlock(cursor_.selectionEnd())) return false;
     QString selected = cursor_.selectedText();
@@ -5593,6 +6817,10 @@ void DocumentView::commitMathEditor(bool apply) {
       QTextCharFormat changed = format;
       changed.setProperty(MathTexProperty, tex);
       changed.clearProperty(MathSourceProperty);
+      // Re-decide the scrollable mark: a formula just inserted on its own
+      // top-level line gets it, one that no longer stands alone loses it.
+      changed.setProperty(MathScrollableProperty, true);
+      if (!scrollableDisplayMathBlock(document_->findBlock(position), false)) changed.clearProperty(MathScrollableProperty);
       if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
       letLineFitMath(target);
       target.setCharFormat(changed);
@@ -5607,13 +6835,13 @@ void DocumentView::commitMathEditor(bool apply) {
   viewport()->update();
 }
 
-QVector<DocumentView::VisibleBullet> DocumentView::hideBulletMarkers(
+DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
     QAbstractTextDocumentLayout::PaintContext& context) const {
-  // CSS disc/circle markers are geometric shapes, not the much smaller bullet
-  // glyph in Segoe UI Variable. Hide only the generated marker's ink through
-  // the transient paint context; retain its document positions and list-editing
-  // semantics. Visit visible blocks only, including after incremental edits.
-  QVector<VisibleBullet> bullets;
+  // CSS disc/circle markers and task checkboxes are geometric shapes, not
+  // font-dependent glyphs whose fallback width can clip past x=0. Hide only
+  // the generated marker's ink through the transient paint context; retain
+  // its document positions and list-editing semantics.
+  VisibleListMarkers result;
   auto* textLayout = document_->documentLayout();
   const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
   for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
@@ -5621,8 +6849,7 @@ QVector<DocumentView::VisibleBullet> DocumentView::hideBulletMarkers(
     if (bounds.top() > context.clip.bottom()) break;
     const auto format = block.blockFormat();
     if (!block.isVisible() || !bounds.intersects(context.clip) ||
-        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty) ||
-        format.hasProperty(TaskCheckedProperty)) continue;
+        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty)) continue;
     auto fragment = block.begin().fragment();
     if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
     auto* lines = block.layout();
@@ -5636,24 +6863,50 @@ QVector<DocumentView::VisibleBullet> DocumentView::hideBulletMarkers(
     context.selections.append(hidden);
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
-    QColor colour = format.intProperty(QuoteDepthProperty) > 0 ? theme::muted() : theme::text();
+    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
+    QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
     if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
-    bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14,
-                           bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2),
-                    format.intProperty(ListDepthProperty) > 0, colour});
+    if (format.hasProperty(TaskCheckedProperty)) {
+      const qreal size = 14;
+      const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
+      result.checkboxes.append({QRectF(left, centerY - size / 2, size, size),
+                                format.boolProperty(TaskCheckedProperty), colour});
+    } else {
+      result.bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
+                             format.intProperty(ListDepthProperty) > 0, colour});
+    }
   }
-  return bullets;
+  return result;
 }
 
-void DocumentView::paintBullets(QPainter& painter, const QVector<VisibleBullet>& bullets) {
+void DocumentView::paintListMarkers(QPainter& painter, const VisibleListMarkers& markers) {
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
-  for (const auto& bullet : bullets) {
+  for (const auto& bullet : markers.bullets) {
     painter.setPen(bullet.nested ? QPen(bullet.colour, 1) : QPen(Qt::NoPen));
     painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
     const qreal radius = bullet.nested ? 2.5 : 3;
     painter.drawEllipse(bullet.centre, radius, radius);
+  }
+  for (const auto& box : markers.checkboxes) {
+    if (box.checked) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme::primaryFill());
+      painter.drawRoundedRect(box.rect, 3.5, 3.5);
+      QPen check(theme::surface(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      painter.setPen(check);
+      painter.setBrush(Qt::NoBrush);
+      QPainterPath tick;
+      tick.moveTo(box.rect.left() + 3.4, box.rect.top() + 7.2);
+      tick.lineTo(box.rect.left() + 6.0, box.rect.top() + 9.8);
+      tick.lineTo(box.rect.left() + 10.7, box.rect.top() + 4.4);
+      painter.drawPath(tick);
+    } else {
+      painter.setPen(QPen(theme::borderStrong(), 1.3));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(box.rect.adjusted(0.65, 0.65, -0.65, -0.65), 3.5, 3.5);
+    }
   }
   painter.restore();
 }
@@ -5682,11 +6935,16 @@ QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
       spans.append({rect.top() + line.y(), rect.top() + line.y() + line.height()});
     }
     const QTextBlockFormat format = block.blockFormat();
-    // A heading stays with the first line after it.
+    // A heading, or a callout's title line, stays with the first line after it.
     if (headingOpen)
       spans.append({headingTop, rect.top() + lines->lineAt(0).y() + lines->lineAt(0).height()});
-    headingOpen = format.intProperty(RoleProperty) == RoleHeading;
-    if (headingOpen) headingTop = rect.top() + lines->lineAt(0).y();
+    const bool calloutStart = blockCalloutKind(block) > 0;
+    if (calloutStart && lines->lineCount() > 1) {
+      spans.append({qMax<qreal>(0, rect.top() + lines->lineAt(0).y() - kCalloutPadding),
+                    rect.top() + lines->lineAt(1).y() + lines->lineAt(1).height()});
+    }
+    headingOpen = format.intProperty(RoleProperty) == RoleHeading || (calloutStart && lines->lineCount() == 1);
+    if (headingOpen) headingTop = qMax<qreal>(0, rect.top() + lines->lineAt(0).y() - (calloutStart ? kCalloutPadding : 0));
     // An HTML block's preview breaks between its own lines.
     if (format.hasProperty(RawPreviewOwnerProperty)) {
       const RawSurface surface = rawSurfaces_.value(format.intProperty(RawPreviewOwnerProperty));
@@ -5705,7 +6963,8 @@ QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
 
 QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
     const std::function<ExportAnchor(int segment)>& anchorFor,
-    const std::function<bool(const QString&)>& linkAllowed) {
+    const std::function<bool(const QString&)>& linkAllowed,
+    const std::function<QString(const QString&)>& wikiHeadingAnchor) {
   QVector<ExportHeading> headings;
   if (empty_) return headings;
   const bool suppressed = std::exchange(suppressEdits_, true);
@@ -5723,6 +6982,29 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
       if (!fragment.isValid() || !fragment.charFormat().isAnchor()) continue;
       QTextCharFormat format = fragment.charFormat();
       const QString href = format.anchorHref();
+      if (format.hasProperty(WikiLinkProperty) || href.startsWith(kWikiScheme)) {
+        // Same-document wiki links (`[[#heading]]`) become clickable internal
+        // PDF links; cross-note links cannot be followed from a standalone PDF
+        // so they render as ordinary text without dead link underlines.
+        const QString label = format.hasProperty(WikiLinkProperty)
+            ? format.stringProperty(WikiLinkProperty)
+            : href.mid(kWikiScheme.size());
+        const QString resolved = (label.startsWith(QLatin1Char('#')) && wikiHeadingAnchor)
+            ? wikiHeadingAnchor(label.mid(1).trimmed())
+            : QString();
+        format.clearProperty(WikiLinkProperty);
+        if (!resolved.isEmpty()) {
+          format.setAnchorHref(QStringLiteral("#") + resolved);
+        } else {
+          format.clearProperty(QTextFormat::IsAnchor);
+          format.clearProperty(QTextFormat::AnchorHref);
+          format.clearProperty(QTextFormat::ForegroundBrush);
+          format.clearProperty(QTextFormat::TextUnderlineColor);
+          format.clearProperty(QTextFormat::FontUnderline);
+        }
+        changes.append({fragment.position(), fragment.length(), format});
+        continue;
+      }
       if (href.isEmpty() || !linkAllowed(href)) {
         // Not a link the PDF may carry (a script, a local file, no target): its
         // text stays. The PDF writer links any text that has an href, an empty
@@ -5761,7 +7043,8 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
         const int segment = segmentOf(block) >= 0 ? segmentOf(block) : segmentOf(block.previous());
         const qreal top = layout->blockBoundingRect(block).top();
         for (ExportHeading heading :
-             surface.preview->prepareExport([&anchorFor, segment](int) { return anchorFor(segment); }, linkAllowed)) {
+             surface.preview->prepareExport([&anchorFor, segment](int) { return anchorFor(segment); }, linkAllowed,
+                                            wikiHeadingAnchor)) {
           heading.y += top;
           headings.append(heading);
         }
@@ -5812,9 +7095,9 @@ void DocumentView::paintExport(QPainter* painter, const QRectF& region) {
   context.palette = palette();
   context.palette.setColor(QPalette::Text, theme::text());
   context.clip = clip;
-  const QVector<VisibleBullet> bullets = hideBulletMarkers(context);
+  const VisibleListMarkers listMarkers = hideListMarkers(context);
   document_->documentLayout()->draw(painter, context);
-  paintBullets(*painter, bullets);
+  paintListMarkers(*painter, listMarkers);
   // HTML blocks: each preview paints itself where its placeholder sits.
   if (!rawSurfaces_.isEmpty()) {
     for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
@@ -5856,4 +7139,266 @@ bool DocumentView::eventFilter(QObject* watched, QEvent* event) {
     }
   }
   return QAbstractScrollArea::eventFilter(watched, event);
+}
+
+// ---------------------------------------------------------------------------
+// Wiki links
+// ---------------------------------------------------------------------------
+namespace {
+// Links made in this session have no source offset; distinct negative ids
+// keep two equal links next to each other apart when they are saved.
+qlonglong nextNewWikiLinkId() {
+  static qlonglong next = -1;
+  return next--;
+}
+
+bool plainTextRange(QTextDocument* document, int from, int to) {
+  for (int position = from; position < to; ++position) {
+    QTextCursor probe(document);
+    probe.setPosition(position);
+    probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCharFormat format = probe.charFormat();
+    if (format.isAnchor() || format.boolProperty(InlineCodeProperty) || isMathFormat(format) ||
+        format.hasProperty(ImageSourceProperty) || format.boolProperty(ListMarkerProperty))
+      return false;
+  }
+  return true;
+}
+}  // namespace
+
+void DocumentView::setWikiLinkResolver(std::function<bool(const QString& label)> resolves) {
+  static_cast<DocumentThemeHighlighter*>(highlighter_)->wikiResolves = std::move(resolves);
+  refreshWikiLinks();
+}
+
+void DocumentView::refreshWikiLinks() {
+  if (document_ == nullptr || empty_) return;
+  bool any = false;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    // Redrawing the paragraph being composed would drop the input method's
+    // text from its layout: it is redrawn when the composition ends.
+    if (isComposing() && block == preeditBlock_) {
+      wikiRefreshPending_ = true;
+      continue;
+    }
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      if (it.fragment().isValid() && it.fragment().charFormat().hasProperty(WikiLinkProperty)) {
+        highlighter_->rehighlightBlock(block);
+        any = true;
+        break;
+      }
+    }
+  }
+  if (any) viewport()->update();
+}
+
+bool DocumentView::revealWikiLink(qint64 sourceId, const QString& label) {
+  stopHeadingScroll();
+  if (document_ == nullptr || empty_) return false;
+  QTextCursor byLabel;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) continue;
+      const QVariantMap reference = fragment.charFormat().property(LinkReferenceProperty).toMap();
+      QTextCursor found(document_);
+      found.setPosition(fragment.position());
+      // A link split by marks spans several fragments: select all of it.
+      int end = fragment.position() + fragment.length();
+      auto next = it;
+      for (++next; !next.atEnd() && isWikiLinkFormat(next.fragment().charFormat()) &&
+                   next.fragment().charFormat().property(LinkReferenceProperty) ==
+                       fragment.charFormat().property(LinkReferenceProperty); ++next)
+        end = next.fragment().position() + next.fragment().length();
+      found.setPosition(end, QTextCursor::KeepAnchor);
+      // Links made in this session have negative ids: an id only ever names a
+      // link the core counted.
+      if (sourceId >= 0 && reference.value(QStringLiteral("sourceId"), -1).toLongLong() == sourceId) {
+        byLabel = found;
+        block = document_->lastBlock();
+        break;
+      }
+      if (byLabel.isNull() && !label.isEmpty() &&
+          fragment.charFormat().stringProperty(WikiLinkProperty).compare(label, Qt::CaseInsensitive) == 0)
+        byLabel = found;
+    }
+  }
+  if (byLabel.isNull()) return false;
+  cursor_ = byLabel;
+  const QRectF rect = document_->documentLayout()->blockBoundingRect(byLabel.block());
+  const int target = qRound(rect.top() + topPadding()) - 80;
+  verticalScrollBar()->setValue(qBound(0, target, verticalScrollBar()->maximum()));
+  // A link far down a long paragraph: the caret itself is brought into view.
+  ensureCaretVisible();
+  resetCaretBlink();
+  viewport()->update();
+  return true;
+}
+
+bool DocumentView::wikiCompletionContext(QString* before, QRect* caretGlobal) const {
+  if (document_ == nullptr || empty_ || readOnly_ || isComposing() || cursor_.hasSelection()) return false;
+  const QTextBlock block = cursor_.block();
+  const auto format = block.blockFormat();
+  if (format.intProperty(RoleProperty) == RoleCode || format.boolProperty(RawProperty) || isFrontMatterCell(block) ||
+      !blockEditable(block))
+    return false;
+  const QTextCharFormat charFormat = cursor_.charFormat();
+  if (charFormat.boolProperty(InlineCodeProperty) || charFormat.isAnchor() || isMathFormat(charFormat) ||
+      charFormat.hasProperty(ImageSourceProperty))
+    return false;
+  if (before) *before = block.text().left(cursor_.position() - block.position());
+  if (caretGlobal) caretGlobal->setRect(0, 0, 0, 0);
+  if (caretGlobal) {
+    const QRect local = inputMethodQuery(Qt::ImCursorRectangle).toRect();
+    *caretGlobal = QRect(mapToGlobal(local.topLeft()), local.size());
+  }
+  return true;
+}
+
+bool DocumentView::completeWikiLink(int typed, const QString& inner) {
+  // The input method's pending text sits where the link would go.
+  if (isComposing()) return false;
+  if (document_ == nullptr || empty_ || readOnly_ || cursor_.hasSelection() || typed < 0 || !validWikiInner(inner))
+    return false;
+  const QTextBlock block = cursor_.block();
+  const int local = cursor_.position() - block.position();
+  if (typed < 2 || typed > local || block.text().mid(local - typed, 2) != QStringLiteral("[[")) return false;
+  QTextCursor range(document_);
+  range.setPosition(cursor_.position() - typed);
+  range.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
+  if (!plainTextRange(document_, range.selectionStart(), range.selectionEnd())) return false;
+  QTextCursor first(document_);
+  first.setPosition(range.selectionStart());
+  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  QTextCharFormat format = typed > 0 ? first.charFormat() : cursor_.charFormat();
+  if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
+  if (isMathFormat(format)) format = plainAfterMath(format);
+  clearLinkFormat(format);
+  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  // Brackets already typed after the caret close this link.
+  const QString after = block.text().mid(local);
+  range.beginEditBlock();
+  if (after.startsWith(QStringLiteral("]]"))) {
+    QTextCursor closing(document_);
+    closing.setPosition(cursor_.position());
+    closing.setPosition(cursor_.position() + 2, QTextCursor::KeepAnchor);
+    if (plainTextRange(document_, closing.selectionStart(), closing.selectionEnd())) closing.removeSelectedText();
+  }
+  range.insertText(wikiDisplay(inner), format);
+  range.endEditBlock();
+  cursor_ = QTextCursor(document_);
+  cursor_.setPosition(range.position());
+  typingContinuation_ = false;
+  finishCaretAction();
+  viewport()->update();
+  return true;
+}
+
+void DocumentView::convertTypedWikiLink() {
+  const int end = convertWikiLinkEndingAt(cursor_.position());
+  if (end >= 0) cursor_.setPosition(end);
+}
+
+int DocumentView::convertWikiLinkEndingAt(int closeEnd) {
+  if (closeEnd <= 0) return -1;
+  const QTextBlock block = document_->findBlock(closeEnd - 1);
+  if (!block.isValid()) return -1;
+  const auto blockFormat = block.blockFormat();
+  if (blockFormat.intProperty(RoleProperty) == RoleCode || blockFormat.boolProperty(RawProperty) ||
+      isFrontMatterCell(block))
+    return -1;
+  const QString text = block.text();
+  const int local = closeEnd - block.position();
+  if (local < 5 || local > text.size() || text.mid(local - 2, 2) != QStringLiteral("]]")) return -1;
+  // `[[a]]]`: a third bracket means these are not the link's closing pair.
+  if (local < text.size() && text.at(local) == QLatin1Char(']')) return -1;
+  const int open = text.lastIndexOf(QStringLiteral("[["), local - 4);
+  if (open < 0 || open + 2 > local - 2) return -1;
+  if (open > 0 && (text.at(open - 1) == QLatin1Char('!') || text.at(open - 1) == QLatin1Char('[') ||
+                   text.at(open - 1) == QLatin1Char('\\')))
+    return -1;
+  const QString inner = text.mid(open + 2, local - 2 - (open + 2));
+  if (!validWikiInner(inner)) return -1;
+  if (!plainTextRange(document_, block.position() + open, block.position() + local)) return -1;
+  QTextCursor first(document_);
+  first.setPosition(block.position() + open);
+  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  QTextCharFormat format = first.charFormat();
+  clearLinkFormat(format);
+  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  QTextCursor range(document_);
+  range.setPosition(block.position() + open);
+  range.setPosition(block.position() + local, QTextCursor::KeepAnchor);
+  range.insertText(wikiDisplay(inner), format);
+  return range.position();
+}
+
+int DocumentView::retargetWikiLinks(const std::function<QString(const QString& label)>& retarget) {
+  if (document_ == nullptr || empty_) return 0;
+  struct Change {
+    int start;
+    int end;
+    QTextCharFormat format;
+    QString text;
+  };
+  QVector<Change> changes;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd();) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) { ++it; continue; }
+      const QVariant identity = fragment.charFormat().property(LinkReferenceProperty);
+      const int start = fragment.position();
+      int end = start + fragment.length();
+      QString shown = fragment.text();
+      for (++it; !it.atEnd() && isWikiLinkFormat(it.fragment().charFormat()) &&
+                 it.fragment().charFormat().property(LinkReferenceProperty) == identity; ++it) {
+        end = it.fragment().position() + it.fragment().length();
+        shown += it.fragment().text();
+      }
+      QVariantMap reference = identity.toMap();
+      const QString label = reference.value(QStringLiteral("label")).toString();
+      const QString note = retarget(label);
+      if (note.isEmpty()) continue;
+      const QString inner = reference.value(QStringLiteral("textSource")).toString();
+      const QString newInner = wikiRetarget(inner, note);
+      if (newInner == inner) continue;
+      QTextCharFormat format = fragment.charFormat();
+      const qlonglong id = reference.value(QStringLiteral("sourceId"), -1).toLongLong();
+      setWikiLinkFormat(format, newInner, id);
+      // Shown text that was the old target follows the new one.
+      const QString text = shown == wikiDisplay(inner) ? wikiDisplay(newInner) : shown;
+      changes.append({start, end, format, text});
+    }
+  }
+  if (changes.isEmpty()) return 0;
+  const int caret = cursor_.position();
+  int shift = 0;
+  int inside = -1;  // a caret inside a rewritten link ends up at its end
+  QTextCursor edit(document_);
+  edit.beginEditBlock();
+  for (int i = changes.size() - 1; i >= 0; --i) {
+    const Change& change = changes.at(i);
+    edit.setPosition(change.start);
+    edit.setPosition(change.end, QTextCursor::KeepAnchor);
+    edit.insertText(change.text, change.format);
+    if (change.end <= caret) shift += int(change.text.size()) - (change.end - change.start);
+    else if (change.start < caret) inside = i;
+  }
+  edit.endEditBlock();
+  if (inside >= 0) {
+    // Its end after the rewrite: the earlier changes' growth before it.
+    int before = 0;
+    for (int i = 0; i < inside; ++i)
+      before += int(changes.at(i).text.size()) - (changes.at(i).end - changes.at(i).start);
+    const Change& change = changes.at(inside);
+    cursor_ = QTextCursor(document_);
+    cursor_.setPosition(qBound(0, change.start + before + int(change.text.size()), document_->characterCount() - 1));
+  } else {
+    cursor_ = QTextCursor(document_);
+    cursor_.setPosition(qBound(0, caret + shift, document_->characterCount() - 1));
+  }
+  // The next keystroke starts its own undo step, not this rewrite's.
+  typingContinuation_ = false;
+  viewport()->update();
+  return int(changes.size());
 }

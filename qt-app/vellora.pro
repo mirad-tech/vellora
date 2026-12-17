@@ -43,7 +43,7 @@ macx {
     QMAKE_INFO_PLIST = $$PWD/../installer/macos/Info.plist
     QMAKE_TARGET_BUNDLE_PREFIX = io.github.mirad-tech
 }
-VERSION = 0.4.0
+VERSION = 0.5.1
 QMAKE_TARGET_PRODUCT = "Vellora"
 QMAKE_TARGET_DESCRIPTION = "Vellora"
 QMAKE_TARGET_COMPANY = "Vellora Contributors"
@@ -64,12 +64,20 @@ HEADERS += $$PWD/src/heap_trim.h
 SOURCES += $$PWD/src/file_tree_panel.cpp
 HEADERS += $$PWD/src/file_tree_panel.h
 
+# Wiki links: the folder index, `[[` completion and the backlinks card.
+SOURCES += $$PWD/src/wiki_index.cpp $$PWD/src/wiki_ui.cpp
+HEADERS += $$PWD/src/wiki_index.h $$PWD/src/wiki_ui.h
+
 SOURCES += $$PWD/src/app_settings.cpp
 HEADERS += $$PWD/src/app_settings.h $$PWD/src/shortcuts.h
 
 # Settings page and the opt-in update check (QtNetwork, above).
 SOURCES += $$PWD/src/settings_page.cpp $$PWD/src/update_check.cpp
 HEADERS += $$PWD/src/settings_page.h $$PWD/src/update_check.h
+
+# "What's new" card after an update; the notes per release are in whats-new/*.json.
+SOURCES += $$PWD/src/whats_new.cpp
+HEADERS += $$PWD/src/whats_new.h
 
 # UI language: Simplified Chinese source text, English from translations/.
 # lrelease compiles the .ts and embed_translations puts the .qm in the

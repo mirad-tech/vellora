@@ -167,6 +167,9 @@ pub enum ReferenceKind {
   Full,
   Collapsed,
   Shortcut,
+  /// `[[note]]`: `label` is the target (`note#heading`), `text_source` the
+  /// whole authored inner text, alias included.
+  Wiki,
 }
 
 impl ReferenceKind {
@@ -175,6 +178,7 @@ impl ReferenceKind {
       Self::Full => "full",
       Self::Collapsed => "collapsed",
       Self::Shortcut => "shortcut",
+      Self::Wiki => "wiki",
     }
   }
 }
