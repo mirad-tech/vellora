@@ -203,6 +203,16 @@ constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
 constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
+// A formula wider than the column shrinks to fit. A display formula stops
+// shrinking at kMathMinDisplayScale and scrolls sideways instead (#48), so a
+// very long one stays readable; an inline formula keeps fitting its line.
+constexpr qreal kMathMinDisplayScale = 0.75;
+qreal mathScale(qreal full, qreal available, bool display) {
+  if (full <= available || full <= 0) return 1.0;
+  const qreal fit = available / full;
+  return display ? qMax(fit, kMathMinDisplayScale) : fit;
+}
+
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
@@ -2322,6 +2332,23 @@ QRectF DocumentView::codeTextBounds(const QTextBlock& block, const QRectF& block
   return QRectF(blockRect.left(), top, blockRect.width(), bottom - top);
 }
 
+// The width of the display formula that is all of a top-level paragraph,
+// when it is wider than the column; 0 otherwise. Only such a paragraph owns
+// its node, so scrolling it moves nothing else.
+qreal DocumentView::overflowingDisplayMathWidth(const QTextBlock& block) const {
+  const QTextBlockFormat format = block.blockFormat();
+  if (format.intProperty(RoleProperty) != RoleBody || format.intProperty(QuoteDepthProperty) > 0 ||
+      format.hasProperty(ListDepthProperty) || format.hasProperty(TableRowProperty))
+    return 0;
+  const int node = format.intProperty(NodeProperty);
+  for (const QTextBlock& other : {block.previous(), block.next()})
+    if (other.isValid() && other.blockFormat().intProperty(NodeProperty) == node) return 0;
+  const QTextFragment math = singleMathFragment(block);
+  if (!math.isValid() || !math.charFormat().boolProperty(MathDisplayProperty)) return 0;
+  const qreal natural = mathObjectSize(math.charFormat()).width();
+  return natural > contentWidth() ? natural : 0;
+}
+
 qreal DocumentView::horizontalScrollForNode(int node) const {
   for (const auto& region : horizontalRegions_) {
     if (region.node == node) return region.scroll;
@@ -2357,7 +2384,7 @@ void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF& 
 
 void DocumentView::clipHorizontalRegion(QPainter& painter, const HorizontalRegion& region) const {
   painter.setClipRect(region.rect, Qt::IntersectClip);
-  if (region.copy.isEmpty()) {
+  if (region.copy.isEmpty() && region.rounded) {
     qreal width = region.rect.width();
     for (const auto& table : tableBoxes_) {
       if (qAbs(table.rect.top() - region.rect.top()) < 0.5) {
@@ -2421,6 +2448,19 @@ void DocumentView::rebuildDecorations() {
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
 
+    if (const qreal natural = overflowingDisplayMathWidth(block); natural > width) {
+      // A display formula that still overflows at its smallest scale scrolls
+      // like a code block, with the thumb under it and no track.
+      HorizontalRegion region;
+      region.node = format.intProperty(NodeProperty);
+      region.rounded = false;
+      region.rect = QRectF(0, blockRect.top(), width, blockRect.height());
+      region.maximum = natural - width;
+      region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
+      region.track = QRectF(12, blockRect.bottom() - 2, qMax<qreal>(24, width - 24), 4);
+      updateHorizontalThumb(region.thumb, region.track, width, natural, region.scroll, region.maximum, 24);
+      horizontalRegions_.append(region);
+    }
     if (role == RoleCode && !format.boolProperty(FrontMatterProperty)) {
       // blockBoundingRect starts at the document's left edge and already subtracts
       // the block's horizontal margins, so the surface is the full reading column
@@ -6006,6 +6046,14 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
   // Refresh just this paragraph's inline pills; later paragraphs translate.
   for(int i=inlineBoxes_.size()-1;i>=0;--i){auto& box=inlineBoxes_[i];if(box.rect.center().y()>=old.top() && box.rect.center().y()<=old.bottom())inlineBoxes_.removeAt(i);else if(box.rect.top()>=old.bottom()-0.1)box.rect.translate(0,delta);}
   appendInlineCodeBoxes(block, rect);
+  // A formula that starts or stops overflowing gains or loses its scroll region.
+  const int node = block.blockFormat().intProperty(NodeProperty);
+  const bool scrolling = std::any_of(horizontalRegions_.cbegin(), horizontalRegions_.cend(),
+                                     [&](const HorizontalRegion& region) { return region.node == node && !region.rounded; });
+  if (scrolling || overflowingDisplayMathWidth(block) > 0) {
+    rebuildDecorations(); updateScrollRange(); layoutRawSurfaces(); viewport()->update();
+    return;
+  }
   if (block.blockFormat().intProperty(RoleProperty) == RoleCode &&
       !block.blockFormat().boolProperty(FrontMatterProperty)) {
     const QRectF textBounds = codeTextBounds(block, rect);
@@ -6090,7 +6138,7 @@ QSizeF DocumentView::mathObjectSize(const QTextFormat& format) const {
     return QSizeF(qMin<qreal>(contentWidth(), label.horizontalAdvance(text) + 12), font.ascent() + font.descent());
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal scale = mathScale(full, contentWidth(), display);
   // A numbered display formula spans the line: body centered, tag at the right.
   if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(contentWidth(), full * scale) : full * scale,
                              (metrics.ascent + metrics.depth) * scale + 16);
@@ -6122,7 +6170,7 @@ void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const 
     return;
   }
   const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = full > contentWidth() ? contentWidth() / full : 1.0;
+  const qreal scale = mathScale(full, contentWidth(), display);
   painter->save();
   painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
   painter->scale(scale, scale);

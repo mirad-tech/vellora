@@ -243,6 +243,7 @@ class DocumentView : public QAbstractScrollArea {
     QRectF track;
     QRectF thumb;
     QRectF copy;
+    bool rounded = true;  // clipped to the code/table surface's rounded corners
   };
   QVector<HorizontalRegion> horizontalRegions_;
   QHash<int, qreal> horizontalOffsets_;
@@ -257,6 +258,7 @@ class DocumentView : public QAbstractScrollArea {
   void clearImageCaches();
   void releaseLayoutVectors();
   qreal horizontalScrollForNode(int node) const;
+  qreal overflowingDisplayMathWidth(const QTextBlock& block) const;
   QRectF cachedBlockRect(const QTextBlock& block) const;
   QString rawBlockSource(int node) const;
   void shiftDecorationsBelow(const QRectF& oldRect, qreal delta, int afterBlockNumber, int skipTableIndex = -1);
