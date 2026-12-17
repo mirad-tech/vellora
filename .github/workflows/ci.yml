@@ -1,16 +1,10 @@
 name: CI
 
 on:
-  # Markdown-only and website-only (site/) pushes to main don't start CI. Pull requests always start it
-  # so the required checks report, but such a PR skips the real work
-  # (the `changes` job below) and the skipped checks count as passed.
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - 'site/**'
-      - '.github/workflows/pages.yml'
+  # Run on pull requests (main is branch-protected, so every merged commit was
+  # already verified on its PR and does not re-run on push to main) and manual
+  # workflow_dispatch. Markdown/site-only PRs skip build and test jobs via the
+  # `changes` job so the required checks still report as passed.
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +13,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -350,11 +344,9 @@ jobs:
 
   macos:
     name: macOS (Qt 6.12.1 + Rust, dmg)
-    # Not a required check yet: runs on pull requests and manual runs. Skip on
-    # push to main (PRs already ran it and tag releases build the dmg via
-    # release.yml) so merges do not contend for scarce macos-15 runners.
+    # Not a required check yet: no one has tried the macOS build on a real Mac.
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'push'
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-15
     outputs:
       dmg_uploaded: ${{ steps.upload-dmg.outcome == 'success' }}
