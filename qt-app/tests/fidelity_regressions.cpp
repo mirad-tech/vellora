@@ -629,7 +629,7 @@ class FidelityRegressions : public QObject {
     for (const QTextBlock& block : display) {
       const QTextFragment math = view.singleMathFragment(block);
       const int position = math.position();
-      QVERIFY(!math.charFormat().boolProperty(QTextFormat::UserProperty + 56));
+      QVERIFY(!math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
       QVERIFY(!view.scrollableDisplayMathBlock(block));
       QCOMPARE(view.overflowingDisplayMathWidth(block), 0.0);
       const qreal room = view.mathAvailableWidth(position);
@@ -678,7 +678,7 @@ class FidelityRegressions : public QObject {
     }
     // The edited formula is still the scrollable top-level one.
     const QTextFragment math = view.singleMathFragment(view.document()->findBlock(position));
-    QVERIFY(math.charFormat().boolProperty(QTextFormat::UserProperty + 56));
+    QVERIFY(math.charFormat().boolProperty(QTextFormat::UserProperty + 57));
     QCOMPARE(math.charFormat().stringProperty(QTextFormat::UserProperty + 45), sum + " + y");
     QVERIFY(view.overflowingDisplayMathWidth(view.document()->findBlock(position)) > view.contentWidth());
   }

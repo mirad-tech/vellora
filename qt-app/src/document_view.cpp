@@ -31,6 +31,7 @@
 #include <QToolTip>
 #include <QCryptographicHash>
 #include <QKeyEvent>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -185,7 +186,8 @@ constexpr int MathDisplayProperty = QTextFormat::UserProperty + 46;
 constexpr int MathSourceProperty = QTextFormat::UserProperty + 47;
 // Set on a display formula that is all of a top-level paragraph: only that one
 // can scroll sideways, so only it stops shrinking at kMathMinDisplayScale.
-constexpr int MathScrollableProperty = QTextFormat::UserProperty + 56;
+// (+56 is reserved by QuoteNodeProperty in the callout PR.)
+constexpr int MathScrollableProperty = QTextFormat::UserProperty + 57;
 // YAML front matter (segment 0). Simple `key: value` lines are shown the way
 // GitHub renders them, as a two-column key/value table edited in place; the
 // cells hold the source text and save back through frontMatterMarkdown().
@@ -2860,6 +2862,31 @@ void DocumentView::paintEvent(QPaintEvent*) {
     if (local.clip.isEmpty()) { painter.restore(); continue; }
     document_->documentLayout()->draw(&painter, local);
     painter.restore();
+    // Subtle edge fades on horizontally overflowing display formulas so clipped
+    // ends visibly invite sideways scrolling.
+    if (!region.rounded && region.maximum > 0) {
+      const qreal fade = qMin<qreal>(20, region.rect.width() / 6);
+      const QColor bg = theme::surface();
+      QColor clear = bg;
+      clear.setAlpha(0);
+      painter.save();
+      painter.setPen(Qt::NoPen);
+      if (region.scroll < region.maximum - 0.5) {
+        const QRectF rightEdge(region.rect.right() - fade, region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(rightEdge.left(), 0, rightEdge.right(), 0);
+        grad.setColorAt(0, clear);
+        grad.setColorAt(1, bg);
+        painter.fillRect(rightEdge, grad);
+      }
+      if (region.scroll > 0.5) {
+        const QRectF leftEdge(region.rect.left(), region.rect.top(), fade, region.rect.height());
+        QLinearGradient grad(leftEdge.left(), 0, leftEdge.right(), 0);
+        grad.setColorAt(0, bg);
+        grad.setColorAt(1, clear);
+        painter.fillRect(leftEdge, grad);
+      }
+      painter.restore();
+    }
   }
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
