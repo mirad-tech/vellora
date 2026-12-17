@@ -579,6 +579,24 @@ class FidelityRegressions : public QObject {
   void nestedQuoteBarsRespectAncestorOrder() {
     QFETCH(QString,source);QFETCH(qreal,base);DocumentView v;load(v,source);const auto xs=quoteXs(v);QCOMPARE(xs.size(),2);QVERIFY2(qAbs(xs.at(0)-base)<0.1,qPrintable(QString::number(xs.at(0))));QVERIFY(qAbs(xs.at(1)-(base+18))<0.1);QCOMPARE(save(v,source),source);
   }
+  // #49: GitHub alerts. The marker stays text and saves as written, also after
+  // an edit; the quote rule and the marker take the callout's colour.
+  void calloutsColourTheirRuleAndKeepTheirMarker() {
+    const QString source = "> [!WARNING]\n> Mind the gap.\n\nBetween.\n\n> Plain quote.\n\n"
+                           "> [!tip] Title\n> Text.\n\n> [!FOO]\n> Not a callout.\n";
+    DocumentView v; load(v, source);
+    QList<int> kinds; for (const auto& bar : v.quoteBars_) kinds.append(bar.callout);
+    QCOMPARE(kinds, (QList<int>{4, 0, 2, 0}));
+    const QTextBlock first = v.document()->find("[!WARNING]").block();
+    bool coloured = false;
+    for (const auto& range : first.layout()->formats())
+      coloured |= range.start == 0 && range.length == 10 && range.format.fontWeight() == QFont::DemiBold &&
+                  range.format.foreground().color() == theme::callout(4);
+    QVERIFY(coloured);
+    QCOMPARE(save(v, source), source);
+    QVERIFY(appendAfter(v, "Mind the gap."));
+    QCOMPARE(save(v, source), QString(source).replace("Mind the gap.", "Mind the gap.!"));
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"

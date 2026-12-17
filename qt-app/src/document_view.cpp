@@ -203,6 +203,22 @@ constexpr int FrontMatterKeyQuoteProperty = QTextFormat::UserProperty + 54;
 constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
+// GitHub alerts ("callouts"): a quote whose first line is [!NOTE], [!TIP],
+// [!IMPORTANT], [!WARNING] or [!CAUTION], any case, with Obsidian's optional
+// +/- fold mark. The marker stays ordinary text in the document, so it saves
+// as written; only its look and the quote rule's colour change.
+// Returns the kind (1 to 5 in that order, 0 for none) and the marker's length.
+int calloutKind(const QString& text, int* markerLength = nullptr) {
+  static const QRegularExpression marker(
+      QStringLiteral("^\\[!(note|tip|important|warning|caution)\\][+-]?(?=[\\s\\x{2028}]|$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = marker.match(text);
+  if (!match.hasMatch()) return 0;
+  if (markerLength) *markerLength = int(match.capturedLength(0));
+  static const QStringList kinds{"note", "tip", "important", "warning", "caution"};
+  return int(kinds.indexOf(match.captured(1).toLower())) + 1;
+}
+
 class DocumentThemeHighlighter final : public QSyntaxHighlighter {
  public:
   explicit DocumentThemeHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {}
@@ -261,6 +277,17 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
       } else if (quoteMuted) {
         setFormat(start, len, cf.boolProperty(InlineCodeProperty) ? codeFmt : muted);
       }
+    }
+    // A callout's marker, on the first line of its quote, in the callout's colour.
+    int markerLength = 0;
+    const int kind = format.intProperty(QuoteDepthProperty) == 1 ? calloutKind(text, &markerLength) : 0;
+    const QTextBlock previous = block.previous();
+    if (kind > 0 && (!previous.isValid() || previous.blockFormat().intProperty(QuoteDepthProperty) == 0 ||
+                     previous.blockFormat().intProperty(NodeProperty) != format.intProperty(NodeProperty))) {
+      QTextCharFormat label;
+      label.setForeground(theme::callout(kind));
+      label.setFontWeight(QFont::DemiBold);
+      setFormat(0, markerLength, label);
     }
   }
 };
@@ -2411,6 +2438,8 @@ void DocumentView::rebuildDecorations() {
   QAbstractTextDocumentLayout* layout = document_->documentLayout();
   const qreal width = contentWidth();
   QHash<int, int> activeQuoteBars;
+  // The callout the outermost quote rule belongs to: its top-level node and kind.
+  int calloutNode = -1, calloutKindHere = 0;
 
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     if (!block.isVisible()) continue;
@@ -2420,6 +2449,13 @@ void DocumentView::rebuildDecorations() {
     blockRectCache_.insert(block.blockNumber(),blockRect);
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
+    if (quoteLevels == 0) {
+      calloutKindHere = 0;
+    } else if (format.intProperty(NodeProperty) != calloutNode || block.previous().blockFormat().intProperty(QuoteDepthProperty) == 0) {
+      // The first block of a quote decides whether the quote is a callout.
+      calloutNode = format.intProperty(NodeProperty);
+      calloutKindHere = quoteLevels == 1 ? calloutKind(block.text()) : 0;
+    }
 
     if (role == RoleCode && !format.boolProperty(FrontMatterProperty)) {
       // blockBoundingRect starts at the document's left edge and already subtracts
@@ -2447,16 +2483,18 @@ void DocumentView::rebuildDecorations() {
       for (int level = 1; level <= quoteLevels; ++level) {
         const qreal listInset = level <= insets.size() ? insets.at(level - 1).toReal() : 0;
         const QRectF bar(listInset + (level - 1) * 18, blockRect.top(), 2, height);
+        const int callout = level == 1 ? calloutKindHere : 0;
         if (activeQuoteBars.contains(level)) {
           QuoteBar& previous = quoteBars_[activeQuoteBars.value(level)];
           const qreal gap = bar.top() - previous.rect.bottom();
-          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1) {
+          if (gap >= -1 && gap <= 24 && qAbs(previous.rect.left() - bar.left()) < 0.1 &&
+              previous.callout == callout) {
             previous.rect.setBottom(qMax(previous.rect.bottom(), bar.bottom()));
             continue;
           }
         }
         activeQuoteBars[level] = quoteBars_.size();
-        quoteBars_.append({bar});
+        quoteBars_.append({bar, callout});
       }
     } else if (role == RoleRule) {
       const qreal y = blockRect.center().y();
@@ -2556,11 +2594,11 @@ void DocumentView::paintDecorations(QPainter& painter) {
     painter.drawRoundedRect(box.rect, kRadiusCode, kRadiusCode);
   }
 
-  // Quote rule: 2px, 20% ink, spanning the whole quote.
+  // Quote rule: 2px, 20% ink, spanning the whole quote; a callout's in its colour.
   painter.setPen(Qt::NoPen);
-  painter.setBrush(theme::borderStrong());
   for (const QuoteBar& bar : quoteBars_) {
     if(!bar.rect.intersects(painter.clipBoundingRect()))continue;
+    painter.setBrush(bar.callout > 0 ? theme::callout(bar.callout) : theme::borderStrong());
     painter.drawRect(bar.rect);
   }
 
@@ -4157,6 +4195,11 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
     }
     if (children.isEmpty()) return {};
     QString result = children.join(QStringLiteral("\n\n"));
+    // An edited callout's first line comes back escaped (\[!NOTE\]); keep the marker.
+    static const QRegularExpression escapedCallout(
+        QStringLiteral("^\\\\\\[!(note|tip|important|warning|caution)\\\\\\]"),
+        QRegularExpression::CaseInsensitiveOption);
+    result.replace(escapedCallout, QStringLiteral("[!\\1]"));
     result.replace(QStringLiteral("\n"), QStringLiteral("\n> "));
     return QStringLiteral("> ") + result;
   }
