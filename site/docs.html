@@ -164,10 +164,13 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .sk.on{display:flex;animation:fadein .15s}
 @keyframes fadein{from{opacity:0}}
 .sk .box{width:min(640px,calc(100vw - 32px));max-height:min(560px,70vh);display:flex;flex-direction:column;background:var(--raised);border-radius:14px;box-shadow:0 0 0 1px var(--border-strong),var(--shadow-xl);overflow:hidden}
-.sk .in{display:flex;align-items:center;gap:10px;height:56px;padding:0 12px 0 14px;box-shadow:0 1px 0 var(--border)}
-.sk .in svg{width:18px;height:18px;color:var(--muted);flex:none}
+.sk .in{flex:none;display:flex;align-items:center;gap:12px;height:60px;padding:0 14px 0 18px;box-shadow:0 1px 0 var(--border)}
+.sk .in svg{width:20px;height:20px;color:var(--muted);flex:none}
 .sk .in input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);font:17px var(--sans);outline:none}
-.sk .res{overflow:auto;padding:6px}
+.sk .res{flex:1;min-height:0;overflow:auto;padding:8px;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.sk .res::-webkit-scrollbar{width:10px}
+.sk .res::-webkit-scrollbar-track{background:transparent}
+.sk .res::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:10px;border:3px solid transparent;background-clip:padding-box}
 .sk .r{display:block;padding:10px 12px;border-radius:10px;cursor:pointer}
 .sk .r .p{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:4px}
 .sk .r .t{font-size:15.5px;color:var(--text);margin-top:2px}
@@ -176,7 +179,7 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .sk .r.sel .t{color:var(--ink)}
 .sk .r mark{background:transparent;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .sk .none{padding:28px 14px;color:var(--faint);font-size:14px;text-align:center}
-.sk .foot{display:flex;gap:14px;padding:8px 14px;box-shadow:0 -1px 0 var(--border);font-size:12px;color:var(--faint)}
+.sk .foot{flex:none;display:flex;gap:14px;padding:8px 14px;box-shadow:0 -1px 0 var(--border);font-size:12px;color:var(--faint)}
 .sk .foot span{display:inline-flex;gap:4px;align-items:center}
 .menu-btn{display:none}
 @media (max-width:1200px){.layout{grid-template-columns:268px minmax(0,1fr)} aside.right{display:none}}
@@ -541,7 +544,6 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
     <p class="lead" data-zh="Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.5.1 真实界面复刻，配色和尺寸取自源码里的主题。" data-en="Every Vellora feature is here, and each section comes with a live demo you can use: rebuilt from the real 0.5.1 interface, with colours and sizes taken from the theme in the source.">Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.5.1 真实界面复刻，配色和尺寸取自源码里的主题。</p>
     <div class="metabar">
       <button type="button" class="chip" id="copy-link"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.6.6M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.6-.6"/></svg><span data-zh="复制链接" data-en="Copy link">复制链接</span></button>
-      <a class="chip o" href="https://github.com/mirad-tech/vellora/blob/main/site/docs.html"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z"/></svg><span data-zh="在 GitHub 上编辑" data-en="Edit on GitHub">在 GitHub 上编辑</span></a>
       <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.5.1 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-18</span>
     </div>
     <p class="intro" data-zh="演示和软件用的是同一套快捷键：先点一下演示窗口，再按 F6、Ctrl+F、Ctrl+\ 这些键试试。演示里改的内容只留在这个页面，刷新就恢复。" data-en="The demos take the same shortcuts as the app: click a demo window first, then try F6, Ctrl+F or Ctrl+\. Whatever you change stays on this page and resets when you reload.">演示和软件用的是同一套快捷键：先点一下演示窗口，再按 F6、Ctrl+F、Ctrl+\ 这些键试试。演示里改的内容只留在这个页面，刷新就恢复。</p>
@@ -1701,7 +1703,7 @@ function searchAll(q){
   });
   return out.sort(function(a,b){ return b.score-a.score; });
 }
-function excerpt(text,terms){ var low=norm(text), at=-1; terms.some(function(t){ at=low.indexOf(t); return at>=0; }); if(at<0) return text.slice(0,90); var s=Math.max(0,at-24); return (s?'…':'')+text.slice(s,s+96); }
+function excerpt(text,terms){ var low=norm(text), at=-1; terms.some(function(t){ at=low.indexOf(t); return at>=0; }); if(at<0) return text.slice(0,240); var s=Math.max(0,at-24); return (s?'…':'')+text.slice(s,s+240); }
 function skRender(){
   var q=skq.value, terms=norm(q).split(/\s+/).filter(Boolean), l=L();
   skList=searchAll(q); skSel=Math.min(skSel,Math.max(0,skList.length-1));
