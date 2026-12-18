@@ -28,10 +28,11 @@ enum class Action {
   Bold, Italic, InlineCode, Strike, Math, Quote, CodeBlock, OrderedList, BulletList,
   Paragraph, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
   Rename, Delete,
+  NextTab, PreviousTab, CloseTab, ReopenTab, Back, Forward,
   Count
 };
 
-enum class Group { FileAndWindow, Find, Format, Files };
+enum class Group { FileAndWindow, Find, Format, Files, Tabs };
 
 inline constexpr int kActionCount = static_cast<int>(Action::Count);
 
@@ -79,6 +80,12 @@ inline const ActionSpec& spec(Action action) {
       {"heading6", Group::Format, [] { return ui::tr("六级标题"); }, (ctrl | alt) | Qt::Key_6},
       {"rename", Group::Files, [] { return ui::tr("重命名"); }, QKeyCombination(Qt::Key_F2)},
       {"delete", Group::Files, [] { return ui::tr("删除"); }, QKeyCombination(Qt::Key_Delete)},
+      {"nextTab", Group::Tabs, [] { return ui::tr("下一个标签"); }, ctrl | Qt::Key_Tab, ctrl | Qt::Key_PageDown},
+      {"previousTab", Group::Tabs, [] { return ui::tr("上一个标签"); }, (ctrl | shift) | Qt::Key_Tab, ctrl | Qt::Key_PageUp},
+      {"closeTab", Group::Tabs, [] { return ui::tr("关闭标签"); }, ctrl | Qt::Key_W},
+      {"reopenTab", Group::Tabs, [] { return ui::tr("重新打开关闭的标签"); }, (ctrl | shift) | Qt::Key_T},
+      {"back", Group::Tabs, [] { return ui::tr("后退"); }, alt | Qt::Key_Left},
+      {"forward", Group::Tabs, [] { return ui::tr("前进"); }, alt | Qt::Key_Right},
   };
   return kSpecs[static_cast<int>(action)];
 }
@@ -94,6 +101,7 @@ inline QString groupName(Group group) {
     case Group::Find: return ui::tr("查找");
     case Group::Format: return ui::tr("文本格式");
     case Group::Files: return ui::tr("侧边栏文件");
+    case Group::Tabs: return ui::tr("标签页");
   }
   return QString();
 }

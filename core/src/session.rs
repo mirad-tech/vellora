@@ -32,6 +32,11 @@ pub struct SessionState {
   save_baseline: Mutex<Option<SaveBaseline>>,
   /// Only the currently opened document may be saved / used as a link base.
   pub current_document: Mutex<Option<PathBuf>>,
+  /// Documents open in other tabs, with the baseline each was opened or last
+  /// saved with. None of them can be saved until `activate_document_session`
+  /// makes it the current document again, with its own baseline, so a change
+  /// made on disk meanwhile is still caught when it is saved.
+  parked: Mutex<Vec<(PathBuf, SaveBaseline)>>,
 }
 
 pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -40,8 +45,74 @@ pub fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn remember_opened(state: &SessionState, result: &CommandResult<DocumentPayload>) {
   if let CommandResult::Ok { data, .. } = result {
-    *lock_mutex(&state.current_document) = Some(PathBuf::from(&data.document.path));
+    let path = PathBuf::from(&data.document.path);
+    // Opened afresh: a parked copy of the same file is stale.
+    lock_mutex(&state.parked).retain(|(parked, _)| !path_policy::paths_equal(parked, &path));
+    *lock_mutex(&state.current_document) = Some(path);
     *lock_mutex(&state.save_baseline) = Some(SaveBaseline::new(&data.document.content));
+  }
+}
+
+/// Keeps the current document open in a tab that is being left: its path and
+/// baseline are parked, and no document is current until another is opened or
+/// activated. `claimed_path` must be the current document.
+pub fn park_document_session(state: &SessionState, claimed_path: &str) -> CommandResult<EmptyPayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let session = match require_session(state, claimed_path) {
+    Ok(session) => session,
+    Err(failure) => return failure,
+  };
+  let mut current = lock_mutex(&state.current_document);
+  let baseline = lock_mutex(&state.save_baseline).take();
+  *current = None;
+  if let Some(baseline) = baseline {
+    let mut parked = lock_mutex(&state.parked);
+    parked.retain(|(path, _)| !path_policy::paths_equal(path, &session));
+    parked.push((session, baseline));
+  }
+  CommandResult::success(EmptyPayload {})
+}
+
+/// Makes a parked document current again with the baseline it was parked
+/// with. The current document, if any, is parked in its place.
+pub fn activate_document_session(state: &SessionState, path: &str) -> CommandResult<EmptyPayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let wanted = PathBuf::from(path.trim());
+  let mut current = lock_mutex(&state.current_document);
+  let mut baseline = lock_mutex(&state.save_baseline);
+  let mut parked = lock_mutex(&state.parked);
+  if current.as_deref().is_some_and(|doc| path_policy::paths_equal(doc, &wanted)) {
+    return CommandResult::success(EmptyPayload {});
+  }
+  let Some(index) = parked.iter().position(|(parked, _)| path_policy::paths_equal(parked, &wanted)) else {
+    return CommandResult::failure(
+      "NOT_PARKED",
+      text("文档会话不匹配，请重新打开文件。", "Document session mismatch. Reopen the file."),
+    );
+  };
+  let (next_path, next_baseline) = parked.remove(index);
+  if let (Some(previous), Some(previous_baseline)) = (current.take(), baseline.take()) {
+    parked.push((previous, previous_baseline));
+  }
+  *current = Some(next_path);
+  *baseline = Some(next_baseline);
+  CommandResult::success(EmptyPayload {})
+}
+
+/// A tab closed: its parked document is forgotten.
+pub fn close_parked_session(state: &SessionState, path: &str) -> CommandResult<EmptyPayload> {
+  let wanted = PathBuf::from(path.trim());
+  lock_mutex(&state.parked).retain(|(parked, _)| !path_policy::paths_equal(parked, &wanted));
+  CommandResult::success(EmptyPayload {})
+}
+
+/// Parked documents at or inside `entry` follow it to `target`.
+fn relocate_parked(state: &SessionState, entry: &Path, target: &Path, is_dir: bool) {
+  for (path, _) in lock_mutex(&state.parked).iter_mut() {
+    let inside = if is_dir { path_policy::is_path_inside_directory(path, entry) } else { path_policy::paths_equal(path, entry) };
+    if inside {
+      *path = relocate(path, entry, target);
+    }
   }
 }
 
@@ -218,6 +289,9 @@ fn relocate_entry_session(
     if moves_session { current.as_deref().map(|doc| relocate(doc, source, target)) } else { None };
   if let Some(moved) = &session_path {
     *current = Some(moved.clone());
+  }
+  if !is_link {
+    relocate_parked(state, source, target, is_dir);
   }
   let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(fallback_name);
   CommandResult::success(RenamePayload {
@@ -714,9 +788,14 @@ pub fn delete_entry_session(
   }
   if closes {
     *current = None;
-    drop(current);
+  }
+  drop(current);
+  if closes {
     *lock_mutex(&state.save_baseline) = None;
   }
+  lock_mutex(&state.parked).retain(|(path, _)| {
+    !(if is_dir { path_policy::is_path_inside_directory(path, &source) } else { path_policy::paths_equal(path, &source) })
+  });
   CommandResult::success(DeletePayload {
     path: source.to_string_lossy().into_owned(),
     is_dir,
@@ -742,6 +821,55 @@ mod tests {
 
   fn err_code<T: std::fmt::Debug>(result: CommandResult<T>) -> String {
     result.into_result().unwrap_err().code
+  }
+
+  #[test]
+  fn parked_documents_keep_their_baseline_until_activated() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("a.md");
+    let b = dir.path().join("b.md");
+    let state = SessionState::default();
+    let a_path = open_session(&state, &a, "A\n");
+    assert!(park_document_session(&state, &a_path).into_result().is_ok());
+    assert!(lock_mutex(&state.current_document).is_none());
+    // Nothing can be saved while the tab is parked.
+    assert_eq!(err_code(save_document_session(&state, &a_path, "x", None)), "NO_DOCUMENT");
+    let b_path = open_session(&state, &b, "B\n");
+    // Changed elsewhere while parked: caught once it is current again.
+    fs::write(&a, "changed\n").unwrap();
+    assert!(activate_document_session(&state, &a_path).into_result().is_ok());
+    assert!(path_policy::paths_equal(lock_mutex(&state.current_document).as_deref().unwrap(), Path::new(&a_path)));
+    assert_eq!(err_code(save_document_session(&state, &a_path, "mine\n", None)), "FILE_CHANGED");
+    // b was parked in its place and comes back with its own baseline.
+    assert!(activate_document_session(&state, &b_path).into_result().is_ok());
+    assert!(save_document_session(&state, &b_path, "B2\n", None).into_result().is_ok());
+    assert_eq!(fs::read_to_string(&b).unwrap(), "B2\n");
+    // Unknown or closed: refused.
+    assert!(close_parked_session(&state, &a_path).into_result().is_ok());
+    assert_eq!(err_code(activate_document_session(&state, &a_path)), "NOT_PARKED");
+  }
+
+  #[test]
+  fn parked_documents_follow_renames_and_go_with_deletes() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    let a = dir.path().join("sub").join("a.md");
+    let b = dir.path().join("b.md");
+    let state = SessionState::default();
+    let a_path = open_session(&state, &a, "A\n");
+    assert!(park_document_session(&state, &a_path).into_result().is_ok());
+    let b_path = open_session(&state, &b, "B\n");
+    let sub = Path::new(&a_path).parent().unwrap().to_string_lossy().into_owned();
+    assert!(rename_entry_session(&state, &sub, "moved").into_result().is_ok());
+    let moved = Path::new(&a_path).parent().unwrap().parent().unwrap().join("moved").join("a.md");
+    assert!(activate_document_session(&state, moved.to_str().unwrap()).into_result().is_ok());
+    assert!(activate_document_session(&state, &b_path).into_result().is_ok());
+    let gone = delete_entry_session(&state, moved.to_str().unwrap(), true, |path, _| {
+      fs::remove_file(path).unwrap();
+      DiskDelete::Deleted
+    });
+    assert!(gone.into_result().is_ok());
+    assert_eq!(err_code(activate_document_session(&state, moved.to_str().unwrap())), "NOT_PARKED");
   }
 
   #[test]

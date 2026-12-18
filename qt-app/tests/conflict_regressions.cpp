@@ -22,7 +22,7 @@
 namespace {
 // A directory link the document session must not follow: an NTFS junction on
 // Windows (no privilege needed), a symbolic link elsewhere. Returns an error.
-QString makeDirLink(const QString& link, const QString& target) {
+[[maybe_unused]] QString makeDirLink(const QString& link, const QString& target) {
 #ifdef Q_OS_WIN
   auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
   const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
@@ -52,7 +52,7 @@ QString makeDirLink(const QString& link, const QString& target) {
 #endif
 }
 
-bool removeDirLink(const QString& link) {
+[[maybe_unused]] bool removeDirLink(const QString& link) {
 #ifdef Q_OS_WIN
   if (RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()))) return true;
   qWarning() << "Cannot remove test junction" << link << GetLastError();
@@ -90,7 +90,10 @@ class ConflictRegressions : public QObject {
     }
   }
   static QString draft(MainWindow& w, bool source) {
-    return source ? w.findChild<SourceView*>()->toPlainText() : test_helpers::windowDraft(w);
+    if (!source) return test_helpers::windowDraft(w);
+    // The shown tab's source view (each tab has its own).
+    for (auto* view : w.findChildren<SourceView*>()) if (view->isVisible()) return view->toPlainText();
+    return w.findChild<SourceView*>()->toPlainText();
   }
   static void save(MainWindow& w) { emit w.findChild<Toolbar*>()->saveRequested(); }
   static QByteArray readBytes(const QString& path) { return test_helpers::readBytes(path); }
@@ -215,9 +218,11 @@ class ConflictRegressions : public QObject {
     connect(&poll,&QTimer::timeout,&w,[&]{
       if(time.elapsed()>5000)qFatal("queue test timed out");
       if(stage==0){auto* d=conflict(w);if(!d)return;w.openPath(middle);w.openPath(last);QVERIFY(draft(w,true).contains("LOCAL"));button(d,QStringLiteral("继续编辑"))->click();stage=1;}
-      else if(stage==1){for(auto* d:w.findChildren<ModalDialog*>()){if(d->isVisible()){auto* discard=button(d,QStringLiteral("放弃更改"));if(discard){discard->click();stage=2;break;}}}}
-    });poll.start(5);save(w);QTRY_COMPARE_WITH_TIMEOUT(stage,2,3000);poll.stop();
-    QTRY_VERIFY_WITH_TIMEOUT(w.findChild<DocumentView*>()->document()->toPlainText().contains("latest"),3000);
+    });poll.start(5);save(w);QTRY_COMPARE_WITH_TIMEOUT(stage,1,3000);poll.stop();
+    // The newest queued open goes to a new tab; the edited document keeps its own.
+    QTRY_VERIFY_WITH_TIMEOUT(w.tabCount()==2&&!w.isAsyncBusy(),3000);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(w.documentPath()).fileName()==QFileInfo(last).fileName(),3000);
+    QVERIFY(w.tabDirty(0));
     QCOMPARE(w.windowTitle(),QString("Vellora"));
     w.showSourceMode();waitIdle(w);QCOMPARE(draft(w,true),QString("latest\n"));
   }
@@ -237,81 +242,34 @@ class ConflictRegressions : public QObject {
     const int answer=ModalDialog::resolveConflict(&host,changed("one"),[&](bool,const QString&){++calls;return QJsonObject{{"ok",true}};},[&]{return current;});
     QVERIFY(answer!=2);QCOMPARE(calls,0);QVERIFY(!host.findChild<ModalDialog*>());
   }
-  void localLinkRevalidatesAfterDiscardConfirmation() {
+  // A link followed from a document with unsaved changes opens in a new tab:
+  // nothing is asked, so no switch waits on a prompt while the disk changes,
+  // and the edited document keeps its draft, undo history and session.
+  void localLinkFromUnsavedDocumentOpensInNewTab() {
     QTemporaryDir tree; QVERIFY(tree.isValid());
     const QString notes = tree.filePath("notes");
-    const QString sub = notes + "/sub";
-    const QString originalSub = notes + "/sub-original";
-    const QString outside = tree.filePath("outside");
-    QVERIFY(QDir().mkpath(sub)); QVERIFY(QDir().mkpath(outside));
+    QVERIFY(QDir().mkpath(notes + "/sub"));
     const QByteArray original = "# Origin\n\nbody\n\n[go](sub/target.md)\n";
-    const QByteArray insideBytes = "# Inside target\n";
-    const QByteArray outsideBytes = "# Outside target\n";
     const QString origin = notes + "/origin.md";
-    for (const auto& entry : {qMakePair(origin, original), qMakePair(sub + "/target.md", insideBytes),
-                              qMakePair(outside + "/target.md", outsideBytes)}) {
+    for (const auto& entry : {qMakePair(origin, original), qMakePair(notes + "/sub/target.md", QByteArray("# Inside target\n"))}) {
       QFile file(entry.first); QVERIFY(file.open(QIODevice::WriteOnly));
       QCOMPARE(file.write(entry.second), qint64(entry.second.size()));
     }
-    const auto openedOrigin = bridge::openDocument(origin); QVERIFY(openedOrigin.value("ok").toBool());
-    const QString originSession = openedOrigin.value("document").toObject().value("path").toString();
     MainWindow w; w.show(); w.openPath(origin); waitIdle(w); edit(w, false);
     const QString local = draft(w, false);
     auto* view = w.findChild<DocumentView*>();
     QVERIFY(view->hasPendingEdits()); QVERIFY(view->document()->isUndoAvailable());
-    QString junction;
-    auto cleanup = qScopeGuard([&] {
-      if (!junction.isEmpty()) removeDirLink(junction);
-    });
-    QString fixtureError;
-    int stage = 0;
-    QTimer poll;
-    connect(&poll, &QTimer::timeout, &w, [&] {
-      for (auto* dialog : w.findChildren<ModalDialog*>()) {
-        if (!dialog->isVisible()) continue;
-        if (stage == 0) {
-          auto* discard = button(dialog, QStringLiteral("放弃更改"));
-          if (!discard) continue;
-          if (!QDir().rename(sub, originalSub)) {
-            fixtureError = "Cannot rename the real fixture directory";
-          } else {
-            fixtureError = makeDirLink(sub, outside);
-            if (QFileInfo(sub).isSymLink() || QFileInfo::exists(sub)) junction = sub;
-            if (fixtureError.isEmpty()) {
-              QFile redirected(sub + "/target.md");
-              if (!redirected.open(QIODevice::ReadOnly) || redirected.readAll() != outsideBytes)
-                fixtureError = "Junction did not read the isolated outside target";
-            }
-          }
-          if (!fixtureError.isEmpty()) {
-            stage = -1; button(dialog, QStringLiteral("继续编辑"))->click();
-          } else { stage = 1; discard->click(); }
-          return;
-        }
-        if (stage == 1) {
-          if (auto* acknowledge = button(dialog, QStringLiteral("知道了"))) {
-            stage = 2; acknowledge->click(); return;
-          }
-        }
-      }
-    });
-    poll.start(5);
+    stopPrompts();
     emit view->linkActivated("sub/target.md");
-    QVERIFY2(fixtureError.isEmpty(), qPrintable(fixtureError));
-    QTRY_COMPARE_WITH_TIMEOUT(stage, 2, 5000);
-    waitIdle(w); poll.stop(); QVERIFY(!w.isAsyncBusy());
-    QVERIFY(bridge::sessionMatches(originSession).value("matches").toBool());
-    QCOMPARE(bridge::inspectLink(originSession, "sub/target.md").value("code").toString(), QString("UNSUPPORTED_LINK"));
+    waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(QFileInfo(w.documentPath()).fileName(), QString("target.md"));
+    QVERIFY(!view->isVisible());
+    w.activateTab(0); waitIdle(w);
     QCOMPARE(draft(w, false), local);
     QVERIFY(view->hasPendingEdits()); QVERIFY(view->document()->isUndoAvailable());
     save(w);
     QFile saved(origin); QVERIFY(saved.open(QIODevice::ReadOnly)); QCOMPARE(saved.readAll(), local.toUtf8());
-    for (const auto& entry : {qMakePair(originalSub + "/target.md", insideBytes), qMakePair(outside + "/target.md", outsideBytes)}) {
-      QFile target(entry.first); QVERIFY(target.open(QIODevice::ReadOnly)); QCOMPARE(target.readAll(), entry.second);
-    }
-    QVERIFY(removeDirLink(junction));
-    junction.clear();
-    QVERIFY(QFileInfo::exists(outside + "/target.md"));
   }
   void newerPathSupersedesLocalLink_data() {
     QTest::addColumn<bool>("duringIme");
@@ -320,27 +278,23 @@ class ConflictRegressions : public QObject {
   }
   void newerPathSupersedesLocalLink() {
     QFETCH(bool, duringIme);
-    const auto target = fixture("# Local target must not appear\n");
+    const auto target = fixture("# Local target\n");
     const auto origin = fixture("# Origin\n\nbody\n\n[go](" + QFileInfo(target).fileName().toUtf8() + ")\n");
     const auto newer = fixture("# Newer path\n\nbody\n");
     const auto openedNewer = bridge::openDocument(newer); QVERIFY(openedNewer.value("ok").toBool());
     const QString newerSession = openedNewer.value("document").toObject().value("path").toString();
     MainWindow w; w.show(); w.openPath(origin); waitIdle(w); edit(w, false);
     auto* view = w.findChild<DocumentView*>();
-    bool localApplied = false;
+    bool originReplaced = false;
     connect(view->document(), &QTextDocument::contentsChanged, &w, [&] {
-      if (view->document()->toPlainText().contains("Local target must not appear")) localApplied = true;
+      if (!view->document()->toPlainText().contains("Origin")) originReplaced = true;
     });
     int confirmations = 0;
     QTimer poll;
     connect(&poll, &QTimer::timeout, &w, [&] {
       for (auto* dialog : w.findChildren<ModalDialog*>()) {
         if (!dialog->isVisible()) continue;
-        if (auto* discard = button(dialog, QStringLiteral("放弃更改"))) {
-          ++confirmations;
-          if (!duringIme && confirmations == 1) w.openPath(newer);
-          discard->click(); return;
-        }
+        if (auto* discard = button(dialog, QStringLiteral("放弃更改"))) { ++confirmations; discard->click(); return; }
       }
     });
     poll.start(5);
@@ -348,17 +302,20 @@ class ConflictRegressions : public QObject {
       view->setFocus(); QInputMethodEvent preedit("pending", {});
       QApplication::sendEvent(view, &preedit); QVERIFY(view->isComposing());
     }
+    // The unsaved document keeps its tab; the link opens in a new one, which
+    // the newer open then replaces (it has no unsaved changes).
     emit view->linkActivated(QFileInfo(target).fileName());
+    w.openPath(newer);
     if (duringIme) {
-      w.openPath(newer);
       QInputMethodEvent endComposition; QApplication::sendEvent(view, &endComposition);
     }
-    QTRY_VERIFY_WITH_TIMEOUT(view->document()->toPlainText().contains("Newer path"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(w.documentPath()).fileName() == QFileInfo(newer).fileName(), 5000);
     waitIdle(w); poll.stop(); QVERIFY(!w.isAsyncBusy());
-    QCOMPARE(confirmations, duringIme ? 1 : 2);
-    QVERIFY(!localApplied);
+    QCOMPARE(confirmations, 0);
+    QVERIFY(!originReplaced);
+    QCOMPARE(w.tabCount(), 2);
+    QVERIFY(w.tabDirty(0));
     QVERIFY(bridge::sessionMatches(newerSession).value("matches").toBool());
-    QVERIFY(!view->isReadOnly());
   }
   void sourceNoopThenDeletionExhaustsOriginalMatches() {
     MainWindow w;w.show();w.openPath(fixture("a A\r\n"),true);waitIdle(w);w.openSearchPanel(true);
@@ -634,11 +591,19 @@ class ConflictRegressions : public QObject {
       const QString local = draft(w, true);
       QVERIFY(QFile::remove(path));
       w.saveAsPathHook = [&] { return kept; };
-      answerPrompts({QStringLiteral("另存为…")});
+      // Opening another file leaves it in its tab; closing that tab offers Save As.
+      promptsSeen_.clear();
       w.openPath(other); waitIdle(w);
-      QCOMPARE(promptsSeen_.size(), 1);
-      QVERIFY2(promptsSeen_.first().contains(QStringLiteral("放弃更改")), qPrintable(promptsSeen_.first()));
+      QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join(" || ")));
+      QCOMPARE(w.tabCount(), 2);
+      QCOMPARE(QFileInfo(w.documentPath()).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
+      w.activateTab(0); waitIdle(w);
+      answerPrompts({QStringLiteral("保存并关闭"), QStringLiteral("另存为…")});
+      w.closeTab(0); waitIdle(w);
+      QCOMPARE(promptsSeen_.size(), 2);
+      QVERIFY2(promptsSeen_.first().contains(QStringLiteral("已被删除或移动")), qPrintable(promptsSeen_.first()));
       QCOMPARE(QString::fromUtf8(readBytes(kept)), local);
+      QCOMPARE(w.tabCount(), 1);
       QCOMPARE(QFileInfo(w.documentPath()).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
     }
   }

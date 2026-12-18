@@ -487,7 +487,8 @@ class I18nRegressions : public QObject {
     QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 5, 5000);
     w.close();
     QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 6, 5000);
-    w.openPath(other_);
+    // Closing its tab asks the same (opening another file opens a new tab).
+    w.closeTab(w.currentTab());
     QTRY_COMPARE_WITH_TIMEOUT(dialogButtons_.size(), 7, 5000);
     QVERIFY(!QFileInfo::exists(guide_));
     QVERIFY2(dialogProblems_.isEmpty(), qPrintable(dialogProblems_.join("; ")));
@@ -498,7 +499,7 @@ class I18nRegressions : public QObject {
       QCOMPARE(dialogButtons_.at(3), QStringLiteral("Cancel|Discard and Delete"));
       QCOMPARE(dialogButtons_.at(4), QStringLiteral("Keep Editing|Recreate File|Save As…"));
       QCOMPARE(dialogButtons_.at(5), QStringLiteral("Keep Editing|Save and Quit|Don't Save"));
-      QCOMPARE(dialogButtons_.at(6), QStringLiteral("Keep Editing|Discard Changes|Save As…"));
+      QCOMPARE(dialogButtons_.at(6), QStringLiteral("Keep Editing|Save and Close|Don't Save"));
     }
   }
 
