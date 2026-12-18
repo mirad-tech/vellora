@@ -207,10 +207,15 @@ class RootsPanel : public QFrame {
 
   enum class AddResult { Added, Exists, Inside, Contains, Missing };
   // `remembered` false: the temporary section (see FileTreePanel::setTemporary).
+  // Folders are compared as given and with links / junctions resolved. Nothing
+  // changes when the result is Inside or Contains: a temporary section gives
+  // way only to a folder that is then added.
   AddResult addRoot(const QString& path, bool remembered = true, QString* other = nullptr);
   void removeRoot(const QString& root);
   void moveRoot(const QString& root, int delta);
   void keepRoot(const QString& root);
+  // Restoring saved folders: all sections at once, announced once with
+  // sectionsChanged() (the remembered list itself did not change).
   void setRoots(const QStringList& roots);
   QStringList roots() const;
   // The folders to save: every section but the temporary one.
@@ -223,6 +228,10 @@ class RootsPanel : public QFrame {
   // The first section's folder, as the single-folder sidebar had it.
   QString rootPath() const;
 
+  // Lists `path` in the section holding it, expanding a folded one. A file in
+  // no section shows its folder as the temporary section, unless that folder
+  // holds a sidebar folder (sections never nest): then no section lists it and
+  // the previous temporary section goes too.
   void revealFile(const QString& path);
   void setCurrentFile(const QString& path, bool dirty);
   void suspendWatching();
@@ -240,11 +249,11 @@ class RootsPanel : public QFrame {
   void renameRequested(const QString& path, const QString& newName);
   void deleteRequested(const QString& path);
   void moveRequested(const QString& path, const QString& directory);
-  // Added, removed, reordered, kept or renamed: the remembered list changed.
-  void rootsChanged();
+  // Any section added, removed, replaced or renamed, the temporary one too.
+  void sectionsChanged();
+  // The folders to save changed: added, removed, reordered, kept or renamed.
+  void rememberedRootsChanged();
   void activeRootChanged(const QString& root);
-  // A short note for the user (a folder that could not be added).
-  void notice(const QString& message);
 
  private:
   FileTreePanel* makePanel(const QString& root);
@@ -253,6 +262,11 @@ class RootsPanel : public QFrame {
   void refreshEmpty();
   void updateActiveRoot();
   int indexOfRoot(const QString& root) const;
+  // Takes a section out without announcing it; true when it was remembered.
+  bool takeRoot(int index);
+  // Lays the sections out again and announces what changed.
+  void sectionsUpdated(bool rememberedChanged);
+  void restoreScroll();
 
   QLabel* titleLabel_ = nullptr;
   QToolButton* addButton_ = nullptr;
@@ -268,6 +282,10 @@ class RootsPanel : public QFrame {
   QString currentFile_;
   bool currentDirty_ = false;
   QString activeRoot_;
+  // The sidebar's scroll position while the folders' listings are released
+  // for a folder rename, restored once they are as tall again.
+  int pendingScroll_ = -1;
+  int scrollGeneration_ = 0;
 };
 
 // The sidebar column: the file panel and the outline behind two tabs, opened by

@@ -313,10 +313,12 @@ class MainWindow : public QMainWindow {
     // The open document's path before the moves, and its links' new notes.
     QString document;
     std::function<QString(const QString& note, const QString& fromPath)> retarget;
-    // The folder's index the plan was made from.
+    // The index of the folder the entries are in, the plan was made from:
+    // confirming and applying use it, whichever folder is active by then.
     QPointer<WikiIndex> index;
   };
-  WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves);
+  // `index`: the folder the entries are in (wikiIndexFor() their path).
+  WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves, WikiIndex* index);
   // The move an inspectRename()/inspectMove() reply describes, in the core's
   // canonical form (the index's own).
   static QVector<QPair<QString, QString>> renameMoves(const QJsonObject& inspected);
@@ -337,7 +339,8 @@ class MainWindow : public QMainWindow {
   bool revealHeadingNamed(const QString& heading);
   void refreshBacklinks();
   void refreshBacklinkCount();
-  QString folderRelative(const QString& path) const;
+  // `path` relative to `index`'s folder, else its file name.
+  static QString folderRelative(const QString& path, const WikiIndex* index);
   QString currentMarkdown() const;
   QString sourceMarkdown() const;
   bool collectDraft(bool showFailure = true);
@@ -367,6 +370,8 @@ class MainWindow : public QMainWindow {
   std::function<void()> sideMotionDone_;
   bool sidePreferred_ = false;
   bool settingsEnabled_ = false;
+  // restoreWorkspace() is reading the saved workspace: saveWorkspace() waits.
+  bool restoringWorkspace_ = false;
   QString pendingTreeRename_;
   QString pendingTreeRenameReal_;
   // New files made from the file panel, as the core reports them, until the
@@ -492,6 +497,8 @@ class MainWindow : public QMainWindow {
   QHash<QString, WikiIndex*> wikiIndexes_;
   void syncWikiIndexes();
   void refreshWikiIndexes();
+  // A new index whose changes refresh links and backlinks while it is the active one.
+  WikiIndex* makeWikiIndex();
   WikiCompleter* wikiCompleter_ = nullptr;
   BacklinksPopup* backlinksPopup_ = nullptr;
   // Links to the open document, as last counted, and which document that was.

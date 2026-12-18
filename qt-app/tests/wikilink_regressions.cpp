@@ -1816,6 +1816,95 @@ class WikilinkRegressions : public QObject {
     QCOMPARE(read(linker), QStringLiteral("see [[a]]\n"));
   }
 
+  // A note moved into another sidebar folder leaves its old folder's index at
+  // once (it never names a path outside that folder); the new folder's index
+  // lists it after looking again.
+  void aNoteMovedToAnotherFolderChangesIndexes() {
+    const QString a = folder();
+    const QString b = folder();
+    const QString open = write(a + QStringLiteral("/open.md"), "o\n");
+    const QString note = write(a + QStringLiteral("/note.md"), "# N\n");
+    write(b + QStringLiteral("/other.md"), "x\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, open);
+    w.openFolder(b);
+    waitIdle(w, 50);
+    const QPointer<WikiIndex> source = w.wikiIndexFor(note);
+    const QPointer<WikiIndex> target = w.wikiIndexFor(b + QStringLiteral("/other.md"));
+    QVERIFY(source && target && source != target);
+    QTRY_VERIFY(source->ready() && !source->building() && target->ready() && !target->building());
+    QVERIFY(source->contains(note));
+    const QString moved = b + QStringLiteral("/note.md");
+    QVERIFY(!target->contains(moved));
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->moveRequested(note, b);
+      QTRY_VERIFY(QFileInfo::exists(moved));
+      // Checked as soon as the move is done, before any refresh.
+      QVERIFY(!source->contains(note));
+      QVERIFY(!source->contains(moved));
+      for (const QString& path : source->paths()) QVERIFY2(source->isInside(path), qPrintable(path));
+    });
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    QTRY_VERIFY(target->contains(moved));
+    QTest::qWait(300);  // the source folder's own refresh after the move
+    QVERIFY(source && !source->contains(moved));
+    QVERIFY(same(w.documentPath(), open));
+  }
+
+  // The open document is in folder A; a note in folder B is renamed or moved.
+  // The prompts name B's files by their path inside B, and A is untouched.
+  void renamingInAnotherFolderNamesPathsInThatFolder() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + QStringLiteral("/x.md"), "ax\n");
+    const QString doc = write(a + QStringLiteral("/doc.md"), "[[x]]\n");
+    const QString target = write(b + QStringLiteral("/sub/target.md"), "t\n");
+    const QString plain = write(b + QStringLiteral("/deep/linker.md"), "see [[target]]\n");
+    const QString odd = write(b + QStringLiteral("/we#ird [x]/linker.md"), "see [[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc);
+    w.openFolder(b);
+    waitIdle(w, 50);
+    QTRY_VERIFY(w.wikiIndexFor(target)->ready() && !w.wikiIndexFor(target)->building());
+    QVERIFY(same(w.wikiIndexFor(target)->root(), b));
+    QVERIFY(waitIndex(w));
+    QVERIFY(same(w.wikiIndex()->root(), a));
+    QJsonObject result;
+    QStringList dialogs = answering(w, {QStringLiteral("更新链接")}, [&] {
+      result = w.renameWithLinks(target, QStringLiteral("renamed.md"));
+    });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("· deep/linker.md")), qPrintable(dialogs.at(0)));
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("· we#ird [x]/linker.md")), qPrintable(dialogs.at(0)));
+    waitIdle(w, 50);
+    QCOMPARE(read(plain), QStringLiteral("see [[renamed]]\n"));
+    QCOMPARE(read(odd), QStringLiteral("see [[renamed]]\n"));
+    // A's document and its links are as they were.
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[x]]\n"));
+    QVERIFY(same(w.wikiIndex()->root(), a));
+    QVERIFY(same(w.wikiIndex()->resolve(QStringLiteral("x"), doc), a + QStringLiteral("/x.md")));
+
+    // Moving one into a folder links cannot spell names it by its path in B.
+    const QString nested = write(b + QStringLiteral("/n/a.md"), "nested\n");
+    write(b + QStringLiteral("/a.md"), "top\n");
+    write(b + QStringLiteral("/l.md"), "see [[n/a]]\n");
+    QDir().mkpath(b + QStringLiteral("/w#x"));
+    w.wikiIndexFor(nested)->refresh();
+    QTRY_VERIFY(w.wikiIndexFor(nested)->contains(nested) && !w.wikiIndexFor(nested)->building());
+    dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->moveRequested(nested, b + QStringLiteral("/w#x"));
+      QTest::qWait(200);
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("“w#x/a.md”")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(nested));
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[x]]\n"));
+  }
+
   // On-demand heading reads: a transient failure is never cached as empty,
   // and updating a note clears its cached headings even when size matches.
   void headingsCacheRecoversAfterFailureAndClearsOnUpdate() {

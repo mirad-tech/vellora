@@ -23,6 +23,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QAction>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShowEvent>
@@ -522,6 +523,8 @@ const QIcon& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kin
 
 void FileTreePanel::focusTree() {
   if (rootPath_.isEmpty()) emptyButton_->setFocus(Qt::OtherFocusReason);
+  // A folded section keeps the fold the user chose: its caret takes focus.
+  else if (section_ && collapsed_) caretButton_->setFocus(Qt::OtherFocusReason);
   else tree_->setFocus(Qt::OtherFocusReason);
 }
 
@@ -610,6 +613,10 @@ void FileTreePanel::fitHeight() {
 
 void FileTreePanel::showRow(const QModelIndex& index) {
   if (!section_ || !index.isValid()) return;
+  // Just unfolded or grown: the sidebar lays the sections out again first, or
+  // the row would be placed where it was before. Each pass lays out one level
+  // (tree, section, list of sections, scroll area) and asks the next.
+  for (int level = 0; level < 4; ++level) QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
   const QRect rect = tree_->visualRect(index);
   if (rect.isEmpty()) return;
   emit rowShown(QRect(tree_->viewport()->mapTo(this, rect.topLeft()), rect.size()));
@@ -808,6 +815,8 @@ void FileTreePanel::revealFile(const QString& path) {
   // Opened from elsewhere (Ctrl+O, a drop, a link, another window): the panel
   // follows the document to its folder, so it is always listed.
   if (!section_ && (rootPath_.isEmpty() || !isUnderRoot(file))) setRootPath(QFileInfo(file).absolutePath());
+  // A folded section opens now, not only once its listing has arrived.
+  if (section_) setCollapsed(false);
   revealPending_ = file;
   applyReveal();
 }
@@ -962,6 +971,8 @@ void FileTreePanel::beginRename(const QString& path) {
   pendingRename_ = expandedPath(path);
   renameAttempts_ = 0;
   if (pendingRename_.isEmpty()) return;
+  // The field needs its row on screen: a folded section opens first.
+  if (section_) setCollapsed(false);
   renameTimer_.start();
   tryBeginRename();
 }
@@ -971,12 +982,14 @@ void FileTreePanel::tryBeginRename() {
   // The model lists a new or renamed entry asynchronously; give up after ~3 s.
   if (++renameAttempts_ > 60) { pendingRename_.clear(); renameTimer_.stop(); return; }
   const QModelIndex index = indexForPath(pendingRename_);
-  if (!index.isValid() || !isVisible()) return;
+  if (!index.isValid() || !tree_->isVisible()) return;
   expandAncestors(pendingRename_);
   tree_->scrollTo(index);
   const QRect rect = tree_->visualRect(index);
   if (!rect.isValid() || rect.isEmpty()) return;
   renameTimer_.stop();
+  // In the sidebar's scrolled list of folders, the row is brought into view.
+  showRow(index);
   openRenameEditor(index, std::exchange(pendingRename_, QString()));
 }
 
@@ -1231,6 +1244,7 @@ RootsPanel::RootsPanel(QWidget* parent) : QFrame(parent) {
   connect(addButton_, &QToolButton::clicked, this, &RootsPanel::addFolderRequested);
   connect(emptyButton_, &QPushButton::clicked, this, &RootsPanel::addFolderRequested);
   connect(collapseButton_, &QToolButton::clicked, this, &RootsPanel::collapseAll);
+  connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, &RootsPanel::restoreScroll);
   applyTheme();
   theme::onColorSchemeChanged(this, &RootsPanel::applyTheme);
   refreshEmpty();
@@ -1314,75 +1328,113 @@ FileTreePanel* RootsPanel::makePanel(const QString& root) {
   connect(panel, &FileTreePanel::sectionMenuRequested, this,
           [this, panel](const QPoint& global) { showSectionMenu(panel, global); });
   connect(panel, &FileTreePanel::rowShown, this, [this, panel](const QRect& rect) {
+    // A row the user should see wins over the position kept for a rename.
+    pendingScroll_ = -1;
     const QPoint top = panel->mapTo(list_, rect.topLeft());
     scroll_->ensureVisible(top.x(), top.y() + rect.height() / 2, 0, rect.height() / 2 + 4);
   });
-  connect(panel, &FileTreePanel::rootPathChanged, this, [this](const QString&) {
-    updateActiveRoot();
-    emit rootsChanged();
+  connect(panel, &FileTreePanel::rootPathChanged, this, [this, panel](const QString&) {
+    sectionsUpdated(!panel->isTemporary());
   });
   return panel;
 }
 
+namespace {
+// How a folder being added stands to one already in the sidebar, compared as
+// written and with links / junctions resolved, so an alias is caught too.
+enum class Relation { None, Same, Inside, Contains };
+
+Relation relationOf(const QString& root, const QString& rootResolved, const QString& existing) {
+  const QString existingResolved = FileTreePanel::normalizedPath(QFileInfo(existing).canonicalFilePath());
+  const auto same = [](const QString& a, const QString& b) { return !a.isEmpty() && FileTreePanel::samePath(a, b); };
+  if (same(root, existing) || same(rootResolved, existingResolved)) return Relation::Same;
+  if (FileTreePanel::isInside(root, existing) ||
+      (!rootResolved.isEmpty() && FileTreePanel::isInside(rootResolved, existingResolved)))
+    return Relation::Inside;
+  if (FileTreePanel::isInside(existing, root) ||
+      (!existingResolved.isEmpty() && FileTreePanel::isInside(existingResolved, rootResolved)))
+    return Relation::Contains;
+  return Relation::None;
+}
+}  // namespace
+
 RootsPanel::AddResult RootsPanel::addRoot(const QString& path, bool remembered, QString* other) {
   const QString root = FileTreePanel::expandedPath(path);
   if (root.isEmpty() || !QFileInfo(root).isDir()) return AddResult::Missing;
-  for (FileTreePanel* panel : panels_) {
+  const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+  // Read only first: nothing is removed unless the folder is then added.
+  QList<FileTreePanel*> givingWay;
+  for (FileTreePanel* panel : std::as_const(panels_)) {
     const QString existing = panel->rootPath();
-    if (other) *other = existing;  // read only when the result names a clash
-    if (FileTreePanel::samePath(existing, root)) {
+    const Relation relation = relationOf(root, resolved, existing);
+    if (relation == Relation::None) continue;
+    if (relation == Relation::Same) {
+      if (other) *other = existing;
       if (remembered && panel->isTemporary()) keepRoot(existing);
       return AddResult::Exists;
     }
-    if (FileTreePanel::isInside(root, existing)) {
-      if (remembered && panel->isTemporary()) { removeRoot(existing); return addRoot(root, remembered, other); }
-      return AddResult::Inside;
+    // A temporary folder gives way to the one around it, and to a folder
+    // inside it the user adds.
+    if (panel->isTemporary() && (relation == Relation::Contains || remembered)) {
+      givingWay << panel;
+      continue;
     }
-    if (FileTreePanel::isInside(existing, root)) {
-      // A temporary folder gives way to the one around it.
-      if (panel->isTemporary()) { removeRoot(existing); return addRoot(root, remembered, other); }
-      return AddResult::Contains;
-    }
+    if (other) *other = existing;
+    return relation == Relation::Inside ? AddResult::Inside : AddResult::Contains;
   }
+  // The next temporary folder takes the place of the last.
   if (!remembered) {
     for (FileTreePanel* panel : std::as_const(panels_))
-      if (panel->isTemporary()) { removeRoot(panel->rootPath()); break; }
+      if (panel->isTemporary() && !givingWay.contains(panel)) givingWay << panel;
   }
+  for (FileTreePanel* panel : std::as_const(givingWay)) takeRoot(int(panels_.indexOf(panel)));
   FileTreePanel* panel = makePanel(root);
   panel->setTemporary(!remembered);
   panels_.append(panel);
+  sectionsUpdated(remembered);
+  return AddResult::Added;
+}
+
+bool RootsPanel::takeRoot(int index) {
+  if (index < 0 || index >= panels_.size()) return false;
+  FileTreePanel* panel = panels_.takeAt(index);
+  const bool remembered = !panel->isTemporary();
+  panel->hide();
+  panel->deleteLater();
+  return remembered;
+}
+
+void RootsPanel::sectionsUpdated(bool rememberedChanged) {
   relayout();
   updateActiveRoot();
-  if (remembered) emit rootsChanged();
-  return AddResult::Added;
+  emit sectionsChanged();
+  if (rememberedChanged) emit rememberedRootsChanged();
 }
 
 void RootsPanel::removeRoot(const QString& root) {
   const int index = indexOfRoot(root);
   if (index < 0) return;
-  FileTreePanel* panel = panels_.takeAt(index);
-  const bool remembered = !panel->isTemporary();
-  panel->hide();
-  panel->deleteLater();
-  relayout();
-  updateActiveRoot();
-  if (remembered) emit rootsChanged();
+  sectionsUpdated(takeRoot(index));
 }
 
 void RootsPanel::moveRoot(const QString& root, int delta) {
   const int index = indexOfRoot(root);
   const int target = index + delta;
   if (index < 0 || target < 0 || target >= panels_.size()) return;
+  const QStringList before = rememberedRoots();
+  const bool firstMoves = index == 0 || target == 0;
   panels_.move(index, target);
   relayout();
-  emit rootsChanged();
+  // Without an open document the first folder is the active one.
+  if (firstMoves) updateActiveRoot();
+  if (rememberedRoots() != before) emit rememberedRootsChanged();
 }
 
 void RootsPanel::keepRoot(const QString& root) {
   const int index = indexOfRoot(root);
   if (index < 0 || !panels_.at(index)->isTemporary()) return;
   panels_.at(index)->setTemporary(false);
-  emit rootsChanged();
+  emit rememberedRootsChanged();
 }
 
 void RootsPanel::setRoots(const QStringList& roots) {
@@ -1390,9 +1442,17 @@ void RootsPanel::setRoots(const QStringList& roots) {
     panel->hide();
     panel->deleteLater();
   }
-  for (const QString& root : roots) addRoot(root, true);
-  relayout();
-  updateActiveRoot();
+  for (const QString& path : roots) {
+    const QString root = FileTreePanel::expandedPath(path);
+    if (root.isEmpty() || !QFileInfo(root).isDir()) continue;
+    // Saved by hand or by another version: the same rules as adding one.
+    const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+    const bool clash = std::any_of(panels_.cbegin(), panels_.cend(), [&](const FileTreePanel* panel) {
+      return relationOf(root, resolved, panel->rootPath()) != Relation::None;
+    });
+    if (!clash) panels_.append(makePanel(root));
+  }
+  sectionsUpdated(false);
 }
 
 void RootsPanel::relayout() {
@@ -1435,7 +1495,17 @@ void RootsPanel::revealFile(const QString& path) {
     addRoot(QFileInfo(file).absolutePath(), panels_.isEmpty());
     panel = panelFor(file);
   }
-  if (panel) panel->revealFile(file);
+  if (!panel) {
+    // Its folder holds a sidebar folder, and sections never nest: no section
+    // lists it, and the temporary one, for a file no longer open, goes.
+    for (int i = int(panels_.size()) - 1; i >= 0; --i)
+      if (panels_.at(i)->isTemporary()) {
+        takeRoot(i);
+        sectionsUpdated(false);
+      }
+    return;
+  }
+  panel->revealFile(file);
 }
 
 void RootsPanel::setCurrentFile(const QString& path, bool dirty) {
@@ -1446,11 +1516,26 @@ void RootsPanel::setCurrentFile(const QString& path, bool dirty) {
 }
 
 void RootsPanel::suspendWatching() {
+  // Each listing goes and comes back shorter at first: keep the place in the
+  // sidebar too, not only in each (unscrolled) tree.
+  if (pendingScroll_ < 0) pendingScroll_ = scroll_->verticalScrollBar()->value();
+  ++scrollGeneration_;
   for (FileTreePanel* panel : std::as_const(panels_)) panel->suspendWatching();
 }
 
 void RootsPanel::resumeWatching(const QString& renamedFrom, const QString& renamedTo) {
   for (FileTreePanel* panel : std::as_const(panels_)) panel->resumeWatching(renamedFrom, renamedTo);
+  // Put back by restoreScroll() as the listings grow again; given up once
+  // they had time to (a folder now shorter never reaches the old position).
+  QTimer::singleShot(3000, this, [this, generation = ++scrollGeneration_] {
+    if (generation == scrollGeneration_) pendingScroll_ = -1;
+  });
+}
+
+void RootsPanel::restoreScroll() {
+  QScrollBar* bar = scroll_->verticalScrollBar();
+  if (pendingScroll_ < 0 || bar->maximum() < pendingScroll_) return;
+  bar->setValue(std::exchange(pendingScroll_, -1));
 }
 
 void RootsPanel::beginRename(const QString& path) {
@@ -1474,11 +1559,14 @@ void RootsPanel::collapseAll() {
   for (FileTreePanel* panel : std::as_const(panels_)) panel->setCollapsed(true);
 }
 
-void RootsPanel::showSectionMenu(FileTreePanel* panel, const QPoint& global) {
+void RootsPanel::showSectionMenu(FileTreePanel* section, const QPoint& global) {
+  // The menu runs its own event loop: the section may be removed meanwhile.
+  const QPointer<FileTreePanel> panel(section);
   const QString root = panel->rootPath();
-  const int index = panels_.indexOf(panel);
+  const int index = int(panels_.indexOf(panel));
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("rootsMenu"));
+  menu.setToolTipsVisible(true);
   styleMenu(&menu);
   QAction* create = menu.addAction(ui::tr("新建"));
   QAction* fold = menu.addAction(panel->isCollapsed() ? ui::tr("展开") : ui::tr("折叠"));
@@ -1497,10 +1585,11 @@ void RootsPanel::showSectionMenu(FileTreePanel* panel, const QPoint& global) {
   QAction* remove = menu.addAction(ui::tr("从侧边栏移除"));
   remove->setToolTip(ui::tr("只是不再显示，文件夹里的文件不会删除。"));
   QAction* chosen = menu.exec(global);
+  if (!chosen || !panel || !panels_.contains(panel.data())) return;
   if (chosen == create) emit newFileRequested(root);
   else if (chosen == fold) panel->setCollapsed(!panel->isCollapsed());
   else if (chosen == copy) QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(root));
-  else if (chosen && chosen == keep) keepRoot(root);
+  else if (chosen == keep) keepRoot(root);
   else if (chosen == up) moveRoot(root, -1);
   else if (chosen == down) moveRoot(root, 1);
   else if (chosen == remove) removeRoot(root);

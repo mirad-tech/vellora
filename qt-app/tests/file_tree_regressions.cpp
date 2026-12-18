@@ -10,6 +10,7 @@
 #include "main_window.h"
 #include "theme.h"
 #include "test_helpers.h"
+#include "wiki_index.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -750,6 +751,173 @@ class FileTreeRegressions : public QObject {
     QCOMPARE(roots(w)->roots().size(), 2);
     QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), a));
     QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), b));
+  }
+
+  // Restoring the saved folders writes nothing back: the sidebar's saved
+  // visibility and tab are read as they were saved.
+  void restartKeepsTheSidebarsVisibilityAndTab() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    const QString b = folder();
+    const QString c = folder();
+    {
+      QSettings settings;
+      settings.beginWriteArray(QStringLiteral("sidebar/folders"), 3);
+      const QStringList folders{a, b, c};
+      for (int i = 0; i < folders.size(); ++i) {
+        settings.setArrayIndex(i);
+        app_settings::saveFolder(settings, QStringLiteral("path"), folders.at(i));
+      }
+      settings.endArray();
+      app_settings::saveFolder(settings, QStringLiteral("sidebar/root"), a);
+      settings.setValue(QStringLiteral("sidebar/visible"), true);
+      settings.setValue(QStringLiteral("sidebar/tab"), QStringLiteral("outline"));
+      settings.sync();
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("sidebar/visible")).toBool(), true);
+      QCOMPARE(settings.value(QStringLiteral("sidebar/tab")).toString(), QStringLiteral("outline"));
+      QCOMPARE(settings.value(QStringLiteral("sidebar/folders/size")).toInt(), 3);
+    }
+    QCOMPARE(roots(w)->roots().size(), 3);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(2), c));
+    QCOMPARE(side(w)->preferredTab(), SidePanel::Outline);
+    w.resize(1200, 700);
+    w.show();
+    QTRY_VERIFY(side(w)->isVisible());
+  }
+
+  // Each folder shown has its own link index, the temporary one too: it goes
+  // with its section. A folder that cannot be added leaves the sections alone.
+  void temporaryFolderIndexesFollowTheirSectionAndFailedAddsChangeNothing() {
+    const auto indexRoots = [](MainWindow& w) {
+      QStringList list;
+      for (auto* index : w.findChildren<WikiIndex*>(Qt::FindDirectChildrenOnly))
+        if (!index->root().isEmpty()) list << FileTreePanel::normalizedPath(index->root());
+      return list;
+    };
+    const auto indexed = [&](MainWindow& w, const QString& root) {
+      for (const QString& path : indexRoots(w))
+        if (FileTreePanel::samePath(path, root)) return true;
+      return false;
+    };
+    const QString base = folder();
+    const QString kept = base + "/kept";
+    const QString one = base + "/one";
+    const QString two = base + "/two";
+    write(kept + "/k.md", "# K\n");
+    write(one + "/1.md", "# 1\n");
+    write(two + "/2.md", "# 2\n");
+    MainWindow w; start(w);
+    w.openFolder(kept);
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    QTRY_VERIFY(indexed(w, one) && indexed(w, kept));
+    // Replaced by the next temporary folder: its index goes too.
+    w.openPath(two + "/2.md"); waitIdle(w);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY(indexed(w, two) && !indexed(w, one));
+    QTRY_COMPARE(indexRoots(w).size(), 2);
+    // Kept: still listed and indexed, now remembered.
+    roots(w)->keepRoot(two);
+    QVERIFY(!panel(w, two + "/2.md")->isTemporary());
+    QCOMPARE(roots(w)->rememberedRoots().size(), 2);
+    QVERIFY(indexed(w, two));
+    // Removed from the sidebar while another folder's document is open.
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    w.openPath(kept + "/k.md"); waitIdle(w);
+    QTRY_VERIFY(indexed(w, one));
+    roots(w)->removeRoot(one);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY(!indexed(w, one));
+    QTRY_COMPARE(indexRoots(w).size(), 2);
+
+    // A folder around the temporary one and a remembered one is refused, and
+    // the temporary section stays, wherever it is in the list.
+    roots(w)->removeRoot(two);
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    roots(w)->moveRoot(one, -1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), one));
+    QCOMPARE(roots(w)->rememberedRoots().size(), 1);
+    QString other;
+    QCOMPARE(roots(w)->addRoot(base, true, &other), RootsPanel::AddResult::Contains);
+    QVERIFY2(FileTreePanel::samePath(other, kept), qPrintable(other));
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(roots(w)->panelFor(one + "/1.md") && roots(w)->panelFor(one + "/1.md")->isTemporary());
+    QVERIFY(indexed(w, one));
+#ifndef Q_OS_WIN
+    // A link to a folder in the sidebar, or into one, is the same folder.
+    QVERIFY(QFile::link(kept, base + "/alias"));
+    QCOMPARE(roots(w)->addRoot(base + "/alias"), RootsPanel::AddResult::Exists);
+    QDir().mkpath(kept + "/sub");
+    QVERIFY(QFile::link(kept + "/sub", files_.filePath(QStringLiteral("alias-sub%1").arg(sequence_))));
+    QCOMPARE(roots(w)->addRoot(files_.filePath(QStringLiteral("alias-sub%1").arg(sequence_))),
+             RootsPanel::AddResult::Inside);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(QFile::remove(base + "/alias"));
+#endif
+    // A file in a folder around a remembered one: sections never nest, so no
+    // section lists it, and no unrelated temporary section is left behind.
+    write(base + "/readme.md", "# R\n");
+    w.openPath(base + "/readme.md"); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), base + "/readme.md"));
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), kept));
+    QTRY_VERIFY(!indexed(w, one));
+  }
+
+  // A folded section opens for a new file's name field and for a reveal.
+  void foldedSectionsOpenForANewFileAndAReveal() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/x.md", "# X\n");
+    write(b + "/y.md", "# Y\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    FileTreePanel* section = panel(w, b + "/y.md");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/y.md"), 5000);
+    section->setCollapsed(true);
+    QVERIFY(!section->tree()->isVisible());
+    // New from the section's header: it opens and the field is usable.
+    QToolButton* create = named(section, QStringLiteral("新建"));
+    QVERIFY(create && create->isVisible());
+    create->click();
+    QTRY_VERIFY_WITH_TIMEOUT(section->renameEditor() && section->renameEditor()->isVisible(), 5000);
+    QVERIFY(!section->isCollapsed());
+    QVERIFY(section->tree()->isVisible());
+    QLineEdit* editor = section->renameEditor();
+    // Seen once the sidebar has slid in.
+    QTRY_VERIFY(!editor->visibleRegion().isEmpty());
+    editor->selectAll();
+    QTest::keyClicks(editor, "fresh.md");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(b + "/fresh.md"), 5000);
+    waitIdle(w);
+    // Folded again, then a document in it opens elsewhere: listed and shown.
+    w.openPath(a + "/x.md"); waitIdle(w);
+    section->setCollapsed(true);
+    w.openPath(b + "/y.md"); waitIdle(w);
+    QTRY_VERIFY(!section->isCollapsed());
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/y.md"), 5000);
+    QVERIFY(section->isCurrentIndex(section->indexForPath(b + "/y.md")));
+    // And a rename asked for while it is folded.
+    section->setCollapsed(true);
+    roots(w)->beginRename(b + "/y.md");
+    QTRY_VERIFY_WITH_TIMEOUT(section->renameEditor() && section->renameEditor()->isVisible(), 5000);
+    QVERIFY(!section->isCollapsed());
+    QTest::keyClick(section->renameEditor(), Qt::Key_Escape);
+    QVERIFY(!section->renameEditor());
+    // Focus on a folded section lands on its caret and leaves it folded.
+    section->setCollapsed(true);
+    roots(w)->focusTree();
+    QVERIFY(section->isCollapsed());
   }
 
   void anOlderSingleFolderSettingStillOpens() {

@@ -329,7 +329,7 @@ void MainWindow::buildUi() {
   connect(fileTree_, &RootsPanel::deleteRequested, this, &MainWindow::deleteFromTree);
   connect(fileTree_, &RootsPanel::moveRequested, this, &MainWindow::moveFromTree);
   connect(fileTree_, &RootsPanel::newFileRequested, this, &MainWindow::createFileIn);
-  connect(fileTree_, &RootsPanel::rootsChanged, this, &MainWindow::saveWorkspace);
+  connect(fileTree_, &RootsPanel::rememberedRootsChanged, this, &MainWindow::saveWorkspace);
   connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(search_, &SearchPanel::queryChanged, this, [this](const QString&) { refreshSearch(true); });
   connect(search_, &SearchPanel::navigateRequested, this, [this](int delta) {
@@ -358,16 +358,15 @@ void MainWindow::buildUi() {
 
   // Wiki links: the open folder's index, link state in the reading view,
   // `[[` completion in both views and the backlinks card under the top bar.
-  wikiIndex_ = new WikiIndex(this);
+  wikiIndex_ = makeWikiIndex();
   connect(fileTree_, &RootsPanel::activeRootChanged, this, &MainWindow::syncWikiIndexes);
-  connect(fileTree_, &RootsPanel::rootsChanged, this, &MainWindow::syncWikiIndexes);
+  connect(fileTree_, &RootsPanel::sectionsChanged, this, &MainWindow::syncWikiIndexes);
   wikiChangedTimer_.setSingleShot(true);
   wikiChangedTimer_.setInterval(120);
   connect(&wikiChangedTimer_, &QTimer::timeout, this, [this] {
     documentView_->refreshWikiLinks();
     refreshBacklinks();
   });
-  connect(wikiIndex_, &WikiIndex::changed, this, [this] { wikiChangedTimer_.start(); });
   wikiCompleter_ = new WikiCompleter(wikiIndex_, [this] { return documentPath_; }, this);
   // [[# in the open note offers the headings it has now, saved or not.
   wikiCompleter_->setCurrentHeadings([this] {
@@ -1517,6 +1516,9 @@ void MainWindow::closeSearch() {
 
 void MainWindow::restoreWorkspace() {
   settingsEnabled_ = true;
+  // Nothing is written back while it is read: the folders coming back would
+  // otherwise save the sidebar's defaults over the saved visibility and tab.
+  QScopedValueRollback<bool> restoring(restoringWorkspace_, true);
   const auto settings = app_settings::open();
   // Without the window size the sidebar would never be wide enough to dock.
   if (restoreGeometry(settings->value(QStringLiteral("window/geometry")).toByteArray()) && hasRealScreens() &&
@@ -1623,7 +1625,7 @@ void MainWindow::applyTextSize() {
 }
 
 void MainWindow::saveWorkspace() {
-  if (!settingsEnabled_) return;
+  if (!settingsEnabled_ || restoringWorkspace_) return;
   const auto settings = app_settings::open();
   settings->setValue(QStringLiteral("window/geometry"), saveGeometry());
   const QStringList folders = fileTree_->rememberedRoots();

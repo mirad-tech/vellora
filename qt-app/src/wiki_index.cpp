@@ -579,20 +579,27 @@ QString WikiIndex::movedPath(const QString& path, const QVector<QPair<QString, Q
 
 void WikiIndex::applyMoves(const QVector<QPair<QString, QString>>& moves) {
   QVector<WikiNote> moved;
+  bool left = false;
   const QStringList keys = notes_.keys();
   for (const QString& k : keys) {
     const QString to = movedPath(notes_.value(k).path, moves);
     if (key(to) == k && to == notes_.value(k).path) continue;
     WikiNote note = notes_.value(k);
     touch(k);
-    touch(key(to));
     drop(k);
+    // Moved out of this folder (into another sidebar folder): no longer one of
+    // its notes. That folder's own index lists it once it refreshes.
+    if (!isInside(to)) {
+      left = true;
+      continue;
+    }
+    touch(key(to));
     note.path = to;
     note.name = noteName(to);
     moved.append(std::move(note));
   }
   for (WikiNote& note : moved) put(std::move(note));
-  if (!moved.isEmpty()) emit changed();
+  if (!moved.isEmpty() || left) emit changed();
 }
 
 void WikiIndex::updateFile(const QString& path) {

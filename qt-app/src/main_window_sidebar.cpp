@@ -326,15 +326,17 @@ void MainWindow::runTreeWork(bool showErrors) {
     }
     // One plan per rename: one made while waiting for the input event to end
     // is used again unless the index or the open document changed since.
-    const bool reuse = next.planned && next.revision == wikiIndexFor(next.path)->revision() && next.document == documentPath_;
-    const WikiRename plan = reuse ? next.plan : planWikiRename(renameMoves(inspected));
+    WikiIndex* index = wikiIndexFor(next.path);
+    const bool reuse = next.planned && next.plan.index == index && next.revision == index->revision() &&
+                       next.document == documentPath_;
+    const WikiRename plan = reuse ? next.plan : planWikiRename(renameMoves(inspected), index);
     // A rename that asks about wiki links asks outside the input event.
     if (!showErrors && (!plan.files.isEmpty() || plan.blocked > 0 || plan.unreachable > 0 ||
                         plan.incomplete != WikiRename::Incomplete::None)) {
       PendingRename& waiting = pendingRenames_.first();
       waiting.plan = plan;
       waiting.planned = true;
-      waiting.revision = wikiIndexFor(next.path)->revision();
+      waiting.revision = index->revision();
       waiting.document = documentPath_;
       break;
     }
@@ -408,7 +410,7 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // warning below already asks about this move.
   if (preferences_.confirmMove && !warnLinks) {
     const QString into = folderRelative(
-        QFileInfo(FileTreePanel::normalizedPath(target.value("target").toString())).absolutePath());
+        QFileInfo(FileTreePanel::normalizedPath(target.value("target").toString())).absolutePath(), wikiIndexFor(directory));
     const QString message =
         (folder ? ui::tr("要把文件夹“%1”移到“%2”吗？") : ui::tr("要把“%1”移到“%2”吗？"))
             .arg(target.value("name").toString(), QDir::toNativeSeparators(into)) +
@@ -429,12 +431,12 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   }
   // The core's canonical paths, the same form as the index's root: links,
   // junctions and /var -> /private/var name the entries the index holds.
-  const WikiRename plan = planWikiRename(renameMoves(target));
+  const WikiRename plan = planWikiRename(renameMoves(target), wikiIndexFor(path));
   bool update = false;
   // Links would have to spell the folder too: name the path inside the open
   // folder, where the # [ ] or | is, not just the moved file's name.
   const QString movedName = target.value("name").toString();
-  const QString spelled = folderRelative(WikiIndex::normalizedPath(target.value("target").toString()));
+  const QString spelled = folderRelative(WikiIndex::normalizedPath(target.value("target").toString()), plan.index);
   if (!confirmWikiPlan(plan, movedName, spelled.isEmpty() ? movedName : spelled, true, &update)) return;
   // Windows refuses to move a folder the file panel is watching.
   const QJsonObject result = runTreeMutation(folder, path, [&] { return bridge::moveEntry(path, directory); });
@@ -445,13 +447,15 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // A new file the user moved is theirs to keep, as after a rename.
   pruneFreshFiles(path, target.value("path").toString());
   // The index first: the session's new path then counts its backlinks at once.
-  WikiIndex* index = plan.index ? plan.index.data() : wikiIndexFor(path);
-  index->applyMoves(plan.moves);
+  // Guarded: a save or prompt below may let the folder be removed meanwhile.
+  const QPointer<WikiIndex> index = plan.index ? plan.index.data() : wikiIndexFor(path);
+  // Into another sidebar folder, this drops it from the source folder's index.
+  if (index) index->applyMoves(plan.moves);
   retargetSessionPath(result.value("sessionPath").toString());
   retargetInactiveTabs(result.value("parked").toArray(), path, result.value("path").toString());
   if (update) applyWikiRename(plan);
-  index->refresh();
-  // Into another sidebar folder: that folder's index lists it now.
+  if (index) index->refresh();
+  // That folder's index lists it once it has looked again.
   WikiIndex* destination = wikiIndexFor(directory);
   if (destination != index) destination->refresh();
 }
