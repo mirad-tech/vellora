@@ -591,7 +591,7 @@ void MainWindow::refreshBacklinkCount() {
   toolbar_->setBacklinkCount(steady && current ? backlinkCount_ : 0);
 }
 
-void MainWindow::toggleBacklinks() {
+void MainWindow::toggleBacklinks(bool selectFirst) {
   if (backlinksPopup_->isVisible()) {
     backlinksPopup_->dismiss();
     return;
@@ -604,5 +604,5 @@ void MainWindow::toggleBacklinks() {
   // An auto-hidden top bar comes back to hold the count the card hangs from.
   revealToolbar();
   backlinksPopup_->setBacklinks(backlinks, wikiIndex_->truncated());
-  backlinksPopup_->open(toolbar_->backlinksButton());
+  backlinksPopup_->open(toolbar_->backlinksButton(), selectFirst);
 }

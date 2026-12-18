@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QEnterEvent>
 #include <QGraphicsDropShadowEffect>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -21,6 +22,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
+#include <QWheelEvent>
 #include <QtMath>
 
 #include "chrome.h"
@@ -582,7 +584,7 @@ BacklinkButton::BacklinkButton(const WikiBacklink& backlink, QWidget* parent)
   setObjectName(QStringLiteral("backlinkRow"));
   setCursor(Qt::PointingHandCursor);
   setFocusPolicy(Qt::NoFocus);
-  setAttribute(Qt::WA_Hover, true);
+  setMouseTracking(true);
   setFlat(true);
   // Its height follows its width (one or two context lines), through the layout.
   QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -646,11 +648,26 @@ void BacklinkButton::resizeEvent(QResizeEvent* event) {
   if (event->oldSize().width() != width()) updateGeometry();
 }
 
+void BacklinkButton::enterEvent(QEnterEvent* event) {
+  QPushButton::enterEvent(event);
+  emit pointerMoved(event->globalPosition().toPoint());
+}
+
+void BacklinkButton::mouseMoveEvent(QMouseEvent* event) {
+  QPushButton::mouseMoveEvent(event);
+  if (rect().contains(event->position().toPoint())) emit pointerMoved(event->globalPosition().toPoint());
+  else emit pointerLeft();
+}
+
+void BacklinkButton::leaveEvent(QEvent* event) {
+  QPushButton::leaveEvent(event);
+  emit pointerLeft();
+}
+
 void BacklinkButton::paintEvent(QPaintEvent*) {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  const bool hovered = underMouse() || testAttribute(Qt::WA_UnderMouse);
-  if (isDown() || hovered || current_) {
+  if (isDown() || current_) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(isDown() ? theme::pressed() : theme::hover());
     painter.drawRoundedRect(QRectF(rect()), theme::radiusRow(), theme::radiusRow());
@@ -798,6 +815,9 @@ void BacklinksPopup::applyTheme() {
 }
 
 void BacklinksPopup::setBacklinks(const QVector<WikiBacklink>& backlinks, bool truncated) {
+  const bool visible = isVisible();
+  const int previous = visible ? current_ : -1;
+  const bool wasHovered = visible && hovered_;
   for (BacklinkButton* row : std::as_const(rows_)) {
     // Out of sight at once: deleteLater leaves it painted until then.
     row->hide();
@@ -810,6 +830,24 @@ void BacklinksPopup::setBacklinks(const QVector<WikiBacklink>& backlinks, bool t
   for (const WikiBacklink& backlink : backlinks) {
     auto* row = new BacklinkButton(backlink, list_->parentWidget());
     connect(row, &QPushButton::clicked, this, [this, row] { activate(int(rows_.indexOf(row))); });
+    connect(row, &QPushButton::pressed, this, [this, row] {
+      const int index = int(rows_.indexOf(row));
+      if (index >= 0) setCurrentRow(index, false, true);
+    });
+    connect(row, &BacklinkButton::pointerMoved, this, [this, row](const QPoint& globalPos) {
+      if (hasLastMouse_ && globalPos == lastMouseGlobal_) return;
+      lastMouseGlobal_ = globalPos;
+      hasLastMouse_ = true;
+      const int index = int(rows_.indexOf(row));
+      if (index >= 0) setCurrentRow(index, false, true);
+    });
+    connect(row, &BacklinkButton::pointerLeft, this, [this, row] {
+      const int index = int(rows_.indexOf(row));
+      if (hovered_ && index >= 0 && current_ == index) {
+        setCurrentRow(-1, false, false);
+        hasLastMouse_ = false;
+      }
+    });
     // Before the closing stretch: rows stay packed at the top.
     list_->insertWidget(list_->count() - 1, row);
     rows_.append(row);
@@ -817,23 +855,53 @@ void BacklinksPopup::setBacklinks(const QVector<WikiBacklink>& backlinks, bool t
   note_->setText(ui::tr("文件夹里的笔记太多，只索引了前 20000 篇。"));
   note_->setVisible(truncated);
   current_ = -1;
-  setCurrent(0);
-  if (isVisible()) reposition();
-}
-
-void BacklinksPopup::setCurrent(int index) {
-  const int next = rows_.isEmpty() ? -1 : qBound(0, index, int(rows_.size()) - 1);
-  if (BacklinkButton* old = rows_.value(current_); old && current_ != next) old->setCurrent(false);
-  current_ = next;
-  if (BacklinkButton* row = rows_.value(current_)) {
-    row->setCurrent(true);
-    scroll_->ensureWidgetVisible(row, 0, kCardPadY);
+  hovered_ = false;
+  if (visible) {
+    reposition();
+    if (wasHovered) QTimer::singleShot(0, this, [this] { if (isVisible() && current_ < 0) updateHoverAt(QCursor::pos()); });
+    else if (previous >= 0 && !rows_.isEmpty()) setCurrentRow(qMin(previous, int(rows_.size()) - 1), true, false);
   }
 }
 
-void BacklinksPopup::open(QWidget* anchor) {
+void BacklinksPopup::setCurrent(int index) { setCurrentRow(index, true, false); }
+
+void BacklinksPopup::setCurrentRow(int index, bool ensureVisible, bool fromMouse) {
+  const int next = (index < 0 || rows_.isEmpty()) ? -1 : qBound(0, index, int(rows_.size()) - 1);
+  if (BacklinkButton* old = rows_.value(current_); old && current_ != next) old->setCurrent(false);
+  current_ = next;
+  hovered_ = fromMouse && current_ >= 0;
+  if (BacklinkButton* row = rows_.value(current_)) {
+    row->setCurrent(true);
+    if (ensureVisible) scroll_->ensureWidgetVisible(row, 0, kCardPadY);
+  }
+}
+
+void BacklinksPopup::updateHoverAt(const QPoint& globalPos) {
+  const QPoint inViewport = scroll_->viewport()->mapFromGlobal(globalPos);
+  if (scroll_->viewport()->rect().contains(inViewport)) {
+    for (int i = 0; i < rows_.size(); ++i) {
+      BacklinkButton* row = rows_.at(i);
+      if (row->rect().contains(row->mapFromGlobal(globalPos))) {
+        lastMouseGlobal_ = globalPos;
+        hasLastMouse_ = true;
+        setCurrentRow(i, false, true);
+        return;
+      }
+    }
+  }
+  if (hovered_) {
+    setCurrentRow(-1, false, false);
+    hasLastMouse_ = false;
+  }
+}
+
+void BacklinksPopup::open(QWidget* anchor, bool selectFirst) {
   anchor_ = anchor;
   anchorPressAt_ = -1;
+  syncHoverOnWheel_ = false;
+  lastMouseGlobal_ = QCursor::pos();
+  hasLastMouse_ = true;
+  setCurrentRow(selectFirst && !rows_.isEmpty() ? 0 : -1, true, false);
   reposition();
   const bool motion = surfaceMotionEnabled();
   setWindowOpacity(motion ? 0.0 : 1.0);
@@ -904,21 +972,40 @@ void BacklinksPopup::keyPressEvent(QKeyEvent* event) {
     dismiss();
     return;
   }
+  const auto selectKey = [this](int index) {
+    syncHoverOnWheel_ = false;
+    lastMouseGlobal_ = QCursor::pos();
+    hasLastMouse_ = true;
+    setCurrentRow(index, true, false);
+  };
   switch (event->key()) {
     case Qt::Key_Down:
-      if (count) setCurrent((current_ + 1) % count);
+      if (count) selectKey(current_ < 0 ? 0 : (current_ + 1) % count);
       return;
     case Qt::Key_Up:
-      if (count) setCurrent((current_ - 1 + count) % count);
+      if (count) selectKey(current_ < 0 ? count - 1 : (current_ - 1 + count) % count);
       return;
-    case Qt::Key_Home: setCurrent(0); return;
-    case Qt::Key_End: setCurrent(count - 1); return;
-    case Qt::Key_PageDown: setCurrent(current_ + 5); return;
-    case Qt::Key_PageUp: setCurrent(current_ - 5); return;
+    case Qt::Key_Home:
+      if (count) selectKey(0);
+      return;
+    case Qt::Key_End:
+      if (count) selectKey(count - 1);
+      return;
+    case Qt::Key_PageDown:
+      if (count) selectKey(current_ < 0 ? 0 : qMin(count - 1, current_ + 5));
+      return;
+    case Qt::Key_PageUp:
+      if (count) selectKey(current_ < 0 ? 0 : qMax(0, current_ - 5));
+      return;
     case Qt::Key_Return:
-    case Qt::Key_Enter: activate(current_); return;
-    case Qt::Key_Escape: dismiss(); return;
-    default: break;
+    case Qt::Key_Enter:
+      if (current_ >= 0) activate(current_);
+      return;
+    case Qt::Key_Escape:
+      dismiss();
+      return;
+    default:
+      break;
   }
   QWidget::keyPressEvent(event);
 }
@@ -962,6 +1049,17 @@ bool BacklinksPopup::eventFilter(QObject* watched, QEvent* event) {
       dismiss();
       break;
     }
+    case QEvent::Wheel:
+      if (isVisible() && watched == scroll_->viewport()) {
+        wheelHoverGlobal_ = static_cast<QWheelEvent*>(event)->globalPosition().toPoint();
+        syncHoverOnWheel_ = true;
+        QTimer::singleShot(0, this, [this] {
+          if (!syncHoverOnWheel_ || !isVisible()) return;
+          syncHoverOnWheel_ = false;
+          updateHoverAt(wheelHoverGlobal_);
+        });
+      }
+      break;
     case QEvent::Move:
     case QEvent::Resize:
       if (isVisible() && watched_.contains(qobject_cast<QWidget*>(watched)))
@@ -1007,6 +1105,9 @@ void BacklinksPopup::hideEvent(QHideEvent* event) {
   QWidget::hideEvent(event);
   entrance_->stop();
   entranceLift_ = 0;
+  syncHoverOnWheel_ = false;
+  hovered_ = false;
+  hasLastMouse_ = false;
   setWindowOpacity(1.0);
   watch(false);
   emit visibilityChanged(false);

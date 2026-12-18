@@ -419,7 +419,7 @@ void MainWindow::buildUi() {
     toolbar_->setBacklinksOpen(open);
     updateToolbarAutoHide();
   });
-  connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(); });
+  connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(false); });
   // Changes other programs make to the folder: looked for when Vellora comes
   // back to the front, and every 15 seconds while it is there.
   wikiRefreshTimer_.setInterval(15000);
@@ -1661,7 +1661,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Export: showExportMenu(); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
-    case Action::Backlinks: toggleBacklinks(); return;
+    case Action::Backlinks: toggleBacklinks(true); return;
     default: break;
   }
   QMainWindow::keyPressEvent(event);
