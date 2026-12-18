@@ -2604,7 +2604,8 @@ class SettingsRegressions : public QObject {
     };
 
     // Opened by mouse click: no row is painted highlighted yet.
-    const QColor card = rowColor(1);
+    const int otherRow = select->current() == 0 ? 1 : 0;
+    const QColor card = rowColor(otherRow);
     QVERIFY(same(rowColor(select->current()), card));
 
     // Moving onto row 2 highlights only row 2.

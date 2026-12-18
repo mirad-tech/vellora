@@ -1,6 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
 #include "chrome.h"
+#include "shortcuts.h"
 #include "test_helpers.h"
 
 namespace {
@@ -453,7 +454,9 @@ class ChromeUiRegressions : public QObject {
     QVERIFY(toggle);
     QVERIFY(replaceOne);
     // Toggle tooltip keeps the Replace shortcut both expanded and collapsed.
-    QVERIFY2(toggle->toolTip().contains(QStringLiteral("Ctrl+H")), qPrintable(toggle->toolTip()));
+    const QString replaceKey = shortcuts::sequence(shortcuts::Action::Replace).toString(QKeySequence::NativeText);
+    QVERIFY(!replaceKey.isEmpty());
+    QVERIFY2(toggle->toolTip().contains(replaceKey), qPrintable(toggle->toolTip()));
     panel.setFeedback(QStringLiteral("已替换 1 处"));
     auto* feedback = [&]() -> QLabel* {
       for (QLabel* label : panel.findChildren<QLabel*>())
@@ -466,7 +469,7 @@ class ChromeUiRegressions : public QObject {
     QVERIFY(!feedback->isVisibleTo(&panel));
     QVERIFY(feedback->text().isEmpty());
     QCOMPARE(toggle->accessibleName(), QStringLiteral("展开替换"));
-    QVERIFY2(toggle->toolTip().contains(QStringLiteral("Ctrl+H")), qPrintable(toggle->toolTip()));
+    QVERIFY2(toggle->toolTip().contains(replaceKey), qPrintable(toggle->toolTip()));
     // Reopening Find after closing Replace starts with no stale replace feedback.
     panel.setReplaceVisible(true);
     panel.setFeedback(QStringLiteral("已替换 2 处"));
