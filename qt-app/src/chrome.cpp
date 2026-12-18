@@ -1736,11 +1736,23 @@ int runCardSession(QWidget* parent, const std::function<ModalCard*(Scrim*)>& mak
     } else if (host && host->isVisible() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
       // The widget that had the keyboard is gone or hidden (two dialogs in a
       // row, or one opened while nothing had focus): the window takes it, so
-      // the next shortcut is not lost.
-      host->activateWindow();
-      QWidget* target = host->focusWidget();
-      if (target && target->isVisible()) target->setFocus(Qt::OtherFocusReason);
-      else host->setFocus(Qt::OtherFocusReason);
+      // the next shortcut is not lost. Only when the keyboard really went
+      // nowhere, and never while another card is still up on the window.
+      QWidget* now = QApplication::focusWidget();
+      const bool lost = !now || !now->isVisible();
+      bool otherCard = false;
+      for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        auto* other = dynamic_cast<Scrim*>(child);
+        if (other && other != scrim && other->isVisible() && !other->leaving()) otherCard = true;
+      }
+      if (lost && !otherCard) {
+        host->activateWindow();
+        QWidget* target = host->focusWidget();
+        bool onCard = false;
+        for (QWidget* up = target; up && !onCard; up = up->parentWidget()) onCard = dynamic_cast<Scrim*>(up) != nullptr;
+        if (target && target->isVisible() && !onCard) target->setFocus(Qt::OtherFocusReason);
+        else host->setFocus(Qt::OtherFocusReason);
+      }
     }
   }
   return result;

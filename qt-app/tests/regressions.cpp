@@ -1816,6 +1816,8 @@ class NativeRegressions : public QObject {
     const QString self = exporting::targetRefusalFor(Format::Html, page, dir + "/./page.html");
     QVERIFY(!self.isEmpty());
     QVERIFY2(!self.contains(QStringLiteral(".html")), qPrintable(self));
+    // `sub` exists: on Linux a path through a missing folder names no file.
+    QVERIFY(QDir().mkpath(dir + "/sub"));
     QVERIFY(!exporting::targetRefusalFor(Format::Html, page, dir + "/sub/../page.html").isEmpty());
   }
 
