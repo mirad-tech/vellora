@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QMap>
 #include <QSettings>
 #include <QString>
@@ -127,5 +128,11 @@ void saveLastFile(QSettings& settings, const QString& path);
 // The view the last document was in (DefaultView::Remember): true = source.
 bool loadLastViewSource(const QSettings& settings);
 void saveLastViewSource(QSettings& settings, bool source);
+
+// The last completed update check that confirmed `currentVersion` is up to
+// date. Stored as UTC ISO-8601 under updates/lastCheckedAt along with
+// updates/lastCheckedVersion, so an upgrade starts fresh until checked.
+QDateTime loadLastUpdateCheck(const QSettings& settings, const QString& currentVersion);
+void saveLastUpdateCheck(QSettings& settings, const QDateTime& when, const QString& version);
 
 }  // namespace app_settings

@@ -341,15 +341,33 @@ void MainWindow::checkForUpdates(bool silent) {
 
 void MainWindow::showUpdateResult(const update_check::Result& result, bool silent) {
   using Status = update_check::Result::Status;
-  if (result.status == Status::NewVersion &&
-      (latestRelease_.status != Status::NewVersion || latestRelease_.version != result.version)) {
-    // A different release than the one downloaded: start over.
+  const bool newRelease = result.status == Status::NewVersion &&
+                          (latestRelease_.status != Status::NewVersion || latestRelease_.version != result.version);
+  const bool backToUpToDate = result.status == Status::UpToDate && latestRelease_.status == Status::NewVersion;
+  if (newRelease || backToUpToDate) {
+    // A different release than the one downloaded (or no longer newer): start over.
     if (updateDownloader_) updateDownloader_->cancel();
     downloadedUpdate_.clear();
     updateFailure_.clear();
   }
-  if (result.status != Status::Error) latestRelease_ = result;
+  if (result.status != Status::Error) {
+    latestRelease_ = result;
+    if (result.status == Status::UpToDate) {
+      lastUpdateCheck_ = QDateTime::currentDateTimeUtc();
+      if (settingsEnabled_) {
+        const auto settings = app_settings::open();
+        app_settings::saveLastUpdateCheck(*settings, lastUpdateCheck_, QCoreApplication::applicationVersion());
+      }
+    } else if (result.status == Status::NewVersion) {
+      lastUpdateCheck_ = QDateTime();
+      if (settingsEnabled_) {
+        const auto settings = app_settings::open();
+        app_settings::saveLastUpdateCheck(*settings, QDateTime(), QString());
+      }
+    }
+  }
   if (silent) {
+    if (result.status != Status::Error) syncUpdateState();
     // The startup check stays quiet unless there is something new.
     if (result.status != Status::NewVersion || updateNotice_) return;
     updateNotice_ = new UpdateNotice(content_, result.version, result.page, updateInstallable());
@@ -372,11 +390,8 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
     return;
   }
   if (!settingsPage_) return;
-  if (result.status == Status::NewVersion) { syncUpdateState(); return; }
-  settingsPage_->setUpdateState(
-      result.status == Status::UpToDate ? SettingsPage::UpdateState::UpToDate
-                                        : SettingsPage::UpdateState::Failed,
-      result.status == Status::Error ? result.error : result.version, result.page);
+  if (result.status != Status::Error) { syncUpdateState(true); return; }
+  settingsPage_->setUpdateState(SettingsPage::UpdateState::Failed, result.error, result.page);
 }
 
 // ---------------------------------------------------------------- In-app update
@@ -393,10 +408,17 @@ std::optional<update_check::Asset> MainWindow::installableUpdateAsset() const {
   return asset;
 }
 
-void MainWindow::syncUpdateState() {
-  if (!settingsPage_ || latestRelease_.status != update_check::Result::Status::NewVersion) return;
-  settingsPage_->setUpdateInstallable(updateInstallable());
+void MainWindow::syncUpdateState(bool focusAction) {
+  if (!settingsPage_) return;
+  using Status = update_check::Result::Status;
   using State = SettingsPage::UpdateState;
+  if (latestRelease_.status == Status::UpToDate && lastUpdateCheck_.isValid()) {
+    settingsPage_->setUpdateState(State::UpToDate, SettingsPage::formatLastChecked(lastUpdateCheck_),
+                                  latestRelease_.page);
+    return;
+  }
+  if (latestRelease_.status != Status::NewVersion) return;
+  settingsPage_->setUpdateInstallable(updateInstallable());
   if (updateDownloader_ && updateDownloader_->isRunning())
     settingsPage_->setUpdateState(State::Downloading, QString::number(updateProgress_), latestRelease_.page);
   else if (!downloadedUpdate_.isEmpty())
@@ -404,7 +426,7 @@ void MainWindow::syncUpdateState() {
   else if (!updateFailure_.isEmpty())
     settingsPage_->setUpdateState(State::DownloadFailed, updateFailure_, latestRelease_.page);
   else
-    settingsPage_->setUpdateState(State::NewVersion, latestRelease_.version, latestRelease_.page);
+    settingsPage_->setUpdateState(State::NewVersion, latestRelease_.version, latestRelease_.page, focusAction);
 }
 
 void MainWindow::startUpdateDownload() {
