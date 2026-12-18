@@ -29,9 +29,8 @@ QString stripExtension(const QString& name) {
   return name;
 }
 
-bool hasMarkdownExtension(const QString& name) {
-  return name.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ||
-         name.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive);
+QString baseStem(const QString& path) {
+  return stripExtension(path.mid(path.lastIndexOf(QLatin1Char('/')) + 1));
 }
 
 QString folderOf(const QString& path) {
@@ -75,6 +74,12 @@ QString composedName(QString text) {
 #else
   return text;
 #endif
+}
+
+QString normalizeLinkText(const QString& text) {
+  QString result = composedName(text.trimmed());
+  result.replace(QLatin1Char('\\'), QLatin1Char('/'));
+  return result;
 }
 
 }  // namespace
@@ -170,10 +175,9 @@ QString WikiIndex::headingSlug(const QString& text) {
   return id.isEmpty() ? QStringLiteral("heading") : id;
 }
 
-QString WikiIndex::noteName(const QString& path) {
-  const QString normal = normalizedPath(path);
-  return stripExtension(normal.mid(normal.lastIndexOf(QLatin1Char('/')) + 1));
-}
+bool WikiIndex::isMarkdownPath(const QString& path) { return stripExtension(path).size() < path.size(); }
+
+QString WikiIndex::noteName(const QString& path) { return baseStem(normalizedPath(path)); }
 
 QPair<QString, QString> WikiIndex::splitLabel(const QString& label) {
   const int hash = label.indexOf(QLatin1Char('#'));
@@ -193,8 +197,6 @@ QVector<WikiLinkRef> WikiIndex::linksFrom(const QJsonObject& scan) {
     link.column = item.value(QStringLiteral("column")).toInt();
     link.note = item.value(QStringLiteral("note")).toString();
     link.heading = item.value(QStringLiteral("heading")).toString();
-    link.alias = item.value(QStringLiteral("alias")).toString();
-    link.display = item.value(QStringLiteral("display")).toString();
     link.context = item.value(QStringLiteral("context")).toString();
     link.contextStart = item.value(QStringLiteral("contextStart")).toInt();
     link.contextLength = item.value(QStringLiteral("contextLength")).toInt();
@@ -226,8 +228,8 @@ QString WikiIndex::inside(const QString& normal) const {
 void WikiIndex::setRootPath(const QString& normal) {
   root_ = normal;
   caseSensitive_ = normal.isEmpty() ? true : caseSensitiveAt(normal);
-  rootKey_ = normal.isEmpty() ? QString() : keyFor(normal, caseSensitive_);
-  rootPrefix_ = rootKey_.isEmpty() || rootKey_.endsWith(QLatin1Char('/')) ? rootKey_ : rootKey_ + QLatin1Char('/');
+  const QString rootKey = normal.isEmpty() ? QString() : keyFor(normal, caseSensitive_);
+  rootPrefix_ = rootKey.isEmpty() || rootKey.endsWith(QLatin1Char('/')) ? rootKey : rootKey + QLatin1Char('/');
 }
 
 bool WikiIndex::contains(const QString& path) const { return notes_.contains(key(path)); }
@@ -268,7 +270,6 @@ QStringList WikiIndex::headings(const QString& path) const {
 void WikiIndex::put(WikiNote note) {
   const QString k = key(note.path);
   drop(k);
-  if (headingsCache_.key == k) headingsCache_ = HeadingsCache();
   byName_[note.name.toCaseFolded()].append(k);
   notes_.insert(k, std::move(note));
   ++revision_;
@@ -294,16 +295,15 @@ void WikiIndex::drop(const QString& keyed) {
 
 QString WikiIndex::resolve(const QString& note, const QString& fromPath) const {
   // Note names come from normalized paths: the link is read in their form.
-  QString written = composedName(note.trimmed());
-  written.replace(QLatin1Char('\\'), QLatin1Char('/'));
+  QString written = normalizeLinkText(note);
   while (written.startsWith(QLatin1String("./"))) written.remove(0, 2);
   while (written.startsWith(QLatin1Char('/'))) written.remove(0, 1);
-  const bool withExtension = hasMarkdownExtension(written);
-  const QString extension = withExtension ? written.mid(written.lastIndexOf(QLatin1Char('.'))).toCaseFolded() : QString();
-  const QString wanted = stripExtension(written).toCaseFolded();
+  const QString stem = stripExtension(written);
+  const QString extension = written.mid(stem.size()).toCaseFolded();
+  const QString wanted = stem.toCaseFolded();
   if (wanted.isEmpty()) return {};
-  const int slash = wanted.lastIndexOf(QLatin1Char('/'));
-  const QStringList keys = byName_.value(wanted.mid(slash + 1));
+  const bool hasSlash = wanted.contains(QLatin1Char('/'));
+  const QStringList keys = byName_.value(baseStem(written).toCaseFolded());
   if (keys.isEmpty()) return {};
   const QString fromFolder = folderOf(key(fromPath));
   QString best;
@@ -313,10 +313,11 @@ QString WikiIndex::resolve(const QString& note, const QString& fromPath) const {
   std::tuple<bool, bool, int, int, QString, bool, QString> bestRank;
   for (const QString& k : keys) {
     const QString& foundPath = notes_.constFind(k)->path;
-    const QString exact = inside(foundPath).isEmpty() ? foundPath : inside(foundPath);
+    QString exact = inside(foundPath);
+    if (exact.isEmpty()) exact = foundPath;
     const QString rel = stripExtension(relative(k)).toCaseFolded();
-    if (slash >= 0 && rel != wanted && !rel.endsWith(QLatin1Char('/') + wanted)) continue;
-    const bool otherExtension = withExtension && !exact.toCaseFolded().endsWith(extension);
+    if (hasSlash && rel != wanted && !rel.endsWith(QLatin1Char('/') + wanted)) continue;
+    const bool otherExtension = !extension.isEmpty() && !exact.toCaseFolded().endsWith(extension);
     const QString exactStem = stripExtension(exact);
     const bool spelled = exact == written || exact.endsWith(QLatin1Char('/') + written) || exactStem == written ||
                          exactStem.endsWith(QLatin1Char('/') + written);
@@ -356,9 +357,7 @@ QVector<WikiBacklink> WikiIndex::backlinks(const QString& path) const {
     // Most links name another note: check the name before resolving.
     for (const WikiLinkRef& link : it->links) {
       if (link.note.isEmpty()) continue;
-      QString written = composedName(link.note.trimmed());
-      written.replace(QLatin1Char('\\'), QLatin1Char('/'));
-      if (stripExtension(written.mid(written.lastIndexOf(QLatin1Char('/')) + 1)).toCaseFolded() != targetName) continue;
+      if (baseStem(normalizeLinkText(link.note)).toCaseFolded() != targetName) continue;
       if (key(resolve(link.note, it->path)) == target) result.append({it->path, it->name, link});
     }
   }
@@ -372,8 +371,7 @@ QVector<WikiBacklink> WikiIndex::backlinks(const QString& path) const {
 }
 
 QVector<WikiCandidate> WikiIndex::completions(const QString& query, const QString& fromPath, int limit) const {
-  QString wanted = composedName(query.trimmed()).toCaseFolded();
-  wanted.replace(QLatin1Char('\\'), QLatin1Char('/'));
+  const QString wanted = normalizeLinkText(query).toCaseFolded();
   const bool byPath = wanted.contains(QLatin1Char('/'));
   const QString fromKey = key(fromPath);
   const QString fromFolder = folderOf(fromKey);
@@ -554,7 +552,6 @@ void WikiIndex::refresh() {
 
 void WikiIndex::copyFrom(const WikiIndex& other) {
   root_ = other.root_;
-  rootKey_ = other.rootKey_;
   rootPrefix_ = other.rootPrefix_;
   caseSensitive_ = other.caseSensitive_;
   ++revision_;

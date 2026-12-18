@@ -57,6 +57,65 @@ impl<T> CommandResult<T> {
     }
   }
 
+  pub(crate) fn invalid_file_path() -> Self {
+    Self::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."))
+  }
+
+  pub(crate) fn invalid_folder_path() -> Self {
+    Self::failure("INVALID_ARGUMENT", text("文件夹路径无效。", "Invalid folder path."))
+  }
+
+  pub(crate) fn invalid_path() -> Self {
+    Self::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."))
+  }
+
+  pub(crate) fn file_not_found() -> Self {
+    Self::failure("NOT_FOUND", text("文件不存在或已被移动。", "The file doesn't exist or has been moved."))
+  }
+
+  pub(crate) fn folder_not_found() -> Self {
+    Self::failure(
+      "NOT_FOUND",
+      text("文件夹不存在或已被移动。", "The folder doesn't exist or has been moved."),
+    )
+  }
+
+  pub(crate) fn entry_not_found() -> Self {
+    Self::failure(
+      "NOT_FOUND",
+      text("文件或文件夹不存在或已被移动。", "The file or folder doesn't exist or has been moved."),
+    )
+  }
+
+  pub(crate) fn read_failed() -> Self {
+    Self::failure(
+      "READ_FAILED",
+      text("无法读取文件，请检查权限或文件状态。", "Can't read the file. Check its permissions and status."),
+    )
+  }
+
+  pub(crate) fn not_a_file() -> Self {
+    Self::failure("NOT_A_FILE", text("选择的路径不是文件。", "The selected path isn't a file."))
+  }
+
+  pub(crate) fn unsupported_markdown_open() -> Self {
+    Self::failure(
+      "UNSUPPORTED_FILE_TYPE",
+      text("只能打开 .md 或 .markdown 文件。", "Only .md or .markdown files can be opened."),
+    )
+  }
+
+  pub(crate) fn target_exists() -> Self {
+    Self::failure(
+      "TARGET_EXISTS",
+      text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
+    )
+  }
+
+  pub(crate) fn no_document() -> Self {
+    Self::failure("NO_DOCUMENT", text("当前没有已打开的文档。", "No document is open."))
+  }
+
   #[cfg(test)]
   pub fn into_result(self) -> Result<T, CommandError> {
     match self {

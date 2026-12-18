@@ -21,10 +21,6 @@
 #include <QInputMethodEvent>
 #include <QInputMethod>
 #include <QDir>
-#include <QFile>
-#include <QTextStream>
-#include <QFontDatabase>
-#include <QFontInfo>
 #include <QFontMetricsF>
 #include <QImageReader>
 #include <QUrl>
@@ -42,7 +38,6 @@
 #include <QFocusEvent>
 #include <QPalette>
 #include <QScrollBar>
-#include <QStyleHints>
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QTextFrame>
@@ -498,8 +493,41 @@ QString escapedText(const QString& text, bool pendingDollars = false) {
   return out;
 }
 
+QString normalizeLineBreaks(QString text, QChar replacement, bool includeUnicodeSeparators = false) {
+  text.replace(QStringLiteral("\r\n"), QString(replacement));
+  text.replace(QLatin1Char('\r'), replacement);
+  if (replacement != QLatin1Char('\n')) text.replace(QLatin1Char('\n'), replacement);
+  if (includeUnicodeSeparators) {
+    text.replace(QChar::LineSeparator, replacement);
+    text.replace(QChar::ParagraphSeparator, replacement);
+  }
+  return text;
+}
+
 bool isMathFormat(const QTextFormat& format) {
   return format.objectType() == MathObjectType || format.hasProperty(MathTexProperty);
+}
+
+QTextCursor charCursorAt(QTextDocument* document, int position) {
+  QTextCursor probe(document);
+  probe.setPosition(position);
+  probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  return probe;
+}
+
+QTextCharFormat charFormatAt(QTextDocument* document, int position) {
+  return charCursorAt(document, position).charFormat();
+}
+
+QTextCursor mathCursorAt(QTextDocument* document, int position, QTextCharFormat* formatOut = nullptr) {
+  if (!document || position < 0 || position >= document->characterCount() - 1) return {};
+  QTextCursor probe = charCursorAt(document, position);
+  const QTextCharFormat format = probe.charFormat();
+  if (!probe.hasSelection() || !isMathFormat(format) ||
+      probe.selectedText() != QString(QChar::ObjectReplacementCharacter))
+    return {};
+  if (formatOut) *formatOut = format;
+  return probe;
 }
 
 // A formula's Markdown. The authored spelling is reused while it is intact and
@@ -509,10 +537,7 @@ QString mathMarkdown(const QTextFormat& format, bool inTable = false) {
   const QString source = format.stringProperty(MathSourceProperty);
   if (!inTable && !source.isEmpty() && !source.contains(QLatin1Char('\n')) && !source.contains(QLatin1Char('\r')))
     return source;
-  QString tex = format.stringProperty(MathTexProperty).trimmed();
-  tex.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
-  tex.replace(QLatin1Char('\r'), QLatin1Char(' '));
-  tex.replace(QLatin1Char('\n'), QLatin1Char(' '));
+  const QString tex = normalizeLineBreaks(format.stringProperty(MathTexProperty).trimmed(), QLatin1Char(' '));
   const QString fence = format.boolProperty(MathDisplayProperty) ? QStringLiteral("$$") : QStringLiteral("$");
   return fence + tex + fence;
 }
@@ -534,12 +559,17 @@ QTextCharFormat plainAfterMath(QTextCharFormat format) {
   return format;
 }
 
-// A formula can be taller than a fixed line: let its line grow instead of
-// drawing over the line above (as inline images do).
-void letLineFitMath(QTextCursor cursor) {
-  auto block = cursor.blockFormat();
+// Tall inline objects (images, formulas) must not clip or rise over the line
+// above a fixed-height line: keep the normal line height as a minimum.
+void relaxFixedLineHeight(QTextBlockFormat& format) {
+  if (format.lineHeightType() == QTextBlockFormat::FixedHeight)
+    format.setLineHeight(format.lineHeight(), QTextBlockFormat::MinimumHeight);
+}
+
+void relaxFixedLineHeight(QTextCursor cursor) {
+  QTextBlockFormat block = cursor.blockFormat();
   if (block.lineHeightType() != QTextBlockFormat::FixedHeight) return;
-  block.setLineHeight(block.lineHeight(), QTextBlockFormat::MinimumHeight);
+  relaxFixedLineHeight(block);
   cursor.setBlockFormat(block);
 }
 
@@ -632,6 +662,27 @@ void applyRunMarks(QTextCharFormat& format, const QJsonObject& run) {
   }
 }
 
+void clearObjectCharProperties(QTextCharFormat& format, bool clearInlineCode = false) {
+  for (int prop : {ListMarkerProperty, ImageSourceProperty, ImageAltProperty, ImageTitleProperty,
+                   ImageReferenceProperty, ImageAltSourceProperty, ImageAltOriginalProperty})
+    format.clearProperty(prop);
+  if (clearInlineCode) format.clearProperty(InlineCodeProperty);
+  if (isMathFormat(format)) format = plainAfterMath(format);
+}
+
+QTextCharFormat mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
+                           const QString& source, const QJsonObject& run = {}) {
+  QTextCharFormat format = plainAfterMath(base);
+  clearObjectCharProperties(format, true);
+  if (!run.isEmpty()) applyRunMarks(format, run);
+  format.setObjectType(MathObjectType);
+  format.setVerticalAlignment(QTextCharFormat::AlignBaseline);
+  format.setProperty(MathTexProperty, tex);
+  format.setProperty(MathDisplayProperty, display);
+  if (!source.isEmpty()) format.setProperty(MathSourceProperty, source);
+  return format;
+}
+
 
 // Fragment-boundary independent fingerprint of a reference label's semantic
 // characters. Original Markdown is reused only when text AND marks are intact.
@@ -662,9 +713,7 @@ bool replacesBlockStructure(const QTextCursor& cursor, const QString& replacemen
   if (!cursor.hasSelection()) return false;
   if (cursor.document()->findBlock(cursor.selectionStart()) != cursor.document()->findBlock(cursor.selectionEnd())) return true;
   for (int position = cursor.selectionStart(); position < cursor.selectionEnd(); ++position) {
-    QTextCursor probe(cursor.document()); probe.setPosition(position);
-    probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-    if (probe.charFormat().boolProperty(ListMarkerProperty)) return true;
+    if (charFormatAt(cursor.document(), position).boolProperty(ListMarkerProperty)) return true;
   }
   return false;
 }
@@ -745,11 +794,89 @@ void clearLinkFormat(QTextCharFormat& format) {
                    int(QTextFormat::ForegroundBrush), int(QTextFormat::TextUnderlineColor)})
     format.clearProperty(prop);
 }
+void clearLinksInRanges(QTextDocument* document, const QVector<QPair<int, int>>& ranges) {
+  QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+  for (const auto& range : ranges) {
+    for (QTextBlock block = document->findBlock(range.first); block.isValid() && block.position() < range.second;
+         block = block.next()) {
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int start = qMax(range.first, fragment.position());
+        const int end = qMin(range.second, fragment.position() + fragment.length());
+        if (start >= end) continue;
+        QTextCharFormat piece = fragment.charFormat();
+        clearLinkFormat(piece);
+        pieces.append({{start, end}, piece});
+      }
+    }
+  }
+  QTextCursor edit(document);
+  for (const auto& piece : pieces) {
+    edit.setPosition(piece.first.first);
+    edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
+    edit.setCharFormat(piece.second);
+  }
+}
 // A run that is a wiki link now: code, formulas and images may still carry an
 // old link's properties, and are never links.
 bool isWikiLinkFormat(const QTextCharFormat& format) {
   return format.hasProperty(WikiLinkProperty) && format.isAnchor() && !format.boolProperty(InlineCodeProperty) &&
          !isMathFormat(format) && !format.hasProperty(ImageSourceProperty);
+}
+struct WikiLinkSpan {
+  int start = 0;
+  int end = 0;
+  QString shown;
+  QTextCharFormat format;
+  QVariant identity;
+};
+// Visits each contiguous wiki-link span in `block`; returning false stops early.
+template <typename Fn>
+bool forEachWikiLinkSpan(const QTextBlock& block, Fn&& visit) {
+  for (auto it = block.begin(); !it.atEnd();) {
+    const QTextFragment fragment = it.fragment();
+    if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) { ++it; continue; }
+    WikiLinkSpan span;
+    span.start = fragment.position();
+    span.end = span.start + fragment.length();
+    span.shown = fragment.text();
+    span.format = fragment.charFormat();
+    span.identity = span.format.property(LinkReferenceProperty);
+    for (++it; !it.atEnd() && it.fragment().isValid() && isWikiLinkFormat(it.fragment().charFormat()) &&
+               it.fragment().charFormat().property(LinkReferenceProperty) == span.identity; ++it) {
+      span.end = it.fragment().position() + it.fragment().length();
+      span.shown += it.fragment().text();
+    }
+    if (!visit(span)) return false;
+  }
+  return true;
+}
+// Links made in this session have no source offset; distinct negative ids
+// keep two equal links next to each other apart when they are saved.
+qlonglong nextNewWikiLinkId() {
+  static qlonglong next = -1;
+  return next--;
+}
+bool plainTextRange(QTextDocument* document, int from, int to) {
+  for (int position = from; position < to; ++position) {
+    const QTextCharFormat format = charFormatAt(document, position);
+    if (format.isAnchor() || format.boolProperty(InlineCodeProperty) || isMathFormat(format) ||
+        format.hasProperty(ImageSourceProperty) || format.boolProperty(ListMarkerProperty))
+      return false;
+  }
+  return true;
+}
+int replaceWithWikiLink(QTextDocument* document, int start, int end, const QString& inner) {
+  if (!plainTextRange(document, start, end)) return -1;
+  QTextCharFormat format = charFormatAt(document, start);
+  clearLinkFormat(format);
+  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  QTextCursor range(document);
+  range.setPosition(start);
+  range.setPosition(end, QTextCursor::KeepAnchor);
+  range.insertText(wikiDisplay(inner), format);
+  return range.position();
 }
 // What a wiki link is written with (its inner text, without [[ ]]) while it
 // shows `shown`: edited text becomes the alias, cleaned of what would end the
@@ -829,6 +956,29 @@ void paintRoundedImage(QPainter& painter, const QRectF& rect, const QImage& imag
   painter.restore();
 }
 
+void paintStatusChip(QPainter& painter, const QRectF& bgRect, const QRectF& textRect, const QString& text,
+                     const QFont& font, bool muted, int flags, bool clip) {
+  painter.save();
+  if (clip) painter.setClipRect(bgRect, Qt::IntersectClip);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(muted ? theme::codeBg() : theme::dangerBg());
+  painter.drawRoundedRect(bgRect, kRadiusContent, kRadiusContent);
+  painter.setFont(font);
+  painter.setPen(muted ? theme::muted() : theme::danger());
+  painter.drawText(textRect, flags, text);
+  painter.restore();
+}
+
+void paintHorizontalEdgeFade(QPainter& painter, const QRectF& rect, qreal width, const QColor& bg,
+                             const QColor& clear, bool rightSide) {
+  const QRectF edge(rightSide ? rect.right() - width : rect.left(), rect.top(), width, rect.height());
+  QLinearGradient grad(edge.left(), 0, edge.right(), 0);
+  grad.setColorAt(0, rightSide ? clear : bg);
+  grad.setColorAt(1, rightSide ? bg : clear);
+  painter.fillRect(edge, grad);
+}
+
 qreal codeNaturalWidth(const QTextBlock& block) {
   qreal natural = 0;
   if (QTextLayout* layout = block.layout()) {
@@ -897,6 +1047,28 @@ QTextCharFormat listMarkerFormat() {
   return format;
 }
 
+QString listMarkerText(bool ordered, int number, int depth = 0, bool task = false, bool checked = false) {
+  if (task) return checked ? QStringLiteral("\u2611  ") : QStringLiteral("\u2610  ");
+  if (ordered) return QStringLiteral("%1. ").arg(number);
+  return depth > 0 ? QStringLiteral("\u25e6  ") : QStringLiteral("\u2022  ");
+}
+
+qreal listMarkerIndent(const QString& marker, bool task = false) {
+  const qreal width = QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker);
+  return task ? -qMin<qreal>(22.0, width) : -width;
+}
+
+void clearListBlockProperties(QTextBlockFormat& format) {
+  for (int prop : {ListDepthProperty, ListNumberProperty, ListOrderedProperty, ListDelimiterProperty,
+                   NewListItemProperty, TaskCheckedProperty, ListLooseProperty})
+    format.clearProperty(prop);
+}
+
+int segmentOfBlock(const QTextBlock& block) {
+  return block.isValid() && block.blockFormat().hasProperty(SegmentProperty)
+             ? block.blockFormat().intProperty(SegmentProperty) : -1;
+}
+
 QString blockTextWithNewlines(const QTextBlock& block) {
   return block.text().replace(QChar::LineSeparator, QLatin1Char('\n'));
 }
@@ -915,34 +1087,19 @@ struct FrontMatterLine {
   QString keyQuote, key, separator, quote, value, trail;
 };
 
-// YAML starts a plain scalar with `-`, `?` or `:` only when a non-blank
-// follows; every other indicator needs quotes.
-bool plainYamlStartSafe(const QString& text) {
-  const QChar first = text.at(0);
+// Plain YAML scalar check: keys disallow empty strings and leading `-?:`;
+// values allow empty strings and leading `-?:` only before a non-blank.
+bool plainYamlScalarSafe(const QString& text, bool isKey) {
+  if (text.isEmpty()) return !isKey;
+  if (text.front().isSpace() || text.back().isSpace()) return false;
+  const QChar first = text.front();
   if (QStringLiteral("#[]{},&*!|>'\"%@`").contains(first)) return false;
-  if (QStringLiteral("-?:").contains(first))
-    return text.size() > 1 && text.at(1) != QLatin1Char(' ') && text.at(1) != QLatin1Char('\t');
-  return true;
-}
-
-// Plain text that reads back as itself after `key: `: no comment, no nested
-// mapping, no indicator up front and no blanks YAML would strip.
-bool plainYamlValueSafe(const QString& text) {
-  if (text.isEmpty()) return true;
-  if (text.front().isSpace() || text.back().isSpace() || !plainYamlStartSafe(text)) return false;
+  if (QStringLiteral("-?:").contains(first) &&
+      (isKey || text.size() <= 1 || text.at(1) == QLatin1Char(' ') || text.at(1) == QLatin1Char('\t')))
+    return false;
   return !text.contains(QStringLiteral(": ")) && !text.contains(QStringLiteral(":\t")) &&
          !text.endsWith(QLatin1Char(':')) && !text.contains(QStringLiteral(" #")) &&
          !text.contains(QStringLiteral("\t#"));
-}
-
-// A key written without quotes: not empty, no blanks at either end, no `:`
-// that would end it early, no comment and no indicator up front.
-bool plainYamlKeySafe(const QString& key) {
-  return !key.isEmpty() && !key.front().isSpace() && !key.back().isSpace() &&
-         !QStringLiteral("#-[]{}?:,&*!|>'\"%@`").contains(key.front()) &&
-         !key.contains(QStringLiteral(": ")) && !key.contains(QStringLiteral(":\t")) &&
-         !key.endsWith(QLatin1Char(':')) && !key.contains(QStringLiteral(" #")) &&
-         !key.contains(QStringLiteral("\t#"));
 }
 
 // Reads the quoted YAML scalar whose opening quote is text[from]. Only the
@@ -980,12 +1137,14 @@ QString quoteYaml(QString text, const QString& quote) {
   return quote + text + quote;
 }
 
+QString formatYamlScalar(const QString& text, const QString& quote, bool isKey) {
+  if (!quote.isEmpty()) return quoteYaml(text, quote);
+  return plainYamlScalarSafe(text, isKey) ? text : quoteYaml(text, QStringLiteral("\""));
+}
+
 // A front matter cell holds one YAML line: line breaks become spaces.
 QString singleYamlLine(QString text) {
-  text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
-  for (const QChar breakChar : {QChar(u'\r'), QChar(u'\n'), QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator)})
-    text.replace(breakChar, QLatin1Char(' '));
-  return text;
+  return normalizeLineBreaks(std::move(text), QLatin1Char(' '), true);
 }
 
 // Only a plain one-line `key: value` mapping entry becomes a table row: its
@@ -1014,7 +1173,7 @@ bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterL
     }
     if (colon <= 0) return false;
     out.key = body.left(colon);
-    if (!plainYamlKeySafe(out.key)) return false;
+    if (!plainYamlScalarSafe(out.key, true)) return false;
   }
   int value = colon + 1;
   while (value < body.size() && (body.at(value) == QLatin1Char(' ') || body.at(value) == QLatin1Char('\t'))) ++value;
@@ -1033,7 +1192,7 @@ bool parseFrontMatterLine(const QString& line, const QString& next, FrontMatterL
     out.value = inner;
     return true;
   }
-  return plainYamlValueSafe(out.value);
+  return plainYamlScalarSafe(out.value, false);
 }
 
 // The key column fits the longest bold key plus the cells' 10px padding each
@@ -1168,15 +1327,10 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
     const QImage image = decodedImage(format.stringProperty(ImagePathProperty));
     if (format.boolProperty(MissingImageProperty) && image.isNull()) {
       // A network image is not missing: it shows its alt text in a quiet chip.
-      const bool remote = format.boolProperty(RemoteImageProperty);
-      painter->save(); painter->setClipRect(rect, Qt::IntersectClip);
-      painter->setRenderHint(QPainter::Antialiasing, true);
-      painter->setPen(Qt::NoPen); painter->setBrush(remote ? theme::codeBg() : theme::dangerBg());
-      painter->drawRoundedRect(rect, kRadiusContent, kRadiusContent);
-      painter->setFont(theme::bodyFont(13)); painter->setPen(remote ? theme::muted() : theme::danger());
-      painter->drawText(rect.adjusted(8, 4, -8, -4), Qt::AlignVCenter | Qt::TextSingleLine,
-                        missingImageLabel(format));
-      painter->restore(); return;
+      paintStatusChip(*painter, rect, rect.adjusted(8, 4, -8, -4), missingImageLabel(format),
+                      theme::bodyFont(13), format.boolProperty(RemoteImageProperty),
+                      Qt::AlignVCenter | Qt::TextSingleLine, true);
+      return;
     }
     if (image.isNull()) return;
     paintRoundedImage(*painter, rect, image, true);
@@ -1299,15 +1453,12 @@ int DocumentView::contentWidth() const {
   // A hidden preview's viewport keeps its old (often 160 px) width until it is
   // shown; images measured against it leave the preview too short.
   if (previewMode_) return qMax(160, isVisible() ? viewport()->width() : width() - 2 * frameWidth());
-  const int available = qMin(theme::documentMaxWidth(), viewport()->width());
-  const int padding = width() < 760 ? 20 : theme::documentPaddingInline();
-  return qMax(160, available - padding * 2);
+  return theme::readingColumn(viewport()->width(), width() < 760).width;
 }
 
 int DocumentView::contentLeft() const {
   if (previewMode_) return 0;
-  const int padding = width() < 760 ? 20 : theme::documentPaddingInline();
-  return qMax(padding, (viewport()->width() - contentWidth()) / 2);
+  return theme::readingColumn(viewport()->width(), width() < 760).side;
 }
 
 QPointF DocumentView::toDocument(const QPoint& viewportPosition) const {
@@ -1316,8 +1467,7 @@ QPointF DocumentView::toDocument(const QPoint& viewportPosition) const {
 }
 
 void DocumentView::clearImageCaches() {
-  imageCache_.clear();
-  animationCache_.clear();
+  clearDecodedImageCaches();
   authorizedImages_.clear();
   imageSources_.clear();
   imageSizes_.clear();
@@ -1344,30 +1494,41 @@ void DocumentView::clearRawSurfaces() {
   rawSurfaces_.clear();
 }
 
-void DocumentView::setEmptyState() {
+void DocumentView::resetDocumentState() {
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
+  clearPreeditLayout(); preedit_.clear();
   wikiRefreshPending_ = false;
   stopHeadingScroll();
   resetCodeCopyFeedback();
+  errorMessage_.clear();
+  clearImageCaches();
+  previewContext_.clear();
+  typingContinuation_ = false; calloutSyncPending_ = false; revealedCallout_ = QTextBlock();
+  if (highlighter_) static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = QTextBlock();
+  pendingGeometryBlock_ = QTextBlock(); fullGeometryPending_ = false;
+  horizontalOffsets_.clear(); horizontalRegions_.clear();
+  editableSegments_.clear(); dirtySegments_.clear(); baselineSegments_.clear();
+  segmentModels_.clear(); originalReferenceFingerprints_.clear();
+}
+
+void DocumentView::setEmptyState() {
+  resetDocumentState();
   // Closing a document is a lifecycle boundary, not an editing operation.
   // Release its model and working storage rather than retaining a hidden draft.
-  building_=true;empty_=true;errorMessage_.clear();
+  building_=true; empty_=true;
   setAccessibleName(ui::tr("打开"));
   setAccessibleDescription(ui::tr("未打开文件。请选择 .md 或 .markdown 文件。"));
-  clearImageCaches();
   clearRawSurfaces();
   releaseLayoutVectors();
-  originalReferenceFingerprints_.clear();
-  modelTree_=QJsonArray();baselineSegments_.clear();segmentModels_.clear();nodeBlocks_.clear();segmentBlocks_.clear();blockRectCache_.clear();horizontalOffsets_.clear();editableSegments_.clear();dirtySegments_.clear();
-  documentPath_.clear();previewContext_.clear();query_.clear();preedit_.clear();matchCount_=0;activeMatch_=-1;copiedNode_=-1;draggingRegion_=-1;dragging_=false;typingContinuation_=false;
-  pendingGeometryBlock_=QTextBlock();fullGeometryPending_=false;cachedDocumentHeight_=0;
-  document_->setUndoRedoEnabled(false);document_->clear();document_->setUndoRedoEnabled(true);cursor_=QTextCursor(document_);
-  building_=false;updateScrollRange();viewport()->update();
+  modelTree_=QJsonArray(); nodeBlocks_.clear(); segmentBlocks_.clear(); blockRectCache_.clear();
+  documentPath_.clear(); query_.clear(); matchCount_=0; activeMatch_=-1;
+  draggingRegion_=-1; dragging_=false; cachedDocumentHeight_=0;
+  document_->setUndoRedoEnabled(false); document_->clear(); document_->setUndoRedoEnabled(true); cursor_=QTextCursor(document_);
+  building_=false; updateScrollRange(); viewport()->update();
 }
 
 void DocumentView::setErrorState(const QString& message) {
-  if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
-  setEmptyState();errorMessage_=message;setAccessibleName(ui::tr("重新选择"));setAccessibleDescription(ui::tr("打开失败。")+message);viewport()->update();
+  setEmptyState(); errorMessage_=message; setAccessibleName(ui::tr("重新选择")); setAccessibleDescription(ui::tr("打开失败。")+message); viewport()->update();
 }
 
 void DocumentView::setDocumentPath(const QString& documentPath) {
@@ -1388,24 +1549,19 @@ void DocumentView::setReadOnly(bool readOnly) {
 }
 
 void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
-  if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
-  clearPreeditLayout(); preedit_.clear();
-  wikiRefreshPending_ = false;
-  stopHeadingScroll();
-  resetCodeCopyFeedback();
-  errorMessage_.clear();
+  resetDocumentState();
   // Follows Settings > Text size; blocks set their own fonts from the same scale.
   document_->setDefaultFont(theme::bodyFont(kBody));
-  setAccessibleName(ui::tr("文档编辑器"));setAccessibleDescription(QString());
-  clearImageCaches();
-  if(normalizedImagePath(documentPath_)!=normalizedImagePath(documentPath)) {
+  setAccessibleName(ui::tr("文档编辑器"));
+  setAccessibleDescription(QString());
+  if (normalizedImagePath(documentPath_) != normalizedImagePath(documentPath)) {
     // A different file owns a different working set. Keep same-file reparses
     // reusable, but do not carry the previous file's peak vector capacities.
     releaseLayoutVectors();
-    matchCount_=0;activeMatch_=-1;
+    matchCount_ = 0;
+    activeMatch_ = -1;
   }
   documentPath_ = documentPath;
-  previewContext_.clear();
   {
     const QJsonArray planBlocks = plan.value("blocks").toArray();
     bool hasRawBlock = false;
@@ -1419,18 +1575,9 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
       for (const auto& block : planBlocks) previewContext_ += block.toObject().value("source").toString();
     }
   }
-  typingContinuation_ = false;
-  calloutSyncPending_ = false;
-  revealedCallout_ = QTextBlock();
-  if (highlighter_) static_cast<DocumentThemeHighlighter*>(highlighter_)->revealedCallout = QTextBlock();
-  cachedDocumentHeight_=-1; pendingGeometryBlock_=QTextBlock(); fullGeometryPending_=false;
-  horizontalOffsets_.clear();
-  horizontalRegions_.clear();
+  cachedDocumentHeight_ = -1;
   empty_ = false;
   building_ = true;
-  editableSegments_.clear();
-  dirtySegments_.clear();
-  baselineSegments_.clear(); segmentModels_.clear();
   document_->setLayoutEnabled(false);
   document_->setUndoRedoEnabled(false);
   buildDocument(plan);
@@ -1447,7 +1594,6 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   // this reference (the last one when the caller moved it in) frees the parsed
   // plan before layout allocates, which lowers the peak for large files.
   plan = QJsonObject();
-  originalReferenceFingerprints_.clear();
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment(); if (!fragment.isValid()) continue;
@@ -1515,25 +1661,28 @@ QJsonArray mapPlanNodes(const QJsonArray& input, Fn&& transform, bool fillEmptyL
 }
 
 template <typename Fn>
-bool anyPlanNode(const QJsonObject& node, Fn&& predicate) {
-  if (predicate(node)) return true;
+bool forEachPlanChild(const QJsonObject& node, Fn&& visit) {
   for (const auto& child : node.value(QStringLiteral("blocks")).toArray())
-    if (anyPlanNode(child.toObject(), predicate)) return true;
+    if (!visit(child.toObject())) return false;
   for (const auto& item : node.value(QStringLiteral("items")).toArray())
     for (const auto& child : item.toArray())
-      if (anyPlanNode(child.toObject(), predicate)) return true;
-  return false;
+      if (!visit(child.toObject())) return false;
+  return true;
+}
+
+template <typename Fn>
+bool anyPlanNode(const QJsonObject& node, Fn&& predicate) {
+  if (predicate(node)) return true;
+  return !forEachPlanChild(node, [&](const QJsonObject& child) { return !anyPlanNode(child, predicate); });
 }
 
 template <typename Fn>
 void walkPlanNodes(const QJsonArray& nodes, Fn&& visitor) {
-  for (const auto& value : nodes) {
-    const QJsonObject node = value.toObject();
+  auto walk = [&](auto& self, const QJsonObject& node) -> void {
     visitor(node);
-    walkPlanNodes(node.value(QStringLiteral("blocks")).toArray(), visitor);
-    for (const auto& item : node.value(QStringLiteral("items")).toArray())
-      walkPlanNodes(item.toArray(), visitor);
-  }
+    forEachPlanChild(node, [&](const QJsonObject& child) { self(self, child); return true; });
+  };
+  for (const auto& value : nodes) walk(walk, value.toObject());
 }
 
 QJsonArray annotatePlanNodes(const QJsonArray& input, int& nextNode) {
@@ -1734,11 +1883,7 @@ struct DocumentView::BuildContext {
                             const QTextCharFormat& base) {
     // Fixed text leading makes tall inline objects rise over earlier lines.
     // Keep the paragraph's normal rhythm as a minimum, not an object cap.
-    auto imageBlock = into.blockFormat();
-    if (imageBlock.lineHeightType() == QTextBlockFormat::FixedHeight) {
-      imageBlock.setLineHeight(imageBlock.lineHeight(), QTextBlockFormat::MinimumHeight);
-      into.setBlockFormat(imageBlock);
-    }
+    relaxFixedLineHeight(into);
     const QString src = imageSource(run);
     const bool remote = remote_images::isRemote(src);
     if (remote && view.previewMode_ && !remote_images::enabled()) {
@@ -1796,15 +1941,11 @@ struct DocumentView::BuildContext {
 
   void insertMathRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base) {
     // A tall formula must not rise over the line above a fixed-height line.
-    auto block = into.blockFormat();
-    if (block.lineHeightType() == QTextBlockFormat::FixedHeight) {
-      block.setLineHeight(block.lineHeight(), QTextBlockFormat::MinimumHeight);
-      into.setBlockFormat(block);
-    }
+    relaxFixedLineHeight(into);
     into.insertText(QString(QChar::ObjectReplacementCharacter),
-                    DocumentView::mathFormat(base, run.value(QStringLiteral("tex")).toString(),
-                                             run.value(QStringLiteral("display")).toBool(),
-                                             run.value(QStringLiteral("source")).toString(), run));
+                    mathFormat(base, run.value(QStringLiteral("tex")).toString(),
+                               run.value(QStringLiteral("display")).toBool(),
+                               run.value(QStringLiteral("source")).toString(), run));
   }
 
   void insertInlineTextRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base) {
@@ -1950,6 +2091,27 @@ struct DocumentView::BuildContext {
     pendingInnerBottomPadding = 0;
   }
 
+  QTextTableFormat baseTableFormat(int segment, bool headerIsBody) const {
+    QTextTableFormat tableFormat;
+    tableFormat.setBorder(0);
+    tableFormat.setMargin(0);
+    tableFormat.setAlignment(Qt::AlignLeft);
+    tableFormat.setBorderBrush(Qt::NoBrush);
+    tableFormat.setCellSpacing(0);
+    tableFormat.setCellPadding(0);
+    tableFormat.setProperty(RoleProperty, RoleTable);
+    tableFormat.setProperty(NodeProperty, currentNode);
+    tableFormat.setProperty(SegmentProperty, segment);
+    tableFormat.setProperty(HeaderIsBodyProperty, headerIsBody);
+    return tableFormat;
+  }
+
+  void finishTable(QTextTable* table) {
+    cursor = table->lastCursorPosition();
+    cursor.movePosition(QTextCursor::NextBlock);
+    insertSpacerBlock(cursor, 16);
+  }
+
   // Simple front matter looks the way GitHub renders it: a key/value table
   // with the keys bold, edited in place like any table cell. The cells hold
   // the source text; the line's other pieces ride on the cell blocks, so the
@@ -1976,21 +2138,11 @@ struct DocumentView::BuildContext {
     for (const auto& entry : entries) keys.append(entry.key);
     const qreal keyWidth = frontMatterKeyWidth(keys, view.contentWidth());
 
-    QTextTableFormat tableFormat;
-    tableFormat.setBorder(0);
-    tableFormat.setMargin(0);
-    tableFormat.setAlignment(Qt::AlignLeft);
-    tableFormat.setBorderBrush(Qt::NoBrush);
-    tableFormat.setCellSpacing(0);
-    tableFormat.setCellPadding(0);
+    QTextTableFormat tableFormat = baseTableFormat(segment, true);
     // The full reading column, so long values wrap instead of scrolling.
     tableFormat.setWidth(QTextLength(QTextLength::PercentageLength, 100));
     tableFormat.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, keyWidth),
                                            QTextLength(QTextLength::VariableLength, 0)});
-    tableFormat.setProperty(RoleProperty, RoleTable);
-    tableFormat.setProperty(NodeProperty, currentNode);
-    tableFormat.setProperty(SegmentProperty, segment);
-    tableFormat.setProperty(HeaderIsBodyProperty, true);
     tableFormat.setProperty(FrontMatterProperty, true);
 
     QTextBlockFormat format = bodyBlock();
@@ -2026,9 +2178,7 @@ struct DocumentView::BuildContext {
         cell.mergeBlockFormat(pieces);
       }
     }
-    cursor = table->lastCursorPosition();
-    cursor.movePosition(QTextCursor::NextBlock);
-    insertSpacerBlock(cursor, 16);
+    finishTable(table);
     return true;
   }
 
@@ -2136,12 +2286,8 @@ struct DocumentView::BuildContext {
         format.setProperty(RoleProperty, RoleListItem);
       }
       const QString marker =
-          task ? (tasks.at(index).toBool() ? QStringLiteral("\u2611  ")
-                                           : QStringLiteral("\u2610  "))
-          : ordered ? QStringLiteral("%1. ").arg(start + index)
-                    : (depth > 0 ? QStringLiteral("\u25e6  ") : QStringLiteral("\u2022  "));
-      const qreal markerWidth = QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker);
-      format.setTextIndent(task ? -qMin<qreal>(22.0, markerWidth) : -markerWidth);
+          listMarkerText(ordered, start + index, depth, task, task && tasks.at(index).toBool());
+      format.setTextIndent(listMarkerIndent(marker, task));
       item.setBlockFormat(format);
       item.insertText(marker, listMarkerFormat());
     }
@@ -2269,21 +2415,12 @@ struct DocumentView::BuildContext {
     qreal total = 0;
     for (qreal width : natural) total += width;
 
-    QTextTableFormat tableFormat;
-    tableFormat.setBorder(0);
-    tableFormat.setMargin(0);
-    tableFormat.setAlignment(Qt::AlignLeft);
-    tableFormat.setBorderBrush(Qt::NoBrush);
-    tableFormat.setCellSpacing(0);
-    tableFormat.setCellPadding(0);
+    QTextTableFormat tableFormat =
+        baseTableFormat(segment, block.value(QStringLiteral("headerIsBody")).toBool());
     tableFormat.setWidth(QTextLength(QTextLength::FixedLength, total));
     QList<QTextLength> constraints;
     for (qreal width : natural) constraints.append(QTextLength(QTextLength::FixedLength, width));
     tableFormat.setColumnWidthConstraints(constraints);
-    tableFormat.setProperty(RoleProperty, RoleTable);
-    tableFormat.setProperty(NodeProperty, currentNode);
-    tableFormat.setProperty(SegmentProperty, segment);
-    tableFormat.setProperty(HeaderIsBodyProperty, block.value(QStringLiteral("headerIsBody")).toBool());
 
     QTextBlockFormat format = bodyBlock();
     // The legacy overflow-x:auto tableWrapper prevents the table's 16px
@@ -2324,9 +2461,7 @@ struct DocumentView::BuildContext {
         table->mergeCells(span.row, span.column, span.rows, span.columns);
       }
     }
-    cursor = table->lastCursorPosition();
-    cursor.movePosition(QTextCursor::NextBlock);
-    insertSpacerBlock(cursor, 16);
+    finishTable(table);
   }
 
   void insertHorizontalRuleBlock(int segment) {
@@ -2516,57 +2651,6 @@ void DocumentView::relayout() {
   // Object intrinsic sizes follow viewport/image metadata without editing undo history.
   document_->markContentsDirty(0,document_->characterCount());
   document_->setTextWidth(width);
-
-#ifdef VELLORA_ENABLE_TEST_HOOKS
-  if (qEnvironmentVariableIsSet("VELLORA_LAYOUT_DUMP")) {
-    QFile file(QDir::temp().filePath(QStringLiteral("vellora-layout.txt")));
-    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-      QTextStream out(&file);
-      const QStringList families = QFontDatabase::families();
-      QStringList variable;
-      for (const QString& family : families) {
-        if (family.contains(QStringLiteral("Variable"))) variable << family;
-      }
-      out << "variable families=" << variable.join(QStringLiteral(" | ")) << "\n";
-      const QFontInfo info(theme::bodyFont(16));
-      const QString sample = QStringLiteral(
-          "Vellora 用于阅读、直接编辑与源码编辑。这份文档用于对照中文、English、数字 0123456789，以及 强");
-      out << "sample advance=" << QFontMetricsF(theme::bodyFont(16)).horizontalAdvance(sample) << "\n";
-      out << "font=" << info.family() << " px=" << info.pixelSize() << " weight=" << info.weight()
-          << "\n";
-      out << "viewport=" << viewport()->width() << "x" << viewport()->height()
-          << " contentWidth=" << width << " left=" << contentLeft()
-          << " docSize=" << document_->size().width() << "x" << document_->size().height() << "\n";
-      for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-        const int role = block.blockFormat().intProperty(RoleProperty);
-        if (role != RoleCode && role != RoleHeading) continue;
-        const QRectF r = document_->documentLayout()->blockBoundingRect(block);
-        out << "block role=" << role << " rect=" << r.left() << "," << r.top() << " " << r.width()
-            << "x" << r.height() << " text=" << block.text().left(12) << "\n";
-      }
-      for (const TableRef& ref : tableRefs_) {
-        if (!ref.table) continue;
-        const QList<QTextLength> c = ref.table->format().columnWidthConstraints();
-        out << "table frameTop=" << document_->documentLayout()->frameBoundingRect(ref.table).top()
-            << " frameLeft=" << document_->documentLayout()->frameBoundingRect(ref.table).left();
-        out << " table cols=" << c.size() << " widths=";
-        for (const QTextLength& length : c) out << length.rawValue() << ",";
-        out << " frame=" << document_->documentLayout()->frameBoundingRect(ref.table).width() << "\n";
-        for (int r = 0; r < qMin(3, ref.table->rows()); ++r) {
-          for (int c = 0; c < qMin(2, ref.table->columns()); ++c) {
-            QTextTableCell cell = ref.table->cellAt(r, c);
-            QTextTableCellFormat cf = cell.format().toTableCellFormat();
-            const QTextCursor cc = cell.firstCursorPosition();
-            const QRectF cr = document_->documentLayout()->blockBoundingRect(cc.block());
-            out << "  cell(" << r << "," << c << ") pad=" << cf.topPadding() << "/" << cf.bottomPadding()
-                << " blockTop=" << cr.top() << " h=" << cr.height() << "\n";
-          }
-        }
-      }
-    }
-  }
-
-#endif
   cachedDocumentHeight_=document_->size().height();
   updateScrollRange();
   rebuildDecorations();
@@ -2750,6 +2834,22 @@ void DocumentView::rebuildDecorations() {
 
   QAbstractTextDocumentLayout* layout = document_->documentLayout();
   const qreal width = contentWidth();
+  auto addHorizontalRegion = [&](int node, const QRectF& rect, qreal natural, const QRectF& track,
+                                 qreal minThumb = 0, int blockPosition = -1, bool rounded = true,
+                                 const QRectF& copy = {}) -> qreal {
+    HorizontalRegion region;
+    region.node = node;
+    region.blockPosition = blockPosition;
+    region.rounded = rounded;
+    region.rect = rect;
+    region.maximum = qMax<qreal>(0, natural - rect.width());
+    region.scroll = qBound<qreal>(0, horizontalOffsets_.value(node), region.maximum);
+    region.track = track;
+    region.copy = copy;
+    updateHorizontalThumb(region.thumb, region.track, rect.width(), natural, region.scroll, region.maximum, minThumb);
+    horizontalRegions_.append(region);
+    return region.scroll;
+  };
   QHash<int, int> activeQuoteBars;
   // The callout the outermost quote rule belongs to, decided by its first block.
   int calloutKindHere = 0;
@@ -2771,15 +2871,10 @@ void DocumentView::rebuildDecorations() {
     if (const qreal natural = overflowingDisplayMathWidth(block); natural > width) {
       // A display formula that still overflows at its smallest scale scrolls
       // like a code block, with the thumb under it and no track.
-      HorizontalRegion region;
-      region.node = format.intProperty(NodeProperty);
-      region.rounded = false;
-      region.rect = QRectF(0, blockRect.top(), width, blockRect.height());
-      region.maximum = natural - width;
-      region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
-      region.track = QRectF(12, blockRect.bottom() - 2, qMax<qreal>(24, width - 24), 4);
-      updateHorizontalThumb(region.thumb, region.track, width, natural, region.scroll, region.maximum, 24);
-      horizontalRegions_.append(region);
+      addHorizontalRegion(format.intProperty(NodeProperty),
+                          QRectF(0, blockRect.top(), width, blockRect.height()), natural,
+                          QRectF(12, blockRect.bottom() - 2, qMax<qreal>(24, width - 24), 4),
+                          24, -1, false);
     }
     const bool isCodeBlock = role == RoleCode && !format.boolProperty(FrontMatterProperty);
     QRectF codeOuterRect;
@@ -2794,18 +2889,13 @@ void DocumentView::rebuildDecorations() {
       const qreal boxWidth = qMax<qreal>(32, boxRight - boxLeft);
       codeOuterRect = QRectF(boxLeft, textBounds.top() - 16, boxWidth, textBounds.height() + 32);
       codeBoxes_.append({codeOuterRect});
-      HorizontalRegion region;
-      region.node = format.intProperty(NodeProperty);
-      region.blockPosition = block.position();
       const qreal textWidth = format.boolProperty(RawProperty) ? boxWidth : qMax<qreal>(32, boxWidth - 52);
-      region.rect = QRectF(boxLeft, textBounds.top(), textWidth, textBounds.height());
-      const qreal natural = codeNaturalWidth(block);
-      region.maximum = qMax<qreal>(0, natural - textWidth);
-      region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
-      region.track = QRectF(boxLeft + 12, textBounds.bottom() + 11, qMax<qreal>(24, boxWidth - 24), 4);
-      updateHorizontalThumb(region.thumb, region.track, textWidth, natural, region.scroll, region.maximum, 24);
-      if (!format.boolProperty(RawProperty)) region.copy = QRectF(boxRight - 40, textBounds.top(), 28, 28);
-      horizontalRegions_.append(region);
+      addHorizontalRegion(format.intProperty(NodeProperty),
+                          QRectF(boxLeft, textBounds.top(), textWidth, textBounds.height()),
+                          codeNaturalWidth(block),
+                          QRectF(boxLeft + 12, textBounds.bottom() + 11, qMax<qreal>(24, boxWidth - 24), 4),
+                          24, block.position(), true,
+                          format.boolProperty(RawProperty) ? QRectF() : QRectF(boxRight - 40, textBounds.top(), 28, 28));
     }
     if (quoteLevels > 0) {
       // Each nesting level owns its border. Outer borders continue through
@@ -2906,15 +2996,10 @@ void DocumentView::rebuildDecorations() {
     }
     colX.append(x);
 
-    HorizontalRegion region;
-    region.node = tableFormat.intProperty(NodeProperty);
-    region.rect = QRectF(0, rect.top(), width, rect.height());
-    region.maximum = qMax<qreal>(0, rect.width() - width);
-    region.scroll = qBound<qreal>(0, horizontalOffsets_.value(region.node), region.maximum);
-    region.track = QRectF(12, rect.bottom() - 5, qMax<qreal>(24, width - 24), 4);
-    updateHorizontalThumb(region.thumb, region.track, width, rect.width(), region.scroll, region.maximum);
-    horizontalRegions_.append(region);
-    TableBox box; box.rect = rect; box.rows = rowY; box.columns = colX; box.scroll = region.scroll;
+    const qreal scroll = addHorizontalRegion(
+        tableFormat.intProperty(NodeProperty), QRectF(0, rect.top(), width, rect.height()), rect.width(),
+        QRectF(12, rect.bottom() - 5, qMax<qreal>(24, width - 24), 4));
+    TableBox box; box.rect = rect; box.rows = rowY; box.columns = colX; box.scroll = scroll;
     box.header = !tableFormat.boolProperty(HeaderIsBodyProperty);
     appendTableGridLines(ref.table, colX, rowY, box.grid);
     tableBoxes_.append(box);
@@ -3224,20 +3309,8 @@ void DocumentView::paintEvent(QPaintEvent*) {
       clear.setAlpha(0);
       painter.save();
       painter.setPen(Qt::NoPen);
-      if (region.scroll < region.maximum - 0.5) {
-        const QRectF rightEdge(region.rect.right() - fade, region.rect.top(), fade, region.rect.height());
-        QLinearGradient grad(rightEdge.left(), 0, rightEdge.right(), 0);
-        grad.setColorAt(0, clear);
-        grad.setColorAt(1, bg);
-        painter.fillRect(rightEdge, grad);
-      }
-      if (region.scroll > 0.5) {
-        const QRectF leftEdge(region.rect.left(), region.rect.top(), fade, region.rect.height());
-        QLinearGradient grad(leftEdge.left(), 0, leftEdge.right(), 0);
-        grad.setColorAt(0, bg);
-        grad.setColorAt(1, clear);
-        painter.fillRect(leftEdge, grad);
-      }
+      if (region.scroll < region.maximum - 0.5) paintHorizontalEdgeFade(painter, region.rect, fade, bg, clear, true);
+      if (region.scroll > 0.5) paintHorizontalEdgeFade(painter, region.rect, fade, bg, clear, false);
       painter.restore();
     }
   }
@@ -3287,8 +3360,11 @@ void DocumentView::paintEvent(QPaintEvent*) {
     }
   }
   painter.restore();
-  for (const QString& key : imageCache_.keys()) if (!paintedImages_.contains(key)) imageCache_.remove(key);
-  for (const QString& key : animationCache_.keys()) if (!paintedImages_.contains(key)) animationCache_.remove(key);
+  auto pruneUnpainted = [this](auto& cache) {
+    for (const QString& key : cache.keys()) if (!paintedImages_.contains(key)) cache.remove(key);
+  };
+  pruneUnpainted(imageCache_);
+  pruneUnpainted(animationCache_);
 }
 
 void DocumentView::resizeEvent(QResizeEvent* event) {
@@ -3506,7 +3582,7 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
         format.setProperty(TaskCheckedProperty, checked); change.setBlockFormat(format);
         change.setPosition(fragment.position());
         change.setPosition(fragment.position()+fragment.length(), QTextCursor::KeepAnchor);
-        change.insertText(checked ? QStringLiteral("\u2611  ") : QStringLiteral("\u2610  "), listMarkerFormat());
+        change.insertText(listMarkerText(false, 0, 0, true, checked), listMarkerFormat());
         change.endEditBlock(); cursor_ = change; dragging_ = false;
         setFocus(Qt::MouseFocusReason); finishCaretAction();
         return;
@@ -3662,10 +3738,6 @@ bool blockContainsInlineImage(const QTextBlock& block) {
 // or moved, number the whole list again the way serialization will write it,
 // so the screen matches the saved file without reopening it.
 void renumberOrderedList(const QTextBlock& anchor) {
-  const auto segmentOfBlock = [](const QTextBlock& block) {
-    return block.isValid() && block.blockFormat().hasProperty(SegmentProperty)
-               ? block.blockFormat().intProperty(SegmentProperty) : -1;
-  };
   const int segment = segmentOfBlock(anchor);
   if (segment < 0) return;
   QTextBlock block = anchor;
@@ -3691,7 +3763,7 @@ void renumberOrderedList(const QTextBlock& anchor) {
       }
       continue;
     }
-    const QString marker = QStringLiteral("%1. ").arg(number);
+    const QString marker = listMarkerText(true, number);
     auto it = block.begin();
     if (it.atEnd() || !it.fragment().charFormat().boolProperty(ListMarkerProperty)) continue;
     const QTextFragment fragment = it.fragment();
@@ -3703,7 +3775,7 @@ void renumberOrderedList(const QTextBlock& anchor) {
     edit.insertText(marker, markerFormat);
     format = block.blockFormat();
     format.setProperty(ListNumberProperty, number);
-    format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+    format.setTextIndent(listMarkerIndent(marker));
     QTextCursor(block).setBlockFormat(format);
   }
 }
@@ -3712,10 +3784,6 @@ void renumberOrderedList(const QTextBlock& anchor) {
 // level when it leaves the list, so "1. one / 2. two" without "one" becomes
 // "1. two", not "2. two".
 void handOnFirstOrderedNumber(const QTextBlock& block) {
-  const auto segmentOfBlock = [](const QTextBlock& other) {
-    return other.isValid() && other.blockFormat().hasProperty(SegmentProperty)
-               ? other.blockFormat().intProperty(SegmentProperty) : -1;
-  };
   const auto format = block.blockFormat();
   if (!format.boolProperty(ListOrderedProperty) || !format.hasProperty(ListDepthProperty)) return;
   const int segment = segmentOfBlock(block);
@@ -3845,11 +3913,8 @@ bool DocumentView::applyBlockStructureAction(int rawAction) {
     }
     if (!quoteKey) {
       removeLeadingListMarker(block);
-      for (int property :
-           {ListNumberProperty, ListDepthProperty, ListOrderedProperty, ListDelimiterProperty,
-            NewListItemProperty, HeadingLevelProperty, TaskCheckedProperty, ListLooseProperty}) {
-        format.clearProperty(property);
-      }
+      clearListBlockProperties(format);
+      format.clearProperty(HeadingLevelProperty);
       format.setProperty(RoleProperty, RoleBody);
       format.setTextIndent(0);
       format.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
@@ -3898,23 +3963,17 @@ bool DocumentView::applyBlockStructureAction(int rawAction) {
                          (format.intProperty(RoleProperty) == RoleCode ? 16 : 0));
     // A text-only fixed line height clips inline images after a structure
     // change. Keep the normal text height as a minimum for these blocks.
-    if (hasImage && format.lineHeightType() == QTextBlockFormat::FixedHeight) {
-      format.setLineHeight(format.lineHeight(), QTextBlockFormat::MinimumHeight);
-    }
+    if (hasImage) relaxFixedLineHeight(format);
     format.setProperty(StructureChangedProperty, true);
     QTextCursor change(block);
     change.setBlockFormat(format);
     restyleBlockFragments(block, format, level);
     if (listKey && !lift) {
-      const QString marker =
-          ordered ? QString::number(format.intProperty(ListNumberProperty)) + QStringLiteral(". ")
-                  : QStringLiteral("\u2022  ");
-      format.setTextIndent(-QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(marker));
+      const QString marker = listMarkerText(ordered, format.intProperty(ListNumberProperty));
+      format.setTextIndent(listMarkerIndent(marker));
       QTextCursor item(block);
       item.setBlockFormat(format);
-      auto mark = bodyFormat();
-      mark.setProperty(ListMarkerProperty, true);
-      item.insertText(marker, mark);
+      item.insertText(marker, listMarkerFormat());
     }
   }
   cursor_.endEditBlock();
@@ -3994,29 +4053,7 @@ bool DocumentView::handleInlineMarkShortcut(QKeyEvent* event, bool editable) {
   cursor_.mergeCharFormat(format);
   if (clearLinks) {
     if (cursor_.hasSelection()) {
-      QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
-      for (const auto& range : linkRanges) {
-        // The merged formats, piece by piece (the merge may have split them).
-        for (QTextBlock block = document_->findBlock(range.first); block.isValid() && block.position() < range.second;
-             block = block.next()) {
-          for (auto it = block.begin(); !it.atEnd(); ++it) {
-            const QTextFragment fragment = it.fragment();
-            if (!fragment.isValid()) continue;
-            const int start = qMax(range.first, fragment.position());
-            const int end = qMin(range.second, fragment.position() + fragment.length());
-            if (start >= end) continue;
-            QTextCharFormat piece = fragment.charFormat();
-            clearLinkFormat(piece);
-            pieces.append({{start, end}, piece});
-          }
-        }
-      }
-      QTextCursor edit(document_);
-      for (const auto& piece : pieces) {
-        edit.setPosition(piece.first.first);
-        edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
-        edit.setCharFormat(piece.second);
-      }
+      clearLinksInRanges(document_, linkRanges);
     } else {
       QTextCharFormat typing = cursor_.charFormat();
       clearLinkFormat(typing);
@@ -4139,18 +4176,6 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
     finishCaretAction();
     return true;
   }
-  if (isTab && isFrontMatterCell(cursor_.block())) {
-    // Tab moves between cells but never adds a row the file has no line for.
-    QTextTable* table = cursor_.currentTable();
-    const auto cell = table ? table->cellAt(cursor_) : QTextTableCell();
-    const int index = cell.row() * 2 + cell.column() + (shift || event->key() == Qt::Key_Backtab ? -1 : 1);
-    if (table && index >= 0 && index < table->rows() * 2) {
-      cursor_ = table->cellAt(index / 2, index % 2).lastCursorPosition();
-      cursor_.movePosition(QTextCursor::StartOfBlock);
-    }
-    finishCaretAction();
-    return true;
-  }
 
   // Ctrl+Return (with or without Shift) leaves a code block; elsewhere it and Shift+Return break the line.
   if (isReturn && editable && (control ? cursor_.blockFormat().intProperty(RoleProperty) != RoleCode : shift)) {
@@ -4170,28 +4195,33 @@ bool DocumentView::handleStructuralKey(QKeyEvent* event, bool editable) {
     return true;
   }
 
-  if (isTab && editable && cursor_.currentTable()) {
-    QTextTable* table = cursor_.currentTable();
-    const auto cell = table->cellAt(cursor_);
-    const bool backward = shift || event->key() == Qt::Key_Backtab;
-    const int index = cell.row() * table->columns() + cell.column() + (backward ? -1 : 1);
-    if (index < 0) return true;
-    if (index >= table->rows() * table->columns()) {
-      cursor_.beginEditBlock();
-      const auto prototype = cursor_.blockFormat();
-      table->appendRows(1);
-      for (int column = 0; column < table->columns(); ++column) {
-        QTextCursor cellCursor = table->cellAt(table->rows() - 1, column).firstCursorPosition();
-        auto format = prototype;
-        format.setProperty(TableRowProperty, table->rows() - 1);
-        format.setProperty(TableColumnProperty, column);
-        cellCursor.setBlockFormat(format);
-        cellCursor.setCharFormat(bodyFormat());
+  const bool frontMatter = isFrontMatterCell(cursor_.block());
+  if (isTab && (frontMatter || (editable && cursor_.currentTable()))) {
+    if (QTextTable* table = cursor_.currentTable()) {
+      const int columns = table->columns();
+      const auto cell = table->cellAt(cursor_);
+      const int index = cell.row() * columns + cell.column() + (shift || event->key() == Qt::Key_Backtab ? -1 : 1);
+      if (index < 0 || (frontMatter && index >= table->rows() * columns)) {
+        if (frontMatter) finishCaretAction();
+        return true;
       }
-      cursor_.endEditBlock();
+      if (index >= table->rows() * columns) {
+        cursor_.beginEditBlock();
+        const auto prototype = cursor_.blockFormat();
+        table->appendRows(1);
+        for (int column = 0; column < columns; ++column) {
+          QTextCursor cellCursor = table->cellAt(table->rows() - 1, column).firstCursorPosition();
+          auto format = prototype;
+          format.setProperty(TableRowProperty, table->rows() - 1);
+          format.setProperty(TableColumnProperty, column);
+          cellCursor.setBlockFormat(format);
+          cellCursor.setCharFormat(bodyFormat());
+        }
+        cursor_.endEditBlock();
+      }
+      cursor_ = table->cellAt(index / columns, index % columns).lastCursorPosition();
+      cursor_.movePosition(QTextCursor::StartOfBlock);
     }
-    cursor_ = table->cellAt(index / table->columns(), index % table->columns()).lastCursorPosition();
-    cursor_.movePosition(QTextCursor::StartOfBlock);
     finishCaretAction();
     return true;
   }
@@ -4395,8 +4425,8 @@ QJsonObject DocumentView::selectionMime() const {
       QTextImageFormat exported; exported.setName(source);
       exported.setProperty(QTextFormat::ImageAltText, alt);
       exported.setProperty(QTextFormat::ImageTitle, title);
-      QTextCursor image(&copy); image.setPosition(item.position);
-      image.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor); image.setCharFormat(exported);
+      QTextCursor image = charCursorAt(&copy, item.position);
+      image.setCharFormat(exported);
     }
     QString html = copy.toHtml();
     // Legacy LocalImage exports data-local-src, not a loadable src. Preserve
@@ -4415,8 +4445,7 @@ void DocumentView::copySelection() {
 }
 
 int DocumentView::segmentOf(const QTextBlock& block) const {
-  if (!block.isValid()) return -1;
-  return block.blockFormat().hasProperty(SegmentProperty) ? block.blockFormat().intProperty(SegmentProperty) : -1;
+  return segmentOfBlock(block);
 }
 
 bool DocumentView::blockEditable(const QTextBlock& block) const {
@@ -4503,8 +4532,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     QString text = run.first;
     const QTextCharFormat format = run.second;
     if (text.isEmpty() || format.boolProperty(ListMarkerProperty)) continue;
-    if (format.hasProperty(WikiLinkProperty) && format.isAnchor() && !isMathFormat(format) &&
-        !format.hasProperty(ImageSourceProperty) && !format.boolProperty(InlineCodeProperty)) {
+    if (isWikiLinkFormat(format)) {
       const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
       if (reference != activeWiki) {
         flushReference();
@@ -4713,12 +4741,8 @@ QString DocumentView::frontMatterMarkdown(int segment) const {
     // the line's own quotes (escaped where needed), as plain text where plain
     // YAML keeps it, and in double quotes otherwise. Untouched rows and
     // harmless edits keep every authored byte.
-    const QString keyText = !keyQuote.isEmpty()       ? quoteYaml(key, keyQuote)
-                            : plainYamlKeySafe(key)   ? key
-                                                      : quoteYaml(key, QStringLiteral("\""));
-    const QString valueText = !quote.isEmpty()           ? quoteYaml(value, quote)
-                              : plainYamlValueSafe(value) ? value
-                                                          : quoteYaml(value, QStringLiteral("\""));
+    const QString keyText = formatYamlScalar(key, keyQuote, true);
+    const QString valueText = formatYamlScalar(value, quote, false);
     // A value typed after a bare `key:` needs the space YAML requires.
     if (separator == QStringLiteral(":") && !valueText.isEmpty()) separator += QLatin1Char(' ');
     lines.append(keyText + separator + valueText + format.stringProperty(FrontMatterTrailProperty));
@@ -4806,16 +4830,12 @@ void DocumentView::replaceRange(QTextCursor& range, const QString& replacement) 
   QTextCharFormat format;
   bool first = true;
   for (int position = range.selectionStart(); position < range.selectionEnd(); ++position) {
-    QTextCursor probe(document_); probe.setPosition(position); probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-    if (first) { format = probe.charFormat(); first = false; }
-    else intersectCharFormat(format, probe.charFormat());
+    const QTextCharFormat cf = charFormatAt(document_, position);
+    if (first) { format = cf; first = false; }
+    else intersectCharFormat(format, cf);
   }
   if (first) format = range.charFormat();
-  for (int prop : {ListMarkerProperty, ImageSourceProperty, ImageAltProperty, ImageTitleProperty,
-                   ImageReferenceProperty, ImageAltSourceProperty, ImageAltOriginalProperty}) {
-    format.clearProperty(prop);
-  }
-  if (isMathFormat(format)) format = plainAfterMath(format);
+  clearObjectCharProperties(format);
   range.insertText(text, format);
 }
 
@@ -4978,10 +4998,7 @@ bool DocumentView::protectNestedStructure(const QTextCursor& range) {
     const QString type = node.value("type").toString();
     lists += type == "list"; quotes += type == "quote";
     if (lists >= 2 && quotes > 0) return true;
-    for (const auto& child : node.value("blocks").toArray()) if (risky(child.toObject(), lists, quotes)) return true;
-    for (const auto& item : node.value("items").toArray())
-      for (const auto& child : item.toArray()) if (risky(child.toObject(), lists, quotes)) return true;
-    return false;
+    return !forEachPlanChild(node, [&](const QJsonObject& child) { return !risky(child, lists, quotes); });
   };
   QSet<int> checked;
   for (QTextBlock block = document_->findBlock(range.selectionStart()); block.isValid() && block.position() <= range.selectionEnd(); block = block.next()) {
@@ -5234,9 +5251,7 @@ void DocumentView::insertTyped(const QString& text) {
   bool selectedLink = replacedSelection;
   bool firstSelected = true;
   for (int position = cursor_.selectionStart(); selectedLink && position < cursor_.selectionEnd(); ++position) {
-    QTextCursor probe(document_);
-    probe.setPosition(position);
-    probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCursor probe = charCursorAt(document_, position);
     const QTextCharFormat candidate = probe.charFormat();
     if (!candidate.isAnchor() || candidate.hasProperty(ImageSourceProperty) ||
         candidate.boolProperty(ListMarkerProperty) || probe.selectedText().contains(QChar::ParagraphSeparator)) {
@@ -5260,9 +5275,7 @@ void DocumentView::insertTyped(const QString& text) {
   if (replacedSelection && !selectedLink && format.isAnchor()) clearLinkFormat(format);
   // Typing right after a wiki link continues the text, not the link.
   if (!selectedLink && format.hasProperty(WikiLinkProperty)) {
-    QTextCursor next(document_);
-    next.setPosition(cursor_.position());
-    next.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const QTextCursor next = charCursorAt(document_, cursor_.position());
     const QTextCharFormat after = next.hasSelection() ? next.charFormat() : QTextCharFormat();
     if (next.selectedText().contains(QChar::ParagraphSeparator) ||
         after.property(LinkReferenceProperty) != format.property(LinkReferenceProperty))
@@ -5270,13 +5283,12 @@ void DocumentView::insertTyped(const QString& text) {
   }
   if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
   if (isMathFormat(format)) format = plainAfterMath(format);
-  QString normalized = text;
-  normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-  normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-  if (isFrontMatterCell(cursor_.block()))
-    normalized.replace(QLatin1Char('\n'), QLatin1Char(' '));  // a value stays one YAML line
-  else if (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode || cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
-    normalized.replace(QLatin1Char('\n'), QChar::LineSeparator);
+  const QChar lineBreak = isFrontMatterCell(cursor_.block()) ? QLatin1Char(' ')  // a value stays one YAML line
+      : (cursor_.blockFormat().intProperty(RoleProperty) == RoleCode ||
+         cursor_.blockFormat().intProperty(RoleProperty) == RoleTable)
+            ? QChar(QChar::LineSeparator)
+            : QLatin1Char('\n');
+  const QString normalized = normalizeLineBreaks(text, lineBreak);
   const int insertedFrom = cursor_.position();
   cursor_.insertText(normalized, format);
   normalizeBlockImage(cursor_);
@@ -5304,10 +5316,19 @@ void DocumentView::insertTyped(const QString& text) {
       if (linkEnd >= 0 && atCaret) cursor_.setPosition(linkEnd);
     }
   } else if (normalized.endsWith(QLatin1Char(']'))) {
-    convertTypedWikiLink();
+    if (const int end = convertWikiLinkEndingAt(cursor_.position()); end >= 0) cursor_.setPosition(end);
   }
   cursor_.endEditBlock();
   typingContinuation_ = true; lastTypingPosition_ = cursor_.position();
+  finishCaretAction();
+}
+
+void DocumentView::finishDeletionEdit() {
+  normalizeBlockImage(cursor_);
+  renumberOrderedList(cursor_.block());
+  // A join across segments leaves the list in the block after the caret's.
+  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
+  cursor_.endEditBlock();
   finishCaretAction();
 }
 
@@ -5378,12 +5399,7 @@ void DocumentView::deleteBackward() {
       cursor_.deletePreviousChar();
     }
   }
-  normalizeBlockImage(cursor_);
-  renumberOrderedList(cursor_.block());
-  // A join across segments leaves the list in the block after the caret's.
-  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
-  cursor_.endEditBlock();
-  finishCaretAction();
+  finishDeletionEdit();
 }
 
 void DocumentView::deleteForward() {
@@ -5419,18 +5435,13 @@ void DocumentView::deleteForward() {
       return;
     }
   }
-  QTextCursor next = cursor_; next.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  if (next.charFormat().boolProperty(ListMarkerProperty)) {
+  if (charFormatAt(document_, cursor_.position()).boolProperty(ListMarkerProperty)) {
     moveCursor(QTextCursor::NextCharacter, QTextCursor::MoveAnchor); return;
   }
   cursor_.beginEditBlock();
   if (atBlockEnd && segmentOf(block.next()) != segmentOf(block)) handOnFirstOrderedNumber(block.next());
   cursor_.deleteChar();
-  normalizeBlockImage(cursor_);
-  renumberOrderedList(cursor_.block());
-  if (segmentOf(cursor_.block().next()) != segmentOf(cursor_.block())) renumberOrderedList(cursor_.block().next());
-  cursor_.endEditBlock();
-  finishCaretAction();
+  finishDeletionEdit();
 }
 
 void DocumentView::splitBlockAtCursor() {
@@ -5494,12 +5505,8 @@ void DocumentView::splitBlockAtCursor() {
   // the two lines never hold two links with one source identity.
   QVariant splitLink;
   if (cursor_.position() > block.position() && cursor_.position() < block.position() + block.length() - 1) {
-    QTextCursor left(document_), right(document_);
-    left.setPosition(cursor_.position() - 1);
-    left.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
-    right.setPosition(cursor_.position());
-    right.setPosition(cursor_.position() + 1, QTextCursor::KeepAnchor);
-    const QTextCharFormat leftFormat = left.charFormat(), rightFormat = right.charFormat();
+    const QTextCharFormat leftFormat = charFormatAt(document_, cursor_.position() - 1);
+    const QTextCharFormat rightFormat = charFormatAt(document_, cursor_.position());
     if (leftFormat.hasProperty(WikiLinkProperty) && rightFormat.hasProperty(WikiLinkProperty) &&
         leftFormat.property(LinkReferenceProperty) == rightFormat.property(LinkReferenceProperty))
       splitLink = leftFormat.property(LinkReferenceProperty);
@@ -5517,25 +5524,19 @@ void DocumentView::splitBlockAtCursor() {
   }
   cursor_.insertBlock(format, continuation);
   if (splitLink.isValid()) {
-    QVector<QPair<QPair<int, int>, QTextCharFormat>> pieces;
+    QVector<QPair<int, int>> ranges;
     for (auto it = cursor_.block().begin(); !it.atEnd(); ++it) {
       const QTextFragment fragment = it.fragment();
       if (!fragment.isValid() || fragment.charFormat().property(LinkReferenceProperty) != splitLink) break;
-      QTextCharFormat piece = fragment.charFormat();
-      clearLinkFormat(piece);
-      pieces.append({{fragment.position(), fragment.position() + fragment.length()}, piece});
+      ranges.append({fragment.position(), fragment.position() + fragment.length()});
     }
-    QTextCursor edit(document_);
-    for (const auto& piece : pieces) {
-      edit.setPosition(piece.first.first);
-      edit.setPosition(piece.first.second, QTextCursor::KeepAnchor);
-      edit.setCharFormat(piece.second);
-    }
+    clearLinksInRanges(document_, ranges);
     cursor_.setCharFormat(continuation);
   }
   if (list) {
-    const QString marker = format.hasProperty(TaskCheckedProperty) ? QStringLiteral("\u2610  ") :
-        format.boolProperty(ListOrderedProperty) ? QStringLiteral("%1. ").arg(format.intProperty(ListNumberProperty)) : QStringLiteral("\u2022  ");
+    const QString marker = listMarkerText(format.boolProperty(ListOrderedProperty),
+                                          format.intProperty(ListNumberProperty), 0,
+                                          format.hasProperty(TaskCheckedProperty), false);
     QTextCharFormat markerFormat = listMarkerFormat();
     // Number the items after this one first: editing the document drops the
     // cursor's pending format, and typing must continue as body text.
@@ -5670,8 +5671,8 @@ QVariant DocumentView::inputMethodQuery(Qt::InputMethodQuery query) const {
 void DocumentView::hideEvent(QHideEvent* event) {
   stopHeadingScroll();
   QAbstractScrollArea::hideEvent(event);
-  imageCache_.clear(); animationCache_.clear();
-  for(auto& surface:rawSurfaces_) {surface.preview->imageCache_.clear();surface.preview->animationCache_.clear();}
+  clearDecodedImageCaches();
+  for (auto& surface : rawSurfaces_) surface.preview->clearDecodedImageCaches();
 }
 
 bool DocumentView::applyRemoteImage(const QString& url) {
@@ -5682,8 +5683,7 @@ bool DocumentView::applyRemoteImage(const QString& url) {
     const QSize size = readImageSize(remote_images::Store::instance().bytes(url), true);
     if (!size.isValid()) continue;
     imageSizes_.insert(it.key(), size);
-    imageCache_.remove(it.key());
-    animationCache_.remove(it.key());
+    evictDecodedImage(it.key());
     changed = true;
   }
   for (auto& surface : rawSurfaces_) {
@@ -5709,8 +5709,7 @@ bool DocumentView::refreshImagesOnFocus() {
       continue;
     }
     imageStats_.insert(key, current);
-    imageCache_.remove(key);
-    animationCache_.remove(key);
+    evictDecodedImage(key);
     changed = true;
     QSize size;
     if (current.ok) {
@@ -5816,24 +5815,14 @@ QVector<QRectF> DocumentView::activeSearchMatchRects() const {
   QVector<QRectF> result;
   if (activeMatch_ < 0 || activeMatch_ >= matches_.size()) return result;
   const QTextCursor match = matches_.at(activeMatch_);
-  for (QTextBlock block = document_->findBlock(match.selectionStart());
-       block.isValid() && block.position() < match.selectionEnd(); block = block.next()) {
-    if (!block.isVisible()) continue;
-    const QRectF bounds = document_->documentLayout()->blockBoundingRect(block);
-    const qreal horizontal = horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
-    const int start = qMax(0, match.selectionStart() - block.position());
-    const int stop = qMin(block.length() - 1, match.selectionEnd() - block.position());
-    for (int index = 0; index < block.layout()->lineCount(); ++index) {
-      const QTextLine line = block.layout()->lineAt(index);
-      const int from = qMax(start, line.textStart());
-      const int to = qMin(stop, line.textStart() + line.textLength());
-      if (from >= to) continue;
-      const qreal left = line.cursorToX(from), right = line.cursorToX(to);
-      result.append(QRectF(contentLeft() + bounds.left() + qMin(left, right) - horizontal,
-                           topPadding() + bounds.top() + line.y() - scrollValue(),
-                           qAbs(right - left), line.height()));
-    }
-  }
+  doc_layout::forEachLineSliceRect(
+      document_, match.selectionStart(), match.selectionEnd(),
+      [this](const QTextBlock& block) {
+        const qreal horizontal = horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty));
+        return document_->documentLayout()->blockBoundingRect(block)
+            .translated(contentLeft() - horizontal, topPadding() - scrollValue());
+      },
+      [&](const QTextBlock&, const QRectF& rect) { result.append(rect); });
   return result;
 }
 
@@ -5923,52 +5912,62 @@ QString DocumentView::rawBlockSource(int node) const {
   return {};
 }
 
-bool DocumentView::revealHeading(int index) {
-  int current = 0;
+template <typename Fn>
+int DocumentView::forEachHeadingEntry(Fn&& visit) const {
+  int total = 0;
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     const auto format = block.blockFormat();
-    if (format.intProperty(RoleProperty) != RoleHeading && !format.boolProperty(RawProperty)) continue;
+    const bool isHeading = format.intProperty(RoleProperty) == RoleHeading;
+    const bool isRaw = format.boolProperty(RawProperty);
+    if (!isHeading && !isRaw) continue;
     const QRectF rect = cachedBlockRect(block);
     const int node = format.intProperty(NodeProperty);
-    if (format.boolProperty(RawProperty) && rawSurfaces_.contains(node)) {
-      auto& surface = rawSurfaces_[node];
-      const int count = countDocumentHeadings(surface.preview->document_);
-      if (index >= current && index < current + count) {
-        setRawSourceVisible(node, false);
-        scrollToHeadingPosition(qRound(rect.top() + topPadding()) - 24);
-        surface.preview->revealHeading(index - current); return true;
-      }
-      current += count;
+    if (isRaw && rawSurfaces_.contains(node)) {
+      DocumentView* preview = rawSurfaces_.value(node).preview.data();
+      const int count = countDocumentHeadings(preview->document_);
+      if (!visit(block, rect, node, preview, total, count)) return total + count;
+      total += count;
     }
-    if (format.intProperty(RoleProperty) != RoleHeading) continue;
-    if (current++ != index) continue;
+    if (!isHeading) continue;
+    if (!visit(block, rect, -1, nullptr, total, 1)) return total + 1;
+    ++total;
+  }
+  return total;
+}
+
+bool DocumentView::revealHeading(int index) {
+  bool found = false;
+  forEachHeadingEntry([&](const QTextBlock& block, const QRectF& rect, int rawNode,
+                          DocumentView* preview, int first, int count) {
+    if (rawNode >= 0) {
+      if (index < first || index >= first + count) return true;
+      setRawSourceVisible(rawNode, false);
+      scrollToHeadingPosition(qRound(rect.top() + topPadding()) - 24);
+      preview->revealHeading(index - first);
+      found = true;
+      return false;
+    }
+    if (first != index) return true;
     cursor_ = QTextCursor(block);
     // Match .document-editor heading scroll-margin-block-start:24px.
     scrollToHeadingPosition(qRound(rect.top() + topPadding()) - 24);
-    viewport()->update(); return true;
-  }
-  return false;
+    viewport()->update();
+    found = true;
+    return false;
+  });
+  return found;
 }
 
 int DocumentView::currentHeadingIndex() const {
-  int current = -1, active = -1;
+  int active = -1;
   const int top = verticalScrollBar()->value();
-  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    const auto format = block.blockFormat();
-    if (format.intProperty(RoleProperty) != RoleHeading && !format.boolProperty(RawProperty)) continue;
-    const QRectF rect = cachedBlockRect(block);
-    const int node = format.intProperty(NodeProperty);
-    if (format.boolProperty(RawProperty) && rawSurfaces_.contains(node)) {
-      const auto& surface = rawSurfaces_[node];
-      const int count = countDocumentHeadings(surface.preview->document_);
-      if (count && rect.top() + topPadding() <= top + 100) active = current + 1 + qMax(0, surface.preview->currentHeadingIndex());
-      current += count;
-    }
-    if (format.intProperty(RoleProperty) != RoleHeading) continue;
-    ++current;
-    if (rect.top() + topPadding() <= top + 100) active = current;
-  }
-  return active < 0 && current >= 0 ? 0 : active;
+  const int total = forEachHeadingEntry([&](const QTextBlock&, const QRectF& rect, int rawNode,
+                                            DocumentView* preview, int first, int count) {
+    if (count > 0 && rect.top() + topPadding() <= top + 100)
+      active = rawNode >= 0 ? first + qMax(0, preview->currentHeadingIndex()) : first;
+    return true;
+  });
+  return active < 0 && total > 0 ? 0 : active;
 }
 
 QPointF DocumentView::hitDocumentPoint(const QPoint& viewportPosition) const {
@@ -6021,7 +6020,7 @@ void DocumentView::setRawSourceVisible(int node, bool source, bool focusEditor) 
   auto& surface = rawSurfaces_[node];
   if (surface.source == source) return;
   surface.source = source;
-  if (source) { surface.preview->imageCache_.clear(); surface.preview->animationCache_.clear(); }
+  if (source) surface.preview->clearDecodedImageCaches();
   if (!source) {
     const QString markdown = rawBlockSource(node);
     if (!markdown.isNull()) {
@@ -6133,10 +6132,7 @@ void DocumentView::changeListLevel(int delta, bool exitList) {
     handOnFirstOrderedNumber(block);
     removeLeadingListMarker(block);
     format.setProperty(RoleProperty, RoleBody);
-    for (int prop : {ListDepthProperty, ListNumberProperty, ListOrderedProperty, NewListItemProperty,
-                     TaskCheckedProperty, ListLooseProperty}) {
-      format.clearProperty(prop);
-    }
+    clearListBlockProperties(format);
     format.setTextIndent(0);
     format.setLeftMargin(format.intProperty(QuoteDepthProperty) * 18);
   } else {
@@ -6264,25 +6260,17 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   // Each item replays the platform's own key for it, so Redo sends
   // Ctrl+Shift+Z on Linux and Cmd+Shift+Z on macOS rather than Ctrl+Y,
   // which only Windows binds to Redo.
-  auto command = [&](const QString& label, QKeySequence::StandardKey standard, bool enabled) {
-    const QKeySequence keys(standard);
-    QAction* action = menu.addAction(label); action->setEnabled(enabled);
-    action->setShortcut(keys);
-    if (keys.isEmpty()) return;
-    const QKeyCombination combination = keys[0];
-    connect(action, &QAction::triggered, this, [this, combination] {
-      QKeyEvent press(QEvent::KeyPress, combination.key(), combination.keyboardModifiers());
-      keyPressEvent(&press);
-    });
-  };
   const bool editing = !readOnly_ && !isComposing();
-  command(ui::tr("撤销"), QKeySequence::Undo, editing && document_->isUndoAvailable());
-  command(ui::tr("重做"), QKeySequence::Redo, editing && document_->isRedoAvailable());
-  menu.addSeparator();
-  command(ui::tr("剪切"), QKeySequence::Cut, editing && cursor_.hasSelection());
-  command(ui::tr("复制"), QKeySequence::Copy, cursor_.hasSelection());
-  command(ui::tr("粘贴"), QKeySequence::Paste, editing && !QApplication::clipboard()->text().isEmpty());
-  command(ui::tr("全选"), QKeySequence::SelectAll, true);
+  doc_layout::addStandardEditActions(
+      menu, {editing && document_->isUndoAvailable(), editing && document_->isRedoAvailable(),
+             editing && cursor_.hasSelection(), cursor_.hasSelection(),
+             editing && !QApplication::clipboard()->text().isEmpty(), true},
+      [this](QAction* action, QKeySequence::StandardKey standard, int) {
+        if (const QKeySequence keys(standard); !keys.isEmpty())
+          connect(action, &QAction::triggered, this, [this, c = keys[0]] {
+            QKeyEvent press(QEvent::KeyPress, c.key(), c.keyboardModifiers()); keyPressEvent(&press);
+          });
+      });
   const QString href = linkAtCursor(cursor_);
   if (!href.isEmpty()) {
     menu.addSeparator();
@@ -6307,18 +6295,14 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
       const QTextBlock block = document_->findBlock(qMax(0, at));
       QString shown;
       bool found = false;
-      for (auto it = block.begin(); !it.atEnd(); ++it) {
-        const QTextFragment fragment = it.fragment();
-        const bool part = fragment.isValid() && isWikiLinkFormat(fragment.charFormat()) &&
-                          fragment.charFormat().property(LinkReferenceProperty) == identity;
-        if (!part) {
-          if (found) break;
-          shown.clear();
-          continue;
+      forEachWikiLinkSpan(block, [&](const WikiLinkSpan& span) {
+        if (span.identity == identity && at >= span.start && at < span.end) {
+          shown = span.shown;
+          found = true;
+          return false;
         }
-        shown += fragment.text();
-        if (at >= fragment.position() && at < fragment.position() + fragment.length()) found = true;
-      }
+        return true;
+      });
       QString inner = reference.value(QStringLiteral("textSource")).toString();
       if (found && !inner.isEmpty())
         inner = wikiInnerAsShown(reference, shown, block.blockFormat().hasProperty(TableRowProperty));
@@ -6370,11 +6354,12 @@ void DocumentView::setPreviewContext(const QString& markdown) {
 namespace {
 QMap<int,QPair<qreal,qreal>> segmentBounds(QTextDocument* document,const QJsonArray& model) {
   QHash<int,int> owners;
-  std::function<void(const QJsonArray&,int)> collect=[&](const QJsonArray& nodes,int inherited) {
-    for(const auto& value:nodes){const auto node=value.toObject();const int segment=node.value("segment").toInt(inherited);
-      owners.insert(node.value("nodeId").toInt(-1),segment);collect(node.value("blocks").toArray(),segment);
-      for(const auto& item:node.value("items").toArray())collect(item.toArray(),segment);}
-  };collect(model,-1);
+  std::function<void(const QJsonObject&,int)> collect=[&](const QJsonObject& node,int inherited) {
+    const int segment=node.value("segment").toInt(inherited);
+    owners.insert(node.value("nodeId").toInt(-1),segment);
+    forEachPlanChild(node,[&](const QJsonObject& child){ collect(child,segment); return true; });
+  };
+  for(const auto& value:model) collect(value.toObject(),-1);
   QMap<int,QPair<qreal,qreal>> bounds;
   for(auto block=document->begin();block.isValid();block=block.next()) {
     if(!block.isVisible())continue;
@@ -6387,7 +6372,7 @@ QMap<int,QPair<qreal,qreal>> segmentBounds(QTextDocument* document,const QJsonAr
   }return bounds;
 }
 QString normalizedAnchorSource(QString source) {
-  return source.replace(QStringLiteral("\r\n"),QStringLiteral("\n")).replace(QLatin1Char('\r'),QLatin1Char('\n')).trimmed();
+  return normalizeLineBreaks(std::move(source), QLatin1Char('\n')).trimmed();
 }
 }
 
@@ -6580,21 +6565,12 @@ class MathPreview final : public QWidget {
   qreal pixelSize_ = 17.5;
 };
 
-QTextCharFormat DocumentView::mathFormat(const QTextCharFormat& base, const QString& tex, bool display,
-                                         const QString& source, const QJsonObject& run) {
-  QTextCharFormat format = plainAfterMath(base);
-  for (int property : {int(InlineCodeProperty), int(ImageSourceProperty), int(ImageAltProperty), int(ImageTitleProperty),
-                       int(ImageAltSourceProperty), int(ImageAltOriginalProperty), int(ImageReferenceProperty),
-                       int(ListMarkerProperty)})
-    format.clearProperty(property);
-  if (!run.isEmpty()) applyRunMarks(format, run);
-  format.setObjectType(MathObjectType);
-  format.setVerticalAlignment(QTextCharFormat::AlignBaseline);
-  format.setProperty(MathTexProperty, tex);
-  format.setProperty(MathDisplayProperty, display);
-  if (!source.isEmpty()) format.setProperty(MathSourceProperty, source);
-  return format;
-}
+struct DocumentView::MathLayout {
+  QString tex;
+  bool display = false;
+  qreal pixelSize = 0, full = 0, available = 0, scale = 1.0;
+  math_render::Metrics metrics;
+};
 
 // The scrollable mark counts only while its paragraph still is a lone
 // top-level display formula (an edit can nest it or add text beside it).
@@ -6616,64 +6592,63 @@ qreal DocumentView::mathAvailableWidth(int position) const {
   return qMax<qreal>(1, width);
 }
 
+DocumentView::MathLayout DocumentView::resolveMathLayout(const QTextFormat& format, int position) const {
+  MathLayout layout;
+  layout.tex = format.stringProperty(MathTexProperty);
+  layout.display = format.boolProperty(MathDisplayProperty);
+  layout.pixelSize = mathPixelSize(format);
+  layout.metrics = math_render::measure(layout.tex, layout.display, layout.pixelSize);
+  layout.available = layout.display ? mathAvailableWidth(position) : contentWidth();
+  if (layout.metrics.ok) {
+    layout.full = math_render::fullWidth(layout.metrics);
+    layout.scale = mathScale(layout.full, layout.available, mathScrolls(format, position));
+  }
+  return layout;
+}
+
 QSizeF DocumentView::mathObjectSize(const QTextFormat& format, int position) const {
-  const QString tex = format.stringProperty(MathTexProperty);
-  const bool display = format.boolProperty(MathDisplayProperty);
-  const qreal size = mathPixelSize(format);
+  const MathLayout layout = resolveMathLayout(format, position);
   const QFontMetricsF font(format.toCharFormat().font());
-  const auto metrics = math_render::measure(tex, display, size);
-  if (!metrics.ok) {
+  if (!layout.metrics.ok) {
     const QFontMetricsF label(theme::monoFont(kCode));
-    const QString text = mathMarkdown(format);
-    return QSizeF(qMin<qreal>(display ? mathAvailableWidth(position) : contentWidth(), label.horizontalAdvance(text) + 12),
+    return QSizeF(qMin<qreal>(layout.available, label.horizontalAdvance(mathMarkdown(format)) + 12),
                   font.ascent() + font.descent());
   }
-  const qreal full = math_render::fullWidth(metrics);
-  const qreal available = display ? mathAvailableWidth(position) : contentWidth();
-  const qreal scale = mathScale(full, available, mathScrolls(format, position));
   // A numbered display formula spans the line: body centered, tag at the right.
-  if (display) return QSizeF(metrics.tagWidth > 0 ? qMax<qreal>(available, full * scale) : full * scale,
-                             (metrics.ascent + metrics.depth) * scale + 16);
+  if (layout.display)
+    return QSizeF(layout.metrics.tagWidth > 0 ? qMax<qreal>(layout.available, layout.full * layout.scale)
+                                              : layout.full * layout.scale,
+                  (layout.metrics.ascent + layout.metrics.depth) * layout.scale + 16);
   // AlignBaseline puts font.descent() below the baseline; a deeper formula
   // (a fraction) draws its last pixels into the line gap.
-  return QSizeF(full * scale, metrics.ascent * scale + font.descent());
+  return QSizeF(layout.full * layout.scale, layout.metrics.ascent * layout.scale + font.descent());
 }
 
 void DocumentView::paintMathObject(QPainter* painter, const QRectF& rect, const QTextFormat& format, int position) const {
-  const QString tex = format.stringProperty(MathTexProperty);
-  const bool display = format.boolProperty(MathDisplayProperty);
-  const qreal size = mathPixelSize(format);
-  const auto metrics = math_render::measure(tex, display, size);
-  const QColor color = format.hasProperty(QTextFormat::ForegroundBrush)
-      ? format.toCharFormat().foreground().color() : theme::text();
-  if (!metrics.ok) {
+  const MathLayout layout = resolveMathLayout(format, position);
+  if (!layout.metrics.ok) {
     // Unrenderable TeX stays visible as its Markdown, marked as an error.
-    painter->save();
-    painter->setRenderHint(QPainter::Antialiasing, true);
-    painter->setPen(Qt::NoPen);
-    const bool blank = tex.trimmed().isEmpty();
-    painter->setBrush(blank ? theme::codeBg() : theme::dangerBg());
-    painter->drawRoundedRect(rect.adjusted(0, 1, 0, -1), kRadiusContent, kRadiusContent);
-    painter->setFont(theme::monoFont(kCode));
-    painter->setPen(blank ? theme::muted() : theme::danger());
-    painter->drawText(rect.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
-                      mathMarkdown(format));
-    painter->restore();
+    paintStatusChip(*painter, rect.adjusted(0, 1, 0, -1), rect.adjusted(6, 0, -6, 0), mathMarkdown(format),
+                    theme::monoFont(kCode), layout.tex.trimmed().isEmpty(),
+                    Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, false);
     return;
   }
-  const qreal full = math_render::fullWidth(metrics);
-  const qreal scale = mathScale(full, display ? mathAvailableWidth(position) : contentWidth(), mathScrolls(format, position));
+  const QColor color = format.hasProperty(QTextFormat::ForegroundBrush)
+      ? format.toCharFormat().foreground().color() : theme::text();
   painter->save();
-  painter->translate(rect.left(), rect.top() + (display ? 8 : 0));
-  painter->scale(scale, scale);
-  if (display && metrics.tagWidth > 0) {
+  painter->translate(rect.left(), rect.top() + (layout.display ? 8 : 0));
+  painter->scale(layout.scale, layout.scale);
+  if (layout.display && layout.metrics.tagWidth > 0) {
     // As in LaTeX: the body is centered unless that would crowd the tag.
-    const qreal span = rect.width() / scale;
-    const qreal tagX = span - metrics.tagWidth;
-    const qreal bodyX = qMax<qreal>(0, qMin((span - metrics.width) / 2, tagX - metrics.tagGap - metrics.width));
-    math_render::paint(painter, QPointF(bodyX, metrics.ascent), tex, display, size, color, tagX);
+    const qreal span = rect.width() / layout.scale;
+    const qreal tagX = span - layout.metrics.tagWidth;
+    const qreal bodyX = qMax<qreal>(0, qMin((span - layout.metrics.width) / 2,
+                                            tagX - layout.metrics.tagGap - layout.metrics.width));
+    math_render::paint(painter, QPointF(bodyX, layout.metrics.ascent), layout.tex, layout.display,
+                       layout.pixelSize, color, tagX);
   } else {
-    math_render::paint(painter, QPointF(0, metrics.ascent), tex, display, size, color);
+    math_render::paint(painter, QPointF(0, layout.metrics.ascent), layout.tex, layout.display,
+                       layout.pixelSize, color);
   }
   painter->restore();
 }
@@ -6694,11 +6669,8 @@ QTextFragment DocumentView::singleMathFragment(const QTextBlock& block) const {
 QRectF DocumentView::mathObjectViewportRect(int position) const {
   const QTextBlock block = document_->findBlock(position);
   if (!block.isValid() || !block.layout()) return {};
-  QTextCursor probe(document_);
-  probe.setPosition(position);
-  probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  const QTextCharFormat format = probe.charFormat();
-  if (!isMathFormat(format) || probe.selectedText() != QString(QChar::ObjectReplacementCharacter)) return {};
+  QTextCharFormat format;
+  if (mathCursorAt(document_, position, &format).isNull()) return {};
   const int local = position - block.position();
   const QTextLine line = block.layout()->lineForTextPosition(local);
   if (!line.isValid()) return {};
@@ -6733,7 +6705,7 @@ bool DocumentView::insertMath() {
     if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return false;
     const QTextCharFormat base = cursor_.charFormat();
     cursor_.beginEditBlock();
-    letLineFitMath(cursor_);
+    relaxFixedLineHeight(cursor_);
     cursor_.insertText(QString(QChar::ObjectReplacementCharacter), mathFormat(base, selected.trimmed(), false, {}));
     cursor_.endEditBlock();
     finishCaretAction();
@@ -6744,7 +6716,7 @@ bool DocumentView::insertMath() {
       !blockFormat.hasProperty(TableRowProperty) && blockFormat.intProperty(QuoteDepthProperty) == 0;
   const int position = cursor_.position();
   cursor_.beginEditBlock();
-  letLineFitMath(cursor_);
+  relaxFixedLineHeight(cursor_);
   if (display) {
     QTextBlockFormat centered = blockFormat;
     centered.setAlignment(Qt::AlignHCenter);
@@ -6766,11 +6738,8 @@ bool DocumentView::editMathAt(int position) {
   if (mathEditor_) commitMathEditor(true);
   const QTextBlock block = document_->findBlock(position);
   if (!blockEditable(block)) { mathEditorInserted_ = false; return false; }
-  QTextCursor probe(document_);
-  probe.setPosition(position);
-  probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  const QTextCharFormat format = probe.charFormat();
-  if (!isMathFormat(format) || probe.selectedText() != QString(QChar::ObjectReplacementCharacter)) {
+  QTextCharFormat format;
+  if (mathCursorAt(document_, position, &format).isNull()) {
     mathEditorInserted_ = false;
     return false;
   }
@@ -6846,14 +6815,8 @@ void DocumentView::commitMathEditor(bool apply) {
   mathEditorPosition_ = -1; mathEditorInserted_ = false;
   editor->hide();
   editor->deleteLater();
-  QTextCursor target(document_);
-  if (position >= 0 && position < document_->characterCount() - 1) {
-    target.setPosition(position);
-    target.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  }
-  if (target.hasSelection() && isMathFormat(target.charFormat()) &&
-      target.selectedText() == QString(QChar::ObjectReplacementCharacter)) {
-    const QTextCharFormat format = target.charFormat();
+  QTextCharFormat format;
+  if (QTextCursor target = mathCursorAt(document_, position, &format); !target.isNull()) {
     const bool remove = tex.trimmed().isEmpty() && (apply || inserted);
     if (remove) {
       // An empty formula is no formula. Inserting one and cancelling undoes it.
@@ -6870,7 +6833,7 @@ void DocumentView::commitMathEditor(bool apply) {
       changed.setProperty(MathScrollableProperty, true);
       if (!scrollableDisplayMathBlock(document_->findBlock(position), false)) changed.clearProperty(MathScrollableProperty);
       if (inserted) target.joinPreviousEditBlock(); else target.beginEditBlock();
-      letLineFitMath(target);
+      relaxFixedLineHeight(target);
       target.setCharFormat(changed);
       target.endEditBlock();
       cursor_.setPosition(position + 1);
@@ -7227,11 +7190,9 @@ bool DocumentView::eventFilter(QObject* watched, QEvent* event) {
   if (mathEditorText_ && watched == mathEditorText_) {
     if (event->type() == QEvent::KeyPress) {
       auto* key = static_cast<QKeyEvent*>(event);
-      const bool display = mathEditorPosition_ >= 0 && [&] {
-        QTextCursor probe(document_); probe.setPosition(mathEditorPosition_);
-        probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-        return probe.charFormat().boolProperty(MathDisplayProperty);
-      }();
+      QTextCharFormat format;
+      const bool display = !mathCursorAt(document_, mathEditorPosition_, &format).isNull() &&
+                           format.boolProperty(MathDisplayProperty);
       if (key->key() == Qt::Key_Escape) { commitMathEditor(false); return true; }
       if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
           ((key->modifiers() & Qt::ControlModifier) || (!display && !(key->modifiers() & Qt::ShiftModifier)))) {
@@ -7252,27 +7213,10 @@ bool DocumentView::eventFilter(QObject* watched, QEvent* event) {
 // ---------------------------------------------------------------------------
 // Wiki links
 // ---------------------------------------------------------------------------
-namespace {
-// Links made in this session have no source offset; distinct negative ids
-// keep two equal links next to each other apart when they are saved.
-qlonglong nextNewWikiLinkId() {
-  static qlonglong next = -1;
-  return next--;
-}
 
-bool plainTextRange(QTextDocument* document, int from, int to) {
-  for (int position = from; position < to; ++position) {
-    QTextCursor probe(document);
-    probe.setPosition(position);
-    probe.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-    const QTextCharFormat format = probe.charFormat();
-    if (format.isAnchor() || format.boolProperty(InlineCodeProperty) || isMathFormat(format) ||
-        format.hasProperty(ImageSourceProperty) || format.boolProperty(ListMarkerProperty))
-      return false;
-  }
-  return true;
+bool DocumentView::isValidWikiInner(const QString& inner) {
+  return validWikiInner(inner);
 }
-}  // namespace
 
 void DocumentView::setWikiLinkResolver(std::function<bool(const QString& label)> resolves) {
   static_cast<DocumentThemeHighlighter*>(highlighter_)->wikiResolves = std::move(resolves);
@@ -7305,31 +7249,25 @@ bool DocumentView::revealWikiLink(qint64 sourceId, const QString& label) {
   if (document_ == nullptr || empty_) return false;
   QTextCursor byLabel;
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const QTextFragment fragment = it.fragment();
-      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) continue;
-      const QVariantMap reference = fragment.charFormat().property(LinkReferenceProperty).toMap();
+    bool exact = false;
+    forEachWikiLinkSpan(block, [&](const WikiLinkSpan& span) {
+      const QVariantMap reference = span.identity.toMap();
       QTextCursor found(document_);
-      found.setPosition(fragment.position());
-      // A link split by marks spans several fragments: select all of it.
-      int end = fragment.position() + fragment.length();
-      auto next = it;
-      for (++next; !next.atEnd() && isWikiLinkFormat(next.fragment().charFormat()) &&
-                   next.fragment().charFormat().property(LinkReferenceProperty) ==
-                       fragment.charFormat().property(LinkReferenceProperty); ++next)
-        end = next.fragment().position() + next.fragment().length();
-      found.setPosition(end, QTextCursor::KeepAnchor);
+      found.setPosition(span.start);
+      found.setPosition(span.end, QTextCursor::KeepAnchor);
       // Links made in this session have negative ids: an id only ever names a
       // link the core counted.
       if (sourceId >= 0 && reference.value(QStringLiteral("sourceId"), -1).toLongLong() == sourceId) {
         byLabel = found;
-        block = document_->lastBlock();
-        break;
+        exact = true;
+        return false;
       }
       if (byLabel.isNull() && !label.isEmpty() &&
-          fragment.charFormat().stringProperty(WikiLinkProperty).compare(label, Qt::CaseInsensitive) == 0)
+          span.format.stringProperty(WikiLinkProperty).compare(label, Qt::CaseInsensitive) == 0)
         byLabel = found;
-    }
+      return true;
+    });
+    if (exact) break;
   }
   if (byLabel.isNull()) return false;
   cursor_ = byLabel;
@@ -7355,7 +7293,6 @@ bool DocumentView::wikiCompletionContext(QString* before, QRect* caretGlobal) co
       charFormat.hasProperty(ImageSourceProperty))
     return false;
   if (before) *before = block.text().left(cursor_.position() - block.position());
-  if (caretGlobal) caretGlobal->setRect(0, 0, 0, 0);
   if (caretGlobal) {
     const QRect local = inputMethodQuery(Qt::ImCursorRectangle).toRect();
     *caretGlobal = QRect(mapToGlobal(local.topLeft()), local.size());
@@ -7371,40 +7308,23 @@ bool DocumentView::completeWikiLink(int typed, const QString& inner) {
   const QTextBlock block = cursor_.block();
   const int local = cursor_.position() - block.position();
   if (typed < 2 || typed > local || block.text().mid(local - typed, 2) != QStringLiteral("[[")) return false;
-  QTextCursor range(document_);
-  range.setPosition(cursor_.position() - typed);
-  range.setPosition(cursor_.position(), QTextCursor::KeepAnchor);
-  if (!plainTextRange(document_, range.selectionStart(), range.selectionEnd())) return false;
-  QTextCursor first(document_);
-  first.setPosition(range.selectionStart());
-  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  QTextCharFormat format = typed > 0 ? first.charFormat() : cursor_.charFormat();
-  if (format.boolProperty(ListMarkerProperty) || format.hasProperty(ImageSourceProperty)) format = bodyFormat();
-  if (isMathFormat(format)) format = plainAfterMath(format);
-  clearLinkFormat(format);
-  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
+  const int start = cursor_.position() - typed;
+  int end = cursor_.position();
+  if (!plainTextRange(document_, start, end)) return false;
   // Brackets already typed after the caret close this link.
-  const QString after = block.text().mid(local);
-  range.beginEditBlock();
-  if (after.startsWith(QStringLiteral("]]"))) {
-    QTextCursor closing(document_);
-    closing.setPosition(cursor_.position());
-    closing.setPosition(cursor_.position() + 2, QTextCursor::KeepAnchor);
-    if (plainTextRange(document_, closing.selectionStart(), closing.selectionEnd())) closing.removeSelectedText();
-  }
-  range.insertText(wikiDisplay(inner), format);
-  range.endEditBlock();
+  if (block.text().mid(local).startsWith(QStringLiteral("]]")) && plainTextRange(document_, end, end + 2))
+    end += 2;
+  QTextCursor edit(document_);
+  edit.beginEditBlock();
+  const int linkEnd = replaceWithWikiLink(document_, start, end, inner);
+  edit.endEditBlock();
+  if (linkEnd < 0) return false;
   cursor_ = QTextCursor(document_);
-  cursor_.setPosition(range.position());
+  cursor_.setPosition(linkEnd);
   typingContinuation_ = false;
   finishCaretAction();
   viewport()->update();
   return true;
-}
-
-void DocumentView::convertTypedWikiLink() {
-  const int end = convertWikiLinkEndingAt(cursor_.position());
-  if (end >= 0) cursor_.setPosition(end);
 }
 
 int DocumentView::convertWikiLinkEndingAt(int closeEnd) {
@@ -7427,18 +7347,7 @@ int DocumentView::convertWikiLinkEndingAt(int closeEnd) {
     return -1;
   const QString inner = text.mid(open + 2, local - 2 - (open + 2));
   if (!validWikiInner(inner)) return -1;
-  if (!plainTextRange(document_, block.position() + open, block.position() + local)) return -1;
-  QTextCursor first(document_);
-  first.setPosition(block.position() + open);
-  first.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-  QTextCharFormat format = first.charFormat();
-  clearLinkFormat(format);
-  setWikiLinkFormat(format, inner, nextNewWikiLinkId());
-  QTextCursor range(document_);
-  range.setPosition(block.position() + open);
-  range.setPosition(block.position() + local, QTextCursor::KeepAnchor);
-  range.insertText(wikiDisplay(inner), format);
-  return range.position();
+  return replaceWithWikiLink(document_, block.position() + open, block.position() + local, inner);
 }
 
 int DocumentView::retargetWikiLinks(const std::function<QString(const QString& label)>& retarget) {
@@ -7451,32 +7360,22 @@ int DocumentView::retargetWikiLinks(const std::function<QString(const QString& l
   };
   QVector<Change> changes;
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    for (auto it = block.begin(); !it.atEnd();) {
-      const QTextFragment fragment = it.fragment();
-      if (!fragment.isValid() || !isWikiLinkFormat(fragment.charFormat())) { ++it; continue; }
-      const QVariant identity = fragment.charFormat().property(LinkReferenceProperty);
-      const int start = fragment.position();
-      int end = start + fragment.length();
-      QString shown = fragment.text();
-      for (++it; !it.atEnd() && isWikiLinkFormat(it.fragment().charFormat()) &&
-                 it.fragment().charFormat().property(LinkReferenceProperty) == identity; ++it) {
-        end = it.fragment().position() + it.fragment().length();
-        shown += it.fragment().text();
-      }
-      QVariantMap reference = identity.toMap();
+    forEachWikiLinkSpan(block, [&](const WikiLinkSpan& span) {
+      const QVariantMap reference = span.identity.toMap();
       const QString label = reference.value(QStringLiteral("label")).toString();
       const QString note = retarget(label);
-      if (note.isEmpty()) continue;
+      if (note.isEmpty()) return true;
       const QString inner = reference.value(QStringLiteral("textSource")).toString();
       const QString newInner = wikiRetarget(inner, note);
-      if (newInner == inner) continue;
-      QTextCharFormat format = fragment.charFormat();
+      if (newInner == inner) return true;
+      QTextCharFormat format = span.format;
       const qlonglong id = reference.value(QStringLiteral("sourceId"), -1).toLongLong();
       setWikiLinkFormat(format, newInner, id);
       // Shown text that was the old target follows the new one.
-      const QString text = shown == wikiDisplay(inner) ? wikiDisplay(newInner) : shown;
-      changes.append({start, end, format, text});
-    }
+      const QString text = span.shown == wikiDisplay(inner) ? wikiDisplay(newInner) : span.shown;
+      changes.append({span.start, span.end, format, text});
+      return true;
+    });
   }
   if (changes.isEmpty()) return 0;
   const int caret = cursor_.position();

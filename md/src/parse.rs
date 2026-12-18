@@ -54,12 +54,7 @@ fn masked_body(content: &str, lines: &[&str], frontmatter_end: usize) -> String 
 }
 
 pub(crate) fn options() -> Options {
-  let mut options = Options::empty();
-  options.insert(Options::ENABLE_TABLES);
-  options.insert(Options::ENABLE_STRIKETHROUGH);
-  options.insert(Options::ENABLE_TASKLISTS);
-  options.insert(Options::ENABLE_MATH);
-  options
+  Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH
 }
 
 pub fn parse(source: &str) -> Document {
@@ -335,6 +330,13 @@ fn top_level_ranges(events: &[(Event, std::ops::Range<usize>)]) -> Vec<(usize, u
   ranges
 }
 
+#[derive(Clone, Copy)]
+enum MarkKind {
+  Bold,
+  Italic,
+  Strike,
+}
+
 enum Frame {
   Root(Vec<Block>),
   BlockQuote(Vec<Block>),
@@ -363,7 +365,7 @@ enum Frame {
     label: String,
     blocks: Vec<Block>,
   },
-  Mark(Marks),
+  Mark(MarkKind),
   LinkMark(Link),
   ImageAlt {
     src: String,
@@ -432,13 +434,13 @@ fn convert_block(
           *reference = reference_metadata(*link_type, id, authored, range.start);
         }
       }
-      _ => {}
-    }
-    if matches!(event, Event::Start(Tag::List(Some(_)))) {
-      if let Some(Frame::List(list)) = builder.stack.last_mut() {
-        let marker = source[range.start..range.end].trim_start();
-        list.delimiter = marker.chars().find(|c| !c.is_ascii_digit()).filter(|c| *c == ')').unwrap_or('.');
+      Event::Start(Tag::List(Some(_))) => {
+        if let Some(Frame::List(list)) = builder.stack.last_mut() {
+          let marker = authored.trim_start();
+          list.delimiter = marker.chars().find(|c| !c.is_ascii_digit()).filter(|c| *c == ')').unwrap_or('.');
+        }
       }
+      _ => {}
     }
   }
   if builder.lost {
@@ -489,7 +491,6 @@ impl Builder<'_> {
         }
         Some(())
       }
-      Event::Html(_) => None,
       Event::InlineHtml(html) => {
         if !is_line_break_tag(html) {
           return None;
@@ -509,7 +510,7 @@ impl Builder<'_> {
         let label = label.to_string();
         self.push_inline(|marks| Inline::FootnoteReference { label, number, marks })
       }
-      Event::InlineMath(_) | Event::DisplayMath(_) => None,
+      _ => None,
     }
   }
 
@@ -517,10 +518,7 @@ impl Builder<'_> {
     match tag {
       Tag::Paragraph => {
         if matches!(self.stack.last(), Some(Frame::Item(_, _))) {
-          if let Some(list) = self.stack.iter_mut().rev().find_map(|frame| match frame {
-            Frame::List(list) => Some(list),
-            _ => None,
-          }) {
+          if let Some(list) = self.list_mut() {
             list.loose = true;
           }
         }
@@ -597,16 +595,9 @@ impl Builder<'_> {
         self.close_implicit_paragraph();
         self.stack.push(Frame::Footnote { label: label.to_string(), blocks: Vec::new() })
       }
-      Tag::Emphasis | Tag::Strong | Tag::Strikethrough => {
-        let mut marks = self.current_marks();
-        match tag {
-          Tag::Emphasis => marks.italic = true,
-          Tag::Strong => marks.bold = true,
-          Tag::Strikethrough => marks.strike = true,
-          _ => unreachable!(),
-        }
-        self.stack.push(Frame::Mark(marks));
-      }
+      Tag::Emphasis => self.stack.push(Frame::Mark(MarkKind::Italic)),
+      Tag::Strong => self.stack.push(Frame::Mark(MarkKind::Bold)),
+      Tag::Strikethrough => self.stack.push(Frame::Mark(MarkKind::Strike)),
       Tag::Link { dest_url, title, .. } => {
         self.stack.push(Frame::LinkMark(Link {
           href: dest_url.to_string(),
@@ -673,10 +664,7 @@ impl Builder<'_> {
       TagEnd::Item => {
         self.close_implicit_paragraph();
         if let Some(Frame::Item(blocks, task)) = self.stack.pop() {
-          let list = self.stack.iter_mut().rev().find_map(|frame| match frame {
-            Frame::List(list) => Some(list),
-            _ => None,
-          })?;
+          let list = self.list_mut()?;
           list.items.push(blocks);
           list.tasks.push(task);
         }
@@ -738,6 +726,13 @@ impl Builder<'_> {
     }
     self.depth += 1;
     Some(())
+  }
+
+  fn list_mut(&mut self) -> Option<&mut List> {
+    self.stack.iter_mut().rev().find_map(|frame| match frame {
+      Frame::List(list) => Some(list),
+      _ => None,
+    })
   }
 
   fn table_mut(&mut self) -> Option<&mut Frame> {
@@ -805,20 +800,10 @@ impl Builder<'_> {
     let mut marks = Marks::default();
     for frame in &self.stack {
       match frame {
-        Frame::Mark(own) => {
-          marks.bold |= own.bold;
-          marks.italic |= own.italic;
-          marks.strike |= own.strike;
-        }
+        Frame::Mark(MarkKind::Bold) => marks.bold = true,
+        Frame::Mark(MarkKind::Italic) => marks.italic = true,
+        Frame::Mark(MarkKind::Strike) => marks.strike = true,
         Frame::LinkMark(link) => marks.link = Some(link.clone()),
-        Frame::ImageAlt { marks: own, .. } => {
-          marks.bold |= own.bold;
-          marks.italic |= own.italic;
-          marks.strike |= own.strike;
-          if let Some(link) = &own.link {
-            marks.link = Some(link.clone());
-          }
-        }
         _ => {}
       }
     }
@@ -835,7 +820,6 @@ impl Builder<'_> {
   fn push_text(&mut self, text: &str) {
     match self.stack.last_mut() {
       Some(Frame::CodeBlock { text: body, .. }) => body.push_str(text),
-      Some(Frame::ImageAlt { text: alt, .. }) => alt.push_str(text),
       _ => {
         self.ensure_inlines();
         let marks = self.current_marks();
@@ -866,44 +850,30 @@ impl Builder<'_> {
     source: &str,
     spans: &[std::ops::Range<usize>],
   ) -> Option<()> {
-    let literal = source.get(range.clone()) == Some(text);
-    let mut at = range.start;
-    let mut index = spans.partition_point(|span| span.end <= range.start);
-    while let Some(span) = spans.get(index) {
-      if span.start >= range.end {
-        break;
+    crate::wikilink::split_text(text, range, source, spans, |piece| match piece {
+      crate::wikilink::TextPiece::Text(value) => {
+        self.push_text(value);
+        Some(())
       }
-      if span.start > at && literal {
-        self.push_text(&source[at..span.start]);
+      crate::wikilink::TextPiece::Link { start, inner, target } => {
+        let label = target.label(inner);
+        let display = target.display(inner);
+        let link = Link {
+          href: format!("{}{}", crate::wikilink::WIKILINK_SCHEME, label),
+          title: None,
+          reference: Some(Reference {
+            kind: ReferenceKind::Wiki,
+            label,
+            text_source: inner.to_string(),
+            source_id: start,
+          }),
+        };
+        self.push_inline(|mut marks| {
+          marks.link = Some(link);
+          Inline::Text { text: display, marks }
+        })
       }
-      if span.start >= range.start {
-        let inner = &source[span.start + 2..span.end - 2];
-        if let Some(target) = crate::wikilink::parse_inner(inner) {
-          let label = target.label(inner);
-          let display = target.display(inner);
-          let link = Link {
-            href: format!("{}{}", crate::wikilink::WIKILINK_SCHEME, label),
-            title: None,
-            reference: Some(Reference {
-              kind: ReferenceKind::Wiki,
-              label,
-              text_source: inner.to_string(),
-              source_id: span.start,
-            }),
-          };
-          self.push_inline(|mut marks| {
-            marks.link = Some(link);
-            Inline::Text { text: display, marks }
-          })?;
-        }
-      }
-      at = span.end.min(range.end).max(at);
-      index += 1;
-    }
-    if at < range.end && literal {
-      self.push_text(&source[at..range.end]);
-    }
-    Some(())
+    })
   }
 }
 
@@ -1023,6 +993,21 @@ const WRAPPER_TAGS: &[&str] = &[
   "div", "section", "center", "details", "span", "p", "article", "header", "footer", "main", "aside", "nav",
 ];
 
+/// Parses the leading `<tag` or `</tag` of an HTML tag, returning
+/// `(closing, lowercase_name, rest_after_name)`.
+pub(crate) fn parse_html_tag_head(input: &str) -> Option<(bool, String, &str)> {
+  let body = input.strip_prefix('<')?;
+  let (closing, body) = match body.strip_prefix('/') {
+    Some(after) => (true, after),
+    None => (false, body),
+  };
+  let name_len = body.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(body.len());
+  if name_len == 0 || !body.as_bytes()[0].is_ascii_alphabetic() {
+    return None;
+  }
+  Some((closing, body[..name_len].to_ascii_lowercase(), &body[name_len..]))
+}
+
 /// The tags of an HTML block made only of wrapper start/end tags (and
 /// comments), such as a lone `<div align="center">` or `</div>`. Such a block
 /// shows nothing by itself; the reader hides it and applies its alignment to
@@ -1037,46 +1022,34 @@ pub fn wrapper_tags(source: &str) -> Option<Vec<WrapperTag>> {
       rest = comment[end + 3..].trim_start();
       continue;
     }
-    let body = rest.strip_prefix('<')?;
-    let (closing, body) = match body.strip_prefix('/') {
-      Some(after) => (true, after),
-      None => (false, body),
-    };
-    let name_len = body.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(body.len());
-    if name_len == 0 || !body.as_bytes()[0].is_ascii_alphabetic() {
-      return None;
-    }
-    let name = body[..name_len].to_ascii_lowercase();
+    let (closing, name, after_name) = parse_html_tag_head(rest)?;
     if !WRAPPER_TAGS.contains(&name.as_str()) {
       return None;
     }
     // Find the tag's end, skipping quoted attribute values.
     let mut quote = None;
     let mut end = None;
-    for (index, ch) in body[name_len..].char_indices() {
+    for (index, ch) in after_name.char_indices() {
       match (quote, ch) {
         (Some(q), c) if c == q => quote = None,
         (Some(_), _) => {}
         (None, '"' | '\'') => quote = Some(ch),
         (None, '<') => return None,
         (None, '>') => {
-          end = Some(name_len + index);
+          end = Some(index);
           break;
         }
         _ => {}
       }
     }
     let end = end?;
-    let attributes = body[name_len..end].trim_end_matches('/');
-    if closing && !attributes.trim().is_empty() {
-      return None;
-    }
-    if body[name_len..end].trim_end().ends_with('/') {
+    let attributes = &after_name[..end];
+    if attributes.trim_end().ends_with('/') || (closing && !attributes.trim().is_empty()) {
       return None;
     }
     let align = if name == "center" { Some("center".to_string()) } else { attribute(attributes, "align") };
     tags.push(WrapperTag { name, closing, align });
-    rest = body[end + 1..].trim_start();
+    rest = after_name[end + 1..].trim_start();
   }
   (!tags.is_empty()).then_some(tags)
 }
@@ -1133,12 +1106,7 @@ fn is_line_break_tag(html: &str) -> bool {
 /// length. Slicing `normalized[offsets[a]..offsets[b]]` yields the exact bytes
 /// of lines `a..b`, including every trailing newline.
 fn line_offsets(text: &str) -> Vec<usize> {
-  let mut offsets = vec![0usize];
-  for (index, byte) in text.bytes().enumerate() {
-    if byte == b'\n' || (byte == b'\r' && text.as_bytes().get(index + 1) != Some(&b'\n')) {
-      offsets.push(index + 1);
-    }
-  }
+  let mut offsets = crate::wikilink::line_starts(text);
   // Always push the sentinel so `offsets` has exactly `lines.len() + 1` entries.
   offsets.push(text.len());
   offsets

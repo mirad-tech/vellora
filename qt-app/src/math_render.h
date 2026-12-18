@@ -2,7 +2,6 @@
 
 #include <QColor>
 #include <QPointF>
-#include <QSizeF>
 #include <QString>
 
 class QPainter;

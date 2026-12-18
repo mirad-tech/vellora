@@ -3,7 +3,6 @@
 #include <utility>
 
 #include <QAbstractFileIconProvider>
-#include <QApplication>
 #include <QClipboard>
 #include <QCursor>
 #include <QDrag>
@@ -41,6 +40,7 @@
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
+#include "wiki_index.h"
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -292,7 +292,7 @@ class FileTreeView final : public QTreeView {
   }
   QString directoryAt(const QPoint& position) const {
     const QModelIndex index = indexAt(position);
-    return panel_->dropDirectory(index.isValid() ? index.siblingAtColumn(0) : QModelIndex());
+    return panel_->targetDirectory(index.isValid() ? index.siblingAtColumn(0) : QModelIndex());
   }
   void setDropTarget(const QModelIndex& index) {
     if (dropTarget_ == index) return;
@@ -305,33 +305,11 @@ class FileTreeView final : public QTreeView {
   QPersistentModelIndex dropTarget_;
 };
 
-QToolButton* headerButton(QWidget* parent, const QString& name, int extent = 24) {
-  auto* button = new QToolButton(parent);
-  button->setAccessibleName(name);
-  button->setToolTip(name);
-  button->setCursor(Qt::PointingHandCursor);
-  button->setIconSize(QSize(14, 14));
-  button->setFixedSize(extent, extent);
-  return button;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------- paths
 
-QString FileTreePanel::normalizedPath(QString path) {
-  if (path.startsWith(QLatin1String("\\\\?\\UNC\\"))) path = QStringLiteral("\\\\") + path.mid(8);
-  else if (path.startsWith(QLatin1String("\\\\?\\"))) path = path.mid(4);
-  if (path.isEmpty()) return {};
-#if defined(Q_OS_MACOS)
-  // Composed (NFC), as in WikiIndex::normalizedPath: APFS keeps a name in the
-  // form it was written in, Qt writes names decomposed (NFD) and HFS+ forces
-  // NFD, so the core reports the decomposed spelling while the model's names
-  // (QFile::decodeName) are composed. Both spellings open the same file.
-  path = path.normalized(QString::NormalizationForm_C);
-#endif
-  return QDir::cleanPath(QDir::fromNativeSeparators(path));
-}
+QString FileTreePanel::normalizedPath(QString path) { return WikiIndex::normalizedPath(std::move(path)); }
 
 QString FileTreePanel::expandedPath(const QString& path) {
   const QString normal = normalizedPath(path);
@@ -381,9 +359,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   setAccessibleName(ui::tr("文件"));
   setAttribute(Qt::WA_StyledBackground, true);
 
-  auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(4);
+  auto* layout = zeroLayout<QVBoxLayout>(this, 4);
 
   auto* header = new QWidget(this);
   header->setFixedHeight(32);
@@ -396,9 +372,9 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   titleLabel_->setMinimumWidth(0);
   titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   headerLayout->addWidget(titleLabel_, 1);
-  newButton_ = headerButton(header, ui::tr("新建"));
-  folderButton_ = headerButton(header, ui::tr("打开文件夹"));
-  collapseButton_ = headerButton(header, ui::tr("全部折叠"));
+  newButton_ = makeIconButton(header, ui::tr("新建"), 24, 14);
+  folderButton_ = makeIconButton(header, ui::tr("打开文件夹"), 24, 14);
+  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), 24, 14);
   for (auto* button : {newButton_, folderButton_, collapseButton_}) headerLayout->addWidget(button);
   layout->addWidget(header);
 
@@ -480,29 +456,27 @@ FileTreePanel::~FileTreePanel() {
 }
 
 void FileTreePanel::applyTheme() {
-  const QString hover = theme::rgbaCss(theme::hover());
   setStyleSheet(
       QStringLiteral(
           "#fileTreePanel { background: transparent; border: 0; }"
-          "QToolButton { border: 0; border-radius: 6px; background: transparent; color: %1; font-size: 16px; }"
-          "QToolButton:hover:enabled { background: %2; }"
-          "QToolButton:focus { outline: 0; }"
           "QLabel#fileTreeTitle { color: %1; font-size: 12px; }"
           "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
-          "QLabel#fileTreeEmptyHint { color: %7; font-size: 12px; }"
+          "QLabel#fileTreeEmptyHint { color: %5; font-size: 12px; }"
           "#fileTreePanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
-          "  background: %8; color: %5; font-size: 13px; }"
-          "#fileTreePanel QPushButton:hover { background: %9; }"
+          "  background: %6; color: %3; font-size: 13px; }"
+          "#fileTreePanel QPushButton:hover { background: %7; }"
           "#fileTreePanel QPushButton:focus { outline: 0; }"
           "QTreeView { background: transparent; border: 0; outline: 0; show-decoration-selected: 0;"
           "  selection-background-color: transparent; }"
           "QTreeView::item { border: 0; }"
           "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"
           "QLineEdit#fileTreeRenameEditor { border: 1px solid transparent; border-radius: 6px; padding: 0 5px;"
-          "  background: %4; color: %5; font-size: 13px; selection-background-color: %6; selection-color: %5; }")
-          .arg(theme::muted().name(), hover, theme::raised().name(),
-               theme::text().name(), theme::selectionBg().name(), theme::faint().name(),
+          "  background: %2; color: %3; font-size: 13px; selection-background-color: %4; selection-color: %3; }")
+          .arg(theme::muted().name(), theme::raised().name(), theme::text().name(),
+               theme::selectionBg().name(), theme::faint().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
+      chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
+                             QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
       theme::verticalScrollBarCss(true));
   newButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
   folderButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
@@ -980,7 +954,7 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   filesTab_ = makeTab(Files, ui::tr("文件"));
   outlineTab_ = makeTab(Outline, ui::tr("大纲"));
   row->addStretch(1);
-  closeButton_ = headerButton(header, ui::tr("关闭侧边栏"), 26);
+  closeButton_ = makeIconButton(header, ui::tr("关闭侧边栏"), 26, 14);
   closeButton_->setObjectName(QStringLiteral("sideClose"));
   row->addWidget(closeButton_);
   layout->addWidget(header);
@@ -1053,24 +1027,17 @@ void SidePanel::setFloating(bool floating) {
 
 void SidePanel::applyTheme() {
   const QString hover = theme::rgbaCss(theme::hover());
-  const QString panel = floating_
-      ? QStringLiteral("#sidePanel { background: %1; border: 1px solid transparent; border-radius: %2px; }")
-            .arg(theme::raised().name()).arg(theme::radiusCard())
-      : QStringLiteral("#sidePanel { background: %1; border: 0; border-right: 1px solid transparent; border-radius: 0; }")
-            .arg(theme::bg().name());
-  hairline::set(this, floating_ ? int(theme::HairlineAll) : int(theme::HairlineRight), floating_ ? theme::radiusCard() : 0);
+  const QString panel = applySidebarPanelChrome(this, "sidePanel", floating_);
   setStyleSheet(panel + QStringLiteral(
       "QToolButton#sideTab { border: 1px solid transparent; border-radius: 6px; background: transparent;"
       "  color: %1; padding: 0 10px; font-size: 12px; }"
       "QToolButton#sideTab:hover:enabled { background: %2; }"
       "QToolButton#sideTab:checked { background: %3; color: %4; font-weight: 500; }"
       "QToolButton#sideTab:disabled { color: %5; }"
-      "QToolButton#sideTab:focus { outline: 0; }"
-      "QToolButton#sideClose { border: 0; border-radius: 6px; background: transparent; }"
-      "QToolButton#sideClose:hover { background: %2; }"
-      "QToolButton#sideClose:focus { outline: 0; }")
+      "QToolButton#sideTab:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
-           theme::disabled().name()));
+           theme::disabled().name()) +
+      chromeGhostButtonStyle(QStringLiteral("QToolButton#sideClose"), 6));
   closeButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
   update();
 }

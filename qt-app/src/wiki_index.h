@@ -22,7 +22,6 @@
 // pathKey()/samePath() are that one rule, for the index and the window alike.
 #pragma once
 
-#include <QFuture>
 #include <QSet>
 #include <atomic>
 #include <memory>
@@ -38,8 +37,6 @@ struct WikiLinkRef {
   int column = 0;
   QString note;
   QString heading;
-  QString alias;
-  QString display;
   QString context;
   int contextStart = 0;
   int contextLength = 0;
@@ -87,6 +84,7 @@ class WikiIndex : public QObject {
   // The outline's id of a heading, without its "heading-" prefix: what a
   // [[note#...]] link may name when the heading's own text cannot be written.
   static QString headingSlug(const QString& text);
+  static bool isMarkdownPath(const QString& path);
   static QString noteName(const QString& path);
   static QVector<WikiLinkRef> linksFrom(const QJsonObject& scan);
   // `note` of a label (`note#heading`) and its heading.
@@ -164,8 +162,7 @@ class WikiIndex : public QObject {
   void finished(const Scan& scan);
 
   QString root_;
-  QString rootKey_;
-  // rootKey_ followed by exactly one '/' ("C:/" and "/" already end in one).
+  // root_'s key followed by exactly one '/' ("C:/" and "/" already end in one).
   QString rootPrefix_;
   bool caseSensitive_ = true;
   QHash<QString, WikiNote> notes_;

@@ -13,8 +13,6 @@ namespace ui_language {
 
 enum class Language { Chinese, English };
 
-// True for a BCP 47 / POSIX tag whose primary language is Chinese.
-bool isChineseTag(const QString& tag);
 // The rule: the first (preferred) system UI language decides. `override` is the
 // VELLORA_LANG value; "zh" or "en" (any case, any region) wins over the system.
 Language choose(const QStringList& uiLanguages, const QString& override = QString());

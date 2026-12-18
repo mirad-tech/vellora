@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::file_access::is_markdown_path;
-use crate::i18n::{is_english, text};
+use crate::i18n::text;
 use crate::types::{CommandResult, EmptyPayload, EntryPayload};
 
 fn is_forbidden_char(c: char) -> bool {
@@ -194,32 +194,17 @@ fn same_entry(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
   false
 }
 
-/// Base name of a new file: "未命名" in Chinese, "Untitled" in English.
-fn untitled() -> &'static str {
-  text("未命名", "Untitled")
-}
-
 fn create_failure<T>(error: &io::Error) -> CommandResult<T> {
   match error.kind() {
-    io::ErrorKind::NotFound => CommandResult::failure(
-      "NOT_FOUND",
-      text("文件夹不存在或已被移动。", "The folder doesn't exist or has been moved."),
-    ),
-    io::ErrorKind::AlreadyExists => CommandResult::failure(
-      "TARGET_EXISTS",
-      text("已存在同名的文件或文件夹。", "A file or folder with that name already exists."),
-    ),
+    io::ErrorKind::NotFound => CommandResult::folder_not_found(),
+    io::ErrorKind::AlreadyExists => CommandResult::target_exists(),
     io::ErrorKind::PermissionDenied => CommandResult::failure(
       "CREATE_FAILED",
       text("无法新建文件：没有写入权限。", "Can't create the file: no write permission."),
     ),
     _ => CommandResult::failure(
       "CREATE_FAILED",
-      if is_english() {
-        format!("Can't create the file: {error}")
-      } else {
-        format!("无法新建文件：{error}")
-      },
+      format!("{}{error}", text("无法新建文件：", "Can't create the file: ")),
     ),
   }
 }
@@ -236,7 +221,7 @@ pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<Entry
   // junction or symlink, and the file tree would no longer find the new file.
   let directory = Path::new(trimmed);
   if trimmed.is_empty() || !directory.is_absolute() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."));
+    return CommandResult::invalid_path();
   }
   match fs::metadata(directory) {
     Ok(metadata) if metadata.is_dir() => {}
@@ -267,8 +252,9 @@ pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<Entry
       Err(error) => create_failure(&error),
     };
   }
+  // Base name of a new file: "未命名" in Chinese, "Untitled" in English.
+  let untitled = text("未命名", "Untitled");
   for index in 1..=999u32 {
-    let untitled = untitled();
     let candidate = if index == 1 { format!("{untitled}.md") } else { format!("{untitled} {index}.md") };
     let path = directory.join(candidate);
     match create_new_file(&path) {
@@ -292,7 +278,7 @@ pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<Entry
 pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
   let trimmed = path.trim();
   if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("路径无效。", "Invalid path."));
+    return CommandResult::invalid_path();
   }
   let path = Path::new(trimmed);
   if !is_markdown_path(path) {
@@ -304,11 +290,7 @@ pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
   let remove_failed = |error: io::Error| {
     CommandResult::failure(
       "REMOVE_FAILED",
-      if is_english() {
-        format!("Can't delete the file: {error}")
-      } else {
-        format!("无法删除文件：{error}")
-      },
+      format!("{}{error}", text("无法删除文件：", "Can't delete the file: ")),
     )
   };
   let metadata = match fs::symlink_metadata(path) {
@@ -317,10 +299,7 @@ pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
     Err(error) => return remove_failed(error),
   };
   if !metadata.is_file() {
-    return CommandResult::failure(
-      "NOT_A_FILE",
-      text("选择的路径不是文件。", "The selected path isn't a file."),
-    );
+    return CommandResult::not_a_file();
   }
   if metadata.len() != 0 {
     return CommandResult::failure(

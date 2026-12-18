@@ -15,6 +15,7 @@ class SourceView;
 class QKeyEvent;
 class QLabel;
 class QScrollArea;
+class QTextLayout;
 class QVBoxLayout;
 class QVariantAnimation;
 
@@ -26,12 +27,12 @@ class WikiCompletionPopup : public QFrame {
   struct Item {
     QString title;
     QString detail;
+    bool operator==(const Item& other) const { return title == other.title && detail == other.detail; }
   };
   explicit WikiCompletionPopup(QWidget* parent);
   void showItems(const QVector<Item>& items, const QRect& caretGlobal);
   void dismiss();
   int current() const { return current_; }
-  int count() const { return int(items_.size()); }
   void setCurrent(int index);
   void move(int delta);
   void applyTheme();
@@ -75,7 +76,6 @@ class WikiCompleter : public QObject {
   void refresh(bool edited);
   void dismiss();
   bool isOpen() const;
-  WikiCompletionPopup* popup() const { return popup_; }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -91,6 +91,7 @@ class WikiCompleter : public QObject {
     bool document = true;
   };
   bool handleKey(QKeyEvent* event);
+  void scheduleRefresh();
   Context context() const;
   void choose(int index);
   bool composing() const;
@@ -118,13 +119,14 @@ class BacklinkButton : public QPushButton {
   int heightForWidth(int width) const override;
   const WikiBacklink& backlink() const { return backlink_; }
   void setCurrent(bool current);
-  bool isCurrent() const { return current_; }
 
  protected:
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
  private:
+  int layoutContext(QTextLayout& layout, int textWidth, int lineStep,
+                    qreal ellipsisWidth = 0, bool* cut = nullptr) const;
   int contextLines(int width) const;
   WikiBacklink backlink_;
   bool current_ = false;

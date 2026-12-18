@@ -8,10 +8,11 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
-  Chinese,
-  English,
+  Chinese = 0,
+  English = 1,
 }
 
 impl Language {
@@ -35,10 +36,7 @@ impl Language {
   }
 }
 
-const CHINESE: u8 = 0;
-const ENGLISH: u8 = 1;
-
-static LANGUAGE: AtomicU8 = AtomicU8::new(CHINESE);
+static LANGUAGE: AtomicU8 = AtomicU8::new(Language::Chinese as u8);
 
 thread_local! {
   // Tests run in parallel threads of one process, so they pick a language per
@@ -48,18 +46,17 @@ thread_local! {
 
 /// Sets the language for every thread of the process.
 pub fn set_language(language: Language) {
-  let value = match language {
-    Language::Chinese => CHINESE,
-    Language::English => ENGLISH,
-  };
-  LANGUAGE.store(value, Ordering::Relaxed);
+  LANGUAGE.store(language as u8, Ordering::Relaxed);
 }
 
 /// The language messages are returned in on this thread.
 pub fn language() -> Language {
-  OVERRIDE.with(Cell::get).unwrap_or_else(|| match LANGUAGE.load(Ordering::Relaxed) {
-    ENGLISH => Language::English,
-    _ => Language::Chinese,
+  OVERRIDE.with(Cell::get).unwrap_or_else(|| {
+    if LANGUAGE.load(Ordering::Relaxed) == Language::English as u8 {
+      Language::English
+    } else {
+      Language::Chinese
+    }
   })
 }
 

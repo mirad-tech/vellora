@@ -19,7 +19,7 @@ pub fn is_markdown_path(path: &Path) -> bool {
     .unwrap_or(false)
 }
 
-fn modified_at_ms(metadata: &fs::Metadata) -> f64 {
+pub(crate) fn modified_at_ms(metadata: &fs::Metadata) -> f64 {
   metadata
     .modified()
     .ok()
@@ -31,40 +31,25 @@ fn modified_at_ms(metadata: &fs::Metadata) -> f64 {
 pub fn read_markdown_file(file_path: &str) -> CommandResult<DocumentPayload> {
   let trimmed = file_path.trim();
   if trimmed.is_empty() {
-    return CommandResult::failure("INVALID_ARGUMENT", text("文件路径无效。", "Invalid file path."));
+    return CommandResult::invalid_file_path();
   }
 
   let path = PathBuf::from(trimmed);
   if !is_markdown_path(&path) {
-    return CommandResult::failure(
-      "UNSUPPORTED_FILE_TYPE",
-      text("只能打开 .md 或 .markdown 文件。", "Only .md or .markdown files can be opened."),
-    );
+    return CommandResult::unsupported_markdown_open();
   }
 
-  let not_found = || {
-    CommandResult::failure(
-      "NOT_FOUND",
-      text("文件不存在或已被移动。", "The file doesn't exist or has been moved."),
-    )
-  };
   let read_io_error = |err: std::io::Error| {
     if err.kind() == std::io::ErrorKind::NotFound {
-      not_found()
+      CommandResult::file_not_found()
     } else {
-      CommandResult::failure(
-        "READ_FAILED",
-        text(
-          "无法读取文件，请检查权限或文件状态。",
-          "Can't read the file. Check its permissions and status.",
-        ),
-      )
+      CommandResult::read_failed()
     }
   };
 
   let canonical = match fs::canonicalize(&path) {
     Ok(p) => p,
-    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return not_found(),
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CommandResult::file_not_found(),
     Err(_) => path.clone(),
   };
 
@@ -74,10 +59,7 @@ pub fn read_markdown_file(file_path: &str) -> CommandResult<DocumentPayload> {
   };
 
   if !metadata.is_file() {
-    return CommandResult::failure(
-      "NOT_A_FILE",
-      text("选择的路径不是文件。", "The selected path isn't a file."),
-    );
+    return CommandResult::not_a_file();
   }
 
   let content = match fs::read_to_string(&canonical) {

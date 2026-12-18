@@ -11,7 +11,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QJsonObject>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -46,7 +45,6 @@ char* vellora_inspect_move(const char* path, const char* directory, const uint8_
 char* vellora_move_entry(const char* path, const char* directory);
 char* vellora_inspect_delete(const char* path);
 char* vellora_delete_entry(const char* path, int permanent, int (*remove)(const char* path, int permanent));
-char* vellora_version();
 char* vellora_set_language(const char* tag);
 char* vellora_splice_text_n(const uint8_t* content, size_t contentLen, const char* edits);
 char* vellora_wiki_scan_n(const uint8_t* content, size_t contentLen);
@@ -82,6 +80,30 @@ QByteArray utf8(const QString& value) { return value.toUtf8(); }
 // save a truncated file. Paths, tokens and JSON edits cannot contain NUL.
 const uint8_t* bytes(const QByteArray& value) { return reinterpret_cast<const uint8_t*>(value.constData()); }
 size_t length(const QByteArray& value) { return static_cast<size_t>(value.size()); }
+QByteArray compactJson(const QJsonArray& edits) { return QJsonDocument(edits).toJson(QJsonDocument::Compact); }
+
+template <typename Fn>
+QJsonObject call(Fn fn, const QString& a) {
+  return consume(fn(utf8(a).constData()));
+}
+
+template <typename Fn>
+QJsonObject call(Fn fn, const QString& a, const QString& b) {
+  return consume(fn(utf8(a).constData(), utf8(b).constData()));
+}
+
+template <typename Fn>
+QJsonObject callBytes(Fn fn, const QString& text) {
+  const QByteArray raw = utf8(text);
+  return consume(fn(bytes(raw), length(raw)));
+}
+
+template <typename Fn>
+QJsonObject callEdits(Fn fn, const QString& text, const QJsonArray& edits) {
+  const QByteArray raw = utf8(text);
+  const QByteArray payload = compactJson(edits);
+  return consume(fn(bytes(raw), length(raw), payload.constData()));
+}
 
 bridge::DiskDeleter& diskDeleter() {
   static bridge::DiskDeleter deleter;
@@ -217,10 +239,10 @@ ImageReadResult::ImageReadResult(ImageReadResult&& other) noexcept
 
 ImageReadResult& ImageReadResult::operator=(ImageReadResult&& other) noexcept {
   if (this != &other) {
-    if (data != nullptr) vellora_free_bytes(data, static_cast<size_t>(size));
-    status = std::move(other.status);
-    data = std::exchange(other.data, nullptr);
-    size = std::exchange(other.size, 0);
+    ImageReadResult moved(std::move(other));
+    std::swap(status, moved.status);
+    std::swap(data, moved.data);
+    std::swap(size, moved.size);
   }
   return *this;
 }
@@ -229,12 +251,8 @@ ImageReadResult::~ImageReadResult() {
   if (data != nullptr) vellora_free_bytes(data, static_cast<size_t>(size));
 }
 
-QJsonObject openDocument(const QString& path) { return consume(vellora_open(utf8(path).constData())); }
-
-QJsonObject planFor(const QString& markdown) {
-  const QByteArray content = utf8(markdown);
-  return consume(vellora_plan_n(bytes(content), length(content)));
-}
+QJsonObject openDocument(const QString& path) { return call(vellora_open, path); }
+QJsonObject planFor(const QString& markdown) { return callBytes(vellora_plan_n, markdown); }
 
 QJsonObject exportHtml(const QString& markdown) {
   const QByteArray content = utf8(markdown);
@@ -252,80 +270,63 @@ QJsonObject saveDocument(const QString& path, const QString& content, const QStr
 }
 
 ImageReadResult readImage(const QString& documentPath, const QString& source) {
-  uint8_t* rawData = nullptr;
   size_t rawLen = 0;
   ImageReadResult result;
-  result.status = consume(vellora_image_read(utf8(documentPath).constData(), utf8(source).constData(), &rawData, &rawLen));
-  result.data = rawData;
+  result.status =
+      consume(vellora_image_read(utf8(documentPath).constData(), utf8(source).constData(), &result.data, &rawLen));
   result.size = static_cast<qsizetype>(rawLen);
   return result;
 }
 
 QJsonObject statImage(const QString& documentPath, const QString& source) {
-  return consume(vellora_image_stat(utf8(documentPath).constData(), utf8(source).constData()));
+  return call(vellora_image_stat, documentPath, source);
 }
 QJsonObject resolveImage(const QString& documentPath, const QString& source) {
-  return consume(vellora_image(utf8(documentPath).constData(), utf8(source).constData()));
+  return call(vellora_image, documentPath, source);
 }
 QJsonObject inspectLink(const QString& documentPath, const QString& href) {
-  return consume(vellora_inspect_link(utf8(documentPath).constData(), utf8(href).constData()));
+  return call(vellora_inspect_link, documentPath, href);
 }
 QJsonObject openLink(const QString& documentPath, const QString& href) {
-  return consume(vellora_open_link(utf8(documentPath).constData(), utf8(href).constData()));
+  return call(vellora_open_link, documentPath, href);
 }
-
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits) {
-  const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
-  const QByteArray draft = utf8(content);
-  return consume(vellora_splice_text_n(bytes(draft), length(draft), payload.constData()));
+  return callEdits(vellora_splice_text_n, content, edits);
 }
 
-QJsonObject wikiScan(const QString& markdown) {
-  const QByteArray content = utf8(markdown);
-  return consume(vellora_wiki_scan_n(bytes(content), length(content)));
-}
-QJsonObject wikiList(const QString& root) { return consume(vellora_wiki_list(utf8(root).constData())); }
-QJsonObject wikiRead(const QString& path) { return consume(vellora_wiki_read(utf8(path).constData())); }
-QJsonObject wikiHeadings(const QString& path) { return consume(vellora_wiki_headings(utf8(path).constData())); }
+QJsonObject wikiScan(const QString& markdown) { return callBytes(vellora_wiki_scan_n, markdown); }
+QJsonObject wikiList(const QString& root) { return call(vellora_wiki_list, root); }
+QJsonObject wikiRead(const QString& path) { return call(vellora_wiki_read, path); }
+QJsonObject wikiHeadings(const QString& path) { return call(vellora_wiki_headings, path); }
 QJsonObject wikiRewrite(const QString& markdown, const QJsonArray& edits) {
-  const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
-  const QByteArray content = utf8(markdown);
-  return consume(vellora_wiki_rewrite_n(bytes(content), length(content), payload.constData()));
+  return callEdits(vellora_wiki_rewrite_n, markdown, edits);
 }
 QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits) {
-  const QByteArray payload = QJsonDocument(edits).toJson(QJsonDocument::Compact);
-  return consume(vellora_wiki_rewrite_file(utf8(path).constData(), payload.constData()));
+  return consume(vellora_wiki_rewrite_file(utf8(path).constData(), compactJson(edits).constData()));
 }
 
-QJsonObject sessionMatches(const QString& path) { return consume(vellora_session_matches(utf8(path).constData())); }
-QJsonObject renameEntry(const QString& path, const QString& newName) {
-  return consume(vellora_rename(utf8(path).constData(), utf8(newName).constData()));
-}
+QJsonObject sessionMatches(const QString& path) { return call(vellora_session_matches, path); }
+QJsonObject renameEntry(const QString& path, const QString& newName) { return call(vellora_rename, path, newName); }
 QJsonObject inspectRename(const QString& path, const QString& newName) {
-  return consume(vellora_inspect_rename(utf8(path).constData(), utf8(newName).constData()));
+  return call(vellora_inspect_rename, path, newName);
 }
 QJsonObject createMarkdown(const QString& directory, const QString& name) {
-  return consume(vellora_create_markdown(utf8(directory).constData(), utf8(name).constData()));
+  return call(vellora_create_markdown, directory, name);
 }
-QJsonObject removeEmptyMarkdown(const QString& path) {
-  return consume(vellora_remove_empty_markdown(utf8(path).constData()));
-}
+QJsonObject removeEmptyMarkdown(const QString& path) { return call(vellora_remove_empty_markdown, path); }
 QJsonObject inspectMove(const QString& path, const QString& directory, const QString* draft) {
   const QByteArray text = draft != nullptr ? utf8(*draft) : QByteArray();
   return consume(vellora_inspect_move(utf8(path).constData(), utf8(directory).constData(), bytes(text),
                                       length(text), draft != nullptr ? 1 : 0));
 }
 QJsonObject moveEntry(const QString& path, const QString& directory) {
-  return consume(vellora_move_entry(utf8(path).constData(), utf8(directory).constData()));
+  return call(vellora_move_entry, path, directory);
 }
-QJsonObject inspectDelete(const QString& path) { return consume(vellora_inspect_delete(utf8(path).constData())); }
+QJsonObject inspectDelete(const QString& path) { return call(vellora_inspect_delete, path); }
 QJsonObject deleteEntry(const QString& path, bool permanent) {
   return consume(vellora_delete_entry(utf8(path).constData(), permanent ? 1 : 0, &deleteOnDisk));
 }
 void setDiskDeleterForTesting(DiskDeleter deleter) { diskDeleter() = std::move(deleter); }
-QString version() { return consume(vellora_version()).value("version").toString(); }
-bool setLanguage(const QString& tag) {
-  return consume(vellora_set_language(utf8(tag).constData())).value("ok").toBool();
-}
+bool setLanguage(const QString& tag) { return call(vellora_set_language, tag).value("ok").toBool(); }
 
 }  // namespace bridge

@@ -6,7 +6,6 @@
 #include <QAbstractTextDocumentLayout>
 #include <QEvent>
 #include <QPointer>
-#include <QScrollBar>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
 #include <QTextFragment>
@@ -201,10 +200,7 @@ class AccessibleDocumentView final : public QAccessibleWidget,
     auto* v = view();
     if (index != 0 || !v || !v->document_ || v->isComposing() ||
         !validPosition(start) || !validPosition(end)) return;
-    v->typingContinuation_ = false;
-    v->cursor_ = QTextCursor(v->document_);
-    v->cursor_.setPosition(start);
-    v->cursor_.setPosition(end, QTextCursor::KeepAnchor);
+    setDocumentSelection(v, start, end);
     v->resetCaretBlink();
     v->ensureCaretVisible();
     synchronize();
@@ -309,10 +305,7 @@ class AccessibleDocumentView final : public QAccessibleWidget,
   void replaceText(int start, int end, const QString& value) override {
     auto* v = view();
     if (!canEdit(start, end) || (start == end && value.isEmpty())) return;
-    v->typingContinuation_ = false;
-    v->cursor_ = QTextCursor(v->document_);
-    v->cursor_.setPosition(start);
-    v->cursor_.setPosition(end, QTextCursor::KeepAnchor);
+    setDocumentSelection(v, start, end);
     if (value.isEmpty()) v->deleteBackward(); else v->insertTyped(value);
     v->typingContinuation_ = false;
     v->refreshAfterEdit();
@@ -321,6 +314,12 @@ class AccessibleDocumentView final : public QAccessibleWidget,
 
  private:
   friend class DocumentSemanticNode;
+  static void setDocumentSelection(DocumentView* v, int start, int end) {
+    v->typingContinuation_ = false;
+    v->cursor_ = QTextCursor(v->document_);
+    v->cursor_.setPosition(start);
+    v->cursor_.setPosition(end, QTextCursor::KeepAnchor);
+  }
   void ensureSemantics() const;
   void clearSemantics();
   QRect semanticRect(int start, int end, QTextTable* table = nullptr, int row = -1, int column = -1) const;
@@ -657,17 +656,19 @@ class DocumentSemanticNode final : public QAccessibleInterface,
     }
     return nullptr;
   }
+  bool isAxisHeader(bool col) const {
+    return col ? (kind == QAccessible::ColumnHeader && (scope == "col" || scope == "auto"))
+               : (kind == QAccessible::RowHeader && scope == "row");
+  }
   QString axisDescription(bool col, int index) const {
     if (index < 0 || index >= (col ? columnCount() : rowCount())) return {};
     QStringList labels;
     for (auto id : children) {
       auto* header = semanticNode(id);
-      if (!header) continue;
-      const bool match = col ? (header->kind == QAccessible::ColumnHeader && (header->scope == "col" || header->scope == "auto") &&
-                                index >= header->column && index < header->column + header->columnSpan)
-                             : (header->kind == QAccessible::RowHeader && header->scope == "row" &&
-                                index >= header->row && index < header->row + header->rowSpan);
-      if (match) labels.append(header->name);
+      if (!header || !header->isAxisHeader(col)) continue;
+      const int pos = col ? header->column : header->row;
+      const int span = col ? header->columnSpan : header->rowSpan;
+      if (index >= pos && index < pos + span) labels.append(header->name);
     }
     return labels.join(QLatin1Char('\n'));
   }
@@ -725,11 +726,10 @@ class DocumentSemanticNode final : public QAccessibleInterface,
     if (!parentTable || !isCell()) return result;
     for (auto id : parentTable->children) {
       auto* header = semanticNode(id);
-      if (!header || header == this) continue;
-      const bool match = col ? (header->kind == QAccessible::ColumnHeader && (header->scope == "col" || header->scope == "auto") &&
-                                header->row < row && header->column < column + columnSpan && column < header->column + header->columnSpan)
-                             : (header->kind == QAccessible::RowHeader && header->scope == "row" &&
-                                header->column < column && header->row < row + rowSpan && row < header->row + header->rowSpan);
+      if (!header || header == this || !header->isAxisHeader(col)) continue;
+      const bool match = col
+          ? (header->row < row && header->column < column + columnSpan && column < header->column + header->columnSpan)
+          : (header->column < column && header->row < row + rowSpan && row < header->row + header->rowSpan);
       if (match) result.append(header);
     }
     return result;
@@ -768,19 +768,13 @@ QRect AccessibleDocumentView::semanticRect(int start, int end, QTextTable* table
                      qMax<qreal>(0, format.rightPadding()), qMax<qreal>(0, format.bottomPadding()));
   } else if (table) rectangle = v->document_->documentLayout()->frameBoundingRect(table);
   else {
-    for (auto block = v->document_->findBlock(start); block.isValid() && block.position() < qMax(end, start + 1); block = block.next()) {
-      if (!block.isVisible() || !block.layout()) continue;
-      const auto bounds = v->document_->documentLayout()->blockBoundingRect(block);
-      for (int i = 0; i < block.layout()->lineCount(); ++i) {
-        const auto line = block.layout()->lineAt(i);
-        const int begin = qMax(start - block.position(), line.textStart());
-        const int finish = qMin(end - block.position(), line.textStart() + line.textLength());
-        if (finish < begin || (finish == begin && start != end)) continue;
-        const qreal left = line.cursorToX(begin), right = line.cursorToX(finish);
-        QRectF part(bounds.left() + qMin(left, right), bounds.top() + line.y(), qMax<qreal>(1, qAbs(right - left)), line.height());
-        rectangle = rectangle.isEmpty() ? part : rectangle.united(part);
-      }
-    }
+    doc_layout::forEachLineSliceRect(
+        v->document_, start, end,
+        [v](const QTextBlock& block) { return v->document_->documentLayout()->blockBoundingRect(block); },
+        [&](const QTextBlock&, const QRectF& part) {
+          rectangle = rectangle.isEmpty() ? part : rectangle.united(part);
+        },
+        true, 1.0);
   }
   if (rectangle.isEmpty()) return {};
   const auto block = v->document_->findBlock(start);

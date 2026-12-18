@@ -312,19 +312,10 @@ fn html_tag_effect(html: &str) -> HtmlTag {
     "wbr",
   ];
   let tag = html.trim();
-  let Some(rest) = tag.strip_prefix('<') else { return HtmlTag::Neutral };
-  let (closing, rest) = match rest.strip_prefix('/') {
-    Some(rest) => (true, rest),
-    None => (false, rest),
+  // `<!-- -->`, `<?...?>`, `<!DOCTYPE>` have no alphabetic tag name.
+  let Some((closing, name, _)) = crate::parse::parse_html_tag_head(tag) else {
+    return HtmlTag::Neutral;
   };
-  let name: String = rest
-    .chars()
-    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-    .collect::<String>()
-    .to_ascii_lowercase();
-  if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-    return HtmlTag::Neutral; // `<!-- -->`, `<?...?>`, `<!DOCTYPE>`
-  }
   if VOID.contains(&name.as_str()) {
     return HtmlTag::Neutral;
   }
@@ -495,13 +486,23 @@ fn scan_parts(source: &str, want_links: bool, want_headings: bool) -> (Vec<Occur
   (occurrences, headings)
 }
 
-/// Heading text from one text event: wiki link spans become their display text,
-/// the rest stays as the parser read it.
-fn push_heading_text(out: &mut String, text: &str, range: Range<usize>, body: &str, spans: &[Range<usize>]) {
+pub(crate) enum TextPiece<'a> {
+  Text(&'a str),
+  Link { start: usize, inner: &'a str, target: WikiTarget },
+}
+
+/// Splits one text event around any wiki link spans it touches, yielding plain
+/// pieces and each link span that starts inside `range`.
+pub(crate) fn split_text<'a>(
+  text: &'a str,
+  range: Range<usize>,
+  body: &'a str,
+  spans: &[Range<usize>],
+  mut emit: impl FnMut(TextPiece<'a>) -> Option<()>,
+) -> Option<()> {
   let mut index = spans.partition_point(|span| span.end <= range.start);
   if spans.get(index).is_none_or(|span| span.start >= range.end) {
-    out.push_str(text);
-    return;
+    return emit(TextPiece::Text(text));
   }
   let literal = body.get(range.clone()) == Some(text);
   let mut at = range.start;
@@ -510,20 +511,33 @@ fn push_heading_text(out: &mut String, text: &str, range: Range<usize>, body: &s
       break;
     }
     if span.start > at && literal {
-      out.push_str(&body[at..span.start]);
+      emit(TextPiece::Text(&body[at..span.start]))?;
     }
     if span.start >= range.start {
       let inner = &body[span.start + 2..span.end - 2];
       if let Some(target) = parse_inner(inner) {
-        out.push_str(&target.display(inner));
+        emit(TextPiece::Link { start: span.start, inner, target })?;
       }
     }
     at = span.end.min(range.end).max(at);
     index += 1;
   }
   if at < range.end && literal {
-    out.push_str(&body[at..range.end]);
+    emit(TextPiece::Text(&body[at..range.end]))?;
   }
+  Some(())
+}
+
+/// Heading text from one text event: wiki link spans become their display text,
+/// the rest stays as the parser read it.
+fn push_heading_text(out: &mut String, text: &str, range: Range<usize>, body: &str, spans: &[Range<usize>]) {
+  split_text(text, range, body, spans, |piece| {
+    match piece {
+      TextPiece::Text(value) => out.push_str(value),
+      TextPiece::Link { inner, target, .. } => out.push_str(&target.display(inner)),
+    }
+    Some(())
+  });
 }
 
 /// The inner text with its note part replaced and everything else kept: the
@@ -585,15 +599,12 @@ pub fn rewrite_scanned(source: &str, occurrences: &[Occurrence], edits: &[(usize
     };
     let occurrence = &occurrences[index];
     let note = note.trim();
-    let inner =
-      if is_valid_note_name(note) { retarget_inner(&occurrence.inner, note) } else { String::new() };
+    let inner = retarget_inner(&occurrence.inner, note);
     if inner == occurrence.inner {
       continue;
     }
-    if inner.is_empty() || !round_trips(&inner, note) {
-      if retarget_inner(&occurrence.inner, note) != occurrence.inner {
-        rejected += 1;
-      }
+    if !is_valid_note_name(note) || !round_trips(&inner, note) {
+      rejected += 1;
       continue;
     }
     planned.push((index, inner));
