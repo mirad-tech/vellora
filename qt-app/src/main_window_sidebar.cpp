@@ -1,0 +1,537 @@
+#include "main_window.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGraphicsOpacityEffect>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLabel>
+#include <QPropertyAnimation>
+#include <QScopedValueRollback>
+#include <QScrollBar>
+#include <QTimer>
+#include <QVariantAnimation>
+#include <utility>
+
+#include "bridge.h"
+#include "chrome.h"
+#include "document_view.h"
+#include "file_tree_panel.h"
+#include "heap_trim.h"
+#include "motion.h"
+#include "source_view.h"
+#include "ui_text.h"
+#include "wiki_index.h"
+
+void MainWindow::invalidateHiddenOutline() {
+  if (!outline_->isVisible() && outlineMarkdown_ != draftMarkdown_) {
+    outlineMarkdown_.clear();
+    outlineSynced_ = false;
+  }
+}
+
+void MainWindow::refreshOutlineForDraft(bool force) {
+  if (documentPath_.isEmpty() || (!force && !outline_->isVisible()) ||
+      (outlineSynced_ && outlineMarkdown_ == draftMarkdown_))
+    return;
+  const QJsonObject result = bridge::planFor(draftMarkdown_);
+  if (result.value("ok").toBool()) refreshOutline(result.value("plan").toObject());
+  heap_trim::releaseSoon(this);
+}
+
+void MainWindow::refreshOutline(const QJsonObject& plan) {
+  outlineMarkdown_ = draftMarkdown_;
+  outlineSynced_ = true;
+  headings_ = QJsonArray();
+  sourceHeadingPositions_.clear();
+  // The parser supplies normalized-LF UTF-16 source offsets. Visible text is
+  // not a valid source locator: duplicates, inline marks and HTML all differ.
+  // It also names each heading's anchor (md/src/anchor.rs), the id "#id"
+  // links and the exported HTML and PDF use.
+  for (const auto& value : plan.value("outline").toArray()) {
+    const QJsonObject heading = value.toObject();
+    headings_.append(QJsonObject{{"level", heading.value("level").toInt(1)},
+                                 {"text", heading.value("text").toString()},
+                                 {"id", heading.value("id").toString()}});
+    sourceHeadingPositions_.append(qMax(0, heading.value("sourceOffset").toInt()));
+  }
+  outline_->setHeadings(headings_);
+  updateActiveHeading();
+}
+void MainWindow::updateActiveHeading() {
+  if (!outline_->isVisible() || headings_.isEmpty()) return;
+  if (documentMode_) { outline_->setCurrentHeading(documentView_->currentHeadingIndex()); return; }
+  const int top = sourceView_->cursorForPosition(QPoint(0,0)).position();
+  int index=0;
+  for(int i=0;i<sourceHeadingPositions_.size();++i) {
+    if(sourceHeadingPositions_[i]<=top) index=i; else break;
+  }
+  outline_->setCurrentHeading(index);
+}
+
+
+void MainWindow::dockSidebar() {
+  if (sideFloating_) return;
+  side_->setFloating(false);
+  side_->setFixedWidth(232);
+  if (bodyLayout_->indexOf(side_) < 0) bodyLayout_->insertWidget(0, side_);
+  bodyLayout_->activate();
+}
+
+int MainWindow::floatingToolbarInset() const {
+  return toolbarFloating_ && !toolbarHidden_ ? theme::toolbarHeight() : 0;
+}
+
+void MainWindow::layoutSidebar() {
+  if (!body_ || !side_ || !bodyLayout_) return;
+  // The original outline rule: below 1024 px the sidebar floats over the
+  // document, and switching between docked and floating keeps it open or shut.
+  const bool floating = width() < 1024;
+  if (floating != sideFloating_) {
+    finishSidebarMotion();
+    const bool wasVisible = !side_->isHidden();
+    const QRect from = side_->geometry();
+    sideFloating_ = floating;
+    // An open sidebar moves between its places: docked to floating lifts it
+    // off the edge as the document takes the room back, floating to docked
+    // sets it down at the edge as the document makes room.
+    const bool animate = wasVisible && isVisible() && surfaceMotionEnabled();
+    auto animateTransition = [&](int slotFrom, int slotTo, auto target, std::function<void()> done) {
+      side_->setMinimumWidth(0);
+      side_->setMaximumWidth(QWIDGETSIZE_MAX);
+      side_->raise();
+      runSidebarMotion(slotFrom, slotTo, [this, from, target](qreal t, int) {
+        const QRect to = target();
+        auto mix = [t](int a, int b) { return qRound(a + (b - a) * t); };
+        side_->setGeometry(mix(from.x(), to.x()), mix(from.y(), to.y()),
+                           mix(from.width(), to.width()), mix(from.height(), to.height()));
+      }, std::move(done));
+    };
+    if (floating) {
+      bodyLayout_->removeWidget(side_);
+      side_->setFloating(true);
+      side_->setVisible(wasVisible);
+      bodyLayout_->activate();
+      if (animate) {
+        animateTransition(from.width(), 0, [this] { return floatingSidebarRect(); },
+                          [this] { if (sideFloating_) side_->setFixedWidth(248); });
+      }
+    } else if (animate) {
+      animateTransition(0, 232, [this] { return QRect(0, 0, 232, body_->height()); },
+                        [this] { dockSidebar(); });
+    } else {
+      side_->setVisible(wasVisible);
+      dockSidebar();
+    }
+  }
+  if (floating) {
+    if (side_->isVisible()) side_->raise();
+  }
+  updateSidebarInset();
+}
+
+void MainWindow::setSidebarVisible(bool visible, bool remember) {
+  if (remember) sidePreferred_ = visible;
+  toolbar_->setSidebarChecked(visible);
+  if (side_->isHidden() == !visible) {
+    if (remember) saveWorkspace();
+    return;
+  }
+  if (!visible && side_->isAncestorOf(QApplication::focusWidget())) focusActiveView();
+  finishSidebarMotion();
+  const bool motion = isVisible() && surfaceMotionEnabled();
+  // Away to the left edge, where it came from. Floating, it fades as it goes;
+  // docked, it slides out while the document takes its room back.
+  QPointer<QLabel> leaving;
+  if (!visible && motion && side_->isVisible()) {
+    if (sideFloating_) {
+      leaveSurface(side_, QPointF(-12, 0), theme::Elevation::Card);
+    } else {
+      leaving = new QLabel(body_);
+      leaving->setObjectName(QStringLiteral("sidebarGhost"));
+      leaving->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+      leaving->setPixmap(side_->grab());
+      leaving->setGeometry(side_->geometry());
+    }
+  }
+  side_->setVisible(visible);
+  if (leaving) {
+    const QRect from = leaving->geometry();
+    leaving->show();
+    leaving->raise();
+    runSidebarMotion(from.width(), 0, [leaving, from](qreal, int slot) {
+      if (leaving) leaving->move(slot - from.width(), from.y());
+    }, [leaving] { if (leaving) leaving->deleteLater(); });
+  }
+  if (visible) {
+    layoutSidebar();
+    if (sideFloating_) {
+      side_->raise();
+      side_->focusCurrent();
+    } else if (motion) {
+      // Docked, it slides in from the left edge as the document makes room.
+      bodyLayout_->removeWidget(side_);
+      side_->raise();
+      const int width = side_->width();
+      runSidebarMotion(0, width, [this, width](qreal, int slot) {
+        side_->setGeometry(slot - width, 0, width, body_->height());
+      }, [this] { dockSidebar(); });
+    }
+    sidebarShown();
+  }
+  positionSearchPanel();
+  if (remember) saveWorkspace();
+}
+
+QRect MainWindow::floatingSidebarRect() const {
+  const int inset = floatingToolbarInset();
+  return QRect(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
+}
+
+void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
+                                  std::function<void()> done) {
+  finishSidebarMotion();
+  if (!surfaceMotionEnabled() || !isVisible() || !body_->isVisible()) {
+    if (done) done();
+    return;
+  }
+  if (!sideSlot_) {
+    sideSlot_ = new QWidget(body_);
+    sideSlot_->setObjectName(QStringLiteral("sidebarSlot"));
+    sideSlot_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+  }
+  sideSlot_->setFixedWidth(slotFrom);
+  bodyLayout_->insertWidget(0, sideSlot_);
+  sideSlot_->show();
+  sideMotionDone_ = std::move(done);
+  auto* motion = new QVariantAnimation(this);
+  motion->setObjectName(QStringLiteral("sidebarMotion"));
+  motion->setDuration(kSurfaceMotionMs);
+  motion->setEasingCurve(surfaceEasing());
+  motion->setStartValue(0.0);
+  motion->setEndValue(1.0);
+  auto step = [this, slotFrom, slotTo, frame](qreal t) {
+    const int slot = qRound(slotFrom + (slotTo - slotFrom) * t);
+    if (sideSlot_) sideSlot_->setFixedWidth(slot);
+    bodyLayout_->activate();
+    if (frame) frame(t, slot);
+  };
+  connect(motion, &QVariantAnimation::valueChanged, this, [step](const QVariant& value) { step(value.toReal()); });
+  connect(motion, &QVariantAnimation::finished, this, [this] { finishSidebarMotion(); });
+  sideMotion_ = motion;
+  step(0);
+  motion->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void MainWindow::finishSidebarMotion() {
+  if (QVariantAnimation* motion = sideMotion_) {
+    sideMotion_.clear();
+    motion->stop();
+  }
+  if (sideSlot_ && bodyLayout_->indexOf(sideSlot_) >= 0) {
+    bodyLayout_->removeWidget(sideSlot_);
+    sideSlot_->hide();
+  }
+  if (auto done = std::exchange(sideMotionDone_, {})) done();
+  if (bodyLayout_) bodyLayout_->activate();
+}
+
+void MainWindow::sidebarShown() {
+  // The outline is only kept current while it is on screen.
+  if (applying_ || !outline_->isVisible()) return;
+  collectDraft(false);
+  refreshOutlineForDraft();
+  updateActiveHeading();
+}
+
+void MainWindow::toggleSidebar() {
+  if (modalOpen_) return;
+  setSidebarVisible(side_->isHidden(), true);
+}
+
+void MainWindow::showFiles(bool focus) {
+  if (modalOpen_) return;
+  side_->setCurrentTab(SidePanel::Files);
+  setSidebarVisible(true, true);
+  if (focus) fileTree_->focusTree();
+}
+
+void MainWindow::openFolder(const QString& path) {
+  const QFileInfo info(path);
+  if (path.isEmpty() || !info.isDir()) return;
+  closeSettings();
+  fileTree_->setRootPath(info.absoluteFilePath());
+  showFiles(false);
+  saveWorkspace();
+}
+
+void MainWindow::chooseFolder() {
+  if (modalOpen_) return;
+  QString folder;
+  {
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    QString start = fileTree_->rootPath();
+    if (start.isEmpty() && !documentPath_.isEmpty())
+      start = QFileInfo(FileTreePanel::normalizedPath(documentPath_)).absolutePath();
+    folder = QFileDialog::getExistingDirectory(this, ui::tr("打开文件夹"), start);
+  }
+  restoreFocusAfterDialog();
+  if (!folder.isEmpty()) openFolder(folder);
+}
+
+void MainWindow::openFromTree(const QString& path) {
+  if (path.isEmpty()) return;
+  if (sideFloating_) setSidebarVisible(false, false);
+  if (!documentPath_.isEmpty() && FileTreePanel::samePath(path, documentPath_)) return;
+  openPath(path, false, true);
+}
+
+void MainWindow::renameFromTree(const QString& path, const QString& newName) {
+  pendingRenames_.append({path, newName});
+  // Called from inside the rename field's key or focus handling: rename now if
+  // nothing is busy, but leave any dialog until that input event has finished.
+  runTreeWork(false);
+}
+
+void MainWindow::runTreeWork(bool showErrors) {
+  // A dialog, save, open or IME composition owns the session path right now.
+  // Keep the names the user typed and retry when that work ends.
+  while (!pendingRenames_.isEmpty() && !isBusy() && !exportJob_) {
+    const PendingRename next = pendingRenames_.first();
+    // Checked first, read only: a name that cannot be used or is taken is an
+    // error, never a question about links.
+    const QJsonObject inspected = bridge::inspectRename(next.path, next.name);
+    if (!inspected.value("ok").toBool()) {
+      pendingRenames_.removeFirst();
+      const QString message = inspected.value("message").toString();
+      if (!message.isEmpty()) pendingErrors_ << message;
+      continue;
+    }
+    // One plan per rename: one made while waiting for the input event to end
+    // is used again unless the index or the open document changed since.
+    const bool reuse = next.planned && next.revision == wikiIndex_->revision() && next.document == documentPath_;
+    const WikiRename plan = reuse ? next.plan : planWikiRename(renameMoves(inspected));
+    // A rename that asks about wiki links asks outside the input event.
+    if (!showErrors && (!plan.files.isEmpty() || plan.blocked > 0 || plan.unreachable > 0 ||
+                        plan.incomplete != WikiRename::Incomplete::None)) {
+      PendingRename& waiting = pendingRenames_.first();
+      waiting.plan = plan;
+      waiting.planned = true;
+      waiting.revision = wikiIndex_->revision();
+      waiting.document = documentPath_;
+      break;
+    }
+    pendingRenames_.removeFirst();
+    const QJsonObject result = renameWithPlan(next.path, next.name, plan);
+    const QString message = result.value("message").toString();
+    if (!result.value("ok").toBool() && !message.isEmpty()) pendingErrors_ << message;
+  }
+  // ask() refuses to stack dialogs, so an error waits for any open one to close.
+  if (showErrors) {
+    while (!pendingErrors_.isEmpty() && !modalOpen_) showError(pendingErrors_.takeFirst());
+    // A deletion asks first, so it runs outside the key or menu event that
+    // requested it, after the renames and errors queued before it.
+    if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !isBusy() &&
+        !exportJob_) {
+      deleteEntry(std::exchange(pendingDelete_, QString()));
+    }
+    if (!pendingMovePath_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() &&
+        pendingDelete_.isEmpty() && !isBusy() && !exportJob_) {
+      const QString directory = std::exchange(pendingMoveDirectory_, QString());
+      moveEntry(std::exchange(pendingMovePath_, QString()), directory);
+    }
+  }
+  if (pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && pendingDelete_.isEmpty() &&
+      pendingMovePath_.isEmpty()) {
+    treeWorkTimer_.stop();
+  } else if (!showErrors) {
+    QTimer::singleShot(0, this, [this] { runTreeWork(true); });
+  } else if (!treeWorkTimer_.isActive()) {
+    treeWorkTimer_.start();
+  }
+}
+
+void MainWindow::discardFreshFiles(bool keepCurrent) {
+  QStringList kept;
+  for (const QString& fresh : std::as_const(freshFiles_)) {
+    if (keepCurrent && FileTreePanel::samePath(fresh, documentPath_)) {
+      kept << fresh;
+      continue;
+    }
+    // The core removes it only while it is still an empty regular file.
+    bridge::removeEmptyMarkdown(fresh);
+    if (!QFileInfo::exists(fresh)) wikiIndex_->removePath(fresh);
+  }
+  freshFiles_ = kept;
+}
+
+void MainWindow::moveFromTree(const QString& path, const QString& directory) {
+  if (path.isEmpty() || directory.isEmpty()) return;
+  pendingMovePath_ = path;
+  pendingMoveDirectory_ = directory;
+  QTimer::singleShot(0, this, [this] { runTreeWork(true); });
+}
+
+void MainWindow::moveEntry(const QString& path, const QString& directory) {
+  // The warning counts links in the latest typing too.
+  if (!collectDraft()) return;
+  const QString draft = currentMarkdown();
+  const QJsonObject target = bridge::inspectMove(path, directory, documentPath_.isEmpty() ? nullptr : &draft);
+  if (!target.value("ok").toBool()) {
+    showError(target.value("message").toString());
+    return;
+  }
+  if (target.value("sameFolder").toBool()) return;
+  const bool folder = target.value("isDir").toBool();
+  const int links = target.value("relativeReferences").toInt();
+  // A folder moves together with what it links to inside it, so only files warn.
+  if (!folder && links > 0) {
+    QStringList examples;
+    for (const auto& value : target.value("examples").toArray()) examples << value.toString();
+    const QString destination =
+        QFileInfo(QFileInfo(FileTreePanel::normalizedPath(target.value("target").toString())).absolutePath()).fileName();
+    const QString message =
+        ui::tr("“%1”里有 %2 处用相对路径写的图片或链接，例如 %3。移到“%4”后，它们可能找不到。\n\n要继续移动吗？")
+            .arg(target.value("name").toString())
+            .arg(links)
+            .arg(examples.join(ui::tr("、")), destination);
+    if (ask(ui::tr("移动文件"), message, ui::tr("仍然移动"), ui::tr("取消")) != 2) return;
+  }
+  // The core's canonical paths, the same form as the index's root: links,
+  // junctions and /var -> /private/var name the entries the index holds.
+  const WikiRename plan = planWikiRename(renameMoves(target));
+  bool update = false;
+  // Links would have to spell the folder too: name the path inside the open
+  // folder, where the # [ ] or | is, not just the moved file's name.
+  const QString movedName = target.value("name").toString();
+  const QString spelled = folderRelative(WikiIndex::normalizedPath(target.value("target").toString()));
+  if (!confirmWikiPlan(plan, movedName, spelled.isEmpty() ? movedName : spelled, true, &update)) return;
+  // Windows refuses to move a folder the file panel is watching.
+  const QJsonObject result = runTreeMutation(folder, path, [&] { return bridge::moveEntry(path, directory); });
+  if (!result.value("ok").toBool()) {
+    showError(result.value("message").toString());
+    return;
+  }
+  // A new file the user moved is theirs to keep, as after a rename.
+  pruneFreshFiles(path, target.value("path").toString());
+  // The index first: the session's new path then counts its backlinks at once.
+  wikiIndex_->applyMoves(plan.moves);
+  retargetSessionPath(result.value("sessionPath").toString());
+  if (update) applyWikiRename(plan);
+  wikiIndex_->refresh();
+}
+
+void MainWindow::deleteFromTree(const QString& path) {
+  if (path.isEmpty()) return;
+  // A newer request replaces one that is still waiting.
+  pendingDelete_ = path;
+  QTimer::singleShot(0, this, [this] { runTreeWork(true); });
+}
+
+void MainWindow::deleteEntry(const QString& path) {
+  // dirty_ must include the latest typing before the prompt mentions it.
+  if (!collectDraft()) return;
+  const QJsonObject target = bridge::inspectDelete(path);
+  if (!target.value("ok").toBool()) {
+    showError(target.value("message").toString());
+    return;
+  }
+  const QString name = target.value("name").toString();
+  const bool folder = target.value("isDir").toBool();
+  const bool closes = target.value("containsSession").toBool() && !documentPath_.isEmpty();
+  const bool unsaved = closes && dirty_;
+  // Settings > Editing: deleting may skip the recycle bin, after this one prompt.
+  const bool permanent = !preferences_.moveToTrash;
+  QString message;
+  if (permanent) {
+    message = folder ? ui::tr("要永久删除文件夹“%1”及其中的全部内容吗？文件列表里不显示的其他文件（例如图片）也会一起删除。").arg(name)
+                     : ui::tr("要永久删除“%1”吗？").arg(name);
+    message += ui::tr("删除后无法恢复。");
+  } else {
+    message = folder
+        ? ui::trTrash("要把文件夹“%1”及其中的全部内容移到回收站吗？文件列表里不显示的其他文件（例如图片）也会一起删除。").arg(name)
+        : ui::trTrash("要把“%1”移到回收站吗？").arg(name);
+    message += ui::trTrash("之后可以从回收站还原。");
+  }
+  if (unsaved) message += ui::tr("\n\n当前文档有未保存的更改，删除后这些更改会丢失。");
+  else if (closes) message += ui::tr("\n\n当前打开的文档会被关闭。");
+  const QString title = folder ? ui::tr("删除文件夹") : ui::tr("删除文件");
+  const QString primary = unsaved ? ui::tr("放弃更改并删除") : permanent ? ui::tr("永久删除") : ui::tr("删除");
+  if (ask(title, message, primary, ui::tr("取消"), true) != 2) return;
+  QJsonObject result = removeEntry(path, permanent);
+  if (!result.value("ok").toBool() && result.value("code").toString() == QStringLiteral("RECYCLE_UNAVAILABLE")) {
+    const QString again = ui::trTrash("“%1”所在的位置不支持回收站，或者内容太大，回收站放不下。\n\n"
+                                      "要永久删除吗？永久删除后无法恢复。").arg(name);
+    if (ask(ui::trTrash("无法移到回收站"), again, ui::tr("永久删除"), ui::tr("取消"), true) != 2) {
+      return;
+    }
+    result = removeEntry(path, true);
+  }
+  if (!result.value("ok").toBool()) showError(result.value("message").toString());
+}
+
+QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
+  QJsonObject result;
+  {
+    // The shell may dispatch window messages while it works. Nothing may save,
+    // open or prompt meanwhile: the core holds the session lock.
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    result = runTreeMutation(QFileInfo(path).isDir(), QString(),
+                             [&] { return bridge::deleteEntry(path, permanent); });
+  }
+  if (!result.value("ok").toBool()) return result;
+  pruneFreshFiles(path, result.value("path").toString());
+  // The core's canonical path is the form the index holds; the panel's too.
+  const QString removed = result.value("path").toString();
+  if (!removed.isEmpty()) wikiIndex_->removePath(removed);
+  wikiIndex_->removePath(path);
+  wikiIndex_->refresh();
+  if (result.value("closedSession").toBool()) closeDeletedDocument();
+  return result;
+}
+
+void MainWindow::closeDeletedDocument() {
+  // The core already closed the session; only the view is left to reset.
+  QScopedValueRollback<bool> applying(applying_, true);
+  wikiReveal_ = WikiReveal();
+  resetSessionState();
+  setDocumentFields();
+  documentView_->setEmptyState();
+  sourceView_->setMarkdown(QString());
+  refreshOutline(QJsonObject());
+  refreshIdentity();
+  rememberLastFile();
+  refreshBacklinks();
+}
+
+void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& fileName,
+                                       bool trackFresh, bool sourceMode) {
+  afterConfirmedSwitch([this, directory, fileName, trackFresh, sourceMode](quint64) {
+    const QJsonObject result = bridge::createMarkdown(directory, fileName);
+    if (!result.value("ok").toBool()) {
+      showError(result.value("message").toString());
+      return;
+    }
+    const QString path = result.value("path").toString();
+    const QString real = result.value("realPath").toString(path);
+    wikiIndex_->updateFile(real);
+    if (trackFresh) {
+      // Removed again if it is left empty: switched away from, not opened, or closed.
+      freshFiles_ << real;
+      pendingTreeRename_ = path;
+      pendingTreeRenameReal_ = real;
+    }
+    // The switch was confirmed above, so open it directly, as chooseFile() does.
+    startOpenFile(path, sourceMode);
+  });
+}
+
+void MainWindow::createFileIn(const QString& directory) {
+  if (directory.isEmpty()) return;
+  // Ask before anything touches the disk: a declined switch leaves no file.
+  createAndOpenMarkdown(directory, QString(), true, false);
+}
+

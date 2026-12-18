@@ -27,12 +27,19 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/bridge.cpp \
         $$PWD/../src/code_highlight.cpp \
         $$PWD/../src/document_view.cpp \
+        $$PWD/../src/document_view_build.cpp \
+        $$PWD/../src/document_view_edit.cpp \
+        $$PWD/../src/document_view_export.cpp \
+        $$PWD/../src/document_view_math.cpp \
+        $$PWD/../src/document_view_serialize.cpp \
+        $$PWD/../src/document_view_wiki.cpp \
         $$PWD/../src/document_accessibility.cpp \
         $$PWD/../src/remote_images.cpp
     HEADERS += \
         $$PWD/../src/bridge.h \
         $$PWD/../src/code_highlight.h \
         $$PWD/../src/document_view.h \
+        $$PWD/../src/document_view_internal.h \
         $$PWD/../src/document_accessibility.h \
         $$PWD/../src/image_decode.h \
         $$PWD/../src/remote_images.h \
