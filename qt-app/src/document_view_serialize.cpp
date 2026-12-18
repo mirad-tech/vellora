@@ -1,0 +1,614 @@
+#include "document_view.h"
+#include "document_view_internal.h"
+
+#include <QCryptographicHash>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QMap>
+#include <QPair>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStringList>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextFragment>
+#include <QTextTable>
+#include <QVector>
+#include <algorithm>
+#include <utility>
+
+using namespace docview;
+
+namespace {
+
+// A `$` in edited text is written as kPendingDollar first; resolveDollars()
+// then escapes only those that could pair into `$...$` math, so ordinary
+// prices ("$5 and $10") stay as written.
+constexpr QChar kPendingDollar(0xE0FF);
+
+QString escapedText(const QString& text, bool pendingDollars = false) {
+  QString out;
+  for (QChar c : text) {
+    if (c == QLatin1Char('$') && pendingDollars) { out += kPendingDollar; continue; }
+    if (c == '&') out += QStringLiteral("&amp;");
+    else if (c == '<') out += QStringLiteral("&lt;");
+    else if (c == '>') out += QStringLiteral("&gt;");
+    else {
+      if (QStringLiteral("\\`*_[]~$").contains(c)) out += QLatin1Char('\\');
+      out += c;
+    }
+  }
+  return out;
+}
+
+// A paragraph that is one display formula keeps its own lines: `$$`, the TeX,
+// `$$`, never the paragraph line escaping (a TeX line may start with `-`).
+QString displayMathMarkdown(const QTextFormat& format) {
+  const QString source = format.stringProperty(MathSourceProperty);
+  if (!source.isEmpty()) return source;
+  return QStringLiteral("$$\n") + format.stringProperty(MathTexProperty).trimmed() + QStringLiteral("\n$$");
+}
+
+// Mirrors pulldown-cmark: `$` opens math before a non-space character and
+// closes it after one. Next to a formula every such `$` is escaped.
+QString resolveDollars(QString text, bool besideMath) {
+  QVector<int> pending;
+  for (int i = 0; i < text.size(); ++i) if (text.at(i) == kPendingDollar) pending.append(i);
+  if (pending.isEmpty()) return text;
+  const auto opener = [&](int i) { return i + 1 < text.size() && !text.at(i + 1).isSpace(); };
+  const auto closer = [&](int i) { return i > 0 && !text.at(i - 1).isSpace(); };
+  QVector<bool> escape(pending.size(), false);
+  for (int k = 0; k < pending.size(); ++k) {
+    const int at = pending.at(k);
+    bool pairs = besideMath && (opener(at) || closer(at));
+    for (int j = k + 1; !pairs && j < pending.size(); ++j) pairs = opener(at) && closer(pending.at(j));
+    for (int j = 0; !pairs && j < k; ++j) pairs = closer(at) && opener(pending.at(j));
+    escape[k] = pairs;
+  }
+  for (int k = pending.size() - 1; k >= 0; --k)
+    text.replace(pending.at(k), 1, escape.at(k) ? QStringLiteral("\\$") : QStringLiteral("$"));
+  return text;
+}
+
+QString paragraphMarkdown(QString text) {
+  if (text.isEmpty()) return QStringLiteral("&nbsp;");
+  // Match the baseline SafeParagraph exporter: inline marks have already been
+  // escaped, but every physical line must also be protected from block syntax.
+  // Encoding indentation preserves the actual spaces/tabs without turning an
+  // ordinary edited paragraph into an indented code block on its next open.
+  static const QRegularExpression punctuation(QStringLiteral(R"(^([ \t]{0,3})([#>+=|:\-]))"));
+  static const QRegularExpression ordered(QStringLiteral(R"(^([ \t]{0,3}\d+)([.)]))"));
+  QStringList lines = text.split(QLatin1Char('\n'));
+  for (QString& line : lines) {
+    const auto mark = punctuation.match(line);
+    const auto number = ordered.match(line);
+    if (mark.hasMatch()) line.insert(mark.capturedStart(2), QLatin1Char('\\'));
+    else if (number.hasMatch()) line.insert(number.capturedStart(2), QLatin1Char('\\'));
+    int indent = 0;
+    QString encoded;
+    while (indent < line.size() && (line.at(indent) == QLatin1Char(' ') || line.at(indent) == QLatin1Char('\t'))) {
+      encoded += line.at(indent) == QLatin1Char(' ') ? QStringLiteral("&#32;") : QStringLiteral("&#9;");
+      ++indent;
+    }
+    if (indent) line.replace(0, indent, encoded);
+  }
+  return lines.join(QLatin1Char('\n'));
+}
+QString destination(QString text) {
+  text.replace('&', QStringLiteral("&amp;"));
+  text.replace('\\', QStringLiteral("\\\\"));
+  text.replace('(', QStringLiteral("\\("));
+  text.replace(')', QStringLiteral("\\)"));
+  text.replace(' ', QStringLiteral("%20"));
+  text.replace('\t', QStringLiteral("%09"));
+  text.replace('\n', QStringLiteral("%0A"));
+  return text;
+}
+QString titleSuffix(QString title) {
+  if (title.isEmpty()) return {};
+  title.replace('&', QStringLiteral("&amp;"));
+  title.replace('\\', QStringLiteral("\\\\"));
+  title.replace('"', QStringLiteral("\\\""));
+  return QStringLiteral(" \"") + title + QStringLiteral("\"");
+}
+QString referenceMarkdown(const QString& text, const QJsonObject& reference) {
+  const QString kind = reference.value("kind").toString();
+  const QString head = QLatin1Char('[') + text + QLatin1Char(']');
+  if (text == reference.value("textSource").toString()) {
+    if (kind == "shortcut") return head;
+    if (kind == "collapsed") return head + QStringLiteral("[]");
+  }
+  return head + QLatin1Char('[') + reference.value("label").toString() + QLatin1Char(']');
+}
+QString wrapMark(const QString& text, const QString& delimiter) {
+  int begin=0,end=text.size();
+  while(begin<end && text.at(begin).isSpace()) ++begin;
+  while(end>begin && text.at(end-1).isSpace()) --end;
+  if(begin==end) return text;
+  return text.left(begin)+delimiter+text.mid(begin,end-begin)+delimiter+text.mid(end);
+}
+
+QString minFence(const QString& text, QChar ch, int minimum) {
+  int length = minimum, run = 0;
+  for (QChar c : text) {
+    run = c == ch ? run + 1 : 0;
+    length = qMax(length, run + 1);
+  }
+  return QString(length, ch);
+}
+
+QString fenced(QString text, QString language) {
+  text.replace(QChar::LineSeparator, QLatin1Char('\n'));
+  language.replace(QRegularExpression(QStringLiteral("[\r\n]")), QStringLiteral(" "));
+  const QChar ch = language.contains('`') ? QLatin1Char('~') : QLatin1Char('`');
+  const QString fence = minFence(text, ch, 3);
+  return fence + (language.startsWith(ch) ? QStringLiteral(" ") : QString()) + language +
+         QLatin1Char('\n') + text + (text.isEmpty() || text.endsWith(QLatin1Char('\n')) ? QString() : QStringLiteral("\n")) + fence;
+}
+
+QString inlineLinkMarkdown(const QString& label, const QString& href, const QString& title, bool isImage = false) {
+  return (isImage ? QStringLiteral("![") : QStringLiteral("[")) + label + QStringLiteral("](") +
+         destination(href) + titleSuffix(title) + QLatin1Char(')');
+}
+
+template <typename Fn>
+bool anyPlanNode(const QJsonObject& node, Fn&& predicate) {
+  if (predicate(node)) return true;
+  return !forEachPlanChild(node, [&](const QJsonObject& child) { return !anyPlanNode(child, predicate); });
+}
+
+template <typename Fn>
+void walkPlanNodes(const QJsonArray& nodes, Fn&& visitor) {
+  auto walk = [&](auto& self, const QJsonObject& node) -> void {
+    visitor(node);
+    forEachPlanChild(node, [&](const QJsonObject& child) { self(self, child); return true; });
+  };
+  for (const auto& value : nodes) walk(walk, value.toObject());
+}
+
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Qt QTextDocument -> Markdown segment serializer
+//
+// Responsibility boundary vs Rust `md/src/export.rs`:
+// - `DocumentView` edits live directly in Qt's `QTextDocument` (blocks, char
+//   format properties, `QTextTable` cells, inline image atoms, and reference
+//   fingerprints) rather than mutating a Rust `vellora_md::Document` AST per
+//   keystroke.
+// - `inlineMarkdown` serializes a single `QTextBlock`'s inline fragments (marks,
+//   soft/hard breaks, code spans, inline/reference links, and image atoms),
+//   reusing authored `textSource` / `altSource` when fingerprints still match.
+// - `serializeNode` / `serializeFlatSegment` / `serializeSegment` reconstruct
+//   Markdown only for segments dirtied in `QTextDocument`. `pendingEdits()`
+//   compares each dirty segment against `baselineSegments_` and sends changed
+//   `(segment, markdown)` pairs to `bridge::spliceSegments` (`vellora_splice_text`
+//   -> `vellora_md::splice_markdown`), which splices those strings directly into
+//   the baseline file's byte ranges without invoking `md/src/export.rs`.
+// - Rust's `md/src/export.rs` instead serializes `vellora_md::Block` ASTs for
+//   `PreservedMarkdown`, Rust-side AST edits, and golden/fidelity verification.
+// ---------------------------------------------------------------------------
+QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
+  QString out;
+  bool besideMath = false;
+  QVector<QPair<QString,QTextCharFormat>> runs;
+  auto sameMarks=[](const QTextCharFormat& a,const QTextCharFormat& b) {
+    for(int property:{InlineCodeProperty,MarkBoldProperty,MarkItalicProperty,MarkStrikeProperty,SoftBreakProperty,ListMarkerProperty})
+      if(a.boolProperty(property)!=b.boolProperty(property)) return false;
+    return a.isAnchor()==b.isAnchor() && a.anchorHref()==b.anchorHref() && a.stringProperty(LinkTitleProperty)==b.stringProperty(LinkTitleProperty) &&
+        a.property(LinkReferenceProperty)==b.property(LinkReferenceProperty);
+  };
+  for (auto iterator = block.begin(); !iterator.atEnd(); ++iterator) {
+    const auto fragment=iterator.fragment();
+    if(!fragment.isValid())continue;
+    const auto format=fragment.charFormat();
+    if(!runs.isEmpty() && !format.hasProperty(ImageSourceProperty) && !runs.last().second.hasProperty(ImageSourceProperty) &&
+       !isMathFormat(format) && !isMathFormat(runs.last().second) && sameMarks(format,runs.last().second))
+      runs.last().first+=fragment.text();
+    else runs.append({fragment.text(),format});
+  }
+  // A wiki link is written back as authored while it shows what it showed:
+  // `[[` + its inner text + `]]`. Edited text becomes the alias. Marks around
+  // it stay outside the brackets, where they were written.
+  const bool inTable = block.blockFormat().hasProperty(TableRowProperty);
+  QJsonObject activeWiki;
+  QString wikiText;
+  QTextCharFormat wikiFormat;
+  const auto flushWiki = [&] {
+    if (activeWiki.isEmpty()) return;
+    const QString shown = wikiText;
+    // The table writer escapes every `|` itself.
+    const QString inner = wikiInnerAsShown(activeWiki.toVariantMap(), shown, inTable);
+    QString text = shown.isEmpty() ? QString() : QStringLiteral("[[") + inner + QStringLiteral("]]");
+    if (!text.isEmpty()) {
+      if (wikiFormat.boolProperty(MarkBoldProperty)) text = wrapMark(text, QStringLiteral("**"));
+      if (wikiFormat.boolProperty(MarkItalicProperty)) text = wrapMark(text, QStringLiteral("*"));
+      if (wikiFormat.boolProperty(MarkStrikeProperty)) text = wrapMark(text, QStringLiteral("~~"));
+    }
+    out += text;
+    activeWiki = QJsonObject();
+    wikiText.clear();
+  };
+  QString referenceText, referenceHref;
+  QByteArray currentReferenceFingerprint;
+  QJsonObject activeReference;
+  const auto flushReference = [&] {
+    if (!activeReference.isEmpty()) {
+      const auto original = originalReferenceFingerprints_.constFind(referenceKey(activeReference, block.blockFormat().intProperty(NodeProperty)));
+      const QString label = original != originalReferenceFingerprints_.cend() && original.value() == QCryptographicHash::hash(currentReferenceFingerprint, QCryptographicHash::Sha256)
+          ? activeReference.value("textSource").toString() : referenceText;
+      out += referenceMarkdown(label, activeReference);
+    }
+    currentReferenceFingerprint.clear();
+    referenceText.clear(); referenceHref.clear(); activeReference = QJsonObject();
+  };
+  for (const auto& run : runs) {
+    QString text = run.first;
+    const QTextCharFormat format = run.second;
+    if (text.isEmpty() || format.boolProperty(ListMarkerProperty)) continue;
+    if (isWikiLinkFormat(format)) {
+      const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
+      if (reference != activeWiki) {
+        flushReference();
+        flushWiki();
+        activeWiki = reference;
+        wikiFormat = format;
+      }
+      wikiText += text;
+      continue;
+    }
+    flushWiki();
+    const bool code = format.boolProperty(InlineCodeProperty);
+    // Visual heading/table weight is not an inline Markdown mark.
+    const bool bold = format.boolProperty(MarkBoldProperty);
+    const bool italic = format.boolProperty(MarkItalicProperty);
+    const bool strike = format.boolProperty(MarkStrikeProperty);
+    const QString href = format.anchorHref();
+    if (isMathFormat(format)) {
+      // Identical adjacent formulas may share one fragment: one per object.
+      // Text typed with the formula's format (a line break after it) is text.
+      const QString markdown = mathMarkdown(format, block.blockFormat().hasProperty(TableRowProperty));
+      besideMath = true;
+      QString spelled;
+      for (QChar character : text) {
+        if (character == QChar::ObjectReplacementCharacter) spelled += markdown;
+        else if (character == QChar::LineSeparator) spelled += QStringLiteral("  \n");
+        else if (character == QChar::ParagraphSeparator) spelled += QLatin1Char('\n');
+        else spelled += escapedText(QString(character), true);
+      }
+      text = spelled;
+    } else if (format.hasProperty(ImageSourceProperty)) {
+      const QString alt = format.hasProperty(ImageAltSourceProperty) &&
+          format.stringProperty(ImageAltProperty) == format.stringProperty(ImageAltOriginalProperty)
+          ? format.stringProperty(ImageAltSourceProperty) : escapedText(format.stringProperty(ImageAltProperty));
+      const QJsonObject reference = QJsonObject::fromVariantMap(format.property(ImageReferenceProperty).toMap());
+      const QString imageMarkdown = reference.isEmpty()
+          ? inlineLinkMarkdown(alt, format.stringProperty(ImageSourceProperty),
+                               format.stringProperty(ImageTitleProperty), true)
+          : QLatin1Char('!') + referenceMarkdown(alt, reference);
+      // QTextDocument may merge adjacent identical image atoms into one format
+      // fragment. Serialize every object, not just every fragment, and retain
+      // any ordinary text rather than silently treating it as image metadata.
+      text = escapedText(text, true);
+      text.replace(QString(QChar::ObjectReplacementCharacter), imageMarkdown);
+    } else if (code) {
+      const QString fence = minFence(text, QLatin1Char('`'), 1);
+      const bool pad = text.startsWith('`') || text.endsWith('`') ||
+                       (text.startsWith(' ') && text.endsWith(' ') && !text.trimmed().isEmpty());
+      text = fence + (pad ? " " : "") + text + (pad ? " " : "") + fence;
+    } else {
+      text = escapedText(text, true);
+      text.replace(QChar::LineSeparator, format.boolProperty(SoftBreakProperty) ?
+                   QStringLiteral("\n") : QStringLiteral("  \n"));
+      text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    }
+    if (bold) text = wrapMark(text, QStringLiteral("**"));
+    if (italic) text = wrapMark(text, QStringLiteral("*"));
+    if (strike) text = wrapMark(text, QStringLiteral("~~"));
+    const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
+    if (format.isAnchor() && !reference.isEmpty()) {
+      if (activeReference != reference || referenceHref != href) {
+        flushReference(); activeReference = reference; referenceHref = href;
+      }
+      referenceText += text;
+      currentReferenceFingerprint += referenceFingerprint(run.first, format);
+    } else {
+      flushReference();
+      if (format.isAnchor()) text = inlineLinkMarkdown(text, href, format.stringProperty(LinkTitleProperty));
+      out += text;
+    }
+  }
+  flushReference();
+  flushWiki();
+  return resolveDollars(out, besideMath);
+}
+
+QString DocumentView::serializeNode(const QJsonObject& node) const {
+  const QString type = node.value("type").toString();
+  const int id = node.value("nodeId").toInt(-1);
+  if (type == "raw" && node.value("hidden").toBool()) return node.value("text").toString();
+  if (type == "quote") {
+    QStringList children;
+    for (const auto& child : node.value("blocks").toArray()) {
+      const QString text = serializeNode(child.toObject());
+      if (!text.isEmpty()) children.append(text);
+    }
+    if (children.isEmpty()) return {};
+    QString result = children.join(QStringLiteral("\n\n"));
+    // An edited callout's first line comes back escaped (\[!NOTE\]); keep the marker.
+    static const QRegularExpression escapedCallout(
+        QStringLiteral("^\\\\\\[!(note|tip|important|warning|caution)\\\\\\](?=[+-]?(?:\\s|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    result.replace(escapedCallout, QStringLiteral("[!\\1]"));
+    result.replace(QStringLiteral("\n"), QStringLiteral("\n> "));
+    return QStringLiteral("> ") + result;
+  }
+  if (type == "list") {
+    QStringList items;
+    const bool ordered = node.value("ordered").toBool();
+    int number = node.value("start").toInt(1);
+    const QString delimiter = node.value("delimiter").toString(QStringLiteral("."));
+    for (const auto& item : node.value("items").toArray()) {
+      QString text;
+      for (const auto& child : item.toArray()) {
+        const QString part = serializeNode(child.toObject());
+        if (part.isEmpty()) continue;
+        if (!text.isEmpty()) text += child.toObject().value("type").toString() == "list" ? QStringLiteral("\n") : QStringLiteral("\n\n");
+        text += part;
+      }
+      if (text.isEmpty()) {
+        // Preserve a still-present empty item, but never resurrect deleted nodes.
+        auto isLive = [this](const QJsonObject& child) {
+          const int childId = child.value("nodeId").toInt(-1);
+          for (const auto& block : nodeBlocks_.value(childId))
+            if (block.isValid() && block.blockFormat().intProperty(NodeProperty) == childId &&
+                block.blockFormat().hasProperty(ListDepthProperty)) return true;
+          return false;
+        };
+        bool present = false;
+        for (const auto& child : item.toArray()) if (anyPlanNode(child.toObject(), isLive)) { present = true; break; }
+        if (!present) continue;
+      }
+      auto nextMarker = [&] {
+        return ordered ? QString::number(number++) + delimiter + QLatin1Char(' ') : QStringLiteral("- ");
+      };
+      const QString marker = nextMarker();
+      text.replace(QStringLiteral("\n"), QLatin1Char('\n') + QString(marker.size(), QLatin1Char(' ')));
+      const QStringList splits = text.split(QChar(0xFDD0));
+      for (int split = 0; split < splits.size(); ++split) {
+        items.append((split == 0 ? marker : nextMarker()) + splits.at(split));
+      }
+    }
+    return items.join(node.value("loose").toBool() ? QStringLiteral("\n\n") : QStringLiteral("\n"));
+  }
+  if (type == "table") {
+    QMap<QPair<int, int>, QStringList> cells;
+    int maxRow = -1, maxColumn = -1;
+    for (const QTextBlock& block : nodeBlocks_.value(id)) {
+      const QTextBlockFormat format = block.blockFormat();
+      if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id ||
+          !format.hasProperty(TableRowProperty)) continue;
+      const int row = format.intProperty(TableRowProperty), column = format.intProperty(TableColumnProperty);
+      QString text = inlineMarkdown(block);
+      text.replace(QStringLiteral("  \n"), QStringLiteral("<br>"));
+      text.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+      text.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+      cells[{row, column}].append(text);
+      maxRow = qMax(maxRow, row); maxColumn = qMax(maxColumn, column);
+    }
+    if (maxRow < 0) return {};
+    QStringList lines;
+    for (int row = 0; row <= maxRow; ++row) {
+      QStringList values;
+      for (int col = 0; col <= maxColumn; ++col) values.append(cells.value({row, col}).join(QStringLiteral("<br>")));
+      lines.append(QStringLiteral("| ") + values.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+      if (row == 0) {
+        values.clear();
+        const QJsonArray align = node.value("align").toArray();
+        for (int col = 0; col <= maxColumn; ++col) {
+          const QString a = col < align.size() ? align.at(col).toString() : QString();
+          values.append(a == "left" ? ":---" : a == "center" ? ":---:" : a == "right" ? "---:" : "---");
+        }
+        lines.append(QStringLiteral("| ") + values.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+      }
+    }
+    return lines.join(QLatin1Char('\n'));
+  }
+  QStringList parts;
+  for (const QTextBlock& block : nodeBlocks_.value(id)) {
+    const QTextBlockFormat format = block.blockFormat();
+    if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id) continue;
+    const QString text = serializeBlockBody(block);
+    if (format.boolProperty(NewListItemProperty) && !parts.isEmpty()) {
+      parts.last() += QChar(0xFDD0) + text;
+    } else parts.append(text);
+  }
+  return parts.join(QStringLiteral("\n\n"));
+}
+
+// The front matter table back to its source: each row is its line, the shown
+// key and value with the separator, quotes and trailing blanks kept aside.
+QString DocumentView::frontMatterMarkdown(int segment) const {
+  QMap<int, QPair<QString, QString>> cells;
+  QMap<int, QTextBlockFormat> pieces;
+  QString open, close;
+  for (const QTextBlock& block : segmentBlocks_.value(segment)) {
+    if (!isFrontMatterCell(block)) continue;
+    const auto format = block.blockFormat();
+    const int row = format.intProperty(TableRowProperty);
+    QString text = block.text();
+    text.replace(QChar::LineSeparator, QLatin1Char(' '));
+    (format.intProperty(TableColumnProperty) == 0 ? cells[row].first : cells[row].second) += text;
+    if (format.intProperty(TableColumnProperty) == 1 || !pieces.contains(row)) pieces[row] = format;
+    open = format.stringProperty(FrontMatterOpenProperty);
+    close = format.stringProperty(FrontMatterCloseProperty);
+  }
+  QStringList lines{open};
+  for (auto it = cells.cbegin(); it != cells.cend(); ++it) {
+    const auto format = pieces.value(it.key());
+    QString separator = format.stringProperty(FrontMatterSeparatorProperty);
+    const QString quote = format.stringProperty(FrontMatterQuoteProperty);
+    const QString keyQuote = format.stringProperty(FrontMatterKeyQuoteProperty);
+    const QString& key = it.value().first;
+    const QString& value = it.value().second;
+    // What the reader typed is written as YAML that reads back the same: in
+    // the line's own quotes (escaped where needed), as plain text where plain
+    // YAML keeps it, and in double quotes otherwise. Untouched rows and
+    // harmless edits keep every authored byte.
+    const QString keyText = formatYamlScalar(key, keyQuote, true);
+    const QString valueText = formatYamlScalar(value, quote, false);
+    // A value typed after a bare `key:` needs the space YAML requires.
+    if (separator == QStringLiteral(":") && !valueText.isEmpty()) separator += QLatin1Char(' ');
+    lines.append(keyText + separator + valueText + format.stringProperty(FrontMatterTrailProperty));
+  }
+  return lines.join(QLatin1Char('\n')) + close;
+}
+
+QString DocumentView::serializeSegment(int segment) const {
+  for (const QTextBlock& block : segmentBlocks_.value(segment))
+    if (isFrontMatterCell(block)) return frontMatterMarkdown(segment);
+  const QJsonObject model = segmentModels_.value(segment);
+  if (model.value("type").toString() == "raw" && model.value("hidden").toBool()) {
+    QString original = model.value("text").toString();
+    const QString appended = serializeFlatSegment(segment);
+    if (!appended.isEmpty()) {
+      if (!original.endsWith(QLatin1Char('\n'))) original += QLatin1Char('\n');
+      if (!original.endsWith(QStringLiteral("\n\n"))) original += QLatin1Char('\n');
+      original += appended;
+    }
+    return original;
+  }
+  const auto blocks = segmentBlocks_.value(segment);
+  for (const QTextBlock& block : blocks)
+    if (block.blockFormat().boolProperty(StructureChangedProperty)) return serializeFlatSegment(segment);
+  for (const QTextBlock& block : blocks) {
+    if (!block.blockFormat().boolProperty(FlattenProperty)) continue;
+    if (block.text().isEmpty() && !block.next().isValid()) return {};
+    return serializeNode(QJsonObject{{"type", "paragraph"}, {"nodeId", block.blockFormat().intProperty(NodeProperty)}});
+  }
+  return serializeNode(model);
+}
+
+QVector<QPair<int, QString>> DocumentView::pendingEdits() const {
+  QVector<QPair<int, QString>> edits;
+  for (int segment : dirtySegments_) {
+    const QString markdown = serializeSegment(segment);
+    if (markdown != baselineSegments_.value(segment)) edits.append({segment, markdown});
+  }
+  std::sort(edits.begin(), edits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  return edits;
+}
+
+
+QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
+  const auto format = block.blockFormat();
+  const int role = format.intProperty(RoleProperty);
+  QString out;
+  if (role == RoleCode) {
+    const QString text = blockTextWithNewlines(block);
+    out = format.boolProperty(RawProperty) ? text : fenced(text, format.stringProperty(CodeLanguageProperty));
+  } else if (role == RoleRule) {
+    out = QStringLiteral("---");
+  } else {
+    const QTextFragment only = singleMathFragment(block);
+    const QString text = inlineMarkdown(block);
+    if (only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) && role == RoleBody &&
+        !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty))
+      out = displayMathMarkdown(only.charFormat());
+    else if (role == RoleHeading)
+      out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
+    else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))
+      out = paragraphMarkdown(text);
+    else
+      out = text;
+  }
+  if (format.hasProperty(TaskCheckedProperty))
+    out.prepend(format.boolProperty(TaskCheckedProperty) ? QStringLiteral("[x] ") : QStringLiteral("[ ] "));
+  return out;
+}
+
+
+QString DocumentView::serializeFlatSegment(int segment) const {
+  QHash<int, QJsonObject> nodes;
+  walkPlanNodes(modelTree_, [&](const QJsonObject& node) { nodes.insert(node.value("nodeId").toInt(-1), node); });
+  QSet<int> tables;
+  QString output;
+  bool previousList = false;
+  bool previousLoose = false;
+  QHash<int,int> numbers;
+  QHash<int,int> markerWidths;
+  int previousDepth=-1;
+  for (const QTextBlock& block : segmentBlocks_.value(segment)) {
+    const auto format=block.blockFormat(); const int role=format.intProperty(RoleProperty);
+    const int nodeId=format.intProperty(NodeProperty); const auto node=nodes.value(nodeId);
+    const bool list=format.hasProperty(ListNumberProperty) || role==RoleListItem;
+    // Backspace on an emptied item's marker leaves an empty paragraph where the
+    // item was until the next Backspace joins the lines. Saved as is, it became
+    // a lone "&nbsp;" line: between two items it split the list, and for the
+    // first or last item it stayed above or below the list. Leave it out
+    // whenever an item of the same quote depth sits right beside it.
+    if (role == RoleBody && !list && !format.hasProperty(ListDepthProperty) && block.text().isEmpty()) {
+      const auto listNeighbour = [this, &block, segment](const QTextBlock& other) {
+        return other.isValid() && segmentOf(other) == segment && other.blockFormat().intProperty(RoleProperty) == RoleListItem &&
+               other.blockFormat().intProperty(QuoteDepthProperty) == block.blockFormat().intProperty(QuoteDepthProperty);
+      };
+      if (listNeighbour(block.previous()) || listNeighbour(block.next())) continue;
+    }
+    QString text;
+    if (node.value("type").toString()=="table") {
+      if(tables.contains(nodeId)) continue; tables.insert(nodeId); text=serializeNode(node);
+    } else {
+      text = serializeBlockBody(block);
+    }
+    // Merge quote ancestors at the list level where each was entered. Putting
+    // all quote markers outside the list changes `- > text` into `> - text`.
+    const int depth = format.hasProperty(ListDepthProperty) ? format.intProperty(ListDepthProperty) : -1;
+    QString marker;
+    if (list) {
+      if (depth <= previousDepth) {
+        for (int key : numbers.keys()) if (key > depth) numbers.remove(key);
+        for (int key : markerWidths.keys()) if (key > depth) markerWidths.remove(key);
+      }
+      marker = QStringLiteral("- ");
+      if (format.boolProperty(ListOrderedProperty)) {
+        const int number = numbers.contains(depth) ? numbers.value(depth) : format.intProperty(ListNumberProperty);
+        numbers[depth] = number + 1;
+        marker = QString::number(number) + (format.stringProperty(ListDelimiterProperty).isEmpty() ? QStringLiteral(".") : format.stringProperty(ListDelimiterProperty)) + QLatin1Char(' ');
+      }
+      markerWidths[depth] = marker.size();
+      previousDepth = depth;
+    }
+    QString prefix, continuation;
+    const int quotes = format.intProperty(QuoteDepthProperty);
+    const QVariantList quoteInsets = format.property(QuoteListInsetsProperty).toList();
+    int quoteIndex = 0;
+    for (int level = 0; level <= depth + 1; ++level) {
+      while (quoteIndex < quotes &&
+             (quoteIndex >= quoteInsets.size() || quoteInsets.at(quoteIndex).toInt() / 24 <= level)) {
+        prefix += QStringLiteral("> ");
+        continuation += QStringLiteral("> ");
+        ++quoteIndex;
+      }
+      if (level <= depth) {
+        const QString indent(markerWidths.value(level, 2), QLatin1Char(' '));
+        prefix += list && level == depth ? marker : indent;
+        continuation += indent;
+      }
+    }
+    // Missing/stale ancestry after lifting a list cannot discard quote syntax.
+    while (quoteIndex++ < quotes) {
+      prefix += QStringLiteral("> ");
+      continuation += QStringLiteral("> ");
+    }
+    text.replace(QStringLiteral("\n"), QLatin1Char('\n') + continuation);
+    text.prepend(prefix);
+    const bool loose = format.boolProperty(ListLooseProperty);
+    if(!output.isEmpty()) output+=list&&previousList&&!loose&&!previousLoose?QStringLiteral("\n"):QStringLiteral("\n\n");
+    output+=text;previousList=list;
+    previousLoose=loose;
+  }
+  return output;
+}
+

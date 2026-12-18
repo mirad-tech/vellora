@@ -17,7 +17,16 @@ SOURCES += \
     src/code_highlight.cpp \
     src/chrome.cpp \
     src/document_view.cpp \
+    src/document_view_build.cpp \
+    src/document_view_edit.cpp \
+    src/document_view_export.cpp \
+    src/document_view_math.cpp \
+    src/document_view_serialize.cpp \
+    src/document_view_wiki.cpp \
     src/main_window.cpp \
+    src/main_window_settings.cpp \
+    src/main_window_sidebar.cpp \
+    src/main_window_wiki.cpp \
     src/source_view.cpp
 
 HEADERS += \
@@ -28,6 +37,7 @@ HEADERS += \
     src/hairline.h \
     src/motion.h \
     src/document_view.h \
+    src/document_view_internal.h \
     src/main_window.h \
     src/single_instance.h \
     src/source_view.h \
