@@ -178,7 +178,11 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .sk .r.sel{background:var(--ink-bg)}
 .sk .r.sel .t{color:var(--ink)}
 .sk .r mark{background:transparent;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
-.sk .none{padding:28px 14px;color:var(--faint);font-size:14px;text-align:center}
+.sk .none{padding:28px 14px 30px;color:var(--faint);font-size:14px;text-align:center}
+.sk .none p{margin:0 0 14px}
+.sk .none .ask{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:9px;background:var(--ink-bg);color:var(--ink);font-size:14px;text-decoration:none}
+.sk .none .ask:hover{filter:brightness(1.08)}
+.sk .none .ask span{font-size:12px}
 .sk .foot{flex:none;display:flex;gap:14px;padding:8px 14px;box-shadow:0 -1px 0 var(--border);font-size:12px;color:var(--faint)}
 .sk .foot span{display:inline-flex;gap:4px;align-items:center}
 .menu-btn{display:none}
@@ -1703,11 +1707,12 @@ function searchAll(q){
   });
   return out.sort(function(a,b){ return b.score-a.score; });
 }
+function issueUrl(q,l){ var title=(l==='en'?'Feature request: ':'功能建议：')+q.trim(); var body=l==='en'?'I searched the docs for “'+q.trim()+'” and found nothing.\n\nWhat I would like Vellora to do:\n':'我在功能文档里搜索“'+q.trim()+'”，没有找到。\n\n希望 Vellora 能做到：\n'; return 'https://github.com/mirad-tech/vellora/issues/new?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(body); }
 function excerpt(text,terms){ var low=norm(text), at=-1; terms.some(function(t){ at=low.indexOf(t); return at>=0; }); if(at<0) return text.slice(0,240); var s=Math.max(0,at-24); return (s?'…':'')+text.slice(s,s+240); }
 function skRender(){
   var q=skq.value, terms=norm(q).split(/\s+/).filter(Boolean), l=L();
   skList=searchAll(q); skSel=Math.min(skSel,Math.max(0,skList.length-1));
-  if(!skList.length){ skr.innerHTML='<div class="none">'+(l==='en'?'No feature matches “'+esc(q)+'”.':'没有找到和“'+esc(q)+'”相关的功能。')+'</div>'; return; }
+  if(!skList.length){ skr.innerHTML='<div class="none"><p>'+(l==='en'?'No feature matches “'+esc(q)+'”.':'没有找到和“'+esc(q)+'”相关的功能。')+'</p><a class="ask" href="'+issueUrl(q,l)+'" target="_blank" rel="noopener">'+(l==='en'?'Suggest it on GitHub':'去 GitHub 提需求')+' <span>↗</span></a></div>'; return; }
   skr.innerHTML=skList.slice(0,30).map(function(r,i){ var f=r.f, d=f[l], g=G.filter(function(x){return x[0]===f.g;})[0];
     var desc=d[1]+' '+d[2].join(' ');
     return '<a class="r'+(i===skSel?' sel':'')+'" style="--i:'+Math.min(i,10)+'" href="#'+f.id+'" data-i="'+i+'"><div class="p">'+(l==='en'?'Features':'功能文档')+' <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l4 4-4 4"/></svg> '+esc(l==='en'?g[2]:g[1])+'</div><div class="t">'+hl(d[0],terms)+'</div><div class="d">'+hl(excerpt(desc.replace(/`/g,''),terms),terms)+'</div></a>'; }).join('');
@@ -1727,7 +1732,7 @@ skq.addEventListener('input',function(){ skSel=0; skRender(); });
 skq.addEventListener('keydown',function(e){
   if(e.key==='ArrowDown'){ skSel=Math.min(skSel+1,skList.length-1); skMark(); e.preventDefault(); }
   else if(e.key==='ArrowUp'){ skSel=Math.max(skSel-1,0); skMark(); e.preventDefault(); }
-  else if(e.key==='Enter'){ if(skList[skSel]) go(skList[skSel].f.id); e.preventDefault(); }
+  else if(e.key==='Enter'){ if(skList[skSel]) go(skList[skSel].f.id); else { var ask=skr.querySelector('.ask'); if(ask) window.open(ask.href,'_blank','noopener'); } e.preventDefault(); }
   else if(e.key==='Escape'){ skClose(); }
 });
 sk.addEventListener('mousedown',function(e){ if(e.target===sk) skClose(); });
