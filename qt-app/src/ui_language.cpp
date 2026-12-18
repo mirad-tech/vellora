@@ -51,10 +51,17 @@ QString tag(Language language) {
 bool apply(QCoreApplication& app, Language language) {
   bridge::setLanguage(tag(language));
   appliedLanguage = language;
+  // Dates and numbers Qt formats itself (the file dialog's Date Modified
+  // column) follow the interface language when it differs from the system's.
+  const QLocale::Language wanted = language == Language::English ? QLocale::English : QLocale::Chinese;
+  if (QLocale::system().language() == wanted) QLocale::setDefault(QLocale::system());
+  else if (language == Language::English) QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+  else QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
   // Applying again replaces the previous choice, so tests can switch languages.
   const QString name = QStringLiteral("vellora-english");
   const QString qtName = QStringLiteral("qt-chinese");
-  for (const QString& old : {name, qtName}) {
+  const QString qtExtraName = QStringLiteral("qt-chinese-extra");
+  for (const QString& old : {name, qtName, qtExtraName}) {
     if (auto* previous = app.findChild<QTranslator*>(old, Qt::FindDirectChildrenOnly)) {
       QCoreApplication::removeTranslator(previous);
       delete previous;
@@ -70,6 +77,14 @@ bool apply(QCoreApplication& app, Language language) {
       QCoreApplication::installTranslator(qt);
     else
       delete qt;
+    // What that catalogue misses since Qt changed the source text (the file
+    // dialog's "&Look in:"); installed last, so it is asked first.
+    auto* extra = new QTranslator(&app);
+    extra->setObjectName(qtExtraName);
+    if (extra->load(QStringLiteral(":/i18n/qt_extra_zh_CN.qm")))
+      QCoreApplication::installTranslator(extra);
+    else
+      delete extra;
     return true;
   }
   // Embedded by vellora.pro (CONFIG += lrelease embed_translations).

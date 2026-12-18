@@ -213,6 +213,11 @@ constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
 // paragraphs, lists and code blocks each have their own node, so this is what
 // tells one quote (and its first block) from the next.
 constexpr int QuoteNodeProperty = QTextFormat::UserProperty + 56;
+// Set by prepareExport() on a callout's first block once its hidden marker
+// characters were blanked, so they leave no text in the PDF: kind * 1000 +
+// marker length, and where the default title's name ends.
+constexpr int ExportCalloutProperty = QTextFormat::UserProperty + 58;
+constexpr int ExportCalloutNameEndProperty = QTextFormat::UserProperty + 59;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
 // GitHub alerts ("callouts"): a quote whose first line is [!NOTE], [!TIP],
@@ -223,7 +228,9 @@ const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 int calloutKind(const QString& text, int* markerLength = nullptr) {
   static const QRegularExpression marker(
       QStringLiteral("^\\[!(note|tip|important|warning|caution)\\][+-]?(?=[\\s\\x{2028}]|$)"),
-      QRegularExpression::CaseInsensitiveOption);
+      // Unicode \\s, so "[!NOTE]" followed by U+3000 is a callout here too, as
+      // in the HTML export (Rust's char::is_whitespace).
+      QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
   const auto match = marker.match(text);
   if (!match.hasMatch()) return 0;
   if (markerLength) *markerLength = int(match.capturedLength(0));
@@ -251,6 +258,11 @@ bool startsOutermostQuote(const QTextBlock& block) {
 // only when its marker is plain text (not code, a link, bold or italic).
 int blockCalloutKind(const QTextBlock& block, int* markerLength = nullptr) {
   if (block.blockFormat().intProperty(QuoteDepthProperty) != 1 || !startsOutermostQuote(block)) return 0;
+  if (block.blockFormat().hasProperty(ExportCalloutProperty)) {
+    const int value = block.blockFormat().intProperty(ExportCalloutProperty);
+    if (markerLength) *markerLength = value % 1000;
+    return value / 1000;
+  }
   int length = 0;
   const int kind = calloutKind(block.text(), &length);
   if (kind == 0) return 0;
@@ -408,7 +420,9 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
     const int lineBreak = text.indexOf(QChar(0x2028));
     const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
     int titleStart = markerLength;
-    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    // A PDF export blanks hidden characters to zero-width spaces (prepareExport).
+    while (titleStart < lineEnd && (text.at(titleStart).isSpace() || text.at(titleStart) == QChar(0x200B)))
+      ++titleStart;
     QTextCharFormat hidden;
     hidden.setForeground(Qt::transparent);
     hidden.setFontPointSize(1);
@@ -448,7 +462,10 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
         }
       }
     } else {
-      const int name = 2, nameEnd = int(text.indexOf(QLatin1Char(']')));
+      const int name = 2;
+      const int nameEnd = block.blockFormat().hasProperty(ExportCalloutNameEndProperty)
+                              ? block.blockFormat().intProperty(ExportCalloutNameEndProperty)
+                              : int(text.indexOf(QLatin1Char(']')));
       setFormat(0, name, hidden);
       QTextCharFormat first = label, rest = label;
       first.setFontCapitalization(QFont::AllUppercase);
@@ -3064,9 +3081,12 @@ void DocumentView::paintDecorations(QPainter& painter, const QRectF& clip) {
   // Images with the stylesheet's 6px rounding.
   for (const ImageBox& image : imageBoxes_) {
     if (image.rect.bottom() < clip.top() - 200 || image.rect.top() > clip.bottom() + 200) continue;
+    // A PDF page leaves out an image that only touches it, so it is not in the file twice.
+    if (exportWidth_ > 0 && !image.rect.intersects(clip.adjusted(0, 0.75, 0, -0.75))) continue;
     QImage pixmap = decodedImage(image.path);
     if (pixmap.isNull()) continue;
-    paintRoundedImage(painter, image.rect, pixmap);
+    // Intersect: a PDF page's clip must also hide the part of an image on the next page.
+    paintRoundedImage(painter, image.rect, pixmap, true);
   }
 
   painter.restore();
@@ -5312,6 +5332,33 @@ void DocumentView::deleteBackward() {
     QTextCursor previous = cursor_;
     previous.clearSelection();
     if (previous.charFormat().boolProperty(ListMarkerProperty)) {
+      // An empty item between two items (Enter, then Backspace) goes away
+      // with the caret at the end of the item above: lifting it out of the
+      // list left an empty paragraph that split the list and was saved as
+      // "&nbsp;", and a nested one became an empty outer item.
+      const bool emptyItem = cursor_.position() == block.position() + block.length() - 1;
+      const auto listItem = [this, &block](const QTextBlock& other) {
+        if (!other.isValid() || !blockEditable(other) || segmentOf(other) != segmentOf(block)) return false;
+        if (other.blockFormat().intProperty(QuoteDepthProperty) != block.blockFormat().intProperty(QuoteDepthProperty))
+          return false;
+        const auto first = other.begin();
+        return !first.atEnd() && first.fragment().isValid() &&
+               first.fragment().charFormat().boolProperty(ListMarkerProperty);
+      };
+      if (emptyItem && listItem(block.previous()) && listItem(block.next())) {
+        const QTextBlock above = block.previous();
+        const int aboveEnd = above.position() + above.length() - 1;
+        QTextCursor remove(document_);
+        remove.setPosition(aboveEnd);
+        remove.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+        remove.removeSelectedText();
+        cursor_.setPosition(aboveEnd);
+        renumberOrderedList(cursor_.block());
+        if (cursor_.block().next().isValid()) renumberOrderedList(cursor_.block().next());
+        cursor_.endEditBlock();
+        finishCaretAction();
+        return;
+      }
       changeListLevel(-1, block.blockFormat().intProperty(ListDepthProperty) == 0);
       cursor_.endEditBlock(); return;
     }
@@ -6287,6 +6334,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     menu.addSeparator();
     connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
     connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });
+    connect(menu.addAction(ui::tr("导出为 PNG…")), &QAction::triggered, this, [this] { emit exportRequested(2); });
   }
   menu.exec(event->globalPos());
 }
@@ -6956,9 +7004,26 @@ QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
   }
   for (const TableBox& table : tableBoxes_) {
     for (int row = 0; row + 1 < table.rows.size(); ++row) spans.append({table.rows.at(row), table.rows.at(row + 1)});
+    if (table.rows.size() >= 2) {
+      // A table that fits on a page stays on one; a longer one at least keeps
+      // its header with the first row (pageEnd ignores spans taller than a page).
+      spans.append({table.rows.first(), table.rows.last()});
+      if (table.header && table.rows.size() >= 3) spans.append({table.rows.at(0), table.rows.at(2)});
+    }
   }
   std::sort(spans.begin(), spans.end());
   return spans;
+}
+
+QVector<DocumentView::ExportTable> DocumentView::exportTables() const {
+  QVector<ExportTable> tables;
+  if (empty_) return tables;
+  for (const TableBox& table : tableBoxes_) {
+    if (!table.header || table.rows.size() < 3) continue;
+    tables.append({table.rows.first(), table.rows.at(1), table.rows.last()});
+  }
+  std::sort(tables.begin(), tables.end(), [](const ExportTable& a, const ExportTable& b) { return a.top < b.top; });
+  return tables;
 }
 
 QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
@@ -6968,6 +7033,43 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
   QVector<ExportHeading> headings;
   if (empty_) return headings;
   const bool suppressed = std::exchange(suppressEdits_, true);
+  bool calloutsBlanked = false;
+  // A callout's hidden marker characters ("[!" and "]" around a default
+  // title, the whole marker before a custom one) are text all the same: a PDF
+  // would copy and find them ("[ Note ! ]"). Blank them, keeping the length so
+  // every position stays, and keep the kind on the block, since its text no
+  // longer says it. The first character becomes a space, which holds the
+  // icon's room; the rest are zero-width.
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    if (block.blockFormat().hasProperty(ExportCalloutProperty)) continue;
+    int markerLength = 0;
+    const int kind = blockCalloutKind(block, &markerLength);
+    if (kind == 0) continue;
+    const QString text = block.text();
+    const int lineBreak = int(text.indexOf(QChar(0x2028)));
+    const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
+    int titleStart = markerLength;
+    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    const int nameEnd = int(text.indexOf(QLatin1Char(']')));
+    if (nameEnd <= 2 || nameEnd >= markerLength + 1) continue;
+    QTextBlockFormat marked;
+    marked.setProperty(ExportCalloutProperty, kind * 1000 + markerLength);
+    marked.setProperty(ExportCalloutNameEndProperty, nameEnd);
+    QTextCursor(block).mergeBlockFormat(marked);
+    calloutsBlanked = true;
+    QVector<QPair<int, int>> hidden;
+    if (titleStart < lineEnd) hidden.append({0, titleStart});
+    else hidden = {{0, 2}, {nameEnd, lineEnd}};
+    for (const auto& [from, to] : hidden) {
+      for (int at = from; at < to; ++at) {
+        QTextCursor character(document_);
+        character.setPosition(block.position() + at);
+        character.setPosition(block.position() + at + 1, QTextCursor::KeepAnchor);
+        const QTextCharFormat format = character.charFormat();
+        character.insertText(at == 0 ? QStringLiteral(" ") : QString(QChar(0x200B)), format);
+      }
+    }
+  }
   struct Change {
     int position;
     int length;
@@ -7079,7 +7181,7 @@ QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
     else range.setCharFormat(change.format);
   }
   suppressEdits_ = suppressed;
-  if (!changes.isEmpty()) rebuildDecorations();
+  if (calloutsBlanked || !changes.isEmpty()) rebuildDecorations();
   std::stable_sort(headings.begin(), headings.end(),
                    [](const ExportHeading& a, const ExportHeading& b) { return a.y < b.y; });
   return headings;
@@ -7094,10 +7196,16 @@ void DocumentView::paintExport(QPainter* painter, const QRectF& region) {
   QAbstractTextDocumentLayout::PaintContext context;
   context.palette = palette();
   context.palette.setColor(QPalette::Text, theme::text());
-  context.clip = clip;
-  const VisibleListMarkers listMarkers = hideListMarkers(context);
-  document_->documentLayout()->draw(painter, context);
-  paintListMarkers(*painter, listMarkers);
+  // A line that only touches the region's edge belongs to the neighbouring
+  // page: drawn here too it would be clipped away yet stay in the PDF's text.
+  // A sliver no taller than the trim would leave an invalid clip, which the
+  // layout reads as "no clip" and draws the whole document's text again.
+  if (clip.height() > 1.5) {
+    context.clip = clip.adjusted(0, 0.75, 0, -0.75);
+    const VisibleListMarkers listMarkers = hideListMarkers(context);
+    document_->documentLayout()->draw(painter, context);
+    paintListMarkers(*painter, listMarkers);
+  }
   // HTML blocks: each preview paints itself where its placeholder sits.
   if (!rawSurfaces_.isEmpty()) {
     for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {

@@ -92,9 +92,13 @@ class SerializationRegressions : public QObject {
     // Backspace after the only letter removes the letter, not the marker.
     QTest::keyClick(&view, Qt::Key_Backspace);
     QVERIFY(view.document()->toPlainText().contains("1. first\n2. \n3. second\n4. third"));
-    QTest::keyClick(&view, Qt::Key_Backspace);  // leaves the list
-    QTest::keyClick(&view, Qt::Key_Backspace);  // joins the line above
+    // Backspace on the marker of the emptied item between two items takes the
+    // item away, caret back at the end of the item above (no empty line left).
+    QTest::keyClick(&view, Qt::Key_Backspace);
     QVERIFY(view.document()->toPlainText().contains("1. first\n2. second\n3. third"));
+    insert(view, "Z");
+    QVERIFY(view.document()->toPlainText().contains("1. firstZ\n2. second\n3. third"));
+    QTest::keyClick(&view, Qt::Key_Backspace);
     QCOMPARE(save(original, view), original);
   }
   void tableColumnAlignmentIsShown() {

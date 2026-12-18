@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -30,15 +31,26 @@
 #include "math_render.h"
 #include "theme.h"
 #include "ui_text.h"
+#include "wiki_index.h"
 
 namespace exporting {
 namespace {
 
 // Work done per event-loop turn before control goes back to the window.
 constexpr qint64 kStepMilliseconds = 12;
-// PDF: the reading view lays out one slice of the document at a time.
+// PDF and PNG: the reading view lays out one slice of the document at a time.
 constexpr qsizetype kChunkSourceChars = 24 * 1024;
 constexpr int kChunkBlocks = 160;
+// PNG: 2x retina rendering, capped at 32768 physical pixels tall (16384 logical px).
+constexpr qreal kPngScale = 2.0;
+constexpr int kMaxPngHeight = 32768;
+constexpr qreal kPngPadTop = 32.0;
+constexpr qreal kPngPadBottom = 40.0;
+// Paint past each slice's edges: the top for glyph overhang, the bottom more,
+// since a callout's box ends 12.4 px below the slice's last line when it closes
+// the slice (exportHeight() stops at that line).
+constexpr qreal kPngBleedTop = 8.0;
+constexpr qreal kPngBleedBottom = 16.0;
 
 QString css(const QColor& colour) { return theme::rgbaCss(colour); }
 
@@ -68,7 +80,7 @@ QString styleSheet(bool includePrintRule = true) {
            .arg(pad);
   s += QStringLiteral("@media (max-width: 760px) { main { padding: 24px 20px 64px; } }\n");
   s += QStringLiteral("main > :first-child { margin-top: 0; }\n");
-  s += QStringLiteral("p, ul, ol, blockquote, table, pre, hr, .footnote-definition { margin: 16px 0 0; }\n");
+  s += QStringLiteral("p, ul, ol, blockquote, .callout, table, pre, hr, .footnote-definition { margin: 16px 0 0; }\n");
   const int sizes[] = {30, 24, 20, 18, 16, 16};
   for (int level = 1; level <= 6; ++level) {
     s += QStringLiteral("h%1 { font-size: %2; font-weight: 600; line-height: 1.35; margin: %3 0 0; }\n")
@@ -78,6 +90,8 @@ QString styleSheet(bool includePrintRule = true) {
   }
   s += QStringLiteral("a { color: %1; text-decoration: underline; text-decoration-color: %2; text-underline-offset: 2px; }\n")
            .arg(css(theme::accent()), css(theme::linkUnderline()));
+  // An <a> whose href was unsafe and removed is plain text, as in the reading view.
+  s += QStringLiteral("a:not([href]) { color: inherit; text-decoration: none; }\n");
   s += QStringLiteral("strong { font-weight: 600; }\n");
   s += QStringLiteral(
            "code { font-family: %1, monospace; font-size: %2; background: %3; border-radius: 4px; padding: 0.1em 0.35em; }\n")
@@ -90,6 +104,19 @@ QString styleSheet(bool includePrintRule = true) {
   s += QStringLiteral("blockquote { padding: 0 0 0 16px; border-left: 2px solid %1; color: %2; }\n")
            .arg(css(theme::borderStrong()), css(theme::muted()));
   s += QStringLiteral("blockquote > :first-child { margin-top: 0; }\n");
+  s += QStringLiteral(".callout { padding: 10px 14px; border-radius: 6px; color: %1; }\n").arg(css(theme::text()));
+  s += QStringLiteral(".callout > :first-child { margin-top: 0; }\n");
+  s += QStringLiteral(".callout > :nth-child(2) { margin-top: 6px; }\n");
+  s += QStringLiteral(".callout-title { display: flex; align-items: center; gap: 6px; font-weight: 600; line-height: 1.4; }\n");
+  s += QStringLiteral(".callout-icon { flex: none; width: 16px; height: 16px; }\n");
+  static const char* const kCalloutNames[] = {"note", "tip", "important", "warning", "caution"};
+  for (int kind = 1; kind <= 5; ++kind) {
+    QColor colour = theme::callout(kind);
+    QColor tint = colour;
+    tint.setAlphaF(0.1);
+    s += QStringLiteral(".callout-%1 { background: %2; } .callout-%1 > .callout-title { color: %3; }\n")
+             .arg(QLatin1String(kCalloutNames[kind - 1]), css(tint), css(colour));
+  }
   s += QStringLiteral("ul, ol { padding-left: 1.6em; }\nli + li, li > ul, li > ol { margin-top: 4px; }\n");
   s += QStringLiteral("li:has(> input[type=checkbox]) { list-style: none; }\n");
   s += QStringLiteral("li > input[type=checkbox] { margin: 0 0.5em 0 -1.4em; vertical-align: -0.1em; accent-color: %1; }\n")
@@ -382,9 +409,15 @@ QString imageHtml(const QString& src, const QString& alt, const QString& title) 
 // the export would replace.
 QString targetRefusal(Format format, const QString& documentPath, const QString& target) {
   const QString suffix = QFileInfo(target).suffix().toLower();
-  const bool pdf = format == Format::Pdf;
-  if (pdf ? suffix != QStringLiteral("pdf") : suffix != QStringLiteral("html") && suffix != QStringLiteral("htm"))
-    return ui::tr("导出的文件扩展名必须是 %1。").arg(pdf ? QStringLiteral(".pdf") : QStringLiteral(".html / .htm"));
+  const bool valid = format == Format::Pdf ? suffix == QStringLiteral("pdf")
+      : format == Format::Png              ? suffix == QStringLiteral("png")
+                                           : (suffix == QStringLiteral("html") || suffix == QStringLiteral("htm"));
+  if (!valid) {
+    const QString expected = format == Format::Pdf ? QStringLiteral(".pdf")
+        : format == Format::Png                    ? QStringLiteral(".png")
+                                                   : QStringLiteral(".html / .htm");
+    return ui::tr("导出的文件扩展名必须是 %1。").arg(expected);
+  }
   const QString source = QFileInfo(documentPath).canonicalFilePath();
   const QString existing = QFileInfo(target).canonicalFilePath();
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
@@ -399,10 +432,34 @@ QString targetRefusal(Format format, const QString& documentPath, const QString&
 
 }  // namespace
 
+QString targetRefusalFor(Format format, const QString& documentPath, const QString& target) {
+  return targetRefusal(format, documentPath, target);
+}
+
+namespace {
+
+QVector<QPair<qsizetype, qsizetype>> slicePlanBlocks(const QJsonArray& blocks) {
+  QVector<QPair<qsizetype, qsizetype>> chunks;
+  qsizetype from = 0, chars = 0;
+  for (qsizetype index = 0; index < blocks.size(); ++index) {
+    chars += blocks.at(index).toObject().value(QStringLiteral("source")).toString().size();
+    if (chars >= kChunkSourceChars || index + 1 - from >= kChunkBlocks || index + 1 == blocks.size()) {
+      chunks.append({from, index + 1});
+      from = index + 1;
+      chars = 0;
+    }
+  }
+  return chunks;
+}
+
+}  // namespace
+
 QString defaultTarget(const QString& documentPath, Format format) {
   const QFileInfo info(documentPath);
-  const QString name = (info.completeBaseName().isEmpty() ? QStringLiteral("document") : info.completeBaseName()) +
-                       (format == Format::Pdf ? QStringLiteral(".pdf") : QStringLiteral(".html"));
+  const QString ext = format == Format::Pdf ? QStringLiteral(".pdf")
+      : format == Format::Png               ? QStringLiteral(".png")
+                                            : QStringLiteral(".html");
+  const QString name = (info.completeBaseName().isEmpty() ? QStringLiteral("document") : info.completeBaseName()) + ext;
   return info.dir().filePath(name);
 }
 
@@ -444,7 +501,28 @@ struct Job::Pdf {
   // The outline's anchors by plan segment, handed out in order.
   QHash<int, QVector<DocumentView::ExportAnchor>> anchors;
   QHash<int, int> anchorsUsed;
+  // Heading text / slug -> first matching outline anchor id, for `[[#heading]]` wiki links.
+  QHash<QString, QString> headingIds;
   QVector<Bookmark> bookmarks;
+};
+
+struct Job::Png {
+  struct Band {
+    qreal y = 0;
+    QImage image;
+  };
+  QFutureWatcher<QJsonObject>* parse = nullptr;
+  bool parsed = false;
+  bool dark = false;
+  QJsonArray blocks;
+  QVector<QPair<qsizetype, qsizetype>> chunks;
+  int nextChunk = 0;
+  qreal pageWidth = 0;
+  qreal padX = 0;
+  qreal contentWidth = 0;
+  qreal totalHeight = 0;
+  QVector<Band> bands;
+  QImage direct;  // single-chunk fast path: painted straight into the final image
 };
 
 Job::Job(Format format, const QString& markdown, const QString& documentPath, const QString& target,
@@ -461,6 +539,7 @@ Job::~Job() {
   // Wait for any in-flight Rust FFI parse worker before QObject destroys the watcher.
   if (pdf_ && pdf_->parse && pdf_->parse->isRunning()) pdf_->parse->waitForFinished();
   if (html_ && html_->parse && html_->parse->isRunning()) html_->parse->waitForFinished();
+  if (png_ && png_->parse && png_->parse->isRunning()) png_->parse->waitForFinished();
 }
 
 int Job::pageCount() const {
@@ -523,9 +602,14 @@ void Job::start() {
     html_->dark = theme::isDark();
     html_->parse = watcher;
     watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportHtml(markdown); }));
-  } else {
+  } else if (format_ == Format::Pdf) {
     pdf_ = std::make_unique<Pdf>();
     pdf_->parse = watcher;
+    watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportPlan(markdown); }));
+  } else {
+    png_ = std::make_unique<Png>();
+    png_->dark = theme::isDark();
+    png_->parse = watcher;
     watcher->setFuture(QtConcurrent::run([markdown] { return bridge::exportPlan(markdown); }));
   }
 }
@@ -535,6 +619,7 @@ void Job::cancel() {
   if (pdf_ && pdf_->painter && pdf_->painter->isActive()) pdf_->painter->end();
   if (pdf_ && pdf_->parse) pdf_->parse->disconnect(this);
   if (html_ && html_->parse) html_->parse->disconnect(this);
+  if (png_ && png_->parse) png_->parse->disconnect(this);
   // An uncommitted QSaveFile removes its temporary file.
   file_.reset();
 }
@@ -550,7 +635,7 @@ void Job::schedule() {
 
 void Job::step() {
   if (!running_) return;
-  const bool more = format_ == Format::Html ? stepHtml() : stepPdf();
+  const bool more = format_ == Format::Html ? stepHtml() : format_ == Format::Pdf ? stepPdf() : stepPng();
   if (more && running_) schedule();
 }
 
@@ -760,18 +845,19 @@ bool Job::stepPdf() {
     }
     for (const QJsonValue& value : plan.value(QStringLiteral("outline")).toArray()) {
       const QJsonObject heading = value.toObject();
-      p.anchors[heading.value(QStringLiteral("segment")).toInt(-1)].append(
-          {heading.value(QStringLiteral("id")).toString(), heading.value(QStringLiteral("text")).toString()});
-    }
-    qsizetype from = 0, chars = 0;
-    for (qsizetype index = 0; index < p.blocks.size(); ++index) {
-      chars += p.blocks.at(index).toObject().value(QStringLiteral("source")).toString().size();
-      if (chars >= kChunkSourceChars || index + 1 - from >= kChunkBlocks || index + 1 == p.blocks.size()) {
-        p.chunks.append({from, index + 1});
-        from = index + 1;
-        chars = 0;
+      const QString id = heading.value(QStringLiteral("id")).toString();
+      const QString text = heading.value(QStringLiteral("text")).toString();
+      p.anchors[heading.value(QStringLiteral("segment")).toInt(-1)].append({id, text});
+      if (!id.isEmpty()) {
+        const auto record = [&](const QString& key) {
+          if (!key.isEmpty() && !p.headingIds.contains(key)) p.headingIds.insert(key, id);
+        };
+        record(text.trimmed().toCaseFolded());
+        record(QStringLiteral("heading-") + WikiIndex::headingSlug(text));
+        record(id.toCaseFolded());
       }
     }
+    p.chunks = slicePlanBlocks(p.blocks);
 
     p.layout = QPageLayout(QPageSize(options_.paper == Paper::Letter ? QPageSize::Letter : QPageSize::A4),
                            QPageLayout::Portrait,
@@ -815,23 +901,48 @@ bool Job::stepPdf() {
               int& used = p.anchorsUsed[segment];
               return used < list.size() ? list.at(used++) : DocumentView::ExportAnchor{};
             },
-            pdfLinkAllowed);
+            pdfLinkAllowed,
+            [&p](const QString& target) -> QString {
+              if (target.isEmpty()) return {};
+              const QString folded = target.toCaseFolded();
+              if (const auto it = p.headingIds.constFind(folded); it != p.headingIds.constEnd()) return *it;
+              const QString slug = QStringLiteral("heading-") + WikiIndex::headingSlug(target);
+              if (const auto it = p.headingIds.constFind(slug); it != p.headingIds.constEnd()) return *it;
+              return {};
+            });
     const QVector<QPair<qreal, qreal>> spans = view.exportKeepTogether();
+    const QVector<DocumentView::ExportTable> tables = view.exportTables();
     const qreal total = view.exportHeight();
     // The space a block would have above it had the slices been one document.
     if (total > 0.5 && p.used > 0) p.used += 16;
     int heading = 0;
     for (qreal y = 0; y < total - 0.5;) {
+      // A page that continues a table starts with the table's header row.
+      bool headerOnly = false;
+      if (p.used == 0) {
+        for (const DocumentView::ExportTable& table : tables) {
+          const qreal header = table.headerBottom - table.top;
+          if (y > table.headerBottom + 0.5 && y < table.bottom - 0.5 && header > 0 && header < p.height / 3) {
+            p.painter->save();
+            p.painter->translate(0, -table.top);
+            view.paintExport(p.painter.get(), QRectF(0, table.top, p.width, header));
+            p.painter->restore();
+            p.used = header;
+            headerOnly = true;
+            break;
+          }
+        }
+      }
       const qreal space = p.height - p.used;
-      qreal end = y + space >= total ? total : pageEnd(spans, y, y + space, p.height, p.used > 0);
+      qreal end = y + space >= total ? total : pageEnd(spans, y, y + space, p.height, p.used > 0 && !headerOnly);
       if (end <= y + 0.5) {
-        if (p.used > 0) {
+        if (p.used > 0 && !headerOnly) {
           p.writer->newPage();
           ++p.page;
           p.used = 0;
           continue;
         }
-        end = qMin(total, y + p.height);  // taller than a page: cut it
+        end = qMin(total, y + space);  // taller than a page: cut it
       }
       p.painter->save();
       p.painter->translate(0, p.used - y);
@@ -863,6 +974,124 @@ bool Job::stepPdf() {
   const QByteArray pdf = withUnifiedIdeographs(withBookmarks(p.buffer.data(), p.bookmarks));
   p.buffer.setData(QByteArray());
   if (commitTarget(pdf)) succeed();
+  return false;
+}
+
+// ---------------------------------------------------------------- PNG
+
+bool Job::stepPng() {
+  Png& p = *png_;
+  if (!p.parsed) {
+    if (!p.parse->isFinished()) return false;
+    const QJsonObject reply = p.parse->future().takeResult();
+    p.parse->deleteLater();
+    p.parse = nullptr;
+    p.parsed = true;
+    if (!reply.value(QStringLiteral("ok")).toBool()) {
+      fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
+      return false;
+    }
+    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
+    p.blocks = plan.value(QStringLiteral("blocks")).toArray();
+    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
+      while (!p.blocks.isEmpty() && p.blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
+        p.blocks.removeFirst();
+    }
+    p.chunks = slicePlanBlocks(p.blocks);
+    p.padX = theme::documentPaddingInline();
+    p.pageWidth = theme::documentMaxWidth();
+    p.contentWidth = qMax<qreal>(160, p.pageWidth - p.padX * 2);
+    setPercent(5);
+    return true;
+  }
+
+  theme::ThemeScope themeSnapshot(p.dark);
+  const QColor background = theme::surface();
+  const int physW = qCeil(p.pageWidth * kPngScale);
+  QElapsedTimer clock;
+  clock.start();
+  while (p.nextChunk < p.chunks.size() && clock.elapsed() < kStepMilliseconds) {
+    const auto [from, to] = p.chunks.at(p.nextChunk++);
+    QJsonArray slice;
+    for (qsizetype index = from; index < to; ++index) slice.append(p.blocks.at(index));
+    DocumentView view;
+    view.setAttribute(Qt::WA_DontShowOnScreen, true);
+    view.setExportWidth(p.contentWidth);
+    view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
+    const qreal sliceHeight = view.exportHeight();
+    if (sliceHeight <= 0.5) continue;
+    const qreal gap = p.totalHeight > 0 ? 16.0 : 0.0;
+    const qreal nextTotal = p.totalHeight + gap + sliceHeight;
+    const int neededPhysH = qCeil((kPngPadTop + nextTotal + kPngPadBottom) * kPngScale);
+    if (neededPhysH > kMaxPngHeight) {
+      fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
+      return false;
+    }
+    if (p.chunks.size() == 1) {
+      p.direct = QImage(physW, neededPhysH, QImage::Format_RGB32);
+      if (p.direct.isNull()) {
+        fail(ui::tr("导出失败。"));
+        return false;
+      }
+      p.direct.setDevicePixelRatio(kPngScale);
+      p.direct.fill(background);
+      QPainter painter(&p.direct);
+      painter.translate(p.padX, kPngPadTop);
+      view.paintExport(&painter, QRectF(0, -kPngBleedTop, p.contentWidth, sliceHeight + kPngBleedTop + kPngBleedBottom));
+      p.totalHeight = nextTotal;
+    } else {
+      // Transparent bands, so one slice's bleed never covers its neighbour;
+      // the opaque background is the final image's.
+      const int bandPhysH = qCeil((sliceHeight + kPngBleedTop + kPngBleedBottom) * kPngScale);
+      QImage band(physW, bandPhysH, QImage::Format_ARGB32_Premultiplied);
+      if (band.isNull()) {
+        fail(ui::tr("导出失败。"));
+        return false;
+      }
+      band.setDevicePixelRatio(kPngScale);
+      band.fill(Qt::transparent);
+      {
+        QPainter painter(&band);
+        painter.translate(p.padX, kPngBleedTop);
+        view.paintExport(&painter, QRectF(0, -kPngBleedTop, p.contentWidth, sliceHeight + kPngBleedTop + kPngBleedBottom));
+      }
+      p.bands.append({p.totalHeight + gap, std::move(band)});
+      p.totalHeight = nextTotal;
+    }
+  }
+  setPercent(5 + int(85.0 * p.nextChunk / qMax<qsizetype>(1, p.chunks.size())));
+  if (p.nextChunk < p.chunks.size()) return true;
+
+  QImage finalImage = std::move(p.direct);
+  if (finalImage.isNull()) {
+    const qreal logicalH = kPngPadTop + qMax<qreal>(40.0, p.totalHeight) + kPngPadBottom;
+    const int physH = qCeil(logicalH * kPngScale);
+    if (physH > kMaxPngHeight) {
+      fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
+      return false;
+    }
+    finalImage = QImage(physW, physH, QImage::Format_RGB32);
+    if (finalImage.isNull()) {
+      fail(ui::tr("导出失败。"));
+      return false;
+    }
+    finalImage.setDevicePixelRatio(kPngScale);
+    finalImage.fill(background);
+    QPainter painter(&finalImage);
+    for (const Png::Band& band : p.bands) {
+      painter.drawImage(QPointF(0, kPngPadTop + band.y - kPngBleedTop), band.image);
+    }
+  }
+  p.bands.clear();
+
+  QBuffer encoded;
+  encoded.open(QIODevice::WriteOnly);
+  if (!finalImage.save(&encoded, "PNG")) {
+    fail(ui::tr("导出失败。"));
+    return false;
+  }
+  finalImage = QImage();
+  if (commitTarget(encoded.data())) succeed();
   return false;
 }
 

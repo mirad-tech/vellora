@@ -17,6 +17,7 @@
 #include "update_check.h"
 
 class DocumentView;
+class QFileDialog;
 class QFileSystemWatcher;
 class FileTreePanel;
 class SidePanel;
@@ -128,8 +129,8 @@ class MainWindow : public QMainWindow {
   void autoHideToolbarNow();
   void revealToolbar();
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
-  // Export as HTML (0) or PDF (1): asks where, the document's folder and
-  // name offered, then exports. Ctrl+Shift+E offers both.
+  // Export as HTML (0), PDF (1) or PNG (2): asks where, the document's folder
+  // and name offered, then exports. Ctrl+Shift+E offers all three.
   void exportDocument(int format);
   // Exports the open document, unsaved edits included, to `target` without
   // asking. Progress shows in the top bar; a failure is reported. Null when
@@ -200,6 +201,8 @@ class MainWindow : public QMainWindow {
   // Edit actions also wait for a queued open; the queue itself checks the rest.
   bool isBusy() const { return isOperationBusy() || !pendingOpenPath_.isEmpty() || compositionActive(); }
   void focusActiveView();
+  void restoreFocusAfterDialog();
+  static void widenFileDialog(QFileDialog& dialog);
   void afterConfirmedSwitch(std::function<void(quint64)> action);
   bool confirmSaveOrDiscard(const QString& message, const QString& saveLabel, const QString& discardLabel);
   // Takes the payload by value so its plan can be handed to the view as the
@@ -451,6 +454,7 @@ class MainWindow : public QMainWindow {
   QVector<std::function<void()>> compositionActions_;
   QPointer<exporting::Job> exportJob_;
   QString exportStatus_;
+  QString exportStatusTip_;  // why images were left out, shown as the status tooltip
   quint64 exportNotice_ = 0;
   QJsonArray headings_;
 

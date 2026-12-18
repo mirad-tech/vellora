@@ -155,6 +155,14 @@ class DocumentView : public QAbstractScrollArea {
   // Spans [top, bottom) a page break must not cut: every text line (with its
   // formulas and images), every table row, a heading with the line after it.
   QVector<QPair<qreal, qreal>> exportKeepTogether() const;
+  // A table's top, the bottom of its header row and its bottom, so a page
+  // that continues a table can start with its header again.
+  struct ExportTable {
+    qreal top = 0;
+    qreal headerBottom = 0;
+    qreal bottom = 0;
+  };
+  QVector<ExportTable> exportTables() const;
   struct ExportHeading {
     int level = 1;
     QString text;
@@ -184,7 +192,7 @@ class DocumentView : public QAbstractScrollArea {
   void rawPreviewFocusEntered();
   void contentEdited();
   void viewportChanged();
-  // The context menu's Export as HTML (0) or PDF (1).
+  // The context menu's Export as HTML (0), PDF (1) or PNG (2).
   void exportRequested(int format);
 
  protected:

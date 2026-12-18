@@ -597,6 +597,19 @@ void MainWindow::focusActiveView() {
   else sourceView_->setFocus();
 }
 
+// After a file dialog or a menu closes with nothing else opened in its place,
+// the window takes the keyboard back: otherwise the first shortcut after it
+// can go nowhere until the window is clicked.
+void MainWindow::restoreFocusAfterDialog() {
+  if (modalOpen_ || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
+  activateWindow();
+  if (settingsPage_) {
+    if (!settingsPage_->isAncestorOf(QApplication::focusWidget())) settingsPage_->focusFirst();
+  } else {
+    focusActiveView();
+  }
+}
+
 void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action) {
   if (isAsyncBusy()) return;
   const quint64 request = ++openRequestId_;
@@ -616,6 +629,7 @@ void MainWindow::chooseFile() {
       path = QFileDialog::getOpenFileName(this, ui::tr("打开 Markdown 文件"),
           QString(), ui::tr("Markdown 文件 (*.md *.markdown)"));
     }
+    restoreFocusAfterDialog();
     if (path.isEmpty() || request != openRequestId_) return;
     startOpen([path] { return bridge::openDocument(path); }, openSourceByDefault());
   });
@@ -1008,7 +1022,9 @@ void MainWindow::refreshIdentity() {
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
-  toolbar_->setDocumentName(documentName_, status, dirty_);
+  // The export's reasons go with its status, and only while it shows.
+  const bool exportShown = !opening_ && !busy_ && failure_.isEmpty() && !exportStatus_.isEmpty();
+  toolbar_->setDocumentName(documentName_, status, dirty_, exportShown ? exportStatusTip_ : QString());
   refreshBacklinkCount();
   toolbar_->setDocumentAvailable(!documentPath_.isEmpty());
   toolbar_->setBusy(busy_ || isAsyncBusy());
@@ -1145,8 +1161,10 @@ bool MainWindow::saveAs() {
     dialog.setFileMode(QFileDialog::AnyFile);
     // "notes" becomes notes.md, and the overwrite question is about that file.
     dialog.setDefaultSuffix(QStringLiteral("md"));
+    widenFileDialog(dialog);
     if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
   }
+  restoreFocusAfterDialog();
   if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return false;
   return saveTo(QFileInfo(target).absoluteFilePath());
 }
@@ -1212,6 +1230,16 @@ void MainWindow::showError(const QString& message) {
   ask(QStringLiteral("Vellora"), message, ui::tr("知道了"), QString());
 }
 
+// Qt's own file dialog (Linux without a platform dialog) opens narrow enough
+// to cut its Name / Size / Type / Date columns; a native dialog ignores this.
+void MainWindow::widenFileDialog(QFileDialog& dialog) {
+#ifdef Q_OS_LINUX
+  dialog.resize(dialog.size().expandedTo(QSize(760, 480)));
+#else
+  Q_UNUSED(dialog);
+#endif
+}
+
 // ---------------------------------------------------------------- Export
 
 void MainWindow::showExportMenu() {
@@ -1221,6 +1249,7 @@ void MainWindow::showExportMenu() {
   styleMenu(&menu);
   QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
   QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
+  QAction* png = menu.addAction(ui::tr("导出为 PNG…"));
   // Under the top bar's right-hand buttons, where Save is.
   const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
   QAction* chosen = nullptr;
@@ -1230,6 +1259,8 @@ void MainWindow::showExportMenu() {
   }
   if (chosen == html) exportDocument(0);
   else if (chosen == pdf) exportDocument(1);
+  else if (chosen == png) exportDocument(2);
+  else restoreFocusAfterDialog();
 }
 
 void MainWindow::exportDocument(int format) {
@@ -1240,22 +1271,47 @@ void MainWindow::exportDocument(int format) {
   }
   afterComposition([this, format] {
     if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
-    const bool pdf = format == 1;
+    const auto kind = format == 1 ? exporting::Format::Pdf
+        : format == 2             ? exporting::Format::Png
+                                  : exporting::Format::Html;
+    const QString title = kind == exporting::Format::Pdf ? ui::tr("导出为 PDF")
+        : kind == exporting::Format::Png                 ? ui::tr("导出为 PNG")
+                                                         : ui::tr("导出为 HTML");
+    const QString filter = kind == exporting::Format::Pdf ? ui::tr("PDF 文件 (*.pdf)")
+        : kind == exporting::Format::Png                  ? ui::tr("PNG 图片 (*.png)")
+                                                          : ui::tr("HTML 文件 (*.html *.htm)");
+    const QString suffix = kind == exporting::Format::Pdf ? QStringLiteral("pdf")
+        : kind == exporting::Format::Png                  ? QStringLiteral("png")
+                                                          : QStringLiteral("html");
     const QString path = documentPath_;
     const quint64 expectedSession = session_;
     QString target;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
-      QFileDialog dialog(this, pdf ? ui::tr("导出为 PDF") : ui::tr("导出为 HTML"),
-                         exporting::defaultTarget(path, pdf ? exporting::Format::Pdf : exporting::Format::Html),
-                         pdf ? ui::tr("PDF 文件 (*.pdf)") : ui::tr("HTML 文件 (*.html *.htm)"));
+      QFileDialog dialog(this, title, exporting::defaultTarget(path, kind), filter);
       dialog.setAcceptMode(QFileDialog::AcceptSave);
       dialog.setFileMode(QFileDialog::AnyFile);
-      dialog.setDefaultSuffix(pdf ? QStringLiteral("pdf") : QStringLiteral("html"));
+      dialog.setDefaultSuffix(suffix);
+      // Whether to replace an existing file is asked below, after the target
+      // passed the export's own checks: a wrong extension or the open
+      // document is refused without first asking to replace it.
+      dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+      widenFileDialog(dialog);
       if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
     }
+    restoreFocusAfterDialog();
     if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return;
-    exportTo(format, QFileInfo(target).absoluteFilePath());
+    target = QFileInfo(target).absoluteFilePath();
+    if (const QString refusal = exporting::targetRefusalFor(kind, path, target); !refusal.isEmpty()) {
+      showError(refusal);
+      return;
+    }
+    if (QFileInfo::exists(target) &&
+        ask(title, ui::tr("“%1”已存在。要替换它吗？").arg(QFileInfo(target).fileName()), ui::tr("替换"),
+            ui::tr("取消")) != 2)
+      return;
+    if (session_ != expectedSession || documentPath_ != path) return;
+    exportTo(format, target);
   });
 }
 
@@ -1263,18 +1319,23 @@ exporting::Job* MainWindow::exportJob() const { return exportJob_; }
 
 exporting::Job* MainWindow::exportTo(int format, const QString& target) {
   if (documentPath_.isEmpty() || target.isEmpty() || exportJob_ || !collectDraft()) return nullptr;
-  const bool pdf = format == 1;
+  const auto kind = format == 1 ? exporting::Format::Pdf
+      : format == 2             ? exporting::Format::Png
+                                : exporting::Format::Html;
   exporting::Options options;
   options.paper = preferences_.exportPaper == app_settings::ExportPaper::Letter ? exporting::Paper::Letter
                                                                                  : exporting::Paper::A4;
   options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
   options.embedImages = preferences_.exportEmbedImages;
   options.printLight = preferences_.exportPrintLight;
-  auto* job = new exporting::Job(pdf ? exporting::Format::Pdf : exporting::Format::Html, draftMarkdown_,
-                                 documentPath_, target, options, this);
+  auto* job = new exporting::Job(kind, draftMarkdown_, documentPath_, target, options, this);
   exportJob_ = job;
-  const auto progress = [this, pdf](int percent) {
-    exportStatus_ = (pdf ? ui::tr("正在导出 PDF… %1%") : ui::tr("正在导出 HTML… %1%")).arg(percent);
+  const auto progress = [this, kind](int percent) {
+    const QString label = kind == exporting::Format::Pdf ? ui::tr("正在导出 PDF… %1%")
+        : kind == exporting::Format::Png                 ? ui::tr("正在导出 PNG… %1%")
+                                                         : ui::tr("正在导出 HTML… %1%");
+    exportStatus_ = label.arg(percent);
+    exportStatusTip_.clear();
     refreshIdentity();
   };
   connect(job, &exporting::Job::progressChanged, this, progress);
@@ -1283,11 +1344,17 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
     if (exportJob_ == job) exportJob_ = nullptr;
     const quint64 notice = ++exportNotice_;
     const int skipped = ok ? job->skippedImages() : 0;
+    const QString exported = QFileInfo(job->target()).fileName();
+    // The status line holds a short summary; the reasons are its tooltip, so
+    // they stay readable when the line is elided.
     exportStatus_ = !ok ? QString()
-        : skipped > 0 ? ui::tr("已导出到 %1，但有 %2 张图片未能导出（如 C:/ 绝对路径、不安全来源或找不到文件）")
-                            .arg(QFileInfo(job->target()).fileName())
-                            .arg(skipped)
-                      : ui::tr("已导出到 %1").arg(QFileInfo(job->target()).fileName());
+        : skipped > 0 ? ui::tr("已导出到 %1（%n 张图片未导出）", skipped).arg(exported)
+                      : ui::tr("已导出到 %1").arg(exported);
+    exportStatusTip_ = ok && skipped > 0
+        ? ui::tr("有 %n 张图片未导出：只有文档所在文件夹内能找到的本地图片和安全的网络图片会写入导出文件；"
+                 "../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。",
+                 skipped)
+        : QString();
     refreshIdentity();
     if (!ok) {
       if (modalOpen_) {
@@ -1743,6 +1810,7 @@ void MainWindow::chooseFolder() {
       start = QFileInfo(FileTreePanel::normalizedPath(documentPath_)).absolutePath();
     folder = QFileDialog::getExistingDirectory(this, ui::tr("打开文件夹"), start);
   }
+  restoreFocusAfterDialog();
   if (!folder.isEmpty()) openFolder(folder);
 }
 

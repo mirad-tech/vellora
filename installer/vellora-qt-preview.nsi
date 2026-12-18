@@ -44,6 +44,8 @@ Var AssociationRegistered
 Var UpdateMode
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
+; The default text names a button ("I Agree" / "我同意") that is not the one on the page.
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "$(LicenseBottom)"
 !insertmacro MUI_PAGE_LICENSE "assets\LICENSE.txt"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VerifyDestination
 !insertmacro MUI_PAGE_DIRECTORY
@@ -111,6 +113,8 @@ LangString OtherShortcuts ${LANG_SIMPCHINESE} "已存在 Vellora 快捷方式。
 LangString OtherShortcuts ${LANG_ENGLISH} "Vellora shortcuts already exist. Remove the old shortcuts first; this setup won't overwrite them."
 LangString OtherVersion ${LANG_SIMPCHINESE} "目标目录已有其他版本。为避免降级或覆盖，请先卸载原版本或选择新的空目录。"
 LangString OtherVersion ${LANG_ENGLISH} "The destination folder contains another version. To avoid a downgrade or overwrite, uninstall it first or choose a new empty folder."
+LangString LicenseBottom ${LANG_SIMPCHINESE} "如果您接受协议中的条款，请单击“我接受”继续安装。"
+LangString LicenseBottom ${LANG_ENGLISH} "If you accept the terms of the agreement, click I Agree to continue."
 LangString EmptyFolder ${LANG_SIMPCHINESE} "请选择空目录。现有文件不会被覆盖。"
 LangString EmptyFolder ${LANG_ENGLISH} "Choose an empty folder. Existing files are never overwritten."
 LangString CloseToInstall ${LANG_SIMPCHINESE} "请先保存文档并关闭 Vellora，再继续安装。程序文件当前不可替换。"
@@ -269,6 +273,21 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+; Files that earlier packages shipped under other names, which this package's
+; own list does not know, so an uninstall left them and the folder then looked
+; foreign to the next setup: Qt module SBOMs named by Qt version. Explicit
+; names only; the folders go only when empty.
+!macro VELLORA_REMOVE_LEGACY_FILES
+  Delete "$INSTDIR\licenses\qt-sbom\qtbase-6.8.3.spdx.json"
+  Delete "$INSTDIR\licenses\qt-sbom\qtsvg-6.8.3.spdx.json"
+  Delete "$INSTDIR\licenses\qt-sbom\qtimageformats-6.8.3.spdx.json"
+  Delete "$INSTDIR\licenses\qt-sbom\qtbase-6.12.1.spdx.json"
+  Delete "$INSTDIR\licenses\qt-sbom\qtsvg-6.12.1.spdx.json"
+  Delete "$INSTDIR\licenses\qt-sbom\qtimageformats-6.12.1.spdx.json"
+  RMDir "$INSTDIR\licenses\qt-sbom"
+  RMDir "$INSTDIR\licenses"
+!macroend
+
 Function un.RemoveOwnedMarkdownAssociations
   ; Only remove this install's registrations, never extension defaults or UserChoice.
   ReadRegStr $0 HKCU "Software\Classes\${ASSOC_PROGID}" "VelloraInstallerOwner"
@@ -286,6 +305,8 @@ Function un.RemoveOwnedMarkdownAssociations
       DeleteRegValue HKCU "Software\RegisteredApplications" "Vellora"
     ${EndIf}
     DeleteRegKey HKCU "${ASSOC_CAPABILITIES}"
+    ; Its parent key holds nothing else of ours; left only when something else is in it.
+    DeleteRegKey /ifempty HKCU "Software\Vellora"
   ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 FunctionEnd
@@ -367,6 +388,10 @@ Function VerifyDestination
       Abort
     ${EndIf}
   ${Else}
+    ; What an earlier uninstaller left in the default folder does not make it foreign.
+    ${If} $INSTDIR == "$LOCALAPPDATA\Programs\Vellora"
+      !insertmacro VELLORA_REMOVE_LEGACY_FILES
+    ${EndIf}
     FindFirst $0 $1 "$INSTDIR\*.*"
     loop:
       StrCmp $1 "" empty
@@ -408,6 +433,8 @@ Section "Vellora"
   Call VerifyDestination
   SetOutPath "$INSTDIR"
   SetOverwrite on
+  ; An upgrade drops the files an earlier package shipped under other names.
+  !insertmacro VELLORA_REMOVE_LEGACY_FILES
   ClearErrors
   File /r "${SOURCE_DIR}\*.*"
   IfErrors 0 copied
@@ -463,6 +490,7 @@ FunctionEnd
 
 Section "Uninstall"
   ; Only the exact package manifest is removed; unknown user files are retained.
+  !insertmacro VELLORA_REMOVE_LEGACY_FILES
   !include "${UNINSTALL_LIST}"
   Delete "$INSTDIR\vellora-install.ini"
   Delete "$INSTDIR\uninstall.exe"

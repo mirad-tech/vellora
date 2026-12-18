@@ -1388,7 +1388,13 @@ void Toolbar::layoutControls() {
   if (!fits) place(false);
   backlinksButton_->setVisible(fits);
   nameLabel_->setText(nameLabel_->fontMetrics().elidedText(documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_, Qt::ElideRight, nameLabel_->width()));
-  statusLabel_->setText(statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width()));
+  const QString shown = statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width());
+  statusLabel_->setText(shown);
+  // The whole status under the pointer when it had to be cut, or the reasons
+  // the caller gave; nothing when the line says it all.
+  statusLabel_->setToolTip(!documentStatusTip_.isEmpty() ? documentStatusTip_
+                           : shown != status            ? documentStatus_
+                                                        : QString());
   mode_->raise();
 }
 
@@ -1404,9 +1410,10 @@ void Toolbar::styleBacklinkCount() {
            theme::text().name(), theme::rgbaCss(theme::pressed())));
 }
 
-void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved) {
+void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip) {
   documentName_ = name.isEmpty() ? QStringLiteral("Vellora") : name;
   documentStatus_ = (unsaved ? QStringLiteral("● ") : QString()) + status;
+  documentStatusTip_ = statusTip;
   statusMuted_ = true;
   nameLabel_->setToolTip(name);
   layoutControls();
@@ -1777,7 +1784,19 @@ int runCardSession(QWidget* parent, const std::function<ModalCard*(Scrim*)>& mak
     if (syncDelete) delete scrim;
     else scrim->deleteLater();
   }
-  if (previousFocus && (!restoreFocus || restoreFocus())) previousFocus->setFocus(Qt::OtherFocusReason);
+  if (!restoreFocus || restoreFocus()) {
+    if (previousFocus && previousFocus->isVisible()) {
+      previousFocus->setFocus(Qt::OtherFocusReason);
+    } else if (host && host->isVisible() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
+      // The widget that had the keyboard is gone or hidden (two dialogs in a
+      // row, or one opened while nothing had focus): the window takes it, so
+      // the next shortcut is not lost.
+      host->activateWindow();
+      QWidget* target = host->focusWidget();
+      if (target && target->isVisible()) target->setFocus(Qt::OtherFocusReason);
+      else host->setFocus(Qt::OtherFocusReason);
+    }
+  }
   return result;
 }
 

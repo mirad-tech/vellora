@@ -33,6 +33,12 @@
 #include "theme.h"
 #include "ui_text.h"
 
+#if defined(Q_OS_LINUX) && __has_include(<qpa/qplatformnativeinterface.h>)
+#include <QGuiApplication>
+#include <qpa/qplatformnativeinterface.h>
+#define VELLORA_ASK_COMPOSITOR 1
+#endif
+
 namespace {
 constexpr int kRowHeight = 32;
 constexpr int kMaxRows = 8;
@@ -551,6 +557,22 @@ constexpr int kCardBorder = 1;
 // The scroll bar runs along the card's right edge like every other scroll bar
 // in the app, kept clear of the rounded corners at both ends.
 int scrollBarInset() { return theme::radiusCard() - kCardBorder; }
+
+// Whether translucent windows blend with what is behind them. On X11 without
+// a compositor their transparent pixels show black, so a popup's rounded card
+// is cut out with a mask there instead (and its soft shadow is lost).
+bool windowsComposite(const QWidget* widget) {
+#ifdef VELLORA_ASK_COMPOSITOR
+  if (QGuiApplication::platformName() != QLatin1String("xcb")) return true;
+  QPlatformNativeInterface* native = QGuiApplication::platformNativeInterface();
+  QScreen* screen = widget->screen();
+  if (native == nullptr || screen == nullptr) return true;
+  return native->nativeResourceForScreen(QByteArrayLiteral("compositingenabled"), screen) != nullptr;
+#else
+  Q_UNUSED(widget);
+  return true;
+#endif
+}
 // Room around the card for its shadow (blur 40, 12 px down).
 constexpr int kShadowX = 28;
 constexpr int kShadowTop = 18;
@@ -983,8 +1005,29 @@ bool BacklinksPopup::eventFilter(QObject* watched, QEvent* event) {
   return QWidget::eventFilter(watched, event);
 }
 
+void BacklinksPopup::updateMask() {
+  const bool composite = windowsComposite(this);
+  // Without a compositor the mask cuts the card out and the shadow around it
+  // could only leave dark pixels at its rounded corners: no shadow there.
+  if (QGraphicsEffect* shadow = card_->graphicsEffect()) shadow->setEnabled(composite);
+  if (composite) {
+    clearMask();
+    return;
+  }
+  QPainterPath card;
+  card.addRoundedRect(QRectF(rect().adjusted(kShadowX, kShadowTop, -kShadowX, -kShadowBottom)), theme::radiusCard(),
+                     theme::radiusCard());
+  setMask(QRegion(card.toFillPolygon().toPolygon()));
+}
+
+void BacklinksPopup::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  updateMask();
+}
+
 void BacklinksPopup::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
+  updateMask();
   watch(true);
   emit visibilityChanged(true);
 }

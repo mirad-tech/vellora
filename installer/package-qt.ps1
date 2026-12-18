@@ -65,7 +65,8 @@ $notices = [Text.StringBuilder]::new()
 foreach ($module in @('qtbase','qtsvg','qtimageformats')) {
   $file = Join-Path $QtRoot "sbom\$module-6.12.1.spdx.json"
   if (!(Test-Path -LiteralPath $file)) { throw "Required Qt module SBOM missing: $file" }
-  Copy-Item -LiteralPath $file -Destination $sbomDir
+  # Named without the Qt version, so a package on a newer Qt replaces it on upgrade.
+  Copy-Item -LiteralPath $file -Destination (Join-Path $sbomDir "$module.spdx.json")
   $sbom = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
   foreach ($license in $sbom.hasExtractedLicensingInfos) { [void]$notices.AppendLine("`n$module / $($license.licenseId)`n$($license.extractedText)") }
   foreach ($package in $sbom.packages) { [void]$notices.AppendLine("`n$module / $($package.name)`n$($package.copyrightText)`nLicense: $($package.licenseDeclared)`n$($package.downloadLocation)") }

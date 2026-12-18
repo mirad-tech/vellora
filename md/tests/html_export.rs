@@ -109,6 +109,20 @@ fn title_is_the_first_heading() {
 }
 
 #[test]
+fn callout() {
+  let html = snapshot("callout", "> [!NOTE]\n> 说明正文。\n\n> [!WARNING] 注意事项\n> 小心边界。\n");
+  assert!(html.contains("callout-note"));
+  assert!(html.contains("callout-warning"));
+}
+
+#[test]
+fn wikilinks() {
+  let html = snapshot("wikilinks", "# 总览\n\n参考 [[相关笔记|别名]] 与 [[#总览]]。\n");
+  assert!(html.contains("href=\"#heading-总览\""));
+  assert!(html.contains("<span class=\"wiki-link\">别名</span>"));
+}
+
+#[test]
 fn large_document_exports_quickly() {
   let block =
     "## 小节\n\n一段中文正文，带 **粗体** 和 `代码` 以及 $x^2$。\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n";

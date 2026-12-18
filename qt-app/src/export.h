@@ -23,7 +23,7 @@
 
 namespace exporting {
 
-enum class Format { Html = 0, Pdf = 1 };
+enum class Format { Html = 0, Pdf = 1, Png = 2 };
 enum class Paper { A4 = 0, Letter = 1 };
 
 struct Options {
@@ -38,6 +38,10 @@ struct Options {
 
 // "notes.html" / "notes.pdf" beside "notes.md".
 QString defaultTarget(const QString& documentPath, Format format);
+// Why `target` cannot be written (empty when it can): the wrong extension, or
+// the open document itself. The save dialog asks this before it asks whether
+// to replace an existing file.
+QString targetRefusalFor(Format format, const QString& documentPath, const QString& target);
 
 class Job : public QObject {
   Q_OBJECT
@@ -67,10 +71,12 @@ class Job : public QObject {
  private:
   struct Html;
   struct Pdf;
+  struct Png;
   void schedule();
   void step();
   bool stepHtml();
   bool stepPdf();
+  bool stepPng();
   void fail(const QString& message);
   void succeed();
   void setPercent(int percent);
@@ -88,6 +94,7 @@ class Job : public QObject {
   bool scheduled_ = false;
   std::unique_ptr<Html> html_;
   std::unique_ptr<Pdf> pdf_;
+  std::unique_ptr<Png> png_;
   struct Target;
   std::unique_ptr<Target> file_;
 };
