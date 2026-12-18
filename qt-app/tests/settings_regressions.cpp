@@ -2540,6 +2540,171 @@ class SettingsRegressions : public QObject {
     QCOMPARE(keepVisible(lost, {}, QPoint()), lost);
   }
 
+  void settingRowDoesNotOscillateAcrossStackThreshold() {
+    SettingsPage page(Preferences{});
+    page.resize(500, 640);
+    page.show();
+    page.setCurrentCategory(SettingsPage::Editing);
+    QCoreApplication::processEvents();
+    auto* select = page.findChild<SelectBox*>(QStringLiteral("autoSaveChoice"));
+    QVERIFY(select);
+    QWidget* row = select->parentWidget();
+    QVERIFY(row && row->property("cardRow").toBool());
+    auto* box = qobject_cast<QBoxLayout*>(row->layout());
+    QVERIFY(box);
+
+    // Sweep every single pixel around the stacking boundary: the row must cross
+    // from TopToBottom to LeftToRight once and stay steady at every width.
+    const QMargins m = box->contentsMargins();
+    const int controlWidth = qMax(select->sizeHint().width(), select->minimumWidth());
+    const int threshold = controlWidth + 16 + 160 + m.left() + m.right();
+    const int overhead = page.width() - row->width();
+    for (int targetWidth = threshold - 12; targetWidth <= threshold + 12; ++targetWidth) {
+      page.resize(targetWidth + overhead, 640);
+      QCoreApplication::processEvents();
+      QTest::qWait(5);
+      const int actualWidth = row->width();
+      const auto first = box->direction();
+      QCOMPARE(first, actualWidth < threshold ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+      // Settling another event-loop pass at the same width never flips direction.
+      QCoreApplication::processEvents();
+      QCOMPARE(box->direction(), first);
+    }
+  }
+
+  void selectPopupMouseOpenAndLeaveClearHighlight() {
+    MainWindow w;
+    w.resize(900, 640);
+    w.show();
+    Preferences light;
+    light.theme = ThemeChoice::Light;
+    w.setPreferences(light);
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Editing);
+    auto* select = page->findChild<SelectBox*>(QStringLiteral("autoSaveChoice"));
+    QVERIFY(select);
+    QTest::mouseClick(select, Qt::LeftButton);
+    QTRY_VERIFY(select->isOpen());
+    QWidget* menu = select->popup();
+    QVERIFY(menu);
+    QTest::qWait(300);
+
+    constexpr int kPad = 4, kRow = 32;
+    const int sampleX = menu->width() - 28;
+    const auto rowColor = [&](int row) {
+      QImage image(menu->size(), QImage::Format_ARGB32_Premultiplied);
+      image.fill(Qt::transparent);
+      menu->render(&image);
+      return image.pixelColor(sampleX, kPad + row * (kRow + 1) + kRow / 2);
+    };
+    const auto same = [](const QColor& a, const QColor& b) {
+      return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue()) <= 3;
+    };
+
+    // Opened by mouse click: no row is painted highlighted yet.
+    const QColor card = rowColor(1);
+    QVERIFY(same(rowColor(select->current()), card));
+
+    // Moving onto row 2 highlights only row 2.
+    const QPoint onRow2(sampleX, kPad + 2 * (kRow + 1) + kRow / 2);
+    QTest::mouseMove(menu, onRow2);
+    QCoreApplication::processEvents();
+    const QColor lit = rowColor(2);
+    QVERIFY(!same(lit, card));
+    QVERIFY(same(rowColor(0), card));
+
+    // Moving into the 4 px padding or leaving the popup clears the highlight.
+    QTest::mouseMove(menu, QPoint(sampleX, 1));
+    QCoreApplication::processEvents();
+    QVERIFY(same(rowColor(2), card));
+    QTest::mouseMove(menu, onRow2);
+    QCoreApplication::processEvents();
+    QVERIFY(!same(rowColor(2), card));
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(menu, &leave);
+    QCoreApplication::processEvents();
+    QVERIFY(same(rowColor(2), card));
+
+    // Pressing in the outer padding and releasing on a row does not pick it.
+    const int before = select->current();
+    QTest::mousePress(menu, Qt::LeftButton, Qt::NoModifier, QPoint(sampleX, 1));
+    QTest::mouseRelease(menu, Qt::LeftButton, Qt::NoModifier, onRow2);
+    QCoreApplication::processEvents();
+    QVERIFY(select->isOpen());
+    QCOMPARE(select->current(), before);
+    QTest::keyClick(menu, Qt::Key_Escape);
+    QTRY_VERIFY(!select->isOpen());
+    theme::setMode(theme::Mode::System);
+  }
+
+  void shortcutChangesSyncEditingHintsTooltipsAndConflicts() {
+    const auto restore = qScopeGuard([] { shortcuts::setOverrides({}); });
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    Preferences prefs;
+    prefs.autoSave = app_settings::AutoSave::Off;
+    w.setPreferences(prefs);
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Shortcuts);
+
+    auto findKeyButton = [&](shortcuts::Action action) -> QAbstractButton* {
+      const QString name = ui::tr("%1 的快捷键").arg(shortcuts::name(action));
+      for (QAbstractButton* btn : page->findChildren<QAbstractButton*>())
+        if (btn->accessibleName() == name) return btn;
+      return nullptr;
+    };
+    auto findEditingHint = [&](const QString& needle) -> QLabel* {
+      for (QLabel* label : page->findChildren<QLabel*>())
+        if (label->property("hint").toBool() && label->text().contains(needle)) return label;
+      return nullptr;
+    };
+
+    // Rebinding Save immediately updates the Editing page's manual-save description.
+    QAbstractButton* saveBtn = findKeyButton(shortcuts::Action::Save);
+    QVERIFY(saveBtn);
+    saveBtn->click();
+    QVERIFY(shortcuts::recording());
+    QTest::keyClick(saveBtn, Qt::Key_S, Qt::ControlModifier | Qt::AltModifier);
+    QVERIFY(!shortcuts::recording());
+    QVERIFY2(findEditingHint(QStringLiteral("Ctrl+Alt+S")), "Editing hint lagged behind Save shortcut change");
+
+    // Multi-binding shortcut (Strike): rebinding to a single key clears the old multi-key tooltip.
+    QAbstractButton* strikeBtn = findKeyButton(shortcuts::Action::Strike);
+    QVERIFY(strikeBtn);
+    QVERIFY2(strikeBtn->toolTip().contains(QStringLiteral("Ctrl+Shift+S")), qPrintable(strikeBtn->toolTip()));
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::AltModifier);
+    QCOMPARE(strikeBtn->toolTip(), QString());
+
+    // Conflict banner on another row is cleared by "全部恢复默认", and hidden
+    // while recording releases the keyboard grab & global recording flag.
+    QAbstractButton* boldBtn = findKeyButton(shortcuts::Action::Bold);
+    QAbstractButton* italicBtn = findKeyButton(shortcuts::Action::Italic);
+    QVERIFY(boldBtn && italicBtn);
+    boldBtn->click();
+    QTest::keyClick(boldBtn, Qt::Key_K, Qt::ControlModifier | Qt::AltModifier);
+    italicBtn->click();
+    QTest::keyClick(italicBtn, Qt::Key_K, Qt::ControlModifier | Qt::AltModifier);
+    auto* conflictLabel = italicBtn->parentWidget()->findChild<QLabel*>(QStringLiteral("shortcutConflict"));
+    QVERIFY(conflictLabel && conflictLabel->isVisible());
+    auto* resetAll = page->findChild<QPushButton*>(QStringLiteral("resetShortcutsButton"));
+    QVERIFY(resetAll && resetAll->isEnabled());
+    resetAll->click();
+    QVERIFY(!conflictLabel->isVisible());
+    QVERIFY(findEditingHint(QStringLiteral("Ctrl+S")));
+
+    // Hiding a recording KeyCapsButton releases shortcuts::recording().
+    saveBtn->click();
+    QVERIFY(shortcuts::recording());
+    page->setCurrentCategory(SettingsPage::Editing);
+    QVERIFY(!shortcuts::recording());
+  }
+
 };
 
 QTEST_MAIN(SettingsRegressions)

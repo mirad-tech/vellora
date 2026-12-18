@@ -74,7 +74,7 @@ class SelectBox : public SettingsButton {
   // `animate` is accepted for parity with SegmentedControl; nothing animates.
   void setCurrent(int index, bool animate = true);
   bool isOpen() const;
-  void openPopup();
+  void openPopup(bool selectCurrent = false);
   // The open menu, for tests; null while closed.
   QWidget* popup() const;
   QSize sizeHint() const override;
@@ -208,7 +208,9 @@ class SettingsPage : public QWidget {
   void filterShortcuts();
   // A new combination for `row`'s action, after the conflict checks.
   void assignShortcut(ShortcutRow* row, const QString& combination);
+  void storeShortcut(shortcuts::Action action, const QString& combination);
   void setShortcut(shortcuts::Action action, const QString& combination);
+  void clearShortcutConflicts();
   void refreshPreview();
   QList<QWidget*> focusChain() const;
 
