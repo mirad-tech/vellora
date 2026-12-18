@@ -13,6 +13,7 @@
 #pragma once
 
 #include <QAbstractButton>
+#include <QDateTime>
 #include <QFrame>
 #include <QPair>
 #include <QUrl>
@@ -114,9 +115,15 @@ class SettingsPage : public QWidget {
   // Shows `preferences` without emitting preferencesChanged.
   void setPreferences(const app_settings::Preferences& preferences);
   app_settings::Preferences preferences() const { return preferences_; }
-  // `detail` is the new version for NewVersion and the reason for Failed.
+  // `detail` is the formatted check time for UpToDate, the new version for
+  // NewVersion, the percent for Downloading, and the reason for Failed /
+  // DownloadFailed.
   void setUpdateState(UpdateState state, const QString& detail = QString(),
-                      const QUrl& page = QUrl());
+                      const QUrl& page = QUrl(), bool focusAction = true);
+  // Formats a completed check timestamp for the UpToDate status line:
+  // HH:mm today, MM-dd HH:mm earlier this year, yyyy-MM-dd HH:mm in other years.
+  static QString formatLastChecked(const QDateTime& when,
+                                   const QDateTime& now = QDateTime::currentDateTime());
   // This copy can download and install the new version itself (installed
   // Windows copy, AppImage): the new-version button downloads instead of
   // opening the release page.

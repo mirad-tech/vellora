@@ -1486,6 +1486,8 @@ void MainWindow::restoreWorkspace() {
   lastFile_ = app_settings::loadLastFile(*settings);
   lastViewSource_ = app_settings::loadLastViewSource(*settings);
   applyPreferences(app_settings::loadPreferences(*settings));
+  lastUpdateCheck_ = app_settings::loadLastUpdateCheck(*settings, QCoreApplication::applicationVersion());
+  if (lastUpdateCheck_.isValid()) latestRelease_.status = update_check::Result::Status::UpToDate;
   // Off by default: no network access at startup unless the user turned it on.
   if (preferences_.checkUpdatesAtStartup) {
     QTimer::singleShot(3000, this, [this] { checkForUpdates(true); });

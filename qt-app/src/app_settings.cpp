@@ -119,6 +119,8 @@ const QString kThemeKey = QStringLiteral("appearance/theme");
 const QString kAutoHideKey = QStringLiteral("toolbar/autoHide");
 const QString kLanguageKey = QStringLiteral("ui/language");
 const QString kUpdateKey = QStringLiteral("updates/checkAtStartup");
+const QString kLastUpdateCheckKey = QStringLiteral("updates/lastCheckedAt");
+const QString kLastUpdateCheckVersionKey = QStringLiteral("updates/lastCheckedVersion");
 const QString kTextSizeKey = QStringLiteral("appearance/textSize");
 const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
 const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
@@ -284,6 +286,26 @@ bool loadLastViewSource(const QSettings& settings) {
 void saveLastViewSource(QSettings& settings, bool source) {
   if (source) settings.setValue(kLastViewKey, QStringLiteral("source"));
   else settings.remove(kLastViewKey);
+  settings.sync();
+}
+
+QDateTime loadLastUpdateCheck(const QSettings& settings, const QString& currentVersion) {
+  if (currentVersion.isEmpty()) return {};
+  if (settings.value(kLastUpdateCheckVersionKey).toString() != currentVersion) return {};
+  const QString raw = settings.value(kLastUpdateCheckKey).toString();
+  if (raw.isEmpty()) return {};
+  const QDateTime when = QDateTime::fromString(raw, Qt::ISODate);
+  return when.isValid() ? when.toUTC() : QDateTime();
+}
+
+void saveLastUpdateCheck(QSettings& settings, const QDateTime& when, const QString& version) {
+  if (!when.isValid() || version.isEmpty()) {
+    settings.remove(kLastUpdateCheckKey);
+    settings.remove(kLastUpdateCheckVersionKey);
+  } else {
+    settings.setValue(kLastUpdateCheckKey, when.toUTC().toString(Qt::ISODate));
+    settings.setValue(kLastUpdateCheckVersionKey, version);
+  }
   settings.sync();
 }
 

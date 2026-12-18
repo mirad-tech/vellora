@@ -1871,7 +1871,17 @@ void SettingsPage::setUpdateInstallable(bool installable) {
   if (updateState_ == UpdateState::NewVersion || updateState_ == UpdateState::DownloadFailed) syncReleaseButton();
 }
 
-void SettingsPage::setUpdateState(UpdateState state, const QString& detail, const QUrl& page) {
+QString SettingsPage::formatLastChecked(const QDateTime& when, const QDateTime& now) {
+  if (!when.isValid()) return QString();
+  const QDateTime local = when.toLocalTime();
+  const QDateTime ref = now.isValid() ? now.toLocalTime() : QDateTime::currentDateTime();
+  if (local.date() == ref.date()) return local.toString(QStringLiteral("HH:mm"));
+  if (local.date().year() == ref.date().year()) return local.toString(QStringLiteral("MM-dd HH:mm"));
+  return local.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+
+void SettingsPage::setUpdateState(UpdateState state, const QString& detail, const QUrl& page,
+                                  bool focusAction) {
   updateState_ = state;
   if (page.isValid()) releasePage_ = page;
   const bool downloading = state == UpdateState::Downloading;
@@ -1885,10 +1895,12 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
   switch (state) {
     case UpdateState::Idle: text = ui::tr("尚未检查"); break;
     case UpdateState::Checking: text = ui::tr("正在检查…"); break;
-    case UpdateState::UpToDate:
-      text = ui::tr("已是最新版本 · 上次检查 %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm")));
+    case UpdateState::UpToDate: {
+      const QString checked = detail.isEmpty() ? QTime::currentTime().toString(QStringLiteral("HH:mm")) : detail;
+      text = ui::tr("已是最新版本 · 上次检查 %1").arg(checked);
       dot = QStringLiteral("ok");
       break;
+    }
     case UpdateState::NewVersion: text = ui::tr("有新版本：%1").arg(detail); dot = QStringLiteral("new"); break;
     case UpdateState::Failed:
       text = detail.isEmpty() ? ui::tr("检查更新失败。") : detail;
@@ -1907,7 +1919,7 @@ void SettingsPage::setUpdateState(UpdateState state, const QString& detail, cons
   repolish(updateStatus_);
   updateDot_->setProperty("state", dot);
   repolish(updateDot_);
-  if (state == UpdateState::NewVersion && releaseButton_->isVisible())
+  if (focusAction && state == UpdateState::NewVersion && releaseButton_->isVisible())
     releaseButton_->setFocus(Qt::OtherFocusReason);
 }
 

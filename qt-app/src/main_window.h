@@ -1,6 +1,7 @@
 // Main window coordinates the saved baseline, live draft and view histories.
 #pragma once
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
@@ -114,6 +115,8 @@ class MainWindow : public QMainWindow {
   // Asks GitHub for the newest release. Silent checks (the startup check)
   // only ever show the small notice for a newer version.
   void checkForUpdates(bool silent);
+  // Applies one update-check result; used by `updateChecker_` and tests.
+  void showUpdateResult(const update_check::Result& result, bool silent);
   // "What's new" (更新内容): the notes for this version (whats_new.h) as a card
   // over the window, from Settings > About and once after an update (main()).
   // "不再显示" records the version once restoreWorkspace() enabled the store;
@@ -173,7 +176,6 @@ class MainWindow : public QMainWindow {
   bool pointerAtTop() const;
   void setToolbarHidden(bool hidden, bool animate = true);
   void updateToolbarAutoHide();
-  void showUpdateResult(const update_check::Result& result, bool silent);
   void chooseFile();
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void startOpenFile(const QString& path, bool sourceMode);
@@ -395,6 +397,7 @@ class MainWindow : public QMainWindow {
   // In-app update: the newest release found, its download and, once
   // verified, the file installed when Vellora closes.
   update_check::Result latestRelease_;
+  QDateTime lastUpdateCheck_;
   app_update::Downloader* updateDownloader_ = nullptr;
   int updateProgress_ = 0;
   QString downloadedUpdate_;
@@ -404,7 +407,7 @@ class MainWindow : public QMainWindow {
   bool updateInstallable() const { return installableUpdateAsset().has_value(); }
   void startUpdateDownload();
   void restartToUpdate();
-  void syncUpdateState();
+  void syncUpdateState(bool focusAction = false);
   bool toolbarHidden_ = false;
   // Out of the layout, over the document (auto-hide only).
   bool toolbarFloating_ = false;

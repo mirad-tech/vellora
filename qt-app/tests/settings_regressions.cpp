@@ -1754,6 +1754,240 @@ class SettingsRegressions : public QObject {
     QCOMPARE(button->text(), ui::tr("查看新版本"));
   }
 
+  void updateCheckTimePersistsAndSurvivesReopeningSettings() {
+    clearStore();
+    const QString version = QCoreApplication::applicationVersion();
+    const QDateTime pastUtc = QDateTime::fromString(QStringLiteral("2024-01-02T09:45:12Z"), Qt::ISODate);
+    QVERIFY(pastUtc.isValid());
+    const QString pastFormatted = SettingsPage::formatLastChecked(pastUtc);
+    const QString expectedPastText = ui::tr("已是最新版本 · 上次检查 %1").arg(pastFormatted);
+
+    // 1. app_settings persistence: round-trip, version invalidation, invalid input, clear.
+    {
+      QSettings settings;
+      app_settings::saveLastUpdateCheck(settings, pastUtc, version);
+      QCOMPARE(app_settings::loadLastUpdateCheck(settings, version), pastUtc);
+      QVERIFY(!app_settings::loadLastUpdateCheck(settings, QStringLiteral("0.2.1")).isValid());
+      // Resetting preferences to defaults must not erase the check timestamp.
+      app_settings::savePreferences(settings, Preferences());
+      QCOMPARE(app_settings::loadLastUpdateCheck(settings, version), pastUtc);
+
+      settings.setValue(QStringLiteral("updates/lastCheckedAt"), QStringLiteral("not-a-date"));
+      QVERIFY(!app_settings::loadLastUpdateCheck(settings, version).isValid());
+
+      app_settings::saveLastUpdateCheck(settings, QDateTime(), version);
+      QVERIFY(!settings.contains(QStringLiteral("updates/lastCheckedAt")));
+      QVERIFY(!settings.contains(QStringLiteral("updates/lastCheckedVersion")));
+    }
+
+    // 2. SettingsPage formatting (today / same year / other year) and explicit detail.
+    {
+      const QDateTime now(QDate(2026, 6, 15), QTime(14, 30));
+      QCOMPARE(SettingsPage::formatLastChecked(QDateTime(QDate(2026, 6, 15), QTime(8, 5)), now),
+               QStringLiteral("08:05"));
+      QCOMPARE(SettingsPage::formatLastChecked(QDateTime(QDate(2026, 3, 4), QTime(21, 9)), now),
+               QStringLiteral("03-04 21:09"));
+      QCOMPARE(SettingsPage::formatLastChecked(QDateTime(QDate(2025, 12, 31), QTime(23, 59)), now),
+               QStringLiteral("2025-12-31 23:59"));
+
+      SettingsPage page(Preferences{});
+      page.setUpdateState(SettingsPage::UpdateState::UpToDate, QStringLiteral("09:45"));
+      auto* status = page.findChild<QLabel*>(QStringLiteral("updateStatus"));
+      QVERIFY(status);
+      QCOMPARE(status->text(), ui::tr("已是最新版本 · 上次检查 %1").arg(QStringLiteral("09:45")));
+    }
+
+    auto statusText = [](MainWindow& w) {
+      auto* page = w.settingsPage();
+      auto* status = page ? page->findChild<QLabel*>(QStringLiteral("updateStatus")) : nullptr;
+      return status ? status->text() : QString();
+    };
+    auto matchesTimestampedStatus = [](const QString& text, const QDateTime& utc, const QDateTime& before,
+                                       const QDateTime& after) {
+      const QString a = ui::tr("已是最新版本 · 上次检查 %1").arg(SettingsPage::formatLastChecked(utc, before));
+      const QString b = ui::tr("已是最新版本 · 上次检查 %1").arg(SettingsPage::formatLastChecked(utc, after));
+      return text == a || text == b;
+    };
+
+    // 3. Restores historical check timestamp on launch and survives closing/reopening settings.
+    {
+      QSettings settings;
+      app_settings::saveLastUpdateCheck(settings, pastUtc, version);
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.openSettings();
+      QCOMPARE(statusText(w), expectedPastText);
+      w.closeSettings();
+      QCoreApplication::processEvents();
+      w.openSettings();
+      QCOMPARE(statusText(w), expectedPastText);
+
+      // 4. Manual UpToDate updates timestamp, persists, and survives reopen & restart.
+      update_check::Result upToDate;
+      upToDate.status = update_check::Result::Status::UpToDate;
+      upToDate.version = version;
+      upToDate.page = update_check::releasesPage();
+      const QDateTime before = QDateTime::currentDateTime();
+      w.showUpdateResult(upToDate, false);
+      const QDateTime after = QDateTime::currentDateTime();
+
+      QDateTime savedUtc;
+      {
+        QSettings settings;
+        savedUtc = app_settings::loadLastUpdateCheck(settings, version);
+      }
+      QVERIFY(savedUtc.isValid());
+      QVERIFY(savedUtc > pastUtc);
+      const QString displayedNowText = statusText(w);
+      QVERIFY(matchesTimestampedStatus(displayedNowText, savedUtc, before, after));
+
+      w.closeSettings();
+      QCoreApplication::processEvents();
+      w.openSettings();
+      QVERIFY(matchesTimestampedStatus(statusText(w), savedUtc, before, QDateTime::currentDateTime()));
+
+      // 5. Error shows failure on open page without wiping the saved timestamp.
+      update_check::Result errorResult;
+      errorResult.status = update_check::Result::Status::Error;
+      errorResult.error = ui::tr("无法连接到 GitHub，请检查网络后重试。");
+      w.showUpdateResult(errorResult, false);
+      QCOMPARE(statusText(w), errorResult.error);
+      {
+        QSettings settings;
+        QCOMPARE(app_settings::loadLastUpdateCheck(settings, version), savedUtc);
+      }
+      w.closeSettings();
+      QCoreApplication::processEvents();
+      w.openSettings();
+      QVERIFY(matchesTimestampedStatus(statusText(w), savedUtc, before, QDateTime::currentDateTime()));
+      w.closeSettings();
+
+      MainWindow relaunched;
+      relaunched.restoreWorkspace();
+      relaunched.openSettings();
+      QVERIFY(matchesTimestampedStatus(statusText(relaunched), savedUtc, before, QDateTime::currentDateTime()));
+      relaunched.closeSettings();
+    }
+
+    // 6. Silent UpToDate refreshes an open settings page and also shows up when opened later.
+    clearStore();
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.openSettings();
+      QCOMPARE(statusText(w), ui::tr("尚未检查"));
+
+      update_check::Result upToDate;
+      upToDate.status = update_check::Result::Status::UpToDate;
+      upToDate.version = version;
+      const QDateTime before = QDateTime::currentDateTime();
+      w.showUpdateResult(upToDate, true);
+      const QDateTime after = QDateTime::currentDateTime();
+
+      QDateTime savedUtc;
+      {
+        QSettings settings;
+        savedUtc = app_settings::loadLastUpdateCheck(settings, version);
+      }
+      QVERIFY(savedUtc.isValid());
+      QVERIFY(matchesTimestampedStatus(statusText(w), savedUtc, before, after));
+      w.closeSettings();
+      QCoreApplication::processEvents();
+    }
+    {
+      clearStore();
+      MainWindow w;
+      w.restoreWorkspace();
+      update_check::Result upToDate;
+      upToDate.status = update_check::Result::Status::UpToDate;
+      upToDate.version = version;
+      const QDateTime before = QDateTime::currentDateTime();
+      w.showUpdateResult(upToDate, true);
+      const QDateTime after = QDateTime::currentDateTime();
+
+      QDateTime savedUtc;
+      {
+        QSettings settings;
+        savedUtc = app_settings::loadLastUpdateCheck(settings, version);
+      }
+      QVERIFY(savedUtc.isValid());
+      w.openSettings();
+      QVERIFY(matchesTimestampedStatus(statusText(w), savedUtc, before, qMax(after, QDateTime::currentDateTime())));
+
+      // 7. Finding a new version clears the persisted UpToDate timestamp.
+      update_check::Result newer;
+      newer.status = update_check::Result::Status::NewVersion;
+      newer.version = QStringLiteral("9.0.0");
+      newer.page = update_check::releasesPage();
+      w.showUpdateResult(newer, false);
+      {
+        QSettings settings;
+        QVERIFY(!settings.contains(QStringLiteral("updates/lastCheckedAt")));
+        QVERIFY(!settings.contains(QStringLiteral("updates/lastCheckedVersion")));
+      }
+      w.closeSettings();
+
+      MainWindow afterNewVersion;
+      afterNewVersion.restoreWorkspace();
+      afterNewVersion.openSettings();
+      QCOMPARE(statusText(afterNewVersion), ui::tr("尚未检查"));
+      afterNewVersion.closeSettings();
+    }
+
+    // 8. Check record from an older app version resets to Idle after upgrading.
+    clearStore();
+    {
+      QSettings settings;
+      app_settings::saveLastUpdateCheck(settings, pastUtc, QStringLiteral("0.1.9"));
+    }
+    {
+      MainWindow upgraded;
+      upgraded.restoreWorkspace();
+      upgraded.openSettings();
+      QCOMPARE(statusText(upgraded), ui::tr("尚未检查"));
+      upgraded.closeSettings();
+    }
+
+    // 9. Silent NewVersion while Settings > Updates is open updates status without stealing focus.
+    clearStore();
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.activateWindow();
+      QVERIFY(QTest::qWaitForWindowActive(&w));
+      w.openSettings();
+      SettingsPage* page = w.settingsPage();
+      QVERIFY(page);
+      page->setCurrentCategory(SettingsPage::Updates);
+      auto* startupToggle = page->findChild<QWidget*>(QStringLiteral("startupCheckToggle"));
+      auto* releaseButton = page->findChild<QPushButton*>(QStringLiteral("openReleaseButton"));
+      QVERIFY(startupToggle && releaseButton);
+      startupToggle->setFocus(Qt::OtherFocusReason);
+      QCoreApplication::processEvents();
+      QCOMPARE(QApplication::focusWidget(), startupToggle);
+
+      update_check::Result newer;
+      newer.status = update_check::Result::Status::NewVersion;
+      newer.version = QStringLiteral("9.0.0");
+      newer.page = update_check::releasesPage();
+      w.showUpdateResult(newer, true);
+      QCoreApplication::processEvents();
+      QCOMPARE(statusText(w), ui::tr("有新版本：%1").arg(QStringLiteral("9.0.0")));
+      QVERIFY(releaseButton->isVisible());
+      QCOMPARE(QApplication::focusWidget(), startupToggle);
+
+      // Manual check for NewVersion still moves focus to the release button.
+      w.showUpdateResult(newer, false);
+      QCoreApplication::processEvents();
+      QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(releaseButton));
+      w.closeSettings();
+    }
+  }
+
   // -------------------------------------------------------------- what's new
   // Once after an update, a card with the new version's notes (whats_new.h).
 
