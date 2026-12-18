@@ -297,6 +297,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   if (preferences.defaultView != DefaultView::Remember) settings.remove(kLastViewKey);
   // Nothing about the open file is kept once the choice is off.
   if (!preferences.restoreLastFile) {
+    settings.remove(QStringLiteral("session/tabs"));
     settings.remove(kLastFileKey);
     settings.remove(kLastFileKey + QStringLiteral("Relative"));
   }
@@ -319,6 +320,34 @@ void saveLastFile(QSettings& settings, const QString& path) {
     settings.remove(kLastFileKey + QStringLiteral("Relative"));
   } else {
     saveFolder(settings, kLastFileKey, path);
+  }
+  settings.sync();
+}
+
+QVector<OpenTab> loadOpenTabs(QSettings& settings) {
+  QVector<OpenTab> tabs;
+  const int count = settings.beginReadArray(QStringLiteral("session/tabs"));
+  for (int i = 0; i < count; ++i) {
+    settings.setArrayIndex(i);
+    OpenTab tab;
+    tab.path = loadFolder(settings, QStringLiteral("path"));
+    tab.pinned = settings.value(QStringLiteral("pinned"), false).toBool();
+    if (QFileInfo(tab.path).isFile()) tabs << tab;
+  }
+  settings.endArray();
+  return tabs;
+}
+
+void saveOpenTabs(QSettings& settings, const QVector<OpenTab>& tabs) {
+  settings.remove(QStringLiteral("session/tabs"));
+  if (!tabs.isEmpty()) {
+    settings.beginWriteArray(QStringLiteral("session/tabs"), int(tabs.size()));
+    for (int i = 0; i < tabs.size(); ++i) {
+      settings.setArrayIndex(i);
+      saveFolder(settings, QStringLiteral("path"), tabs.at(i).path);
+      if (tabs.at(i).pinned) settings.setValue(QStringLiteral("pinned"), true);
+    }
+    settings.endArray();
   }
   settings.sync();
 }

@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <QVector>
 #include <functional>
+#include <memory>
+#include <vector>
 #include <optional>
 
 #include "app_settings.h"
@@ -36,6 +38,7 @@ class QHBoxLayout;
 class SearchPanel;
 class SourceView;
 class Toolbar;
+class TabStrip;
 namespace exporting {
 class Job;
 }
@@ -202,6 +205,11 @@ class MainWindow : public QMainWindow {
   void pruneFreshFiles(const QString& path, const QString& extra = QString());
   void retargetSessionPath(const QString& sessionPath, const QString& newName = QString());
   bool isOperationBusy() const { return modalOpen_ || busy_ || opening_ || planning_; }
+ public:
+  // The shown tab's views (each tab has its own pair).
+  DocumentView* currentDocumentView() const { return documentView_; }
+  SourceView* currentSourceView() const { return sourceView_; }
+ private:
   // Edit actions also wait for a queued open; the queue itself checks the rest.
   bool isBusy() const { return isOperationBusy() || !pendingOpenPath_.isEmpty() || compositionActive(); }
   void focusActiveView();
@@ -487,4 +495,92 @@ class MainWindow : public QMainWindow {
     int column = 0;
     QString label;
   } wikiReveal_;
+
+  // ---- Tabs (main_window_tabs.cpp)
+  // What a document tab keeps while another tab is shown: its own views (so
+  // its undo history and scroll stay) and everything the window holds about
+  // the open document. The shown tab's own values live in the members above;
+  // its entry here is out of date until the tab is left.
+#define VELLORA_TAB_FIELDS(X)                                                                       \
+  X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(draftMarkdown)    \
+  X(documentBaselineMarkdown) X(documentViewMarkdown) X(sourceBaselineMarkdown) X(lineEnding)       \
+  X(failure) X(dirty) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll)           \
+  X(sourceScroll) X(sourceTopInset) X(sourceSelectionStart) X(sourceSelectionEnd)                    \
+  X(sourceSearchIndex) X(outlineMarkdown) X(outlineSynced) X(sourceMatches)                          \
+  X(sourceHeadingPositions) X(headings) X(declinedDiskContent) X(autoSavePausedPath)                \
+  X(autoSavePausedSession) X(lastDocumentScroll) X(textSizeStale) X(backlinkCount) X(backlinkCountPath)
+  struct DocumentTab {
+#define VELLORA_TAB_FIELD(name) decltype(name##_) name{};
+    VELLORA_TAB_FIELDS(VELLORA_TAB_FIELD)
+#undef VELLORA_TAB_FIELD
+    bool pinned = false;
+    // Documents this tab showed before (back) and after (forward) this one.
+    QStringList back;
+    QStringList forward;
+  };
+  std::vector<std::unique_ptr<DocumentTab>> tabs_;
+  int activeTab_ = 0;
+  TabStrip* tabStrip_ = nullptr;
+  // Closed tabs, newest last (Ctrl+Shift+T).
+  QStringList closedTabs_;
+  // A new tab made for an open still running: closed again if the open fails.
+  bool openingNewTab_ = false;
+  bool newTabPending_ = false;
+  // Set while a tab replaces its document from history (no new history entry).
+  bool navigating_ = false;
+  void setupViews(DocumentView* document, SourceView* source);
+  DocumentTab* makeTab();
+  void stashTab(DocumentTab& tab);
+  void loadTab(DocumentTab& tab);
+  // Leaves the shown tab: its document is parked in the core.
+  bool leaveTab();
+  void enterTab(int index, bool parked);
+  void afterTabSwitch();
+  bool tabSwitchAllowed() const;
+  int tabIndexOf(const QString& path) const;
+  // Opens `path` in a new tab after the shown one.
+  void openInNewTab(const QString& path, bool sourceMode);
+  void dropFailedNewTab();
+  // The next open goes to a new tab: the shown one has unsaved changes, is
+  // pinned, or the user asked for one.
+  bool opensInNewTab() const;
+  bool forceNewTab_ = false;
+  // Makes the new tab an open about to start (startOpen) goes to.
+  void beginNewTabForOpen();
+  // Remembers the shown document in the tab's history before it is replaced.
+  void noteHistory(const QString& next);
+  void closeTabs(QVector<int> indexes);
+  void moveTab(int from, int to);
+  void setTabPinned(int index, bool pinned);
+  void showTabMenu(int index, const QPoint& global);
+  void showTabList(const QPoint& global);
+  void reopenClosedTab();
+  void navigateHistory(int delta);
+  void refreshTabStrip();
+  // Restoring the tabs of the last session (openLastFile).
+  QVector<app_settings::OpenTab> restoreTabs_;
+  QString restoreTabsActive_;
+  bool restoringTabs_ = false;
+  void restoreNextTab();
+  // Every tab with unsaved changes asks in turn (closing the window).
+  bool confirmCloseAllTabs();
+  // Inactive tabs whose document is at or inside `path` follow a rename/move.
+  void retargetInactiveTabs(const QString& from, const QString& to);
+  // Inactive tabs whose document was deleted are closed.
+  void closeDeletedTabs(const QString& path);
+
+ public:
+  // Tabs, for tests.
+  int tabCount() const { return int(tabs_.size()); }
+  int currentTab() const { return activeTab_; }
+  QString tabPath(int index) const;
+  bool tabDirty(int index) const;
+  bool tabPinned(int index) const;
+  void activateTab(int index);
+  void closeTab(int index);
+  void pinTab(int index, bool pinned) { setTabPinned(index, pinned); }
+  // Opens `path` in a new tab (Ctrl+click, middle-click).
+  void openPathInNewTab(const QString& path) { openInNewTab(path, false); }
+  void goBack() { navigateHistory(-1); }
+  void goForward() { navigateHistory(1); }
 };

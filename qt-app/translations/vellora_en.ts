@@ -1603,5 +1603,77 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>倍数越高图片越清晰，文件也越大。</source>
         <translation>Higher is sharper, and the file is larger.</translation>
     </message>
+    <message>
+        <source>上一个标签</source>
+        <translation>Previous Tab</translation>
+    </message>
+    <message>
+        <source>下一个标签</source>
+        <translation>Next Tab</translation>
+    </message>
+    <message>
+        <source>不保存</source>
+        <translation>Don&apos;t Save</translation>
+    </message>
+    <message>
+        <source>保存并关闭</source>
+        <translation>Save and Close</translation>
+    </message>
+    <message>
+        <source>全部标签</source>
+        <translation>All Tabs</translation>
+    </message>
+    <message>
+        <source>关闭其他标签</source>
+        <translation>Close Other Tabs</translation>
+    </message>
+    <message>
+        <source>关闭右侧标签</source>
+        <translation>Close Tabs to the Right</translation>
+    </message>
+    <message>
+        <source>关闭已保存的标签</source>
+        <translation>Close Saved Tabs</translation>
+    </message>
+    <message>
+        <source>关闭标签</source>
+        <translation>Close Tab</translation>
+    </message>
+    <message>
+        <source>前进</source>
+        <translation>Forward</translation>
+    </message>
+    <message>
+        <source>取消固定</source>
+        <translation>Unpin</translation>
+    </message>
+    <message>
+        <source>后退</source>
+        <translation>Back</translation>
+    </message>
+    <message>
+        <source>固定标签</source>
+        <translation>Pin Tab</translation>
+    </message>
+    <message>
+        <source>在侧边栏显示</source>
+        <translation>Reveal in Sidebar</translation>
+    </message>
+    <message>
+        <source>在另一个标签中有未保存更改</source>
+        <translation>Has unsaved changes in another tab</translation>
+    </message>
+    <message>
+        <source>当前文档有未保存更改。关闭前要保存吗？</source>
+        <translation>The current document has unsaved changes. Save before closing?</translation>
+    </message>
+    <message>
+        <source>标签页</source>
+        <translation>Tabs</translation>
+    </message>
+    <message>
+        <source>重新打开关闭的标签</source>
+        <translation>Reopen Closed Tab</translation>
+    </message>
 </context>
 </TS>

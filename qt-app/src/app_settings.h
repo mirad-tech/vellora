@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QSettings>
 #include <QString>
+#include <QVector>
 
 #include <memory>
 
@@ -145,6 +146,14 @@ void savePreferences(QSettings& settings, const Preferences& preferences);
 // restoreLastFile is on. Empty when none is stored.
 QString loadLastFile(const QSettings& settings);
 void saveLastFile(QSettings& settings, const QString& path);
+// The documents open in tabs, in order, and which were pinned; kept and
+// restored with the last file (Settings > Restore last file).
+struct OpenTab {
+  QString path;
+  bool pinned = false;
+};
+QVector<OpenTab> loadOpenTabs(QSettings& settings);
+void saveOpenTabs(QSettings& settings, const QVector<OpenTab>& tabs);
 
 // The view the last document was in (DefaultView::Remember): true = source.
 bool loadLastViewSource(const QSettings& settings);

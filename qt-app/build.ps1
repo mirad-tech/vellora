@@ -173,6 +173,7 @@ $allSuites = @(
   @{ Project = 'fidelity_regressions'; Output = 'fidelity-tests'; Exe = 'vellora-fidelity-regressions'; Lib = 'docview' },
   @{ Project = 'theme_regressions'; Output = 'theme-tests'; Exe = 'vellora-theme-regressions'; Lib = 'app' },
   @{ Project = 'rename_regressions'; Output = 'rename-tests'; Exe = 'vellora-rename-regressions'; Lib = 'app' },
+  @{ Project = 'tab_regressions'; Output = 'tab-tests'; Exe = 'vellora-tab-regressions'; Lib = 'app' },
   @{ Project = 'body_layout_regressions'; Output = 'body-layout-tests'; Exe = 'vellora-body-layout-regressions'; Lib = 'app' },
   @{ Project = 'accessibility_regressions'; Output = 'accessibility-tests'; Exe = 'vellora-accessibility-regressions'; Lib = 'docview' },
   @{ Project = 'serialization_regressions'; Output = 'serialization-tests'; Exe = 'vellora-serialization-regressions'; Lib = 'docview' },

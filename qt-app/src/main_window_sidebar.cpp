@@ -286,6 +286,8 @@ void MainWindow::openFromTree(const QString& path) {
   if (path.isEmpty()) return;
   if (sideFloating_) setSidebarVisible(false, false);
   if (!documentPath_.isEmpty() && FileTreePanel::samePath(path, documentPath_)) return;
+  // Ctrl+click: in a new tab.
+  forceNewTab_ = QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
   openPath(path, false, true);
 }
 
@@ -357,7 +359,8 @@ void MainWindow::runTreeWork(bool showErrors) {
 void MainWindow::discardFreshFiles(bool keepCurrent) {
   QStringList kept;
   for (const QString& fresh : std::as_const(freshFiles_)) {
-    if (keepCurrent && FileTreePanel::samePath(fresh, documentPath_)) {
+    // Kept while it is open, in the shown tab or another one.
+    if (keepCurrent && (FileTreePanel::samePath(fresh, documentPath_) || tabIndexOf(fresh) >= 0)) {
       kept << fresh;
       continue;
     }
@@ -432,6 +435,7 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // The index first: the session's new path then counts its backlinks at once.
   wikiIndex_->applyMoves(plan.moves);
   retargetSessionPath(result.value("sessionPath").toString());
+  retargetInactiveTabs(path, result.value("path").toString());
   if (update) applyWikiRename(plan);
   wikiIndex_->refresh();
 }
@@ -502,6 +506,7 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   wikiIndex_->removePath(path);
   wikiIndex_->refresh();
   if (result.value("closedSession").toBool()) closeDeletedDocument();
+  closeDeletedTabs(removed.isEmpty() ? path : removed);
   return result;
 }
 
