@@ -1,5 +1,6 @@
 // Settings: appearance (theme, text size, reading width), editing (auto-save,
-// files changed elsewhere, default view, deleting to the recycle bin),
+// files changed elsewhere, default view, deleting to the recycle bin, export
+// defaults),
 // interface (network images, top bar auto-hide, last file, UI language),
 // customisable shortcuts, the update check and About.
 // An in-window page that takes the place of the document area below the top

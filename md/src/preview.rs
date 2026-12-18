@@ -186,7 +186,8 @@ impl Tree {
     }
   }
 }
-fn is_dangerous_html_tag(name: &str) -> bool {
+// Shared with the HTML export's cleaner, so both drop the same tags.
+pub(crate) fn is_dangerous_html_tag(name: &str) -> bool {
   matches!(
     name,
     "script"

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QAbstractTextDocumentLayout>
 #include <QAction>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -201,6 +202,45 @@ class DocumentView : public QAbstractScrollArea {
   void setMathEditorText(const QString& tex);
   void commitMathEditor(bool apply = true);
 
+  // Export as PDF prints through a hidden view: setExportWidth() before
+  // setPlan() lays the document out that many pixels wide, wraps code
+  // instead of scrolling it and decodes images at print resolution. The rest
+  // is the reading view's own layout and painting.
+  void setExportWidth(qreal width);
+  qreal exportHeight() const;
+  // Spans [top, bottom) a page break must not cut: every text line (with its
+  // formulas and images), every table row, a heading with the line after it.
+  QVector<QPair<qreal, qreal>> exportKeepTogether() const;
+  // A table's top, the bottom of its header row and its bottom, so a page
+  // that continues a table can start with its header again.
+  struct ExportTable {
+    qreal top = 0;
+    qreal headerBottom = 0;
+    qreal bottom = 0;
+  };
+  QVector<ExportTable> exportTables() const;
+  struct ExportHeading {
+    int level = 1;
+    QString text;
+    qreal y = 0;
+  };
+  // The outline's id and text of a heading (the plan's outline entries).
+  struct ExportAnchor {
+    QString id;
+    QString text;
+  };
+  // Names each heading (an HTML block's too) with the anchor `anchorFor` gives
+  // for its plan segment, in order, so "#id" links reach it; keeps the links
+  // `linkAllowed` accepts, encoded for the PDF, and turns the rest into plain
+  // text. Returns the headings, titled with the outline's text, by position.
+  QVector<ExportHeading> prepareExport(
+      const std::function<ExportAnchor(int segment)>& anchorFor,
+      const std::function<bool(const QString&)>& linkAllowed,
+      const std::function<QString(const QString&)>& wikiHeadingAnchor = {});
+  // Paints `region` of the document (document coordinates; the caller
+  // translates) without caret, selection, search hits or scroll controls.
+  void paintExport(QPainter* painter, const QRectF& region);
+
  signals:
   void linkActivated(const QString& href);
   void openRequested();
@@ -208,6 +248,8 @@ class DocumentView : public QAbstractScrollArea {
   void rawPreviewFocusEntered();
   void contentEdited();
   void viewportChanged();
+  // The context menu's Export as HTML (0), PDF (1) or PNG (2).
+  void exportRequested(int format);
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.
@@ -354,7 +396,25 @@ class DocumentView : public QAbstractScrollArea {
   void scrollToHeadingPosition(int position);
   QPropertyAnimation* headingScroll_ = nullptr;
   void applySearchHighlight(const QString& query);
-  void paintDecorations(QPainter& painter);
+  void paintDecorations(QPainter& painter, const QRectF& clip);
+  // List bullets and task checkboxes are painted shapes; their marker glyphs are hidden.
+  struct VisibleBullet {
+    QPointF centre;
+    bool nested = false;
+    QColor colour;
+  };
+  struct VisibleCheckbox {
+    QRectF rect;
+    bool checked = false;
+    QColor colour;
+  };
+  struct VisibleListMarkers {
+    QVector<VisibleBullet> bullets;
+    QVector<VisibleCheckbox> checkboxes;
+  };
+  VisibleListMarkers hideListMarkers(QAbstractTextDocumentLayout::PaintContext& context) const;
+  static void paintListMarkers(QPainter& painter, const VisibleListMarkers& markers);
+  qreal exportWidth_ = 0;
   void paintCaret(QPainter& painter);
 
   int segmentOf(const QTextBlock& block) const;

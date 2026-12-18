@@ -50,6 +50,25 @@ class ReleasePolicy(unittest.TestCase):
         self.assertIn('!include "${UNINSTALL_LIST}"',S)
         self.assertNotRegex(S,r'(?im)^\s*RMDir\s+/r\s+"\$INSTDIR"')
         self.assertNotRegex(S,r'(?im)^\s*Delete\s+"\$INSTDIR\\\*')
+    def test_files_of_earlier_packages_are_removed_by_name(self):
+        macro=S.split('!macro VELLORA_REMOVE_LEGACY_FILES',1)[1].split('!macroend',1)[0]
+        for version in ('6.8.3','6.12.1'):
+            for module in ('qtbase','qtsvg','qtimageformats'):
+                self.assertIn('Delete "$INSTDIR\\licenses\\qt-sbom\\%s-%s.spdx.json"'%(module,version),macro)
+        self.assertNotIn('*',macro)
+        self.assertNotIn('/r',macro)
+        uninstall=S.split('Section "Uninstall"',1)[1]
+        self.assertLess(uninstall.index('!insertmacro VELLORA_REMOVE_LEGACY_FILES'),uninstall.index('!include "${UNINSTALL_LIST}"'))
+        self.assertIn('!insertmacro VELLORA_REMOVE_LEGACY_FILES',S.split('Section "Vellora"',1)[1].split('SectionEnd',1)[0])
+        self.assertIn('${If} $INSTDIR == "$LOCALAPPDATA\\Programs\\Vellora"',V)
+        self.assertIn('"$module.spdx.json"',PKG)
+    def test_uninstall_leaves_no_empty_vellora_key(self):
+        un=S.split('Function un.RemoveOwnedMarkdownAssociations',1)[1].split('FunctionEnd',1)[0]
+        self.assertIn('DeleteRegKey /ifempty HKCU "Software\\Vellora"',un)
+        self.assertLess(un.index('DeleteRegKey HKCU "${ASSOC_CAPABILITIES}"'),un.index('DeleteRegKey /ifempty HKCU "Software\\Vellora"'))
+    def test_license_page_names_its_own_button(self):
+        self.assertLess(S.index('!define MUI_LICENSEPAGE_TEXT_BOTTOM "$(LicenseBottom)"'),S.index('!insertmacro MUI_PAGE_LICENSE'))
+        self.assertIn('“我接受”',S)
     def test_portable_marker_only_in_the_zip(self):
         # The setup and its uninstall list come from $portable: the marker must
         # only reach a separate copy, after NSIS, or installs would turn portable.

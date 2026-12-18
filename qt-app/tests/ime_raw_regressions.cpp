@@ -592,7 +592,8 @@ class ImeRawRegressions : public QObject {
     QTest::keyClick(&view,Qt::Key_Backtab);QCOMPARE(view.cursor_.blockFormat().leftMargin(),qreal(24));
     QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(draft(view,source),source);
     found=view.document()->find("beta");view.restoreSelectionState({found.selectionEnd(),found.selectionEnd()});QTest::keyClick(&view,Qt::Key_Return);
-    QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(!view.cursor_.blockFormat().hasProperty(QTextFormat::UserProperty+36));
+    // The empty item between two items goes away, caret back at the end of the item above.
+    QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(view.cursor_.block().text().endsWith("beta"));QCOMPARE(draft(view,source),source);
     QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QTest::keyClick(&view,Qt::Key_Z,Qt::ControlModifier);QCOMPARE(draft(view,source),source);
   }
   void fullFixtureRawParentAllocationMatchesPreviewHeight() {

@@ -5,6 +5,8 @@
 //! be represented becomes `RawSource` covering its own line range, and source
 //! lines between blocks that produced no node are retained too.
 
+use std::collections::HashMap;
+
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::model::{
@@ -56,6 +58,17 @@ pub(crate) fn options() -> Options {
 }
 
 pub fn parse(source: &str) -> Document {
+  parse_with(source, false)
+}
+
+/// The document as Export as PDF lays it out: [`parse`] plus footnotes
+/// (`[^label]` and `[^label]: ...`), numbered as the HTML export numbers them.
+/// The editor never uses this: its model keeps footnote definitions as source.
+pub fn parse_for_export(source: &str) -> Document {
+  parse_with(source, true)
+}
+
+fn parse_with(source: &str, footnotes: bool) -> Document {
   let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
   // A UTF-8 byte order mark is an encoding signature, not content. It stays in
   // the first segment's source (so the file round-trips byte for byte) but must
@@ -67,10 +80,16 @@ pub fn parse(source: &str) -> Document {
   let frontmatter_end = frontmatter_end_line(&lines);
   let body = masked_body(content, &lines, frontmatter_end);
 
+  let mut opts = options();
+  if footnotes {
+    opts.insert(Options::ENABLE_FOOTNOTES);
+  }
+
   let events: Vec<(Event, std::ops::Range<usize>)> =
-    Parser::new_ext(&body, options()).into_offset_iter().collect();
+    Parser::new_ext(&body, opts).into_offset_iter().collect();
   // `[[...]]` spans that are wiki links (ordinary text, not code or a link).
   let wiki_spans = crate::wikilink::spans(&body, &events);
+  let footnote_numbers = if footnotes { footnote_numbers(&events) } else { HashMap::new() };
 
   let ranges = top_level_ranges(&events);
   let body_offsets = line_offsets(&body);
@@ -90,7 +109,7 @@ pub fn parse(source: &str) -> Document {
     if !lines[cursor_line..start_line].join("\n").trim().is_empty() {
       entries.push((cursor_line, Block::RawSource(lines[cursor_line..start_line].join("\n"))));
     }
-    let block = convert_block(&events[start_idx..=end_idx], &body, &wiki_spans)
+    let block = convert_block(&events[start_idx..=end_idx], &body, &wiki_spans, &footnote_numbers)
       .unwrap_or_else(|| Block::RawSource(lines[start_line..end_line].join("\n")));
     entries.push((start_line, block));
     cursor_line = end_line;
@@ -230,6 +249,17 @@ pub fn frontmatter_end_line(lines: &[&str]) -> usize {
   0
 }
 
+/// Index of the first body line after a leading YAML header that an export
+/// leaves out (0 when none): HTML, PDF and the editor's front-matter table all
+/// share [`is_yaml_frontmatter`].
+pub fn yaml_header_end_line(lines: &[&str]) -> usize {
+  if is_yaml_frontmatter(lines) {
+    frontmatter_end_line(lines)
+  } else {
+    0
+  }
+}
+
 fn byte_lines(body: &str, range: std::ops::Range<usize>, offsets: &[usize]) -> (usize, usize) {
   // Exclude the extra sentinel (a trailing newline already contributes an EOF
   // line start). This is equivalent to counting prefix newlines, without an
@@ -243,6 +273,31 @@ fn byte_lines(body: &str, range: std::ops::Range<usize>, offsets: &[usize]) -> (
     end += 1;
   }
   (start, end.max(start + 1))
+}
+
+/// Footnote numbers by label, as pulldown-cmark's HTML writer gives them to the
+/// HTML export: in order of first use, by a reference or a definition. Text in
+/// an image's alt is not rendered there, so a reference in it takes no number.
+fn footnote_numbers(events: &[(Event, std::ops::Range<usize>)]) -> HashMap<String, usize> {
+  let mut numbers = HashMap::new();
+  let mut images = 0usize;
+  for (event, _) in events {
+    let label = match event {
+      Event::Start(Tag::Image { .. }) => {
+        images += 1;
+        continue;
+      }
+      Event::End(TagEnd::Image) => {
+        images = images.saturating_sub(1);
+        continue;
+      }
+      Event::FootnoteReference(label) | Event::Start(Tag::FootnoteDefinition(label)) if images == 0 => label,
+      _ => continue,
+    };
+    let next = numbers.len() + 1;
+    numbers.entry(label.to_string()).or_insert(next);
+  }
+  numbers
 }
 
 /// Depth-0 (start_event_index, end_event_index) pairs.
@@ -306,6 +361,10 @@ enum Frame {
     language: Option<String>,
     text: String,
   },
+  Footnote {
+    label: String,
+    blocks: Vec<Block>,
+  },
   Mark(MarkKind),
   LinkMark(Link),
   ImageAlt {
@@ -319,8 +378,10 @@ enum Frame {
   },
 }
 
-struct Builder {
+struct Builder<'a> {
   stack: Vec<Frame>,
+  /// See [`footnote_numbers`]; empty unless footnotes are parsed.
+  footnotes: &'a HashMap<String, usize>,
   /// Open block quotes and lists; bounded by `MAX_NESTING_DEPTH`.
   depth: usize,
   /// Set when an event had no place in the model. The block then falls back to
@@ -332,8 +393,9 @@ fn convert_block(
   events: &[(Event, std::ops::Range<usize>)],
   source: &str,
   wiki_spans: &[std::ops::Range<usize>],
+  footnotes: &HashMap<String, usize>,
 ) -> Option<Block> {
-  let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], depth: 0, lost: false };
+  let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], footnotes, depth: 0, lost: false };
   for (event, range) in events {
     let authored = &source[range.clone()];
     match event {
@@ -391,7 +453,7 @@ fn convert_block(
   }
 }
 
-impl Builder {
+impl Builder<'_> {
   /// `Some(())` on success, `None` when the construct cannot be represented.
   fn handle(&mut self, event: &Event) -> Option<()> {
     // An image's children describe alt text, not ordinary document runs. Keep
@@ -442,6 +504,11 @@ impl Builder {
         })?;
         *task = Some(*checked);
         Some(())
+      }
+      Event::FootnoteReference(label) => {
+        let number = *self.footnotes.get(label.as_ref())?;
+        let label = label.to_string();
+        self.push_inline(|marks| Inline::FootnoteReference { label, number, marks })
       }
       _ => None,
     }
@@ -523,6 +590,11 @@ impl Builder {
         }
       }
       Tag::TableCell => self.stack.push(Frame::Cell(Vec::new())),
+      Tag::FootnoteDefinition(label) => {
+        self.enter_container()?;
+        self.close_implicit_paragraph();
+        self.stack.push(Frame::Footnote { label: label.to_string(), blocks: Vec::new() })
+      }
       Tag::Emphasis => self.stack.push(Frame::Mark(MarkKind::Italic)),
       Tag::Strong => self.stack.push(Frame::Mark(MarkKind::Bold)),
       Tag::Strikethrough => self.stack.push(Frame::Mark(MarkKind::Strike)),
@@ -567,6 +639,14 @@ impl Builder {
         self.close_implicit_paragraph();
         if let Some(Frame::BlockQuote(blocks)) = self.stack.pop() {
           self.push_block(Block::BlockQuote(blocks));
+        }
+      }
+      TagEnd::FootnoteDefinition => {
+        self.depth = self.depth.saturating_sub(1);
+        self.close_implicit_paragraph();
+        if let Some(Frame::Footnote { label, blocks }) = self.stack.pop() {
+          let number = *self.footnotes.get(&label)?;
+          self.push_block(Block::FootnoteDefinition { label, number, blocks });
         }
       }
       TagEnd::CodeBlock => {
@@ -661,9 +741,10 @@ impl Builder {
 
   fn push_block(&mut self, block: Block) {
     match self.stack.last_mut() {
-      Some(Frame::Root(blocks)) | Some(Frame::BlockQuote(blocks)) | Some(Frame::Item(blocks, _)) => {
-        blocks.push(block)
-      }
+      Some(Frame::Root(blocks))
+      | Some(Frame::BlockQuote(blocks))
+      | Some(Frame::Item(blocks, _))
+      | Some(Frame::Footnote { blocks, .. }) => blocks.push(block),
       _ => self.lost = true,
     }
   }
@@ -697,7 +778,12 @@ impl Builder {
     while at > 0 && matches!(&self.stack[at - 1], Frame::Mark(_) | Frame::LinkMark(_)) {
       at -= 1;
     }
-    if at > 0 && matches!(&self.stack[at - 1], Frame::Item(_, _) | Frame::BlockQuote(_) | Frame::Root(_)) {
+    if at > 0
+      && matches!(
+        &self.stack[at - 1],
+        Frame::Item(_, _) | Frame::BlockQuote(_) | Frame::Root(_) | Frame::Footnote { .. }
+      )
+    {
       self.stack.insert(at, Frame::Paragraph { inlines: Vec::new(), implicit: true });
     }
   }
@@ -752,7 +838,7 @@ fn touches_span(spans: &[std::ops::Range<usize>], range: &std::ops::Range<usize>
   spans.get(index).is_some_and(|span| span.start < range.end)
 }
 
-impl Builder {
+impl Builder<'_> {
   /// A text event that covers part of one or more wiki link spans: the text
   /// outside them stays text, and each span that starts here becomes one link
   /// run. Its reference keeps the authored inner text, so an unedited link is

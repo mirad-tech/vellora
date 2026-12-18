@@ -206,6 +206,9 @@ fn runs_json(inlines: &[Inline], pictures: &[vellora_md::preview::Picture]) -> V
       }
       Inline::HardBreak { .. } => json!({ "kind": "hardBreak" }),
       Inline::SoftBreak { .. } => json!({ "kind": "softBreak" }),
+      Inline::FootnoteReference { label, number, .. } => {
+        json!({ "kind": "footnoteRef", "label": label, "number": number })
+      }
       Inline::Image { .. } => unreachable!(),
     };
     insert_marks(&mut run, inline.marks());
@@ -290,6 +293,9 @@ fn block_json(block: &Block, depth: usize, pictures: &[vellora_md::preview::Pict
     }
     Block::HorizontalRule => json!({ "type": "hr" }),
     Block::RawSource(text) => json!({ "type": "raw", "text": text }),
+    Block::FootnoteDefinition { label, number, blocks } => {
+      json!({ "type": "footnote", "label": label, "number": number, "blocks": blocks_json(blocks, depth, pictures) })
+    }
   }
 }
 
@@ -350,6 +356,13 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
     .then(|| vellora_md::preview::PreviewContext::new(&source));
   let mut outline_items = Vec::new();
   let mut source_base = 0usize;
+  // A YAML header is metadata: nothing in it is a heading of the document
+  // (the exports leave it out by the same rule).
+  let yaml_header = matches!(document.segments.first(), Some(segment) if matches!(segment.block, Block::RawSource(_)))
+    && {
+      let body = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+      vellora_md::parse::yaml_header_end_line(&body.split('\n').collect::<Vec<_>>()) > 0
+    };
   // Open wrapper tags (`<div align="center">` on its own) and their alignment.
   let mut wrappers: Vec<(String, Option<String>)> = Vec::new();
   // A flat block list keeps the Qt renderer simple, but every block carries the
@@ -412,8 +425,11 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
       if headings.is_empty() { Vec::new() } else { vellora_md::outline::heading_offsets(&segment_source) };
     let mut offsets = offsets.into_iter();
     for (level, text) in headings {
+      if index == 0 && yaml_header {
+        break;
+      }
       if let Some((_, offset)) = offsets.find(|(candidate, _)| *candidate == level) {
-        outline_items.push((level, text, source_base + offset));
+        outline_items.push((level, text, source_base + offset, index));
       }
     }
     source_base += segment_source.len();
@@ -421,16 +437,19 @@ fn plan_blocks(document: &Document, mut emit: impl FnMut(Value)) -> Vec<Value> {
   }
   let mut previous = 0usize;
   let mut utf16 = 0usize;
+  // Every heading's anchor (`#id` links, exported HTML and PDF), one rule.
+  let mut anchors = vellora_md::anchor::Anchors::default();
   outline_items
     .into_iter()
-    .map(|(level, text, offset)| {
+    .map(|(level, text, offset, segment)| {
       if offset >= previous {
         utf16 += utf16_len(&normalized[previous..offset]);
       } else {
         utf16 = utf16_len(&normalized[..offset]);
       }
       previous = offset;
-      json!({ "level": level, "text": text, "sourceOffset": utf16 })
+      let id = anchors.next(&text);
+      json!({ "level": level, "text": text, "sourceOffset": utf16, "segment": segment, "id": id })
     })
     .collect()
 }
@@ -519,6 +538,88 @@ pub unsafe extern "C" fn vellora_plan_n(content: *const u8, content_len: usize) 
     let content = unsafe { from_c_len(content, content_len) }?;
     Ok((json!({ "ok": true }), Some(vellora_md::parse(&content))))
   })
+}
+
+/// Length-delimited HTML export of a whole document (Export as HTML):
+/// `{ok, title, blockedImages, parts}`. `title` is the first heading's text or null; `parts`
+/// is the body in order, each one of `{html}`, `{math, display}`,
+/// `{code, language}` or `{image, alt, title}` (see `vellora_md::html::Part`).
+/// The shell draws formulas, colours code and embeds images itself.
+///
+/// # Safety
+///
+/// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_export_html_n(content: *const u8, content_len: usize) -> *mut c_char {
+  let text = catch_unwind(AssertUnwindSafe(|| {
+    let content = match unsafe { from_c_len(content, content_len) } {
+      Ok(content) => content,
+      Err(error) => return error.to_string(),
+    };
+    // The outline's ids, so "#id" links reach the same heading as in the app.
+    let outline: Vec<(String, String)> = plan_blocks(&vellora_md::parse(&content), |_| {})
+      .iter()
+      .map(|heading| {
+        let text = heading["text"].as_str().unwrap_or_default();
+        (vellora_md::anchor::base_id(text), heading["id"].as_str().unwrap_or_default().to_string())
+      })
+      .collect();
+    export_html_json(&vellora_md::html::export_with_outline(&content, &outline))
+  }))
+  .unwrap_or_else(|_| error_json("PANIC", "native bridge failed").to_string());
+  str_to_c(text)
+}
+
+/// The plan of a document for Export as PDF: `{ok, frontMatter, plan}`. The
+/// plan is the reading view's (same outline ids) plus footnotes, which the
+/// HTML export has too (`vellora_md::parse::parse_for_export`); `frontMatter`
+/// is true when its first segment is a YAML header the export leaves out, by
+/// the rule the HTML export uses (`vellora_md::parse::yaml_header_end_line`).
+///
+/// # Safety
+///
+/// `content` must point to `content_len` readable bytes, or be null when `content_len` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_export_plan_n(content: *const u8, content_len: usize) -> *mut c_char {
+  guarded_with_plan(|| {
+    let content = unsafe { from_c_len(content, content_len) }?;
+    let front_matter = {
+      let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+      let body = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+      let lines: Vec<&str> = body.split('\n').collect();
+      vellora_md::parse::yaml_header_end_line(&lines) > 0
+    };
+    Ok((
+      json!({ "ok": true, "frontMatter": front_matter }),
+      Some(vellora_md::parse::parse_for_export(&content)),
+    ))
+  })
+}
+
+/// Writes the reply one part at a time, like [`write_plan`]: a large document
+/// has tens of thousands of parts and a `Value` tree of them costs far more
+/// than their text.
+fn export_html_json(export: &vellora_md::html::HtmlExport) -> String {
+  use vellora_md::html::Part;
+  let mut out = String::from("{\"ok\":true,\"title\":");
+  out.push_str(&json!(export.title).to_string());
+  out.push_str(",\"blockedImages\":");
+  out.push_str(&export.blocked_images.to_string());
+  out.push_str(",\"parts\":[");
+  for (index, part) in export.parts.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let value = match part {
+      Part::Html(html) => json!({ "html": html }),
+      Part::Math { tex, display } => json!({ "math": tex, "display": display }),
+      Part::Code { text, language } => json!({ "code": text, "language": language }),
+      Part::Image { src, alt, title } => json!({ "image": src, "alt": alt, "title": title }),
+    };
+    out.push_str(&value.to_string());
+  }
+  out.push_str("]}");
+  out
 }
 
 /// Saves through the session; `token` may be empty for a first attempt.
@@ -1115,6 +1216,8 @@ fn note_html(source: &str, found: &mut Vec<String>) {
 fn note_block(block: &Block, found: &mut Vec<String>) {
   visit_blocks(block, 0, &mut |block| match block {
     Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => note_inlines(inlines, found),
+    // visit_blocks walks quotes and lists; a footnote's blocks are its own.
+    Block::FootnoteDefinition { blocks, .. } => blocks.iter().for_each(|block| note_block(block, found)),
     Block::Table(table) => {
       table.header.iter().chain(table.rows.iter().flatten()).for_each(|cell| note_inlines(cell, found));
     }
@@ -1304,6 +1407,144 @@ mod tests {
   }
 
   use super::*;
+
+  #[test]
+  fn html_export_reply_lists_parts_in_order() {
+    let text = "---\ntitle: x\n---\n# 标题\n\n$a$ ![p](p.png)\n\n```js\nlet a;\n```\n";
+    let reply = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["title"], "标题");
+    let parts = reply["parts"].as_array().unwrap();
+    assert_eq!(parts[0]["html"], "<h1 id=\"heading-标题\">标题</h1>\n<p>");
+    assert_eq!(parts[1], json!({ "math": "a", "display": false }));
+    assert_eq!(parts[3], json!({ "image": "p.png", "alt": "p", "title": "" }));
+    assert_eq!(parts[5], json!({ "code": "let a;\n", "language": "js" }));
+    let invalid = [0xffu8, 0xfe];
+    let reply = read_result(unsafe { vellora_export_html_n(invalid.as_ptr(), invalid.len()) });
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["code"], "INVALID_ARGUMENT");
+    let reply = read_result(unsafe { vellora_export_html_n(std::ptr::null(), 0) });
+    assert_eq!(reply, json!({ "ok": true, "title": null, "blockedImages": 0, "parts": [] }));
+    let text = "![d](C:/p.png) <img src=\"javascript:x\">\n";
+    let reply = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    assert_eq!(reply["blockedImages"], 2);
+  }
+
+  #[test]
+  fn outline_ids_are_unique_and_match_the_html_export() {
+    let text = concat!(
+      "# A\n\n# A\n\n# A-2\n\n## Ｆｕｌｌ Ｗｉｄｔｈ\n\n## Ⅳ 章\n\n## x² 上标\n\n## ﬁle ①\n\n",
+      "## हिन्दी भाषा\n\n## 公式 $x^2$ 标题\n\n## 图 ![替代](p.png) 尾\n\n<h2>B</h2>\n\n## B\n",
+    );
+    let plan = plan_json(&vellora_md::parse(text));
+    let ids: Vec<&str> =
+      plan["outline"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect();
+    assert_eq!(
+      ids,
+      [
+        "heading-a",
+        "heading-a-2",
+        "heading-a-2-2",
+        "heading-full-width",
+        "heading-iv-章",
+        "heading-x2-上标",
+        "heading-file-1",
+        "heading-हनद-भष",
+        "heading-公式-x2-标题",
+        "heading-图-替代-尾",
+        "heading-b",
+        "heading-b-2",
+      ]
+    );
+    assert_eq!(plan["outline"][1]["segment"], 1);
+    // The export names every heading as the outline does, the HTML block's
+    // <h2> included.
+    let reply = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    let html: String = reply["parts"].as_array().unwrap().iter().filter_map(|p| p["html"].as_str()).collect();
+    for id in &ids {
+      assert_eq!(html.matches(&format!(" id=\"{id}\"")).count(), 1, "{id}: {html}");
+    }
+    assert_eq!(html.matches(" id=\"").count(), ids.len(), "{html}");
+  }
+
+  #[test]
+  fn export_plan_reports_a_yaml_header() {
+    for (text, expected) in [
+      ("---\ntitle: x\n---\n# T\n", true),
+      ("\u{feff}---\r\ntitle: x\r\n---\r\n# T\r\n", true),
+      ("---\rtitle: x\r---\r# T\r", true),
+      ("---\n\ntitle: FM_B\n---\n# T\n", false),
+      ("---\n# 不是元数据\n\n正文 PARA_C\n\n---\n\n后文\n", false),
+      ("# T\n", false),
+    ] {
+      let reply = read_result(unsafe { vellora_export_plan_n(text.as_ptr(), text.len()) });
+      assert_eq!(reply["ok"], true);
+      assert_eq!(reply["frontMatter"], expected, "{text:?}");
+      assert!(reply["plan"]["blocks"].is_array());
+      if expected {
+        assert_eq!(reply["plan"]["blocks"][0]["segment"], 0);
+        // The header's lines are not headings of the outline.
+        let outline = reply["plan"]["outline"].as_array().unwrap();
+        assert_eq!(outline.len(), 1, "{outline:?}");
+        assert_eq!(outline[0]["id"], "heading-t");
+      }
+    }
+  }
+
+  #[test]
+  fn export_plan_numbers_footnotes_as_the_html_export() {
+    // Adjacent definitions, a repeated reference, one in a heading and a table,
+    // a definition before its first use, a Unicode label and a missing one.
+    let text = "# 标题[^b]\n\n正文[^a] 再次[^a] 缺失[^none]。\n\n| 列 |\n|---|\n| 格[^注 1] |\n\n\
+                [^c]: 先定义。\n[^a]: 第一条。\n[^b]: 第二条。\n[^注 1]: 第三条。\n\n后文[^c]\n";
+    let reply = read_result(unsafe { vellora_export_plan_n(text.as_ptr(), text.len()) });
+    let blocks = reply["plan"]["blocks"].as_array().unwrap();
+    let mut refs = Vec::new();
+    let mut defs = Vec::new();
+    fn walk(value: &Value, refs: &mut Vec<(String, u64)>, defs: &mut Vec<(String, u64, String)>) {
+      match value {
+        Value::Object(map) => {
+          if map.get("kind").and_then(Value::as_str) == Some("footnoteRef") {
+            refs.push((map["label"].as_str().unwrap().to_string(), map["number"].as_u64().unwrap()));
+          }
+          if map.get("type").and_then(Value::as_str) == Some("footnote") {
+            let text = map["blocks"][0]["runs"][0]["text"].as_str().unwrap_or_default().to_string();
+            defs.push((map["label"].as_str().unwrap().to_string(), map["number"].as_u64().unwrap(), text));
+          }
+          map.values().for_each(|child| walk(child, refs, defs));
+        }
+        Value::Array(items) => items.iter().for_each(|child| walk(child, refs, defs)),
+        _ => {}
+      }
+    }
+    blocks.iter().for_each(|block| walk(block, &mut refs, &mut defs));
+    let refs: Vec<(&str, u64)> = refs.iter().map(|(label, number)| (label.as_str(), *number)).collect();
+    assert_eq!(refs, [("b", 1), ("a", 2), ("a", 2), ("注 1", 3), ("c", 4)]);
+    let defs: Vec<(&str, u64, &str)> =
+      defs.iter().map(|(label, number, text)| (label.as_str(), *number, text.as_str())).collect();
+    assert_eq!(
+      defs,
+      [("c", 4, "先定义。"), ("a", 2, "第一条。"), ("b", 1, "第二条。"), ("注 1", 3, "第三条。")]
+    );
+    // The heading's id and title leave the reference out, as the HTML does.
+    assert_eq!(reply["plan"]["outline"][0]["id"], "heading-标题");
+    assert_eq!(reply["plan"]["outline"][0]["text"], "标题");
+    // The HTML export gives every footnote the same number.
+    let html = read_result(unsafe { vellora_export_html_n(text.as_ptr(), text.len()) });
+    let html: String = html["parts"].as_array().unwrap().iter().filter_map(|p| p["html"].as_str()).collect();
+    for (label, number) in [("b", 1), ("a", 2), ("注 1", 3), ("c", 4)] {
+      assert!(html.contains(&format!("<a href=\"#{label}\">{number}</a>")), "{label}: {html}");
+      assert!(
+        html.contains(&format!("id=\"{label}\"><sup class=\"footnote-definition-label\">{number}<")),
+        "{html}"
+      );
+    }
+    assert!(html.contains(" id=\"heading-标题\""), "{html}");
+    assert!(html.contains("[^none]"));
+    // The editor's own model keeps them as authored.
+    let editor = plan_json(&vellora_md::parse(text)).to_string();
+    assert!(!editor.contains("footnote"), "{editor}");
+  }
 
   #[test]
   fn wrapper_only_html_is_hidden_and_aligns_the_blocks_it_wraps() {

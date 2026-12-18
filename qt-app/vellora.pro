@@ -1,4 +1,7 @@
 QT += core gui widgets svg network concurrent
+# Linux: asks the xcb platform whether a compositor runs (wiki_ui.cpp), so
+# popups with rounded corners are masked instead of drawn on black.
+linux: qtHaveModule(gui-private): QT += gui-private
 CONFIG += c++17
 CONFIG -= debug_and_release
 TEMPLATE = app
@@ -84,7 +87,7 @@ HEADERS += $$PWD/src/whats_new.h
 # resources under :/i18n, so nothing ships beside the executable.
 SOURCES += $$PWD/src/ui_language.cpp
 HEADERS += $$PWD/src/ui_language.h $$PWD/src/ui_text.h
-TRANSLATIONS += $$PWD/translations/vellora_en.ts
+TRANSLATIONS += $$PWD/translations/vellora_en.ts $$PWD/translations/qt_extra_zh_CN.ts
 CONFIG += lrelease embed_translations
 # Qt's own strings (the text-field context menu: Undo, Cut, Paste...) in
 # Chinese, embedded too so neither installer has to ship translations/. A Qt
@@ -125,3 +128,8 @@ HEADERS += $$PWD/src/remote_images.h
 # In-app update (download, verify, install on restart).
 SOURCES += $$PWD/src/app_update.cpp
 HEADERS += $$PWD/src/app_update.h
+
+# Export as HTML and PDF (QPdfWriter and page layouts from Qt GUI).
+# Nothing of it is created before the user exports.
+SOURCES += $$PWD/src/export.cpp
+HEADERS += $$PWD/src/export.h

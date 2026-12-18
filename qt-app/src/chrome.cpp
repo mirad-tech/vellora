@@ -1327,7 +1327,13 @@ void Toolbar::layoutControls() {
   if (!fits) place(false);
   backlinksButton_->setVisible(fits);
   nameLabel_->setText(nameLabel_->fontMetrics().elidedText(documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_, Qt::ElideRight, nameLabel_->width()));
-  statusLabel_->setText(statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width()));
+  const QString shown = statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width());
+  statusLabel_->setText(shown);
+  // The whole status under the pointer when it had to be cut, or the reasons
+  // the caller gave; nothing when the line says it all.
+  statusLabel_->setToolTip(!documentStatusTip_.isEmpty() ? documentStatusTip_
+                           : shown != status            ? documentStatus_
+                                                        : QString());
   mode_->raise();
 }
 
@@ -1344,9 +1350,10 @@ void Toolbar::styleStatus() {
       .arg(color, theme::rgbaCss(theme::hover()), theme::text().name(), theme::rgbaCss(theme::pressed())));
 }
 
-void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved) {
+void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip) {
   documentName_ = name.isEmpty() ? QStringLiteral("Vellora") : name;
   documentStatus_ = (unsaved ? QStringLiteral("● ") : QString()) + status;
+  documentStatusTip_ = statusTip;
   statusMuted_ = true;
   nameLabel_->setToolTip(name);
   layoutControls();
@@ -1723,7 +1730,31 @@ int runCardSession(QWidget* parent, const std::function<ModalCard*(Scrim*)>& mak
     if (syncDelete) delete scrim;
     else scrim->deleteLater();
   }
-  if (previousFocus && (!restoreFocus || restoreFocus())) previousFocus->setFocus(Qt::OtherFocusReason);
+  if (!restoreFocus || restoreFocus()) {
+    if (previousFocus && previousFocus->isVisible()) {
+      previousFocus->setFocus(Qt::OtherFocusReason);
+    } else if (host && host->isVisible() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
+      // The widget that had the keyboard is gone or hidden (two dialogs in a
+      // row, or one opened while nothing had focus): the window takes it, so
+      // the next shortcut is not lost. Only when the keyboard really went
+      // nowhere, and never while another card is still up on the window.
+      QWidget* now = QApplication::focusWidget();
+      const bool lost = !now || !now->isVisible();
+      bool otherCard = false;
+      for (QWidget* child : host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        auto* other = dynamic_cast<Scrim*>(child);
+        if (other && other != scrim && other->isVisible() && !other->leaving()) otherCard = true;
+      }
+      if (lost && !otherCard) {
+        host->activateWindow();
+        QWidget* target = host->focusWidget();
+        bool onCard = false;
+        for (QWidget* up = target; up && !onCard; up = up->parentWidget()) onCard = dynamic_cast<Scrim*>(up) != nullptr;
+        if (target && target->isVisible() && !onCard) target->setFocus(Qt::OtherFocusReason);
+        else host->setFocus(Qt::OtherFocusReason);
+      }
+    }
+  }
   return result;
 }
 

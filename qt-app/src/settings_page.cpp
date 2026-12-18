@@ -477,7 +477,7 @@ CategoryMeta categoryMeta(SettingsPage::Category category) {
       return {ui::tr("外观"), ui::tr("主题、字号和阅读宽度。改动立即生效。"),
               QStringLiteral("<circle cx='10' cy='10' r='6.5'/><path d='M10 3.5a6.5 6.5 0 0 0 0 13Z' fill='%1'/>")};
     case SettingsPage::Editing:
-      return {ui::tr("编辑"), ui::tr("保存、打开方式和文件操作。"),
+      return {ui::tr("编辑"), ui::tr("保存、打开方式、文件操作和导出。"),
               QStringLiteral("<path d='M12.5 4.5 15.5 7.5 7.5 15.5H4.5v-3Z'/><path d='m11 6 3 3'/>")};
     case SettingsPage::Interface:
       return {ui::tr("界面"), ui::tr("阅读时的行为、启动方式和界面语言。"),
@@ -1500,6 +1500,20 @@ void SettingsPage::buildEditing() {
   addToggleRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "),
                "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
                [this] { refreshEditingDescriptions(); }, &trashHint_);
+
+  card = section(body, layout, ui::tr("导出"));
+  addEnumRow(card, ui::tr("PDF 纸张"), QString(), {QStringLiteral("A4"), QStringLiteral("Letter")},
+                            "exportPaperChoice", &app_settings::Preferences::exportPaper);
+  addEnumRow(card, ui::tr("PDF 页边距"), QString(),
+                             {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")), ui::tr("标准（%1 毫米）").arg(20),
+                              ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
+                             "exportMarginChoice", &app_settings::Preferences::exportMargin);
+  addToggleRow(card, ui::tr("HTML 内嵌本地图片"),
+                                    ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
+                                    "exportEmbedImagesToggle", &app_settings::Preferences::exportEmbedImages);
+  addToggleRow(card, ui::tr("深色 HTML 打印为浅色"),
+                                   ui::tr("深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。"),
+                                   "exportPrintLightToggle", &app_settings::Preferences::exportPrintLight);
 }
 
 void SettingsPage::refreshEditingDescriptions() {

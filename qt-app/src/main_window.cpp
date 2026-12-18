@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QVariantAnimation>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
@@ -44,8 +45,10 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "export.h"
 #include "file_tree_panel.h"
 #include "heap_trim.h"
+#include "motion.h"
 #include "settings_page.h"
 #include "whats_new.h"
 #include "source_view.h"
@@ -159,7 +162,7 @@ shortcuts::Action matchWindowShortcut(const QKeyEvent* event) {
   using shortcuts::Action;
   return shortcuts::matchAny(event, {Action::Settings, Action::Save, Action::Open, Action::Find, Action::Replace,
                                      Action::RevealFile, Action::ToggleSidebar, Action::ToggleMode,
-                                     Action::Backlinks});
+                                     Action::Export, Action::Backlinks});
 }
 
 // Moves the result out of a finished watcher. watcher->result() returns a copy
@@ -398,6 +401,7 @@ void MainWindow::buildUi() {
   connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(documentView_, &DocumentView::openRequested, this, &MainWindow::chooseFile);
   connect(documentView_, &DocumentView::linkActivated, this, &MainWindow::openLink);
+  connect(documentView_, &DocumentView::exportRequested, this, &MainWindow::exportDocument);
   connect(sourceView_, &QPlainTextEdit::textChanged, this, [this] {
     if (applying_ || documentMode_) return;
     draftMarkdown_ = sourceMarkdown();
@@ -578,6 +582,19 @@ void MainWindow::focusActiveView() {
   else sourceView_->setFocus();
 }
 
+// After a file dialog or a menu closes with nothing else opened in its place,
+// the window takes the keyboard back: otherwise the first shortcut after it
+// can go nowhere until the window is clicked.
+void MainWindow::restoreFocusAfterDialog() {
+  if (modalOpen_ || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
+  activateWindow();
+  if (settingsPage_) {
+    if (!settingsPage_->isAncestorOf(QApplication::focusWidget())) settingsPage_->focusFirst();
+  } else {
+    focusActiveView();
+  }
+}
+
 void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action) {
   if (isAsyncBusy()) return;
   const quint64 request = ++openRequestId_;
@@ -597,6 +614,7 @@ void MainWindow::chooseFile() {
       path = QFileDialog::getOpenFileName(this, ui::tr("打开 Markdown 文件"),
           QString(), ui::tr("Markdown 文件 (*.md *.markdown)"));
     }
+    restoreFocusAfterDialog();
     if (path.isEmpty() || request != openRequestId_) return;
     startOpenFile(path, openSourceByDefault());
   });
@@ -747,6 +765,10 @@ void MainWindow::resetSessionState() {
   dirty_ = false;
   savedFeedback_ = false;
   failure_.clear();
+  if (!exportJob_) {
+    ++exportNotice_;
+    exportStatus_.clear();
+  }
   documentMode_ = true;
   sourceVisited_ = false;
   sourceScroll_ = documentScroll_ = sourceSelectionStart_ = sourceSelectionEnd_ = 0;
@@ -977,12 +999,16 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
 void MainWindow::refreshIdentity() {
   const QString status = opening_ ? ui::tr("正在打开文件")
       : busy_ ? ui::tr("正在保存")
+      // A failed save outranks export progress: it needs the user.
       : !failure_.isEmpty() ? failure_
+      : !exportStatus_.isEmpty() ? exportStatus_
       : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
-  toolbar_->setDocumentName(documentName_, status, dirty_);
+  // The export's reasons go with its status, and only while it shows.
+  const bool exportShown = !opening_ && !busy_ && failure_.isEmpty() && !exportStatus_.isEmpty();
+  toolbar_->setDocumentName(documentName_, status, dirty_, exportShown ? exportStatusTip_ : QString());
   refreshBacklinkCount();
   toolbar_->setDocumentAvailable(!documentPath_.isEmpty());
   toolbar_->setBusy(busy_ || isAsyncBusy());
@@ -1119,8 +1145,10 @@ bool MainWindow::saveAs() {
     dialog.setFileMode(QFileDialog::AnyFile);
     // "notes" becomes notes.md, and the overwrite question is about that file.
     dialog.setDefaultSuffix(QStringLiteral("md"));
+    widenFileDialog(dialog);
     if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
   }
+  restoreFocusAfterDialog();
   if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return false;
   return saveTo(QFileInfo(target).absoluteFilePath());
 }
@@ -1183,6 +1211,154 @@ void MainWindow::showOpenError(const QString& message) {
 void MainWindow::showError(const QString& message) {
   if (message.isEmpty()) return;
   ask(QStringLiteral("Vellora"), message, ui::tr("知道了"), QString());
+}
+
+// Qt's own file dialog (Linux without a platform dialog) opens narrow enough
+// to cut its Name / Size / Type / Date columns; a native dialog ignores this.
+void MainWindow::widenFileDialog(QFileDialog& dialog) {
+#ifdef Q_OS_LINUX
+  dialog.resize(dialog.size().expandedTo(QSize(760, 480)));
+#else
+  Q_UNUSED(dialog);
+#endif
+}
+
+// ---------------------------------------------------------------- Export
+
+void MainWindow::showExportMenu() {
+  if (documentPath_.isEmpty() || modalOpen_) return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("exportMenu"));
+  styleMenu(&menu);
+  QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
+  QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
+  QAction* png = menu.addAction(ui::tr("导出为 PNG…"));
+  // Under the top bar's right-hand buttons, where Save is.
+  const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
+  QAction* chosen = nullptr;
+  {
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    chosen = menu.exec(at);
+  }
+  if (chosen == html) exportDocument(0);
+  else if (chosen == pdf) exportDocument(1);
+  else if (chosen == png) exportDocument(2);
+  else restoreFocusAfterDialog();
+}
+
+void MainWindow::exportDocument(int format) {
+  if (documentPath_.isEmpty() || modalOpen_) return;
+  if (exportJob_) {
+    showError(ui::tr("正在导出，请等当前导出完成。"));
+    return;
+  }
+  afterComposition([this, format] {
+    if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
+    const auto kind = format == 1 ? exporting::Format::Pdf
+        : format == 2             ? exporting::Format::Png
+                                  : exporting::Format::Html;
+    const QString title = kind == exporting::Format::Pdf ? ui::tr("导出为 PDF")
+        : kind == exporting::Format::Png                 ? ui::tr("导出为 PNG")
+                                                         : ui::tr("导出为 HTML");
+    const QString filter = kind == exporting::Format::Pdf ? ui::tr("PDF 文件 (*.pdf)")
+        : kind == exporting::Format::Png                  ? ui::tr("PNG 图片 (*.png)")
+                                                          : ui::tr("HTML 文件 (*.html *.htm)");
+    const QString suffix = kind == exporting::Format::Pdf ? QStringLiteral("pdf")
+        : kind == exporting::Format::Png                  ? QStringLiteral("png")
+                                                          : QStringLiteral("html");
+    const QString path = documentPath_;
+    const quint64 expectedSession = session_;
+    QString target;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      QFileDialog dialog(this, title, exporting::defaultTarget(path, kind), filter);
+      dialog.setAcceptMode(QFileDialog::AcceptSave);
+      dialog.setFileMode(QFileDialog::AnyFile);
+      dialog.setDefaultSuffix(suffix);
+      // Whether to replace an existing file is asked below, after the target
+      // passed the export's own checks: a wrong extension or the open
+      // document is refused without first asking to replace it.
+      dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+      widenFileDialog(dialog);
+      if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
+    }
+    restoreFocusAfterDialog();
+    if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return;
+    target = QFileInfo(target).absoluteFilePath();
+    if (const QString refusal = exporting::targetRefusalFor(kind, path, target); !refusal.isEmpty()) {
+      showError(refusal);
+      return;
+    }
+    if (QFileInfo::exists(target) &&
+        ask(title, ui::tr("“%1”已存在。要替换它吗？").arg(QFileInfo(target).fileName()), ui::tr("替换"),
+            ui::tr("取消")) != 2)
+      return;
+    if (session_ != expectedSession || documentPath_ != path) return;
+    exportTo(format, target);
+  });
+}
+
+exporting::Job* MainWindow::exportJob() const { return exportJob_; }
+
+exporting::Job* MainWindow::exportTo(int format, const QString& target) {
+  if (documentPath_.isEmpty() || target.isEmpty() || exportJob_ || !collectDraft()) return nullptr;
+  const auto kind = format == 1 ? exporting::Format::Pdf
+      : format == 2             ? exporting::Format::Png
+                                : exporting::Format::Html;
+  exporting::Options options;
+  options.paper = preferences_.exportPaper == app_settings::ExportPaper::Letter ? exporting::Paper::Letter
+                                                                                 : exporting::Paper::A4;
+  options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
+  options.embedImages = preferences_.exportEmbedImages;
+  options.printLight = preferences_.exportPrintLight;
+  auto* job = new exporting::Job(kind, draftMarkdown_, documentPath_, target, options, this);
+  exportJob_ = job;
+  const auto progress = [this, kind](int percent) {
+    const QString label = kind == exporting::Format::Pdf ? ui::tr("正在导出 PDF… %1%")
+        : kind == exporting::Format::Png                 ? ui::tr("正在导出 PNG… %1%")
+                                                         : ui::tr("正在导出 HTML… %1%");
+    exportStatus_ = label.arg(percent);
+    exportStatusTip_.clear();
+    refreshIdentity();
+  };
+  connect(job, &exporting::Job::progressChanged, this, progress);
+  connect(job, &exporting::Job::finished, this, [this, job](bool ok, const QString& error) {
+    job->deleteLater();
+    if (exportJob_ == job) exportJob_ = nullptr;
+    const quint64 notice = ++exportNotice_;
+    const int skipped = ok ? job->skippedImages() : 0;
+    const QString exported = QFileInfo(job->target()).fileName();
+    // The status line holds a short summary; the reasons are its tooltip, so
+    // they stay readable when the line is elided.
+    exportStatus_ = !ok ? QString()
+        : skipped > 0 ? ui::tr("已导出到 %1（%n 张图片未导出）", skipped).arg(exported)
+                      : ui::tr("已导出到 %1").arg(exported);
+    exportStatusTip_ = ok && skipped > 0
+        ? ui::tr("有 %n 张图片未导出：只有文档所在文件夹内能找到的本地图片和安全的网络图片会写入导出文件；"
+                 "../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。",
+                 skipped)
+        : QString();
+    refreshIdentity();
+    if (!ok) {
+      if (modalOpen_) {
+        pendingErrors_ << error;
+        runTreeWork(true);
+      } else {
+        showError(error);
+      }
+      return;
+    }
+    runTreeWork(true);
+    // A warning stays up longer than the plain confirmation.
+    QTimer::singleShot(skipped > 0 ? 12000 : 4000, this, [this, notice] {
+      if (notice != exportNotice_ || exportJob_) return;
+      exportStatus_.clear();
+      refreshIdentity();
+    });
+  });
+  progress(0);
+  job->start();
+  return job;
 }
 
 void MainWindow::openLink(const QString& href) {
@@ -1256,17 +1432,15 @@ void MainWindow::refreshOutline(const QJsonObject& plan) {
   outlineSynced_ = true;
   headings_ = QJsonArray();
   sourceHeadingPositions_.clear();
-  QHash<QString, int> ids;
   // The parser supplies normalized-LF UTF-16 source offsets. Visible text is
   // not a valid source locator: duplicates, inline marks and HTML all differ.
+  // It also names each heading's anchor (md/src/anchor.rs), the id "#id"
+  // links and the exported HTML and PDF use.
   for (const auto& value : plan.value("outline").toArray()) {
     const QJsonObject heading = value.toObject();
-    const QString text = heading.value("text").toString();
-    const QString id = QStringLiteral("heading-") + WikiIndex::headingSlug(text);
-    const int occurrence = ++ids[id];
-    const QString unique = occurrence > 1 ? id + QStringLiteral("-%1").arg(occurrence) : id;
     headings_.append(QJsonObject{{"level", heading.value("level").toInt(1)},
-                                 {"text", text}, {"id", unique}});
+                                 {"text", heading.value("text").toString()},
+                                 {"id", heading.value("id").toString()}});
     sourceHeadingPositions_.append(qMax(0, heading.value("sourceOffset").toInt()));
   }
   outline_->setHeadings(headings_);
@@ -1622,6 +1796,7 @@ void MainWindow::chooseFolder() {
       start = QFileInfo(FileTreePanel::normalizedPath(documentPath_)).absolutePath();
     folder = QFileDialog::getExistingDirectory(this, ui::tr("打开文件夹"), start);
   }
+  restoreFocusAfterDialog();
   if (!folder.isEmpty()) openFolder(folder);
 }
 
@@ -1642,7 +1817,7 @@ void MainWindow::renameFromTree(const QString& path, const QString& newName) {
 void MainWindow::runTreeWork(bool showErrors) {
   // A dialog, save, open or IME composition owns the session path right now.
   // Keep the names the user typed and retry when that work ends.
-  while (!pendingRenames_.isEmpty() && !isBusy()) {
+  while (!pendingRenames_.isEmpty() && !isBusy() && !exportJob_) {
     const PendingRename next = pendingRenames_.first();
     // Checked first, read only: a name that cannot be used or is taken is an
     // error, never a question about links.
@@ -1677,11 +1852,12 @@ void MainWindow::runTreeWork(bool showErrors) {
     while (!pendingErrors_.isEmpty() && !modalOpen_) showError(pendingErrors_.takeFirst());
     // A deletion asks first, so it runs outside the key or menu event that
     // requested it, after the renames and errors queued before it.
-    if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !isBusy()) {
+    if (!pendingDelete_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() && !isBusy() &&
+        !exportJob_) {
       deleteEntry(std::exchange(pendingDelete_, QString()));
     }
     if (!pendingMovePath_.isEmpty() && pendingRenames_.isEmpty() && pendingErrors_.isEmpty() &&
-        pendingDelete_.isEmpty() && !isBusy()) {
+        pendingDelete_.isEmpty() && !isBusy() && !exportJob_) {
       const QString directory = std::exchange(pendingMoveDirectory_, QString());
       moveEntry(std::exchange(pendingMovePath_, QString()), directory);
     }
@@ -2065,6 +2241,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Settings: openSettings(); return;
     case Action::Replace: openSearchPanel(true); return;
     case Action::RevealFile: showFiles(true); return;
+    case Action::Export: showExportMenu(); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
     case Action::Backlinks: toggleBacklinks(); return;
@@ -2218,7 +2395,7 @@ void MainWindow::reloadFromDisk() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
   if (settingsPage_) closeSettings();
-  if(modalOpen_||busy_||isAsyncBusy()){event->ignore();return;}
+  if(modalOpen_||busy_||isAsyncBusy()||exportJob_){event->ignore();return;}
   if(compositionActive()) {
     event->ignore();
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}
@@ -2580,7 +2757,7 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   // notice up. Then the bar goes back into its place above the document.
   if (!preferences_.autoHideToolbar || documentPath_.isEmpty() || !documentMode_) return false;
   if (search_->isVisible() || isBusy() || dirty_ || !failure_.isEmpty()) return false;
-  if (settingsPage_ || updateNotice_) return false;
+  if (exportJob_ || !exportStatus_.isEmpty() || settingsPage_ || updateNotice_) return false;
   if (backlinksPopup_ && backlinksPopup_->isVisible()) return false;
   return true;
 }

@@ -208,6 +208,11 @@ constexpr int WikiLinkProperty = QTextFormat::UserProperty + 55;
 // paragraphs, lists and code blocks each have their own node, so this is what
 // tells one quote (and its first block) from the next.
 constexpr int QuoteNodeProperty = QTextFormat::UserProperty + 56;
+// Set by prepareExport() on a callout's first block once its hidden marker
+// characters were blanked, so they leave no text in the PDF: kind * 1000 +
+// marker length, and where the default title's name ends.
+constexpr int ExportCalloutProperty = QTextFormat::UserProperty + 58;
+constexpr int ExportCalloutNameEndProperty = QTextFormat::UserProperty + 59;
 const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 
 // GitHub alerts ("callouts"): a quote whose first line is [!NOTE], [!TIP],
@@ -218,7 +223,9 @@ const QString kWikiScheme = QStringLiteral("vellora-wikilink:");
 int calloutKind(const QString& text, int* markerLength = nullptr) {
   static const QRegularExpression marker(
       QStringLiteral("^\\[!(note|tip|important|warning|caution)\\][+-]?(?=[\\s\\x{2028}]|$)"),
-      QRegularExpression::CaseInsensitiveOption);
+      // Unicode \\s, so "[!NOTE]" followed by U+3000 is a callout here too, as
+      // in the HTML export (Rust's char::is_whitespace).
+      QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
   const auto match = marker.match(text);
   if (!match.hasMatch()) return 0;
   if (markerLength) *markerLength = int(match.capturedLength(0));
@@ -246,6 +253,11 @@ bool startsOutermostQuote(const QTextBlock& block) {
 // only when its marker is plain text (not code, a link, bold or italic).
 int blockCalloutKind(const QTextBlock& block, int* markerLength = nullptr) {
   if (block.blockFormat().intProperty(QuoteDepthProperty) != 1 || !startsOutermostQuote(block)) return 0;
+  if (block.blockFormat().hasProperty(ExportCalloutProperty)) {
+    const int value = block.blockFormat().intProperty(ExportCalloutProperty);
+    if (markerLength) *markerLength = value % 1000;
+    return value / 1000;
+  }
   int length = 0;
   const int kind = calloutKind(block.text(), &length);
   if (kind == 0) return 0;
@@ -403,7 +415,9 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
     const int lineBreak = text.indexOf(QChar(0x2028));
     const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
     int titleStart = markerLength;
-    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    // A PDF export blanks hidden characters to zero-width spaces (prepareExport).
+    while (titleStart < lineEnd && (text.at(titleStart).isSpace() || text.at(titleStart) == QChar(0x200B)))
+      ++titleStart;
     QTextCharFormat hidden;
     hidden.setForeground(Qt::transparent);
     hidden.setFontPointSize(1);
@@ -443,7 +457,10 @@ class DocumentThemeHighlighter final : public QSyntaxHighlighter {
         }
       }
     } else {
-      const int name = 2, nameEnd = int(text.indexOf(QLatin1Char(']')));
+      const int name = 2;
+      const int nameEnd = block.blockFormat().hasProperty(ExportCalloutNameEndProperty)
+                              ? block.blockFormat().intProperty(ExportCalloutNameEndProperty)
+                              : int(text.indexOf(QLatin1Char(']')));
       setFormat(0, name, hidden);
       QTextCharFormat first = label, rest = label;
       first.setFontCapitalization(QFont::AllUppercase);
@@ -1432,6 +1449,7 @@ void DocumentView::applyReadingWidth() {
 }
 
 int DocumentView::contentWidth() const {
+  if (exportWidth_ > 0) return qMax(160, qRound(exportWidth_));
   // A hidden preview's viewport keeps its old (often 160 px) width until it is
   // shown; images measured against it leave the preview too short.
   if (previewMode_) return qMax(160, isVisible() ? viewport()->width() : width() - 2 * frameWidth());
@@ -1563,6 +1581,15 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   document_->setLayoutEnabled(false);
   document_->setUndoRedoEnabled(false);
   buildDocument(plan);
+  // A printed page has no horizontal scroll: code wraps instead.
+  if (exportWidth_ > 0) {
+    for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+      QTextBlockFormat format = block.blockFormat();
+      if (format.intProperty(RoleProperty) != RoleCode || !format.nonBreakableLines()) continue;
+      format.setNonBreakableLines(false);
+      QTextCursor(block).setBlockFormat(format);
+    }
+  }
   // Everything below reads the document and the slimmed modelTree_. Dropping
   // this reference (the last one when the caller moved it in) frees the parsed
   // plan before layout allocates, which lowers the peak for large files.
@@ -1761,6 +1788,8 @@ struct DocumentView::BuildContext {
   QTextCursor cursor;
   int currentNode = -1;
   int quoteDepth = 0;
+  // Inside a footnote definition (Export as PDF): no first-line indent.
+  bool inFootnote = false;
   int quoteNode = -1;  // the outermost quote's nodeId while inside one
   bool inCallout = false;  // true while building an outermost callout quote
   QVariantList quoteListInsets;
@@ -1925,6 +1954,25 @@ struct DocumentView::BuildContext {
     into.insertText(run.value(QStringLiteral("text")).toString(), format);
   }
 
+  // A footnote's number, raised as in the HTML export (Export as PDF only): a
+  // reference links to its definition, and the definition's number is the
+  // place that link names.
+  void insertFootnoteRun(QTextCursor& into, const QJsonObject& run, const QTextCharFormat& base, bool reference) {
+    QTextCharFormat format = base;
+    applyRunMarks(format, run);
+    format.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+    const QString label = run.value(QStringLiteral("label")).toString();
+    if (reference) {
+      format.setAnchor(true);
+      // prepareExport decodes it back to the label, whatever its characters.
+      format.setAnchorHref(QStringLiteral("#") + QString::fromLatin1(QUrl::toPercentEncoding(label)));
+    } else {
+      format.setAnchorNames({label});
+    }
+    into.insertText(QString::number(run.value(QStringLiteral("number")).toInt()), format);
+    if (!reference) into.insertText(QStringLiteral(" "), base);
+  }
+
   void insertRuns(QTextCursor& into, const QJsonArray& runs, const QTextCharFormat& base) {
     for (const QJsonValue& value : runs) {
       const QJsonObject run = value.toObject();
@@ -1940,6 +1988,8 @@ struct DocumentView::BuildContext {
         insertInlineCodeRun(into, run, base);
       } else if (kind == QStringLiteral("math")) {
         insertMathRun(into, run, base);
+      } else if (kind == QStringLiteral("footnoteRef") || kind == QStringLiteral("footnoteLabel")) {
+        insertFootnoteRun(into, run, base, kind == QStringLiteral("footnoteRef"));
       } else {
         insertInlineTextRun(into, run, base);
       }
@@ -1991,7 +2041,7 @@ struct DocumentView::BuildContext {
       format.setAlignment(currentAlignment);
     } else if (displayMath) {
       format.setAlignment(Qt::AlignHCenter);
-    } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0) {
+    } else if (!view.previewMode_ && depth == 0 && quoteDepth == 0 && !inFootnote) {
       format.setTextIndent(chineseFirstLineIndent(runText(runs)));
     }
     openBlock(format, segment);
@@ -2162,6 +2212,7 @@ struct DocumentView::BuildContext {
       surface.node = currentNode;
       surface.preview = new DocumentView(view.viewport());
       surface.preview->previewMode_ = true;
+      surface.preview->exportWidth_ = view.exportWidth_;
       surface.preview->readOnly_ = true;
       surface.preview->resize(view.contentWidth(), 400);
       surface.align = block.value(QStringLiteral("align")).toString();
@@ -2422,6 +2473,28 @@ struct DocumentView::BuildContext {
     insertInvisibleAnchorText(cursor);
   }
 
+  // A footnote definition (Export as PDF): its blocks, the first one opened by
+  // the footnote's number, as the HTML export writes it.
+  void insertFootnoteBlock(const QJsonObject& block, int depth, int segment) {
+    const QJsonObject label{{QStringLiteral("kind"), QStringLiteral("footnoteLabel")},
+                            {QStringLiteral("label"), block.value(QStringLiteral("label"))},
+                            {QStringLiteral("number"), block.value(QStringLiteral("number"))}};
+    QJsonArray blocks = block.value(QStringLiteral("blocks")).toArray();
+    QJsonObject first = blocks.isEmpty() ? QJsonObject() : blocks.first().toObject();
+    if (first.value(QStringLiteral("type")).toString() == QStringLiteral("paragraph")) {
+      QJsonArray runs = first.value(QStringLiteral("runs")).toArray();
+      runs.prepend(label);
+      first.insert(QStringLiteral("runs"), runs);
+      blocks.replace(0, first);
+    } else {
+      blocks.prepend(QJsonObject{{QStringLiteral("type"), QStringLiteral("paragraph")},
+                                 {QStringLiteral("runs"), QJsonArray{label}}});
+    }
+    const bool outer = std::exchange(inFootnote, true);
+    insertBlocks(blocks, depth, segment);
+    inFootnote = outer;
+  }
+
   void insertBlocks(const QJsonArray& list, int depth, int inheritedSegment) {
     if (depth > 16) return;
 
@@ -2484,6 +2557,8 @@ struct DocumentView::BuildContext {
         insertTableBlock(block, segment);
       } else if (type == QStringLiteral("hr")) {
         insertHorizontalRuleBlock(segment);
+      } else if (type == QStringLiteral("footnote")) {
+        insertFootnoteBlock(block, depth, segment);
       } else {
         handled = false;
       }
@@ -2971,9 +3046,9 @@ void DocumentView::applyCalloutReveal() {
   viewport()->update();
 }
 
-void DocumentView::paintDecorations(QPainter& painter) {
+void DocumentView::paintDecorations(QPainter& painter, const QRectF& clip) {
   painter.save();
-  painter.setClipRect(QRectF(0, scrollValue()-topPadding(), contentWidth(), viewport()->height()), Qt::IntersectClip);
+  painter.setClipRect(clip, Qt::IntersectClip);
   painter.setRenderHint(QPainter::Antialiasing, true);
 
   // Quote rule: 2px, 20% ink, spanning the whole quote. A callout is a box
@@ -3090,11 +3165,13 @@ void DocumentView::paintDecorations(QPainter& painter) {
 
   // Images with the stylesheet's 6px rounding.
   for (const ImageBox& image : imageBoxes_) {
-    const qreal visibleTop = scrollValue() - topPadding();
-    if (image.rect.bottom() < visibleTop - 200 || image.rect.top() > visibleTop + viewport()->height() + 200) continue;
+    if (image.rect.bottom() < clip.top() - 200 || image.rect.top() > clip.bottom() + 200) continue;
+    // A PDF page leaves out an image that only touches it, so it is not in the file twice.
+    if (exportWidth_ > 0 && !image.rect.intersects(clip.adjusted(0, 0.75, 0, -0.75))) continue;
     QImage pixmap = decodedImage(image.path);
     if (pixmap.isNull()) continue;
-    paintRoundedImage(painter, image.rect, pixmap);
+    // Intersect: a PDF page's clip must also hide the part of an image on the next page.
+    paintRoundedImage(painter, image.rect, pixmap, true);
   }
 
   painter.restore();
@@ -3172,7 +3249,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
 
   painter.save();
   painter.translate(contentLeft(), topPadding() - verticalScrollBar()->value());
-  paintDecorations(painter);
+  paintDecorations(painter, QRectF(0, scrollValue() - topPadding(), contentWidth(), viewport()->height()));
 
   QAbstractTextDocumentLayout::PaintContext context;
   context.palette = palette();
@@ -3199,49 +3276,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
   if (cursor_.hasSelection() && !searchOwnedSelection) {
     addSelection(cursor_, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText));
   }
-  // CSS disc/circle markers and task checkboxes are geometric shapes, not
-  // font-dependent glyphs whose fallback width can clip past x=0. Hide only
-  // the generated marker's ink through the transient paint context; retain
-  // its document positions and list-editing semantics.
-  struct VisibleBullet { QPointF centre; bool nested; QColor colour; };
-  struct VisibleCheckbox { QRectF rect; bool checked; QColor colour; };
-  QVector<VisibleBullet> bullets;
-  QVector<VisibleCheckbox> checkboxes;
-  auto* textLayout = document_->documentLayout();
-  const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
-  for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
-    const QRectF bounds = textLayout->blockBoundingRect(block);
-    if (bounds.top() > context.clip.bottom()) break;
-    const auto format = block.blockFormat();
-    if (!block.isVisible() || !bounds.intersects(context.clip) ||
-        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty)) continue;
-    auto fragment = block.begin().fragment();
-    if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
-    auto* lines = block.layout();
-    if (!lines || lines->lineCount() == 0) continue;
-    const auto line = lines->lineAt(0);
-    QAbstractTextDocumentLayout::Selection hidden;
-    hidden.cursor = QTextCursor(document_);
-    hidden.cursor.setPosition(fragment.position());
-    hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
-    hidden.format.setForeground(Qt::transparent);
-    context.selections.append(hidden);
-    const int markerEnd = fragment.position() + fragment.length() - block.position();
-    const QFontMetricsF metrics(theme::bodyFont(kBody));
-    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
-    QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
-    if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
-        cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
-    if (format.hasProperty(TaskCheckedProperty)) {
-      const qreal size = 14;
-      const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
-      checkboxes.append({QRectF(left, centerY - size / 2, size, size),
-                         format.boolProperty(TaskCheckedProperty), colour});
-    } else {
-      bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
-                      format.intProperty(ListDepthProperty) > 0, colour});
-    }
-  }
+  const VisibleListMarkers listMarkers = hideListMarkers(context);
   // Paint scrolling blocks separately so horizontal movement never moves the
   // reading column, neighbouring prose, or the code-copy button.
   painter.save();
@@ -3279,34 +3314,7 @@ void DocumentView::paintEvent(QPaintEvent*) {
       painter.restore();
     }
   }
-  painter.save();
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  for (const auto& bullet : bullets) {
-    painter.setPen(bullet.nested ? QPen(bullet.colour, 1) : QPen(Qt::NoPen));
-    painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
-    const qreal radius = bullet.nested ? 2.5 : 3;
-    painter.drawEllipse(bullet.centre, radius, radius);
-  }
-  for (const auto& box : checkboxes) {
-    if (box.checked) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(theme::primaryFill());
-      painter.drawRoundedRect(box.rect, 3.5, 3.5);
-      QPen check(theme::surface(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-      painter.setPen(check);
-      painter.setBrush(Qt::NoBrush);
-      QPainterPath tick;
-      tick.moveTo(box.rect.left() + 3.4, box.rect.top() + 7.2);
-      tick.lineTo(box.rect.left() + 6.0, box.rect.top() + 9.8);
-      tick.lineTo(box.rect.left() + 10.7, box.rect.top() + 4.4);
-      painter.drawPath(tick);
-    } else {
-      painter.setPen(QPen(theme::borderStrong(), 1.3));
-      painter.setBrush(Qt::NoBrush);
-      painter.drawRoundedRect(box.rect.adjusted(0.65, 0.65, -0.65, -0.65), 3.5, 3.5);
-    }
-  }
-  painter.restore();
+  paintListMarkers(painter, listMarkers);
   paintCaret(painter);
   const QPointF pointer = toDocument(viewport()->mapFromGlobal(QCursor::pos()));
   for (const auto& region : horizontalRegions_) {
@@ -5345,6 +5353,33 @@ void DocumentView::deleteBackward() {
     QTextCursor previous = cursor_;
     previous.clearSelection();
     if (previous.charFormat().boolProperty(ListMarkerProperty)) {
+      // An empty item between two items (Enter, then Backspace) goes away
+      // with the caret at the end of the item above: lifting it out of the
+      // list left an empty paragraph that split the list and was saved as
+      // "&nbsp;", and a nested one became an empty outer item.
+      const bool emptyItem = cursor_.position() == block.position() + block.length() - 1;
+      const auto listItem = [this, &block](const QTextBlock& other) {
+        if (!other.isValid() || !blockEditable(other) || segmentOf(other) != segmentOf(block)) return false;
+        if (other.blockFormat().intProperty(QuoteDepthProperty) != block.blockFormat().intProperty(QuoteDepthProperty))
+          return false;
+        const auto first = other.begin();
+        return !first.atEnd() && first.fragment().isValid() &&
+               first.fragment().charFormat().boolProperty(ListMarkerProperty);
+      };
+      if (emptyItem && listItem(block.previous()) && listItem(block.next())) {
+        const QTextBlock above = block.previous();
+        const int aboveEnd = above.position() + above.length() - 1;
+        QTextCursor remove(document_);
+        remove.setPosition(aboveEnd);
+        remove.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+        remove.removeSelectedText();
+        cursor_.setPosition(aboveEnd);
+        renumberOrderedList(cursor_.block());
+        if (cursor_.block().next().isValid()) renumberOrderedList(cursor_.block().next());
+        cursor_.endEditBlock();
+        finishCaretAction();
+        return;
+      }
       changeListLevel(-1, block.blockFormat().intProperty(ListDepthProperty) == 0);
       cursor_.endEditBlock(); return;
     }
@@ -6049,10 +6084,12 @@ QImage DocumentView::decodedImage(const QString& path) {
   QImageReader reader(&buffer);
   const QSize natural = reader.size();
   if (!natural.isValid() || qint64(natural.width()) * natural.height() > 100000000) return {};
-  const QSize scaled = natural.scaled(qMin(natural.width(),qRound(qMax(160, contentWidth()) * devicePixelRatioF())),
+  // Printed pages keep three times the column's pixels.
+  const qreal ratio = exportWidth_ > 0 ? 3.0 : devicePixelRatioF();
+  const QSize scaled = natural.scaled(qMin(natural.width(),qRound(qMax(160, contentWidth()) * ratio)),
                                      8192, Qt::KeepAspectRatio);
   if (scaled.width() < natural.width() || scaled.height() < natural.height()) reader.setScaledSize(scaled);
-  if (reader.supportsAnimation()) {
+  if (reader.supportsAnimation() && exportWidth_ <= 0) {
     const QByteArray owned = imageDecode::inputBytes(remote ? remoteBytes : result.ownedBytes());
     auto* animation = new AnimatedImage(owned);
     animation->movie.setCacheMode(QMovie::CacheNone);
@@ -6276,6 +6313,12 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     connect(menu.addAction(ui::tr("复制链接")), &QAction::triggered, this, [copied] {
       if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(copied);
     });
+  }
+  if (!previewMode_ && exportWidth_ <= 0) {
+    menu.addSeparator();
+    connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
+    connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });
+    connect(menu.addAction(ui::tr("导出为 PNG…")), &QAction::triggered, this, [this] { emit exportRequested(2); });
   }
   menu.exec(event->globalPos());
 }
@@ -6532,6 +6575,8 @@ struct DocumentView::MathLayout {
 // The scrollable mark counts only while its paragraph still is a lone
 // top-level display formula (an edit can nest it or add text beside it).
 bool DocumentView::mathScrolls(const QTextFormat& format, int position) const {
+  // Printed PDF pages cannot scroll horizontally: shrink wide formulas to fit.
+  if (exportWidth_ > 0) return false;
   if (!format.boolProperty(MathDisplayProperty) || !format.boolProperty(MathScrollableProperty)) return false;
   return position < 0 || scrollableDisplayMathBlock(document_->findBlock(position));
 }
@@ -6799,6 +6844,346 @@ void DocumentView::commitMathEditor(bool apply) {
   setFocus(Qt::OtherFocusReason);
   finishCaretAction();
   viewport()->update();
+}
+
+DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
+    QAbstractTextDocumentLayout::PaintContext& context) const {
+  // CSS disc/circle markers and task checkboxes are geometric shapes, not
+  // font-dependent glyphs whose fallback width can clip past x=0. Hide only
+  // the generated marker's ink through the transient paint context; retain
+  // its document positions and list-editing semantics.
+  VisibleListMarkers result;
+  auto* textLayout = document_->documentLayout();
+  const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
+  for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
+    const QRectF bounds = textLayout->blockBoundingRect(block);
+    if (bounds.top() > context.clip.bottom()) break;
+    const auto format = block.blockFormat();
+    if (!block.isVisible() || !bounds.intersects(context.clip) ||
+        !format.hasProperty(ListDepthProperty) || format.boolProperty(ListOrderedProperty)) continue;
+    auto fragment = block.begin().fragment();
+    if (!fragment.isValid() || !fragment.charFormat().boolProperty(ListMarkerProperty)) continue;
+    auto* lines = block.layout();
+    if (!lines || lines->lineCount() == 0) continue;
+    const auto line = lines->lineAt(0);
+    QAbstractTextDocumentLayout::Selection hidden;
+    hidden.cursor = QTextCursor(document_);
+    hidden.cursor.setPosition(fragment.position());
+    hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+    hidden.format.setForeground(Qt::transparent);
+    context.selections.append(hidden);
+    const int markerEnd = fragment.position() + fragment.length() - block.position();
+    const QFontMetricsF metrics(theme::bodyFont(kBody));
+    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
+    QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
+    if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
+        cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
+    if (format.hasProperty(TaskCheckedProperty)) {
+      const qreal size = 14;
+      const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
+      result.checkboxes.append({QRectF(left, centerY - size / 2, size, size),
+                                format.boolProperty(TaskCheckedProperty), colour});
+    } else {
+      result.bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
+                             format.intProperty(ListDepthProperty) > 0, colour});
+    }
+  }
+  return result;
+}
+
+void DocumentView::paintListMarkers(QPainter& painter, const VisibleListMarkers& markers) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  for (const auto& bullet : markers.bullets) {
+    painter.setPen(bullet.nested ? QPen(bullet.colour, 1) : QPen(Qt::NoPen));
+    painter.setBrush(bullet.nested ? QBrush(Qt::NoBrush) : QBrush(bullet.colour));
+    const qreal radius = bullet.nested ? 2.5 : 3;
+    painter.drawEllipse(bullet.centre, radius, radius);
+  }
+  for (const auto& box : markers.checkboxes) {
+    if (box.checked) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme::primaryFill());
+      painter.drawRoundedRect(box.rect, 3.5, 3.5);
+      QPen check(theme::surface(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      painter.setPen(check);
+      painter.setBrush(Qt::NoBrush);
+      QPainterPath tick;
+      tick.moveTo(box.rect.left() + 3.4, box.rect.top() + 7.2);
+      tick.lineTo(box.rect.left() + 6.0, box.rect.top() + 9.8);
+      tick.lineTo(box.rect.left() + 10.7, box.rect.top() + 4.4);
+      painter.drawPath(tick);
+    } else {
+      painter.setPen(QPen(theme::borderStrong(), 1.3));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(box.rect.adjusted(0.65, 0.65, -0.65, -0.65), 3.5, 3.5);
+    }
+  }
+  painter.restore();
+}
+
+// ---------------------------------------------------------------- Export (PDF)
+
+void DocumentView::setExportWidth(qreal width) {
+  exportWidth_ = qMax<qreal>(0, width);
+  readOnly_ = exportWidth_ > 0 || readOnly_;
+}
+
+qreal DocumentView::exportHeight() const { return empty_ ? 0 : document_->size().height(); }
+
+QVector<QPair<qreal, qreal>> DocumentView::exportKeepTogether() const {
+  QVector<QPair<qreal, qreal>> spans;
+  if (empty_) return spans;
+  auto* layout = document_->documentLayout();
+  bool headingOpen = false;
+  qreal headingTop = 0;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    const QTextLayout* lines = block.layout();
+    if (!block.isVisible() || lines == nullptr || lines->lineCount() == 0) continue;
+    const QRectF rect = layout->blockBoundingRect(block);
+    for (int i = 0; i < lines->lineCount(); ++i) {
+      const QTextLine line = lines->lineAt(i);
+      spans.append({rect.top() + line.y(), rect.top() + line.y() + line.height()});
+    }
+    const QTextBlockFormat format = block.blockFormat();
+    // A heading, or a callout's title line, stays with the first line after it.
+    if (headingOpen)
+      spans.append({headingTop, rect.top() + lines->lineAt(0).y() + lines->lineAt(0).height()});
+    const bool calloutStart = blockCalloutKind(block) > 0;
+    if (calloutStart && lines->lineCount() > 1) {
+      spans.append({qMax<qreal>(0, rect.top() + lines->lineAt(0).y() - kCalloutPadding),
+                    rect.top() + lines->lineAt(1).y() + lines->lineAt(1).height()});
+    }
+    headingOpen = format.intProperty(RoleProperty) == RoleHeading || (calloutStart && lines->lineCount() == 1);
+    if (headingOpen) headingTop = qMax<qreal>(0, rect.top() + lines->lineAt(0).y() - (calloutStart ? kCalloutPadding : 0));
+    // An HTML block's preview breaks between its own lines.
+    if (format.hasProperty(RawPreviewOwnerProperty)) {
+      const RawSurface surface = rawSurfaces_.value(format.intProperty(RawPreviewOwnerProperty));
+      if (surface.preview && !surface.source) {
+        for (const auto& span : surface.preview->exportKeepTogether())
+          spans.append({rect.top() + span.first, rect.top() + span.second});
+      }
+    }
+  }
+  for (const TableBox& table : tableBoxes_) {
+    for (int row = 0; row + 1 < table.rows.size(); ++row) spans.append({table.rows.at(row), table.rows.at(row + 1)});
+    if (table.rows.size() >= 2) {
+      // A table that fits on a page stays on one; a longer one at least keeps
+      // its header with the first row (pageEnd ignores spans taller than a page).
+      spans.append({table.rows.first(), table.rows.last()});
+      if (table.header && table.rows.size() >= 3) spans.append({table.rows.at(0), table.rows.at(2)});
+    }
+  }
+  std::sort(spans.begin(), spans.end());
+  return spans;
+}
+
+QVector<DocumentView::ExportTable> DocumentView::exportTables() const {
+  QVector<ExportTable> tables;
+  if (empty_) return tables;
+  for (const TableBox& table : tableBoxes_) {
+    if (!table.header || table.rows.size() < 3) continue;
+    tables.append({table.rows.first(), table.rows.at(1), table.rows.last()});
+  }
+  std::sort(tables.begin(), tables.end(), [](const ExportTable& a, const ExportTable& b) { return a.top < b.top; });
+  return tables;
+}
+
+QVector<DocumentView::ExportHeading> DocumentView::prepareExport(
+    const std::function<ExportAnchor(int segment)>& anchorFor,
+    const std::function<bool(const QString&)>& linkAllowed,
+    const std::function<QString(const QString&)>& wikiHeadingAnchor) {
+  QVector<ExportHeading> headings;
+  if (empty_) return headings;
+  const bool suppressed = std::exchange(suppressEdits_, true);
+  bool calloutsBlanked = false;
+  // A callout's hidden marker characters ("[!" and "]" around a default
+  // title, the whole marker before a custom one) are text all the same: a PDF
+  // would copy and find them ("[ Note ! ]"). Blank them, keeping the length so
+  // every position stays, and keep the kind on the block, since its text no
+  // longer says it. The first character becomes a space, which holds the
+  // icon's room; the rest are zero-width.
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    if (block.blockFormat().hasProperty(ExportCalloutProperty)) continue;
+    int markerLength = 0;
+    const int kind = blockCalloutKind(block, &markerLength);
+    if (kind == 0) continue;
+    const QString text = block.text();
+    const int lineBreak = int(text.indexOf(QChar(0x2028)));
+    const int lineEnd = lineBreak < 0 ? int(text.size()) : lineBreak;
+    int titleStart = markerLength;
+    while (titleStart < lineEnd && text.at(titleStart).isSpace()) ++titleStart;
+    const int nameEnd = int(text.indexOf(QLatin1Char(']')));
+    if (nameEnd <= 2 || nameEnd >= markerLength + 1) continue;
+    QTextBlockFormat marked;
+    marked.setProperty(ExportCalloutProperty, kind * 1000 + markerLength);
+    marked.setProperty(ExportCalloutNameEndProperty, nameEnd);
+    QTextCursor(block).mergeBlockFormat(marked);
+    calloutsBlanked = true;
+    QVector<QPair<int, int>> hidden;
+    if (titleStart < lineEnd) hidden.append({0, titleStart});
+    else hidden = {{0, 2}, {nameEnd, lineEnd}};
+    for (const auto& [from, to] : hidden) {
+      for (int at = from; at < to; ++at) {
+        QTextCursor character(document_);
+        character.setPosition(block.position() + at);
+        character.setPosition(block.position() + at + 1, QTextCursor::KeepAnchor);
+        const QTextCharFormat format = character.charFormat();
+        character.insertText(at == 0 ? QStringLiteral(" ") : QString(QChar(0x200B)), format);
+      }
+    }
+  }
+  struct Change {
+    int position;
+    int length;
+    QTextCharFormat format;
+  };
+  QVector<Change> changes;
+  auto* layout = document_->documentLayout();
+  QSet<int> previews;
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid() || !fragment.charFormat().isAnchor()) continue;
+      QTextCharFormat format = fragment.charFormat();
+      const QString href = format.anchorHref();
+      if (format.hasProperty(WikiLinkProperty) || href.startsWith(kWikiScheme)) {
+        // Same-document wiki links (`[[#heading]]`) become clickable internal
+        // PDF links; cross-note links cannot be followed from a standalone PDF
+        // so they render as ordinary text without dead link underlines.
+        const QString label = format.hasProperty(WikiLinkProperty)
+            ? format.stringProperty(WikiLinkProperty)
+            : href.mid(kWikiScheme.size());
+        const QString resolved = (label.startsWith(QLatin1Char('#')) && wikiHeadingAnchor)
+            ? wikiHeadingAnchor(label.mid(1).trimmed())
+            : QString();
+        format.clearProperty(WikiLinkProperty);
+        if (!resolved.isEmpty()) {
+          format.setAnchorHref(QStringLiteral("#") + resolved);
+        } else {
+          format.clearProperty(QTextFormat::IsAnchor);
+          format.clearProperty(QTextFormat::AnchorHref);
+          format.clearProperty(QTextFormat::ForegroundBrush);
+          format.clearProperty(QTextFormat::TextUnderlineColor);
+          format.clearProperty(QTextFormat::FontUnderline);
+        }
+        changes.append({fragment.position(), fragment.length(), format});
+        continue;
+      }
+      if (href.isEmpty() || !linkAllowed(href)) {
+        // Not a link the PDF may carry (a script, a local file, no target): its
+        // text stays. The PDF writer links any text that has an href, an empty
+        // one included, so the href goes.
+        format.clearProperty(QTextFormat::IsAnchor);
+        format.clearProperty(QTextFormat::AnchorHref);
+        changes.append({fragment.position(), fragment.length(), format});
+        continue;
+      }
+      // The PDF writer takes a link as Latin-1: percent-encode it. A "#id"
+      // link names the heading anchor itself, which may be any text.
+      QString normalizedHref;
+      normalizedHref.reserve(href.size());
+      bool leading = true;
+      for (const QChar ch : href) {
+        if (leading && ch.unicode() <= 0x20) continue;
+        leading = false;
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r')) normalizedHref += ch;
+      }
+      const QString target = normalizedHref.startsWith(QLatin1Char('#'))
+          ? QStringLiteral("#") + QUrl::fromPercentEncoding(normalizedHref.mid(1).toUtf8())
+          : QString::fromLatin1(QUrl(normalizedHref, QUrl::TolerantMode).toEncoded());
+      if (target == href) continue;
+      format.setAnchorHref(target);
+      changes.append({fragment.position(), fragment.length(), format});
+    }
+    const QTextBlockFormat blockFormat = block.blockFormat();
+    // An HTML block's preview: its headings are the outline's entries for the
+    // block's segment.
+    if (blockFormat.hasProperty(RawPreviewOwnerProperty)) {
+      const int owner = blockFormat.intProperty(RawPreviewOwnerProperty);
+      const RawSurface surface = rawSurfaces_.value(owner);
+      if (surface.preview && !surface.source && !previews.contains(owner)) {
+        previews.insert(owner);
+        // The placeholder follows the hidden source block, which has the segment.
+        const int segment = segmentOf(block) >= 0 ? segmentOf(block) : segmentOf(block.previous());
+        const qreal top = layout->blockBoundingRect(block).top();
+        for (ExportHeading heading :
+             surface.preview->prepareExport([&anchorFor, segment](int) { return anchorFor(segment); }, linkAllowed,
+                                            wikiHeadingAnchor)) {
+          heading.y += top;
+          headings.append(heading);
+        }
+      }
+    }
+    if (blockFormat.intProperty(RoleProperty) != RoleHeading) continue;
+    // Every heading takes its outline entry, so the ones after it keep theirs.
+    const ExportAnchor anchor = anchorFor(segmentOf(block));
+    if (!block.isVisible()) continue;
+    QString text = anchor.text.simplified();
+    if (text.isEmpty()) {
+      text = block.text();
+      text.remove(QChar::ObjectReplacementCharacter);
+      text = text.simplified();
+    }
+    if (text.isEmpty()) continue;
+    int first = block.text().indexOf(QRegularExpression(QStringLiteral("[^\\x{FFFC}\\s]")));
+    if (first < 0 && !block.text().isEmpty()) first = 0;  // formula-only or image-only heading
+    if (!anchor.id.isEmpty() && first >= 0) {
+      QTextCharFormat name;
+      name.setAnchorNames({anchor.id});
+      changes.append({block.position() + first, -1, name});
+    }
+    headings.append({qBound(1, blockFormat.intProperty(HeadingLevelProperty), 6), text,
+                     layout->blockBoundingRect(block).top()});
+  }
+  for (const Change& change : changes) {
+    QTextCursor range(document_);
+    range.setPosition(change.position);
+    range.setPosition(change.position + qAbs(change.length), QTextCursor::KeepAnchor);
+    if (change.length < 0) range.mergeCharFormat(change.format);
+    else range.setCharFormat(change.format);
+  }
+  suppressEdits_ = suppressed;
+  if (calloutsBlanked || !changes.isEmpty()) rebuildDecorations();
+  std::stable_sort(headings.begin(), headings.end(),
+                   [](const ExportHeading& a, const ExportHeading& b) { return a.y < b.y; });
+  return headings;
+}
+
+void DocumentView::paintExport(QPainter* painter, const QRectF& region) {
+  if (empty_ || painter == nullptr) return;
+  const QRectF clip(0, region.top(), contentWidth(), region.height());
+  painter->save();
+  painter->setClipRect(clip, Qt::IntersectClip);
+  paintDecorations(*painter, clip);
+  QAbstractTextDocumentLayout::PaintContext context;
+  context.palette = palette();
+  context.palette.setColor(QPalette::Text, theme::text());
+  // A line that only touches the region's edge belongs to the neighbouring
+  // page: drawn here too it would be clipped away yet stay in the PDF's text.
+  // A sliver no taller than the trim would leave an invalid clip, which the
+  // layout reads as "no clip" and draws the whole document's text again.
+  if (clip.height() > 1.5) {
+    context.clip = clip.adjusted(0, 0.75, 0, -0.75);
+    const VisibleListMarkers listMarkers = hideListMarkers(context);
+    document_->documentLayout()->draw(painter, context);
+    paintListMarkers(*painter, listMarkers);
+  }
+  // HTML blocks: each preview paints itself where its placeholder sits.
+  if (!rawSurfaces_.isEmpty()) {
+    for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+      const QTextBlockFormat format = block.blockFormat();
+      if (!block.isVisible() || !format.hasProperty(RawPreviewOwnerProperty)) continue;
+      const RawSurface surface = rawSurfaces_.value(format.intProperty(RawPreviewOwnerProperty));
+      const QRectF rect = document_->documentLayout()->blockBoundingRect(block);
+      if (!surface.preview || surface.source || !rect.intersects(clip)) continue;
+      painter->save();
+      painter->translate(0, rect.top());
+      surface.preview->paintExport(painter, clip.translated(0, -rect.top()));
+      painter->restore();
+    }
+  }
+  painter->restore();
 }
 
 bool DocumentView::eventFilter(QObject* watched, QEvent* event) {

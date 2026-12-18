@@ -22,6 +22,10 @@ The open document will be closed.</translation>
 Its unsaved changes will be lost.</translation>
     </message>
     <message>
+        <source>“%1”已存在。要替换它吗？</source>
+        <translation>“%1” already exists. Replace it?</translation>
+    </message>
+    <message>
         <source>GitHub 暂时限制了查询次数，请稍后再试。</source>
         <translation>GitHub is limiting requests right now. Try again later.</translation>
     </message>
@@ -839,8 +843,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Sidebar files</translation>
     </message>
     <message>
-        <source>保存、打开方式和文件操作。</source>
-        <translation>Saving, opening and file operations.</translation>
+        <source>保存、打开方式、文件操作和导出。</source>
+        <translation>Saving, opening, file operations and export.</translation>
     </message>
     <message>
         <source>保留当前内容</source>
@@ -1221,6 +1225,144 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>公式有误</source>
         <translation>Invalid formula</translation>
+    </message>
+    <message>
+        <source>导出</source>
+        <translation>Export</translation>
+    </message>
+    <message>
+        <source>导出为 HTML、PDF 或 PNG</source>
+        <translation>Export as HTML, PDF or PNG</translation>
+    </message>
+    <message>
+        <source>导出为 HTML…</source>
+        <translation>Export as HTML…</translation>
+    </message>
+    <message>
+        <source>导出为 PDF…</source>
+        <translation>Export as PDF…</translation>
+    </message>
+    <message>
+        <source>导出为 PNG…</source>
+        <translation>Export as PNG…</translation>
+    </message>
+    <message>
+        <source>导出为 HTML</source>
+        <translation>Export as HTML</translation>
+    </message>
+    <message>
+        <source>导出为 PDF</source>
+        <translation>Export as PDF</translation>
+    </message>
+    <message>
+        <source>导出为 PNG</source>
+        <translation>Export as PNG</translation>
+    </message>
+    <message>
+        <source>HTML 文件 (*.html *.htm)</source>
+        <translation>HTML Files (*.html *.htm)</translation>
+    </message>
+    <message>
+        <source>PDF 文件 (*.pdf)</source>
+        <translation>PDF Files (*.pdf)</translation>
+    </message>
+    <message>
+        <source>PNG 图片 (*.png)</source>
+        <translation>PNG Images (*.png)</translation>
+    </message>
+    <message>
+        <source>PDF 纸张</source>
+        <translation>PDF paper size</translation>
+    </message>
+    <message>
+        <source>PDF 页边距</source>
+        <translation>PDF margins</translation>
+    </message>
+    <message>
+        <source>窄（%1 毫米）</source>
+        <translation>Narrow (%1 mm)</translation>
+    </message>
+    <message>
+        <source>标准（%1 毫米）</source>
+        <translation>Standard (%1 mm)</translation>
+    </message>
+    <message>
+        <source>宽（%1 毫米）</source>
+        <translation>Wide (%1 mm)</translation>
+    </message>
+    <message>
+        <source>HTML 内嵌本地图片</source>
+        <translation>Embed local images in HTML</translation>
+    </message>
+    <message>
+        <source>关闭时只写图片的相对路径，HTML 文件需和图片放在一起。</source>
+        <translation>When off, only the images' relative paths are written; keep the HTML file next to the images.</translation>
+    </message>
+    <message>
+        <source>深色 HTML 打印为浅色</source>
+        <translation>Print dark HTML in light colors</translation>
+    </message>
+    <message>
+        <source>深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。</source>
+        <translation>HTML exported from the dark theme switches to light colors when printed or saved as PDF. When off, it stays dark.</translation>
+    </message>
+    <message>
+        <source>正在导出 HTML… %1%</source>
+        <translation>Exporting HTML… %1%</translation>
+    </message>
+    <message>
+        <source>正在导出 PDF… %1%</source>
+        <translation>Exporting PDF… %1%</translation>
+    </message>
+    <message>
+        <source>正在导出 PNG… %1%</source>
+        <translation>Exporting PNG… %1%</translation>
+    </message>
+    <message>
+        <source>已导出到 %1</source>
+        <translation>Exported to %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>已导出到 %1（%n 张图片未导出）</source>
+        <translation>
+            <numerusform>Exported to %1 (%n image left out)</numerusform>
+            <numerusform>Exported to %1 (%n images left out)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>有 %n 张图片未导出：只有文档所在文件夹内能找到的本地图片和安全的网络图片会写入导出文件；../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。</source>
+        <translation>
+            <numerusform>%n image was left out: only local images found inside the document&apos;s folder and safe web images go into the export; paths outside that folder such as ../, absolute paths, unsafe sources and missing files are skipped.</numerusform>
+            <numerusform>%n images were left out: only local images found inside the document&apos;s folder and safe web images go into the export; paths outside that folder such as ../, absolute paths, unsafe sources and missing files are skipped.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>正在导出，请等当前导出完成。</source>
+        <translation>An export is in progress. Wait for it to finish.</translation>
+    </message>
+    <message>
+        <source>导出失败。</source>
+        <translation>Export failed.</translation>
+    </message>
+    <message>
+        <source>导出失败，没有生成文件：%1</source>
+        <translation>Export failed and no file was written: %1</translation>
+    </message>
+    <message>
+        <source>导出的文件扩展名必须是 %1。</source>
+        <translation>The exported file's name must end in %1.</translation>
+    </message>
+    <message>
+        <source>不能导出到正在编辑的文档本身，请换一个文件名。</source>
+        <translation>Can't export over the document you're editing. Choose another file name.</translation>
+    </message>
+    <message>
+        <source>无法写入“%1”：%2</source>
+        <translation>Can't write “%1”: %2</translation>
+    </message>
+    <message>
+        <source>文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。</source>
+        <translation>This document is too long for a single PNG image. Export as PDF or HTML instead.</translation>
     </message>
     <message>
         <source>链接补全</source>

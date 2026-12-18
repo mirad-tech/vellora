@@ -5,10 +5,13 @@
 //! * `edit::splice_markdown` splices edited block strings directly into the
 //!   original source so untouched blocks stay byte-identical.
 //!
-//! No HTML/CSS renderer is involved: parsing produces semantic blocks, and the
-//! native view consumes those blocks directly.
+//! No HTML/CSS renderer is involved in reading: parsing produces semantic
+//! blocks, and the native view consumes those blocks directly. `html` writes
+//! HTML only for the "Export as HTML" command.
 
+pub mod anchor;
 pub mod edit;
+pub mod html;
 pub mod model;
 pub mod outline;
 pub mod parse;

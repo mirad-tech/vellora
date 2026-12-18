@@ -26,6 +26,8 @@
 extern "C" {
 char* vellora_open(const char* path);
 char* vellora_plan_n(const uint8_t* content, size_t contentLen);
+char* vellora_export_html_n(const uint8_t* content, size_t contentLen);
+char* vellora_export_plan_n(const uint8_t* content, size_t contentLen);
 char* vellora_save_n(const char* path, const uint8_t* content, size_t contentLen, const char* token);
 char* vellora_image_read(const char* documentPath, const char* src, uint8_t** data, size_t* len);
 void vellora_free_bytes(uint8_t* data, size_t len);
@@ -251,6 +253,16 @@ ImageReadResult::~ImageReadResult() {
 
 QJsonObject openDocument(const QString& path) { return call(vellora_open, path); }
 QJsonObject planFor(const QString& markdown) { return callBytes(vellora_plan_n, markdown); }
+
+QJsonObject exportHtml(const QString& markdown) {
+  const QByteArray content = utf8(markdown);
+  return consume(vellora_export_html_n(bytes(content), length(content)));
+}
+
+QJsonObject exportPlan(const QString& markdown) {
+  const QByteArray content = utf8(markdown);
+  return consume(vellora_export_plan_n(bytes(content), length(content)));
+}
 
 QJsonObject saveDocument(const QString& path, const QString& content, const QString& conflictToken) {
   const QByteArray text = utf8(content);

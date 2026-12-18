@@ -192,7 +192,9 @@ class Toolbar : public QWidget {
   Q_OBJECT
  public:
   explicit Toolbar(QWidget* parent = nullptr);
-  void setDocumentName(const QString& name, const QString& status, bool unsaved);
+  // `statusTip`: the status line's tooltip; without one, an elided status
+  // shows its whole text there.
+  void setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip = {});
   // "· N links" after the status line; 0 hides it.
   void setBacklinkCount(int count);
   int backlinkCount() const { return backlinkCount_; }
@@ -235,6 +237,7 @@ class Toolbar : public QWidget {
   QWidget* identity_ = nullptr;
   QString documentName_;
   QString documentStatus_;
+  QString documentStatusTip_;
   QToolButton* openButton_ = nullptr;
   QLabel* nameLabel_ = nullptr;
   QLabel* statusLabel_ = nullptr;

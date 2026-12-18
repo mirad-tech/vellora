@@ -262,6 +262,17 @@ class I18nRegressions : public QObject {
     QCOMPARE(ui_language::choose(languages, override) == Language::Chinese, chinese);
   }
 
+  // Qt's own dates (the file dialog's Date Modified) follow the interface
+  // language, also when it is not the system's.
+  void applyKeepsQtLocaleWithTheInterfaceLanguage() {
+    QVERIFY(ui_language::apply(*qApp, Language::English));
+    QCOMPARE(QLocale().language(), QLocale::English);
+    ui_language::apply(*qApp, Language::Chinese);
+    QCOMPARE(QLocale().language(), QLocale::Chinese);
+    if (QLocale::system().language() == QLocale::Chinese) QCOMPARE(QLocale(), QLocale::system());
+    else QCOMPARE(QLocale().territory(), QLocale::China);
+  }
+
   void chineseIsTheSourceText() {
     prepare(Language::Chinese);
     QCOMPARE(ui::tr("全部替换"), QStringLiteral("全部替换"));

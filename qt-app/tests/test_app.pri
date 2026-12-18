@@ -7,6 +7,7 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/app_settings.cpp \
         $$PWD/../src/app_update.cpp \
         $$PWD/../src/chrome.cpp \
+        $$PWD/../src/export.cpp \
         $$PWD/../src/file_tree_panel.cpp \
         $$PWD/../src/main_window.cpp \
         $$PWD/../src/settings_page.cpp \
@@ -20,6 +21,7 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/app_settings.h \
         $$PWD/../src/app_update.h \
         $$PWD/../src/chrome.h \
+        $$PWD/../src/export.h \
         $$PWD/../src/file_tree_panel.h \
         $$PWD/../src/main_window.h \
         $$PWD/../src/settings_page.h \

@@ -15,12 +15,16 @@
 #include "chrome.h"
 #include "test_helpers.h"
 #include "document_view.h"
+#include "export.h"
 #include "main_window.h"
+#include "shortcuts.h"
 #include "source_view.h"
 #include "theme.h"
 #include "motion.h"
 
-// Hold the shared worker pool at a known boundary without production test hooks.
+// Hold the shared worker pool at a known boundary without production test hooks.
+
+
 // The hook-enabled app built beside the suites by build.ps1 / build.sh.
 #ifdef Q_OS_WIN
 static const char* const testAppPath = "../test-app/vellora.exe";
@@ -324,6 +328,13 @@ class NativeRegressions : public QObject {
     open("- one\n- two\n- three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("- one\n- three"));
     open("1. one\n2. two\n3. three\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QCOMPARE(edited(),QString("1. one\n2. three"));
     open("- one\n- two\n");QVERIFY(view.revealText("two"));QTest::keyClick(&view,Qt::Key_Right);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClick(&view,Qt::Key_Backspace);QVERIFY(!edited().startsWith("- one\n- "));QVERIFY(edited().startsWith("- one"));  // the last item still leaves the list
+    // Enter, then Backspace, in the middle of a list takes the new item away again: no gap, no "&nbsp;", the list
+    // stays tight and the caret is back at the end of the item above. A nested item does not become an empty outer one.
+    auto enterBack=[&](const QString& text){QVERIFY(view.revealText(text));QTest::keyClick(&view,Qt::Key_End);QTest::keyClick(&view,Qt::Key_Return);QTest::keyClick(&view,Qt::Key_Backspace);QTest::keyClicks(&view,"X");};
+    open("1. one\n2. two\n3. three\n");enterBack("two");QCOMPARE(edited(),QString("1. one\n2. twoX\n3. three"));
+    open("- one\n- two\n- three\n");enterBack("two");QCOMPARE(edited(),QString("- one\n- twoX\n- three"));
+    open("- [ ] one\n- [ ] two\n- [ ] three\n");enterBack("two");QCOMPARE(edited(),QString("- [ ] one\n- [ ] twoX\n- [ ] three"));
+    open("- outer\n  - one\n  - two\n  - three\n");enterBack("two");QCOMPARE(edited(),QString("- outer\n  - one\n  - twoX\n  - three"));
     // The first or last item, emptied the same way, leaves no "&nbsp;" line above or below the list either.
     auto clearItem=[&](const QString& text){QVERIFY(view.revealText(text));QTest::keyClick(&view,Qt::Key_End);for(int i=0;i<=text.size();++i)QTest::keyClick(&view,Qt::Key_Backspace);};
     open("# T\n\n- one\n- two\n- three\n\ntail\n");clearItem("three");QCOMPARE(edited(),QString("- one\n- two"));
@@ -1340,6 +1351,705 @@ class NativeRegressions : public QObject {
     QCOMPARE(read(path), QString("Body" + committed + "\n").toUtf8());
   }
 
+  // ---------------------------------------------------------------- Export
+
+  // Runs one export to the end and returns its error ("" on success).
+  static QString runExport(exporting::Job* job, int timeout = 60000) {
+    if (job == nullptr) return QStringLiteral("no job");
+    QSignalSpy finished(job, &exporting::Job::finished);
+    if (!job->isRunning()) job->start();
+    if (finished.isEmpty() && !finished.wait(timeout)) return QStringLiteral("export did not finish");
+    return finished.first().at(0).toBool() ? QString() : finished.first().at(1).toString();
+  }
+  // Every stream of a PDF, inflated (QPdfWriter compresses with zlib).
+  static QByteArray pdfStreams(const QByteArray& pdf) {
+    QByteArray all;
+    for (qsizetype at = pdf.indexOf("stream"); at >= 0; at = pdf.indexOf("stream", at + 6)) {
+      if (at >= 3 && pdf.mid(at - 3, 3) == "end") continue;
+      qsizetype begin = at + 6;
+      if (pdf.mid(begin, 2) == "\r\n") begin += 2; else if (pdf.at(begin) == '\n') ++begin;
+      const qsizetype end = pdf.indexOf("endstream", begin);
+      if (end < 0) break;
+      const QByteArray raw = pdf.mid(begin, end - begin);
+      QByteArray sized(4, '\0');
+      const quint32 guess = quint32(qMin<qsizetype>(raw.size() * 40 + 4096, 64 * 1024 * 1024));
+      sized[0] = char(guess >> 24); sized[1] = char(guess >> 16); sized[2] = char(guess >> 8); sized[3] = char(guess);
+      const QByteArray inflated = qUncompress(sized + raw);
+      all += inflated.isEmpty() ? raw : inflated;
+      all += '\n';
+      at = end;
+    }
+    return all;
+  }
+  static QByteArray pdfHex(const QString& text) {
+    QByteArray hex("<FEFF");
+    for (const QChar ch : text) hex += QByteArray::number(ch.unicode(), 16).rightJustified(4, '0').toUpper();
+    return hex + '>';
+  }
+  static QStringList exportLeftovers(const QString& directory, const QStringList& expected) {
+    QStringList extra = QDir(directory).entryList(QDir::Files | QDir::Hidden);
+    for (const QString& name : expected) extra.removeAll(name);
+    return extra;
+  }
+
+  void exportHtmlEmbedsMathSvgAndImages() {
+    const QString dir = files_.filePath(QStringLiteral("export-html"));
+    QVERIFY(QDir().mkpath(dir + "/out"));
+    QImage picture(4, 3, QImage::Format_RGB32);
+    picture.fill(QColor("#c03030"));
+    QVERIFY(picture.save(dir + "/pic.png"));
+    const QString path = dir + "/文档.md";
+    QVERIFY(test_helpers::writeBytes(path, QString::fromUtf8(
+        "---\ntitle: 不应出现\n---\n# 第一章 标题\n\n公式 $E=mc^2$ 与 **粗体**：\n\n$$\n\\frac{a}{b}\n$$\n\n"
+        "![示意图](pic.png \"图片\") ![徽章](https://example.com/badge.svg)\n\n```js\nconst a = 1; // 注释\n```\n\n"
+        "| 名称 | 值 |\n|---|---|\n| 甲 | 1 |\n\n- [x] 完成\n- [ ] 待办\n\n脚注[^1]。\n\n[^1]: 说明。\n\n"
+        "<div class=\"raw\">原样 <b>HTML</b></div>\n\n[跳到标题](#heading-第一章-标题)\n").toUtf8()));
+    MainWindow w; show(w, path);
+    const QString target = dir + "/文档.html";
+    QCOMPARE(exporting::defaultTarget(path, exporting::Format::Html), target);
+    QCOMPARE(runExport(w.exportTo(0, target)), QString());
+    const QString html = QString::fromUtf8(read(target));
+    QVERIFY(html.startsWith(QStringLiteral("<!DOCTYPE html>")));
+    QVERIFY(html.contains(QStringLiteral("<meta charset=\"utf-8\">")));
+    QVERIFY(html.contains(QStringLiteral("<title>第一章 标题</title>")));
+    QVERIFY(!html.contains(QStringLiteral("不应出现")));
+    QVERIFY(html.contains(QStringLiteral("<h1 id=\"heading-第一章-标题\">")));
+    // Both formulas as inline SVG, the inline one lowered to the baseline.
+    // Plus one hidden <svg> at the end holding each glyph outline once.
+    QCOMPARE(html.count(QStringLiteral("<svg")), 3);
+    QCOMPARE(html.count(QStringLiteral("class=\"math-glyphs\"")), 1);
+    QVERIFY(html.contains(QStringLiteral("<use href=\"#vg0\"")));
+    QVERIFY(html.contains(QStringLiteral("class=\"math-inline\"><svg")));
+    QVERIFY(html.contains(QStringLiteral("class=\"math-display\"><svg")));
+    QVERIFY(html.contains(QStringLiteral("style=\"vertical-align: -")));
+    QVERIFY(html.contains(QStringLiteral("<path")));
+    // The local image travels inside the file; the network one stays a link.
+    const QByteArray png = read(dir + "/pic.png");
+    QVERIFY(html.contains(QStringLiteral("src=\"data:image/png;base64,") + QString::fromLatin1(png.toBase64()) + "\""));
+    QVERIFY(html.contains(QStringLiteral("src=\"https://example.com/badge.svg\"")));
+    QVERIFY(html.contains(QStringLiteral("alt=\"示意图\" title=\"图片\"")));
+    // Code coloured like the reading view, tables, tasks, footnotes and raw HTML.
+    QVERIFY(html.contains(QStringLiteral("<pre><code class=\"language-js\"><span style=\"")));
+    QVERIFY(html.contains(QStringLiteral("<table>")));
+    QVERIFY(html.contains(QStringLiteral("type=\"checkbox\" checked=\"\"")));
+    QVERIFY(html.contains(QStringLiteral("footnote-definition")));
+    QVERIFY(html.contains(QStringLiteral("<div class=\"raw\">原样 <b>HTML</b></div>")));
+    QVERIFY(html.contains(QStringLiteral("href=\"#heading-%E7%AC%AC%E4%B8%80%E7%AB%A0-%E6%A0%87%E9%A2%98\"")) ||
+            html.contains(QStringLiteral("href=\"#heading-第一章-标题\"")));
+    // Self-contained: no style sheet, script or font is fetched.
+    for (const char* external : {"<link", "<script", "@import", "url(", "@font-face"})
+      QVERIFY2(!html.contains(QLatin1String(external)), external);
+    QVERIFY(html.contains(QStringLiteral("color-scheme: ")));
+    QVERIFY(exportLeftovers(dir, {"文档.md", "文档.html", "pic.png"}).isEmpty());
+
+    // Embedding off: the image path, relative to where the HTML file is.
+    app_settings::Preferences preferences = w.preferences();
+    preferences.exportEmbedImages = false;
+    w.setPreferences(preferences);
+    QCOMPARE(runExport(w.exportTo(0, dir + "/out/linked.html")), QString());
+    const QString linked = QString::fromUtf8(read(dir + "/out/linked.html"));
+    QVERIFY(linked.contains(QStringLiteral("src=\"../pic.png\"")));
+    QVERIFY(!linked.contains(QStringLiteral("data:image/png")));
+  }
+
+  void exportPdfHasPagesChineseTextLinksAndBookmarks() {
+    const QString dir = files_.filePath(QStringLiteral("export-pdf"));
+    QVERIFY(QDir().mkpath(dir));
+    QByteArray markdown("# 第一章 导出\n\n");
+    for (int section = 1; section <= 3; ++section) {
+      markdown += "## 第 " + QByteArray::number(section) + " 节\n\n";
+      for (int i = 0; i < 14; ++i)
+        markdown += "中文段落用于检查分页、字体嵌入与复制。English text keeps flowing across the page as well. 第 " +
+                    QByteArray::number(i) + " 段。\n\n";
+      markdown += "```python\nfor i in range(3):\n    print(\"代码\", i)\n```\n\n| 列 | 值 |\n|---|---|\n| 甲 | 1 |\n| 乙 | 2 |\n\n";
+    }
+    markdown += "公式 $\\sqrt{x^2+1}$ 和 [链接](https://example.com/页面)。\n";
+    const QString path = dir + "/长文.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    const QString target = exporting::defaultTarget(path, exporting::Format::Pdf);
+    QCOMPARE(target, dir + "/长文.pdf");
+    // A dark theme still prints light.
+    theme::setMode(theme::Mode::Dark);
+    exporting::Job job(exporting::Format::Pdf, QString::fromUtf8(markdown), path, target, {});
+    QSignalSpy progress(&job, &exporting::Job::progressChanged);
+    const QString error = runExport(&job);
+    const int pages = job.pageCount();
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(error, QString());
+    QVERIFY(progress.count() >= 2);
+    QCOMPARE(progress.last().at(0).toInt(), 100);
+    const QByteArray pdf = read(target);
+    QVERIFY(pdf.startsWith("%PDF-"));
+    QVERIFY(pdf.trimmed().endsWith("%%EOF"));
+    // A4 pages, as many as the text needs.
+    static const QRegularExpression pageObject(QStringLiteral("/Type\\s*/Page[^s]"));
+    const int pageObjects = int(QString::fromLatin1(pdf).count(pageObject));
+    QCOMPARE(pageObjects, pages);
+    QVERIFY2(pages >= 3 && pages <= 12, qPrintable(QString::number(pages)));
+    QVERIFY(pdf.contains("/MediaBox [0 0 595"));
+    // Bookmarks for every heading, opened with the file.
+    QVERIFY(pdf.contains("/Outlines"));
+    QVERIFY(pdf.contains("/PageMode /UseOutlines"));
+    QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("第一章 导出"))));
+    for (int section = 1; section <= 3; ++section)
+      QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("第 %1 节").arg(section))));
+    QCOMPARE(pdf.count("/Title <FEFF"), 4);
+    // Text, not outlines: the fonts are embedded with a Unicode map that
+    // includes Chinese characters, so the text can be found and copied.
+    QVERIFY(pdf.contains("/FontFile2"));
+    const QByteArray streams = pdfStreams(pdf);
+    QVERIFY(streams.contains("beginbfchar") || streams.contains("beginbfrange"));
+    static const QRegularExpression mapping(QStringLiteral("<[0-9A-Fa-f]{4}>\\s*<([0-9A-Fa-f]{4})>"));
+    bool chinese = false;
+    for (auto it = mapping.globalMatch(QString::fromLatin1(streams)); it.hasNext() && !chinese;) {
+      const uint code = it.next().captured(1).toUInt(nullptr, 16);
+      chinese = code >= 0x4E00 && code <= 0x9FFF;
+    }
+    QVERIFY(chinese);
+    // 文 copies as U+6587, not as the Kangxi radical ⽂ (U+2F42) that fonts
+    // such as DengXian draw with the same glyph.
+    QVERIFY(pdf.contains("<6587>"));
+    // The link stays clickable.
+    QVERIFY(pdf.contains("/URI (https://example.com/%E9%A1%B5%E9%9D%A2)"));
+    QVERIFY(exportLeftovers(dir, {"长文.md", "长文.pdf"}).isEmpty());
+
+    // Letter paper.
+    exporting::Options letter;
+    letter.paper = exporting::Paper::Letter;
+    exporting::Job letterJob(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/letter.pdf", letter);
+    QCOMPARE(runExport(&letterJob), QString());
+    QVERIFY(read(dir + "/letter.pdf").contains("/MediaBox [0 0 612"));
+  }
+
+  void exportFailureLeavesNoFile() {
+    const QString dir = files_.filePath(QStringLiteral("export-fail"));
+    QVERIFY(QDir().mkpath(dir));
+    const QString path = dir + "/a.md";
+    QVERIFY(test_helpers::writeBytes(path, "# A\n\ntext\n"));
+    // A folder that does not exist cannot be written.
+    const QString missing = dir + "/missing/a.pdf";
+    exporting::Job job(exporting::Format::Pdf, QStringLiteral("# A\n\ntext\n"), path, missing, {});
+    const QString error = runExport(&job);
+    QVERIFY(!error.isEmpty());
+    QVERIFY2(error.contains(QDir::toNativeSeparators(missing)), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(missing));
+    // A cancelled export leaves the old file as it was and no temporary file.
+    QVERIFY(test_helpers::writeBytes(dir + "/a.html", "old"));
+    {
+      exporting::Job cancelled(exporting::Format::Html, QStringLiteral("# A\n\ntext\n"), path, dir + "/a.html", {});
+      QSignalSpy finished(&cancelled, &exporting::Job::finished);
+      cancelled.start();
+      cancelled.cancel();
+      QTest::qWait(100);
+      QCOMPARE(finished.count(), 0);
+    }
+    QCOMPARE(read(dir + "/a.html"), QByteArray("old"));
+    QVERIFY(exportLeftovers(dir, {"a.md", "a.html"}).isEmpty());
+  }
+
+  // A PDF name-tree key as QPdfWriter writes it: UTF-16BE after a byte order mark.
+  static QByteArray pdfName(const QString& id) {
+    QByteArray name("(");
+    name += char(0xFE);
+    name += char(0xFF);
+    for (const QChar ch : id) {
+      name += char(ch.unicode() >> 8);
+      name += char(ch.unicode() & 0xFF);
+    }
+    return name + ')';
+  }
+
+  void exportAnchorsAreTheOutlineIds() {
+    const QString dir = files_.filePath(QStringLiteral("export-ids"));
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray markdown(
+        "---\ntitle: 元数据\n---\n# A\n\n# A\n\n# A-2\n\n## Ｆｕｌｌ Ｗｉｄｔｈ\n\n## 公式 $x^2$ 标题\n\n"
+        "## 图 ![替代](p.png) 尾\n\n<h2>Raw B</h2>\n\n## Raw B\n\n[第三个 A](#heading-a-2-2)\n");
+    const QString path = dir + "/ids.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    // The outline's ids, which "#id" links in the app follow: one rule
+    // (md/src/anchor.rs), and a repeat never takes an id already given.
+    const QJsonObject plan = bridge::planFor(QString::fromUtf8(markdown)).value("plan").toObject();
+    QStringList ids;
+    for (const auto& heading : plan.value("outline").toArray()) ids << heading.toObject().value("id").toString();
+    QCOMPARE(ids, (QStringList{"heading-a", "heading-a-2", "heading-a-2-2", "heading-full-width", "heading-公式-x2-标题",
+                               "heading-图-替代-尾", "heading-raw-b", "heading-raw-b-2"}));
+    MainWindow w; show(w, path);
+    // HTML: the same ids, each once, the HTML block's heading included.
+    QCOMPARE(runExport(w.exportTo(0, dir + "/ids.html")), QString());
+    const QString html = QString::fromUtf8(read(dir + "/ids.html"));
+    for (const QString& id : ids) QVERIFY2(html.count(QStringLiteral(" id=\"%1\"").arg(id)) == 1, qPrintable(id));
+    // PDF: the same named destinations, and bookmarks titled as the outline
+    // reads them, formula and image text included.
+    QCOMPARE(runExport(w.exportTo(1, dir + "/ids.pdf")), QString());
+    const QByteArray pdf = read(dir + "/ids.pdf");
+    for (const char* id : {"heading-a", "heading-a-2", "heading-a-2-2", "heading-full-width", "heading-raw-b", "heading-raw-b-2"})
+      QVERIFY2(pdf.contains(pdfName(QString::fromLatin1(id))), id);
+    QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("公式 x^2 标题"))));
+    QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("图 替代 尾"))));
+    QCOMPARE(pdf.count("/Title <FEFF"), 8);
+  }
+
+  void exportHtmlCountsImagesItLeavesOut() {
+    const QString dir = files_.filePath(QStringLiteral("export-skipped"));
+    QVERIFY(QDir().mkpath(dir));
+    QImage picture(2, 2, QImage::Format_RGB32);
+    picture.fill(Qt::blue);
+    QVERIFY(picture.save(dir + "/ok.png"));
+    const QString path = dir + "/doc.md";
+    // A drive path and a bad scheme are dropped by the cleaner, a missing file
+    // cannot be embedded, a raw HTML drive path loses its src; ok.png and the
+    // network image are fine.
+    const QByteArray markdown = QByteArrayLiteral(
+        "![ok](ok.png) ![web](https://example.com/a.png) ![drive](C:/pics/a.png)\n\n"
+        "![bad](javascript:x) ![gone](missing.png)\n\n<img src=\"C:\\pics\\b.png\">\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job embedded(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/embedded.html", {});
+    QCOMPARE(runExport(&embedded), QString());
+    QCOMPARE(embedded.skippedImages(), 4);
+    // Linked, not embedded: a missing file is not read, so it is not counted.
+    exporting::Options linked;
+    linked.embedImages = false;
+    exporting::Job plain(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/linked.html", linked);
+    QCOMPARE(runExport(&plain), QString());
+    QCOMPARE(plain.skippedImages(), 3);
+    // A dropped source is no src at all, not src="" (the page itself).
+    const QString embeddedHtml = QString::fromUtf8(read(dir + "/embedded.html"));
+    QVERIFY(!embeddedHtml.contains(QStringLiteral("src=\"\"")));
+    QVERIFY(embeddedHtml.contains(QStringLiteral("<img alt=\"drive\"")));
+    exporting::Job clean(exporting::Format::Html, QStringLiteral("![ok](ok.png)\n"), path, dir + "/clean.html", {});
+    QCOMPARE(runExport(&clean), QString());
+    QCOMPARE(clean.skippedImages(), 0);
+  }
+
+  // The status line counts what was left out in a short summary (plural by
+  // %n), and its tooltip gives the reasons, ../ included; a clean export
+  // leaves no tooltip behind.
+  void exportStatusSummarisesSkippedImagesWithReasonsInTooltip() {
+    const QString dir = files_.filePath(QStringLiteral("export-status"));
+    QVERIFY(QDir().mkpath(dir));
+    const QString path = dir + "/doc.md";
+    QVERIFY(test_helpers::writeBytes(path, QByteArrayLiteral("# T\n\n![a](../far/a.png) ![b](missing.png)\n")));
+    MainWindow w; show(w, path);
+    const auto statusLabel = [&w]() -> QLabel* {
+      for (QLabel* label : w.findChildren<QLabel*>())
+        if (label->toolTip().contains(QStringLiteral("../"))) return label;
+      return nullptr;
+    };
+    exporting::Job* job = w.exportTo(0, dir + "/out.html");
+    QVERIFY(job);
+    QCOMPARE(runExport(job), QString());
+    QTRY_VERIFY_WITH_TIMEOUT(statusLabel() != nullptr, 3000);
+    QLabel* label = statusLabel();
+    const QString summary = ui::tr("已导出到 %1（%n 张图片未导出）", 2).arg(QStringLiteral("out.html"));
+    QVERIFY2(summary.contains(QLatin1Char('2')) && !summary.contains(QStringLiteral("%n")), qPrintable(summary));
+    QCOMPARE(label->toolTip(), ui::tr("有 %n 张图片未导出：只有文档所在文件夹内能找到的本地图片和安全的网络图片会写入导出文件；"
+                                      "../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。",
+                                      2));
+    QVERIFY(label->toolTip().contains(QStringLiteral("../")));
+    // Shown whole when it fits, elided otherwise; either way it is that summary.
+    QVERIFY(summary.startsWith(label->text().chopped(label->text().endsWith(QChar(0x2026)) ? 1 : 0)));
+    // Another document's status takes the reasons away with the export's.
+    const QString clean = dir + "/clean.md";
+    QVERIFY(test_helpers::writeBytes(clean, QByteArrayLiteral("# Clean\n")));
+    w.openPath(clean);
+    QTRY_VERIFY_WITH_TIMEOUT(!label->toolTip().contains(QStringLiteral("../")), 5000);
+  }
+
+  void exportHtmlNamesImageTypesAsBrowsersDo() {
+    const QString dir = files_.filePath(QStringLiteral("export-mime"));
+    QVERIFY(QDir().mkpath(dir));
+    QImage picture(3, 3, QImage::Format_RGB32);
+    picture.fill(Qt::darkGreen);
+    QVERIFY(picture.save(dir + "/photo.jpg", "JPG"));
+    const QString path = dir + "/doc.md";
+    const QByteArray markdown("![j](photo.jpg) ![j2](photo.JPG)\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job job(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/doc.html", {});
+    QCOMPARE(runExport(&job), QString());
+    const QString html = QString::fromUtf8(read(dir + "/doc.html"));
+    QVERIFY(html.contains(QStringLiteral("src=\"data:image/jpeg;base64,")));
+    QVERIFY(!html.contains(QStringLiteral("data:image/jpg;")));
+  }
+
+  void darkHtmlExportPrintsLight() {
+    const QString dir = files_.filePath(QStringLiteral("export-dark"));
+    QVERIFY(QDir().mkpath(dir));
+    const QString path = dir + "/dark.md";
+    const QByteArray markdown("# Dark\n\nText $x^2 + \\boxed{y}$\n\n```js\nconst a = 1; // note\n```\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    QString lightText;
+    {
+      theme::LightScope light;
+      lightText = theme::rgbaCss(theme::text());
+    }
+    theme::setMode(theme::Mode::Dark);
+    const QString darkText = theme::rgbaCss(theme::text());
+    exporting::Job job(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/dark.html", {});
+    const QString error = runExport(&job);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(error, QString());
+    const QString html = QString::fromUtf8(read(dir + "/dark.html"));
+    // On screen the dark theme; on paper the light one.
+    QVERIFY(html.contains(QStringLiteral("color-scheme: dark")));
+    const qsizetype print = html.indexOf(QStringLiteral("@media print {\n"));
+    QVERIFY(print > 0);
+    const QString paper = html.mid(print, html.indexOf(QStringLiteral("</style>")) - print);
+    QVERIFY(paper.contains(QStringLiteral("color-scheme: light")));
+    QVERIFY(!paper.mid(13).contains(QStringLiteral("@media print")));
+    QVERIFY2(paper.contains(QStringLiteral("color: %1;").arg(lightText)), qPrintable(lightText));
+    QVERIFY(lightText != darkText);
+    // Formulas take the text colour (both fills and strokes such as \boxed); code tokens carry their light colour.
+    QVERIFY(html.contains(QStringLiteral("fill=\"currentColor\"")));
+    QVERIFY(html.contains(QStringLiteral("stroke=\"currentColor\"")));
+    QVERIFY(html.contains(QStringLiteral("--print: ")));
+    QVERIFY(paper.contains(QStringLiteral("var(--print, inherit) !important")));
+    // Print light off: the page prints dark, backgrounds kept.
+    exporting::Options keepDark;
+    keepDark.printLight = false;
+    theme::setMode(theme::Mode::Dark);
+    exporting::Job dark(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/dark-kept.html", keepDark);
+    const QString keptError = runExport(&dark);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(keptError, QString());
+    const QString kept = QString::fromUtf8(read(dir + "/dark-kept.html"));
+    QVERIFY(!kept.contains(QStringLiteral("color-scheme: light")));
+    QVERIFY(!kept.contains(QStringLiteral("var(--print")));
+    QVERIFY(!kept.contains(QStringLiteral("--print:")));
+    QVERIFY(kept.contains(QStringLiteral("print-color-adjust: exact")));
+  }
+
+  void exportHtmlRelativeImagesStayPortableAndContained() {
+    const QString base = files_.filePath(QStringLiteral("export-rel"));
+    const QString dir = base + "/docdir";
+    const QString sub = dir + "/sub";
+    QVERIFY(QDir().mkpath(sub));
+    QImage picture(2, 2, QImage::Format_RGB32);
+    picture.fill(Qt::darkCyan);
+    QVERIFY(picture.save(dir + "/ok.png"));
+    QVERIFY(picture.save(base + "/outside.png"));
+    const QString path = dir + "/doc.md";
+    const QByteArray markdown("![ok](ok.png) ![esc](../outside.png) ![missing](missing.png)\n");
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Options linked;
+    linked.embedImages = false;
+    exporting::Job out(exporting::Format::Html, QString::fromUtf8(markdown), path, sub + "/out.html", linked);
+    QCOMPARE(runExport(&out), QString());
+    QCOMPARE(out.skippedImages(), 1);
+    const QString html = QString::fromUtf8(read(sub + "/out.html"));
+    QVERIFY2(html.contains(QStringLiteral("src=\"../ok.png\"")), qPrintable(html));
+    QVERIFY(!html.contains(QStringLiteral("//%3F/")));
+    QVERIFY(!html.contains(QStringLiteral("outside.png")));
+    QVERIFY(html.contains(QStringLiteral("<img alt=\"esc\" />")));
+    // Embedded mode: missing image is counted and leaves no stale src.
+    exporting::Job emb(exporting::Format::Html, QString::fromUtf8(markdown), path, sub + "/emb.html", {});
+    QCOMPARE(runExport(&emb), QString());
+    QCOMPARE(emb.skippedImages(), 2);
+    const QString embHtml = QString::fromUtf8(read(sub + "/emb.html"));
+    QVERIFY(!embHtml.contains(QStringLiteral("missing.png")));
+    QVERIFY(embHtml.contains(QStringLiteral("<img alt=\"missing\" />")));
+  }
+
+  void pdfHeadingKeepsOnlyTheFirstLineWithIt() {
+    // A heading holds on to the first line after it, not the whole block:
+    // a long paragraph may still break across pages after its first line.
+    QByteArray body;
+    for (int i = 0; i < 40; ++i) body += "A sentence long enough to wrap the paragraph over many lines. ";
+    const auto path = fixture("# Heading\n\n" + body + "\n");
+    MainWindow w; show(w, path);
+    const auto spans = doc(w)->exportKeepTogether();
+    QVERIFY(spans.size() > 5);
+    const qreal headingTop = spans.first().first;
+    qreal together = 0, lastLineTop = 0;
+    for (const auto& span : spans) {
+      if (qAbs(span.first - headingTop) < 0.01) together = qMax(together, span.second);
+      lastLineTop = qMax(lastLineTop, span.first);
+    }
+    QVERIFY2(together < lastLineTop, qPrintable(QStringLiteral("%1 >= %2").arg(together).arg(lastLineTop)));
+  }
+
+  void exportRefusesItsOwnDocumentAndOtherExtensions() {
+    const QString dir = files_.filePath(QStringLiteral("export-self"));
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray markdown("# 源文件\n\n正文\n");
+    const QString path = dir + "/文档.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    // "文档.md" typed into the save dialog keeps its suffix: refused, the
+    // document untouched.
+    exporting::Job onSource(exporting::Format::Html, QString::fromUtf8(markdown), path, path, {});
+    const QString wrong = runExport(&onSource);
+    QVERIFY2(wrong.contains(QStringLiteral(".html")), qPrintable(wrong));
+    QCOMPARE(read(path), markdown);
+    exporting::Job text(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/文档.txt", {});
+    QVERIFY(runExport(&text).contains(QStringLiteral(".pdf")));
+    QVERIFY(!QFileInfo::exists(dir + "/文档.txt"));
+    // A document with an exported file's name is not its own target either.
+    const QString page = dir + "/page.html";
+    QVERIFY(test_helpers::writeBytes(page, markdown));
+    exporting::Job self(exporting::Format::Html, QString::fromUtf8(markdown), page, dir + "/./page.html", {});
+    const QString error = runExport(&self);
+    QVERIFY(!error.isEmpty());
+    QVERIFY2(!error.contains(QStringLiteral(".html")), qPrintable(error));
+    QCOMPARE(read(page), markdown);
+    QVERIFY(exportLeftovers(dir, {"文档.md", "page.html"}).isEmpty());
+  }
+
+  void exportTargetRefusalForChecksExtensionAndSource() {
+    const QString dir = files_.filePath(QStringLiteral("export-refusal"));
+    QVERIFY(QDir().mkpath(dir));
+    const QString path = dir + "/笔记.md";
+    QVERIFY(test_helpers::writeBytes(path, "# 笔记\n"));
+    using exporting::Format;
+    // The wrong extension names the one expected.
+    QVERIFY(exporting::targetRefusalFor(Format::Pdf, path, dir + "/a.txt").contains(QStringLiteral(".pdf")));
+    QVERIFY(exporting::targetRefusalFor(Format::Png, path, dir + "/a.jpg").contains(QStringLiteral(".png")));
+    QVERIFY(exporting::targetRefusalFor(Format::Html, path, dir + "/a.pdf").contains(QStringLiteral(".html")));
+    QVERIFY(exporting::targetRefusalFor(Format::Html, path, path).contains(QStringLiteral(".html")));
+    // The right one, in any case, passes.
+    QCOMPARE(exporting::targetRefusalFor(Format::Html, path, dir + "/a.html"), QString());
+    QCOMPARE(exporting::targetRefusalFor(Format::Html, path, dir + "/a.htm"), QString());
+    QCOMPARE(exporting::targetRefusalFor(Format::Pdf, path, dir + "/A.PDF"), QString());
+    QCOMPARE(exporting::targetRefusalFor(Format::Png, path, dir + "/a.png"), QString());
+    // The open document itself is refused, however its path is written.
+    const QString page = dir + "/page.html";
+    QVERIFY(test_helpers::writeBytes(page, "# 页\n"));
+    const QString self = exporting::targetRefusalFor(Format::Html, page, dir + "/./page.html");
+    QVERIFY(!self.isEmpty());
+    QVERIFY2(!self.contains(QStringLiteral(".html")), qPrintable(self));
+    // `sub` exists: on Linux a path through a missing folder names no file.
+    QVERIFY(QDir().mkpath(dir + "/sub"));
+    QVERIFY(!exporting::targetRefusalFor(Format::Html, page, dir + "/sub/../page.html").isEmpty());
+  }
+
+  void exportBlanksCalloutMarkersAndKeepsTheirDecoration() {
+    // A callout with neither links nor headings: blanking its marker is the
+    // only change prepareExport makes, and its decoration must stay drawn.
+    const QString path = files_.filePath(QStringLiteral("callout-only.md"));
+    const QJsonObject reply = bridge::exportPlan(QStringLiteral("> [!NOTE]\n> 只有正文的提示块。\n"));
+    QVERIFY(reply.value(QStringLiteral("ok")).toBool());
+    theme::LightScope light;
+    DocumentView view;
+    view.setAttribute(Qt::WA_DontShowOnScreen, true);
+    view.setExportWidth(600);
+    view.setPlan(reply.value(QStringLiteral("plan")).toObject(), path);
+    const auto tinted = [&view] {
+      const qreal height = view.exportHeight();
+      QImage image(600, int(std::ceil(height)) + 2, QImage::Format_ARGB32);
+      image.fill(Qt::white);
+      QPainter painter(&image);
+      view.paintExport(&painter, QRectF(0, 0, 600, height));
+      painter.end();
+      const QColor accent = theme::callout(1);
+      int count = 0;
+      for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+          const QColor c = image.pixelColor(x, y);
+          if (qAbs(c.red() - accent.red()) + qAbs(c.green() - accent.green()) + qAbs(c.blue() - accent.blue()) < 60) ++count;
+        }
+      return count;
+    };
+    const int before = tinted();
+    QVERIFY2(before > 0, "the callout is not drawn in its colour");
+    view.prepareExport([](int) { return DocumentView::ExportAnchor{}; }, [](const QString&) { return true; });
+    const QString text = view.document()->toPlainText();
+    QVERIFY2(!text.contains(QStringLiteral("[!NOTE]")) && !text.contains(QStringLiteral("[!")), qPrintable(text));
+    QVERIFY(text.contains(QStringLiteral("只有正文的提示块")));
+    const int after = tinted();
+    QVERIFY2(after >= before * 8 / 10, qPrintable(QStringLiteral("%1 -> %2").arg(before).arg(after)));
+  }
+
+  void exportPdfRepeatsTableHeaderOnEveryPage() {
+    const QString dir = files_.filePath(QStringLiteral("export-table"));
+    QVERIFY(QDir().mkpath(dir));
+    // Only the header row links, so each page the header is drawn on gets one
+    // link annotation.
+    QByteArray markdown("| [表头](https://example.com/header) | 值 |\n|---|---|\n");
+    for (int i = 0; i < 160; ++i) markdown += "| 第 " + QByteArray::number(i) + " 行 | " + QByteArray::number(i * 7) + " |\n";
+    const QString path = dir + "/表格.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job job(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/表格.pdf", {});
+    QCOMPARE(runExport(&job), QString());
+    const int pages = job.pageCount();
+    QVERIFY2(pages >= 2, qPrintable(QString::number(pages)));
+    const QByteArray pdf = read(dir + "/表格.pdf");
+    static const QRegularExpression pageObject(QStringLiteral("/Type\\s*/Page[^s]"));
+    QCOMPARE(int(QString::fromLatin1(pdf).count(pageObject)), pages);
+    const int headers = int(pdf.count("/URI (https://example.com/header)"));
+    QVERIFY2(headers >= pages, qPrintable(QStringLiteral("%1 headers on %2 pages").arg(headers).arg(pages)));
+  }
+
+  void exportedFilesRunNothing() {
+    const QString dir = files_.filePath(QStringLiteral("export-safe"));
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray markdown(
+        "# 安全\n\n<script>alert(1)</script>\n\n<div onclick=\"x()\">点 <a href=\"javascript:alert(2)\">原始</a>"
+        " <img src=\"p.png\" onerror=\"y()\"></div>\n\n"
+        "[js](javascript:alert(3)) [JS](JaVaScRiPt:alert(4)) [vb](vbscript:x) [data](data:text/html;base64,PHNjcmlwdD4=) "
+        "[rel](other.md) [ok](https://example.com/ok) [mail](mailto:a@example.com) [top](#heading-安全) [none]()\n");
+    const QString path = dir + "/safe.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job htmlJob(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/safe.html", {});
+    QCOMPARE(runExport(&htmlJob), QString());
+    const QString html = QString::fromUtf8(read(dir + "/safe.html"));
+    const QString lower = html.toLower();
+    for (const char* bad : {"<script", " onclick=", " onerror=", "href=\"javascript", "href=\"vbscript", "href=\"data:"})
+      QVERIFY2(!lower.contains(QLatin1String(bad)), bad);
+    QVERIFY(html.contains(QStringLiteral("&lt;script&gt;alert(1)&lt;/script&gt;")));
+    QVERIFY(html.contains(QStringLiteral("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';")));
+    QVERIFY(html.contains(QStringLiteral("href=\"https://example.com/ok\"")));
+    QVERIFY(html.contains(QStringLiteral("href=\"other.md\"")));
+    QVERIFY(html.contains(QStringLiteral("href=\"mailto:a@example.com\"")));
+    // The PDF links only to the web, mail and its own headings.
+    exporting::Job pdfJob(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/safe.pdf", {});
+    QCOMPARE(runExport(&pdfJob), QString());
+    const QByteArray pdf = read(dir + "/safe.pdf").toLower();
+    for (const char* bad : {"/uri (javascript", "/uri (vbscript", "/uri (data:", "/uri (other.md"})
+      QVERIFY2(!pdf.contains(bad), bad);
+    QVERIFY(pdf.contains("/uri (https://example.com/ok)"));
+    QVERIFY(pdf.contains("/uri (mailto:a@example.com)"));
+    // A link it leaves out is only text: no empty link over it either.
+    QVERIFY(!pdf.contains("/uri ()"));
+    QCOMPARE(pdf.count("/uri ("), 2);
+  }
+
+  void exportPdfFootnotesKeepTheirTextAndLinks() {
+    const QString dir = files_.filePath(QStringLiteral("export-footnotes"));
+    QVERIFY(QDir().mkpath(dir));
+    // Adjacent definitions (once read as link reference definitions: the text
+    // of both lost, the body showing ^n1), a repeated reference, a Unicode
+    // label and one in a table.
+    const QByteArray markdown(
+        "# 脚注\n\n正文[^n1] 和[^n2]，再次[^n1]。\n\n| 列 |\n|---|\n| 格[^注] |\n\n"
+        "[^n1]: 甲条。\n[^n2]: 乙条。\n[^注]: 丙条。\n");
+    const QString path = dir + "/notes.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    exporting::Job job(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/notes.pdf", {});
+    QCOMPARE(runExport(&job), QString());
+    const QByteArray pdf = read(dir + "/notes.pdf");
+    const QByteArray streams = pdfStreams(pdf);
+    // Every definition's text is in the PDF (甲, 乙, 丙 appear nowhere else),
+    // and no ^ of the authored labels.
+    for (const char* code : {"<7532>", "<4E59>", "<4E19>"}) QVERIFY2(streams.contains(code), code);
+    QVERIFY(!streams.contains("<005E>"));
+    // Each definition is a named place, each reference a link to it.
+    for (const QString& label : {QStringLiteral("n1"), QStringLiteral("n2"), QStringLiteral("注")})
+      QVERIFY2(pdf.contains(pdfName(label)), qPrintable(label));
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("n1"))), 2);
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("n2"))), 1);
+    QCOMPARE(pdf.count("/Dest " + pdfName(QStringLiteral("注"))), 1);
+    QVERIFY(!pdf.contains("/URI ("));
+  }
+
+  void exportLeavesOutOnlyAYamlHeader() {
+    const QString dir = files_.filePath(QStringLiteral("export-front-matter"));
+    QVERIFY(QDir().mkpath(dir));
+    struct Case {
+      const char* name;
+      QByteArray markdown;
+      bool header;
+    };
+    const Case cases[] = {
+        {"fm1", "---\ntitle: FM_A\n---\n# 正文一\n\nPARA_A\n", true},
+        {"fm2", "---\n\ntitle: FM_B\n---\n# T\n", false},
+        {"fm3", "---\n# 不是元数据\n\n正文 PARA_C\n\n---\n\n后文\n", false},
+    };
+    for (const Case& c : cases) {
+      const QString path = dir + "/" + c.name + ".md";
+      QVERIFY(test_helpers::writeBytes(path, c.markdown));
+      // One rule for both formats (md/src/parse.rs yaml_header_end_line).
+      QCOMPARE(bridge::exportPlan(QString::fromUtf8(c.markdown)).value("frontMatter").toBool(), c.header);
+      exporting::Job htmlJob(exporting::Format::Html, QString::fromUtf8(c.markdown), path, dir + "/" + c.name + ".html", {});
+      QCOMPARE(runExport(&htmlJob), QString());
+      const QString html = QString::fromUtf8(read(dir + "/" + c.name + ".html"));
+      exporting::Job pdfJob(exporting::Format::Pdf, QString::fromUtf8(c.markdown), path, dir + "/" + c.name + ".pdf", {});
+      QCOMPARE(runExport(&pdfJob), QString());
+      const QByteArray pdf = read(dir + "/" + c.name + ".pdf");
+      if (c.header) {
+        QVERIFY(!html.contains(QStringLiteral("FM_A")));
+        QVERIFY(html.contains(QStringLiteral("PARA_A")));
+        QCOMPARE(pdf.count("/Title <FEFF"), 1);
+        QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("正文一"))));
+      } else if (QByteArray(c.name) == "fm2") {
+        QVERIFY(html.contains(QStringLiteral("FM_B")));
+      } else {
+        // Not metadata: the text is kept, as the reading view shows it.
+        QVERIFY(html.contains(QStringLiteral("不是元数据")));
+        QVERIFY(html.contains(QStringLiteral("PARA_C")));
+        QVERIFY(html.contains(QStringLiteral("后文")));
+        QVERIFY(pdf.contains("/Title " + pdfHex(QStringLiteral("不是元数据"))));
+      }
+    }
+  }
+
+  void pdfLigaturesCopyAsTheirLetters() {
+    // A ToUnicode map as Qt writes it for a font that ligates (Noto Sans,
+    // DejaVu): fi, ff and ffi glyphs mapped to U+FB01, U+FB00, U+FB03.
+    const QByteArray cmap =
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "2 beginbfchar\n<0003> <FB01>\n<0004> <0041>\nendbfchar\n"
+        "1 beginbfrange\n<0005> <0006> <FB00>\nendbfrange\n"
+        "1 beginbfrange\n<0007> <0007> [<FB03>]\nendbfrange\nendcmap\n";
+    QByteArray pdf = "%PDF-1.4\n1 0 obj\n<< /Type /Font /ToUnicode 2 0 R >>\nendobj\n2 0 obj\n<<\n/Length " +
+                     QByteArray::number(cmap.size()) + "\n>>\nstream\n" + cmap + "\nendstream\nendobj\n";
+    const qsizetype xref = pdf.size();
+    pdf += "xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000062 00000 n \ntrailer\n<<\n/Size 3\n/Root 1 0 R\n>>\n"
+           "startxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+    const QByteArray fixed = exporting::withUnifiedIdeographs(pdf);
+    QVERIFY(fixed.startsWith(pdf));
+    const QByteArray update = fixed.mid(pdf.size());
+    QVERIFY2(update.contains("<0003> <00660069>"), update.constData());
+    QVERIFY(update.contains("<0004> <0041>"));
+    QVERIFY2(update.contains("<0005> <0006> [<00660066> <00660069> ]"), update.constData());
+    QVERIFY(update.contains("<006600660069>"));
+    QVERIFY(!update.contains("<FB0"));
+    QVERIFY(update.contains("/Prev " + QByteArray::number(xref)));
+  }
+
+  void largeExportKeepsTheEventLoopRunning_data() {
+    QTest::addColumn<int>("format");
+    QTest::newRow("html") << 0;
+    QTest::newRow("pdf") << 1;
+  }
+  void largeExportKeepsTheEventLoopRunning() {
+    QFETCH(int, format);
+    const QString dir = files_.filePath(QStringLiteral("export-large-%1").arg(format));
+    QVERIFY(QDir().mkpath(dir));
+    QByteArray block("## 小节标题\n\n这是一段用于导出性能测试的中文正文，包含 **粗体**、`代码` 和 [链接](https://example.com)。"
+                     "Some English words follow to fill the line.\n\n- 列表项一\n- 列表项二\n\n"
+                     "```cpp\nint main() { return 0; }\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n");
+    QByteArray markdown;
+    while (markdown.size() < 2 * 1024 * 1024) markdown += block;
+    const QString path = dir + "/large.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+    const QString target = dir + (format == 1 ? "/large.pdf" : "/large.html");
+    exporting::Job job(format == 1 ? exporting::Format::Pdf : exporting::Format::Html, QString::fromUtf8(markdown), path,
+                       target, {});
+    // A timer that should fire every 10 ms: the longest gap is the longest
+    // time the window could not react.
+    QElapsedTimer clock;
+    qint64 last = 0, longest = 0;
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(10);
+    connect(&heartbeat, &QTimer::timeout, this, [&] {
+      const qint64 now = clock.elapsed();
+      longest = qMax(longest, now - last);
+      last = now;
+      ++ticks;
+    });
+    clock.start();
+    heartbeat.start();
+    const QString error = runExport(&job, 300000);
+    heartbeat.stop();
+    QCOMPARE(error, QString());
+    QVERIFY(QFileInfo(target).size() > 100 * 1024);
+    qInfo("large %s export: %lld ms, %d ticks, longest gap %lld ms, %d pages", format == 1 ? "PDF" : "HTML",
+          clock.elapsed(), ticks, longest, job.pageCount());
+    // HTML can finish in a few timer intervals; what matters is the longest gap.
+    QVERIFY(ticks > 0);
+    QVERIFY2(longest < 750, qPrintable(QStringLiteral("event loop blocked for %1 ms").arg(longest)));
+  }
+
   void styledMenuLeavesItsParentAlien() {
     // Asking a menu for its native handle while styling it once made the
     // floating sidebar paint as an empty card and lose its hover cursors.
@@ -1452,6 +2162,47 @@ class NativeRegressions : public QObject {
     }
   }
 
+  void exportShortcutOpensTheExportMenu() {
+    const QString path = fixture("# Title\n\nBody\n");
+    MainWindow w; show(w, path);
+    QStringList seen;
+    int radius = -1;
+    QTimer::singleShot(200, this, [&] {
+      if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+        seen << menu->objectName();
+        radius = menu->property("velloraMenuRadius").toInt();
+        for (QAction* action : menu->actions()) seen << action->text();
+        menu->close();
+      }
+    });
+    QTest::keyClick(&w, Qt::Key_E, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
+    QCOMPARE(seen.value(0), QStringLiteral("exportMenu"));
+    QCOMPARE(radius, theme::menuRadius());
+    // Closed with nothing chosen: the document has the keyboard again, so the
+    // next shortcut works without a click first.
+    QTRY_VERIFY_WITH_TIMEOUT(!QApplication::activePopupWidget(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(w.isAncestorOf(QApplication::focusWidget()), 3000);
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(w.findChild<DocumentView*>()));
+    QVERIFY(seen.contains(ui::tr("导出为 HTML…")));
+    QVERIFY(seen.contains(ui::tr("导出为 PDF…")));
+    QVERIFY(seen.contains(ui::tr("导出为 PNG…")));
+    QCOMPARE(shortcuts::sequence(shortcuts::Action::Export), QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+    // Export settings are stored like every other choice.
+    QTemporaryDir store;
+    QSettings settings(store.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    app_settings::Preferences chosen;
+    chosen.exportPaper = app_settings::ExportPaper::Letter;
+    chosen.exportMargin = app_settings::ExportMargin::Wide;
+    chosen.exportEmbedImages = false;
+    chosen.exportPrintLight = false;
+    app_settings::savePreferences(settings, chosen);
+    QCOMPARE(app_settings::loadPreferences(settings), chosen);
+    app_settings::savePreferences(settings, app_settings::Preferences());
+    QVERIFY(!settings.contains(QStringLiteral("export/paper")));
+    QCOMPARE(app_settings::exportMarginMillimeters(app_settings::ExportMargin::Wide), 25.4);
+  }
+
   void readingMenuUndoAndRedoWork() {
     const auto path = fixture("# Heading\n\nBody\n"); MainWindow w; show(w, path);
     QVERIFY(documentAppend(w, "Body", "X"));
@@ -1483,6 +2234,244 @@ class NativeRegressions : public QObject {
     QVERIFY(pick(ui::tr("重做")));
     QCOMPARE(redoKeys, QKeySequence(QKeySequence::Redo));
     QVERIFY(document->document()->toPlainText().contains("BodyX"));
+  }
+
+  void exportSupportsV051Features() {
+    const QString dir = files_.filePath(QStringLiteral("export-v051"));
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray markdown(
+        "# 总览\n\n"
+        "> [!NOTE]\n"
+        "> 普通提示正文。\n"
+        ">\n"
+        "> ```java\n"
+        "> String block = \"\"\"\n"
+        ">     hello // inside text block\n"
+        ">     \"\"\";\n"
+        "> ```\n\n"
+        "> [!WARNING] 关键警告\n"
+        "> 指向 [[#总览|回到总览]] 与 [[其他笔记|外部别名]]。\n\n"
+        "- [x] 已完成任务\n"
+        "- [ ] 待办任务\n\n"
+        "$$\n"
+        "\\sum_{i=1}^{n} x_i + \\sum_{j=1}^{n} y_j + \\sum_{k=1}^{n} z_k + "
+        "\\sum_{m=1}^{n} w_m + \\sum_{p=1}^{n} u_p + \\sum_{q=1}^{n} v_q + "
+        "\\sum_{r=1}^{n} a_r + \\sum_{s=1}^{n} b_s + \\sum_{t=1}^{n} c_t + "
+        "\\sum_{i=1}^{n} d_i + \\sum_{j=1}^{n} e_j + \\sum_{k=1}^{n} f_k = 0\n"
+        "$$\n");
+    const QString path = dir + "/features.md";
+    QVERIFY(test_helpers::writeBytes(path, markdown));
+
+    // HTML export: callouts (dark screen + light print), wiki links, and Java text block highlighting.
+    theme::setMode(theme::Mode::Dark);
+    exporting::Job htmlJob(exporting::Format::Html, QString::fromUtf8(markdown), path, dir + "/features.html", {});
+    const QString htmlError = runExport(&htmlJob);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(htmlError, QString());
+    const QString html = QString::fromUtf8(read(dir + "/features.html"));
+    QVERIFY2(html.contains(QStringLiteral("<div class=\"callout callout-note\">")), qPrintable(html));
+    QVERIFY(html.contains(QStringLiteral("<span>Note</span></div>")));
+    QVERIFY(html.contains(QStringLiteral("<div class=\"callout callout-warning\">")));
+    QVERIFY(html.contains(QStringLiteral("<span>关键警告</span></div>")));
+    QVERIFY(html.contains(QStringLiteral("<svg class=\"callout-icon\"")));
+    QVERIFY(html.contains(QStringLiteral(".callout-note { background:")));
+    QVERIFY(html.contains(QStringLiteral(".callout-warning > .callout-title { color:")));
+    QVERIFY(html.contains(QStringLiteral("<a class=\"wiki-link\" href=\"#heading-总览\">回到总览</a>")));
+    QVERIFY(html.contains(QStringLiteral("<span class=\"wiki-link\">外部别名</span>")));
+    QVERIFY(!html.contains(QStringLiteral("[[#总览")));
+    QVERIFY(!html.contains(QStringLiteral("[[其他笔记")));
+    // Java triple-quote text block highlighted with theme span & print variable.
+    QVERIFY(html.contains(QStringLiteral("<code class=\"language-java\">")));
+    QVERIFY(html.contains(QStringLiteral("--print:")));
+    QVERIFY(html.contains(QStringLiteral("hello // inside text block")));
+
+    // PDF export: callouts, vector task checkboxes, same-doc wiki link anchor, no dead cross-note links,
+    // and wide display math scaled down to fit the page width instead of clipping horizontally.
+    exporting::Job pdfJob(exporting::Format::Pdf, QString::fromUtf8(markdown), path, dir + "/features.pdf", {});
+    QCOMPARE(runExport(&pdfJob), QString());
+    QVERIFY(pdfJob.pageCount() >= 1);
+    const QByteArray pdf = read(dir + "/features.pdf");
+    QVERIFY(pdf.startsWith("%PDF-"));
+    QVERIFY(!pdf.contains("vellora-wikilink:"));
+    QVERIFY(!pdf.contains("/URI ("));
+    // Same-document `[[#总览|回到总览]]` becomes a clickable internal PDF link to heading-总览.
+    QVERIFY2(pdf.contains("/Dest " + pdfName(QStringLiteral("heading-总览"))), "missing PDF wiki heading dest");
+
+    // Verify DocumentView in export mode disables horizontal scrolling for wide display math so it fits the page.
+    const QJsonObject exportReply = bridge::exportPlan(QString::fromUtf8(markdown));
+    QVERIFY(exportReply.value(QStringLiteral("ok")).toBool());
+    theme::LightScope light;
+    auto measureMathWidth = [&](qreal exportWidth) {
+      DocumentView view;
+      view.setAttribute(Qt::WA_DontShowOnScreen, true);
+      if (exportWidth > 0) view.setExportWidth(exportWidth);
+      else view.resize(460, 400);
+      view.setPlan(exportReply.value(QStringLiteral("plan")).toObject(), path);
+      for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+          const QTextFragment f = it.fragment();
+          if (!f.isValid() || f.charFormat().objectType() != QTextFormat::UserObject + 4) continue;
+          if (block.layout() && block.layout()->lineCount() > 0)
+            return block.layout()->lineAt(0).naturalTextWidth();
+        }
+      }
+      return -1.0;
+    };
+    const qreal screenWidth = measureMathWidth(0);
+    const qreal pdfWidth = measureMathWidth(420);
+    QVERIFY2(screenWidth > 421.0, qPrintable(QStringLiteral("test formula not wide enough: %1").arg(screenWidth)));
+    QVERIFY2(pdfWidth > 100.0 && pdfWidth <= 421.0,
+             qPrintable(QStringLiteral("wide math layout width out of PDF bounds: %1").arg(pdfWidth)));
+  }
+
+  void exportPngRendersCrispLightAndDarkAndGuardsLimits() {
+    // A failed check returns early: the theme goes back to System either way.
+    struct ThemeModeReset {
+      ~ThemeModeReset() { theme::setMode(theme::Mode::System); }
+    } themeModeReset;
+    const QString dir = files_.filePath(QStringLiteral("export-png"));
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray body(
+        "# PNG 导出测试\n\n"
+        "> [!NOTE]\n"
+        "> 提示卡片与 [[#PNG 导出测试|双链]]。\n\n"
+        "- [x] 矢量勾选框\n"
+        "- [ ] 未勾选任务\n\n"
+        "```rust\nfn main() { println!(\"ok\"); }\n```\n\n"
+        "$$\nE = mc^2\n$$\n");
+    const QByteArray withFrontMatter = "---\ntitle: 不应导出\n---\n" + body;
+    const QString path = dir + "/sample.md";
+    QVERIFY(test_helpers::writeBytes(path, withFrontMatter));
+
+    // Light theme PNG (with YAML front matter omitted).
+    QColor lightSurface, darkSurface;
+    {
+      theme::LightScope light;
+      lightSurface = theme::surface();
+    }
+    theme::setMode(theme::Mode::Light);
+    exporting::Job lightJob(exporting::Format::Png, QString::fromUtf8(withFrontMatter), path, dir + "/light.png", {});
+    QCOMPARE(runExport(&lightJob), QString());
+    QImage lightImg(dir + "/light.png");
+    QVERIFY(!lightImg.isNull());
+    QCOMPARE(lightImg.width(), theme::documentMaxWidth() * 2);
+    QVERIFY(lightImg.height() > 200);
+    QCOMPARE(lightImg.pixelColor(2, 2), lightSurface);
+    // Non-blank content rendered inside the reading column.
+    bool lightHasInk = false;
+    for (int y = 0; y < lightImg.height() && !lightHasInk; y += 8)
+      for (int x = 0; x < lightImg.width(); x += 8)
+        if (lightImg.pixelColor(x, y) != lightSurface) { lightHasInk = true; break; }
+    QVERIFY(lightHasInk);
+
+    // Same body without YAML front matter produces the exact same image height.
+    exporting::Job plainJob(exporting::Format::Png, QString::fromUtf8(body), path, dir + "/plain.png", {});
+    QCOMPARE(runExport(&plainJob), QString());
+    QImage plainImg(dir + "/plain.png");
+    QCOMPARE(plainImg.size(), lightImg.size());
+
+    // Dark theme PNG uses dark surface background.
+    theme::setMode(theme::Mode::Dark);
+    darkSurface = theme::surface();
+    exporting::Job darkJob(exporting::Format::Png, QString::fromUtf8(body), path, dir + "/dark.png", {});
+    const QString darkError = runExport(&darkJob);
+    theme::setMode(theme::Mode::System);
+    QCOMPARE(darkError, QString());
+    QImage darkImg(dir + "/dark.png");
+    QVERIFY(!darkImg.isNull());
+    QCOMPARE(darkImg.size(), lightImg.size());
+    QCOMPARE(darkImg.pixelColor(2, 2), darkSurface);
+    QVERIFY(darkSurface != lightSurface);
+
+    // Extension & self-overwrite guards.
+    exporting::Job badExt(exporting::Format::Png, QString::fromUtf8(body), path, dir + "/bad.jpg", {});
+    QVERIFY(runExport(&badExt).contains(QStringLiteral(".png")));
+    QVERIFY(!QFileInfo::exists(dir + "/bad.jpg"));
+    QCOMPARE(exporting::defaultTarget(path, exporting::Format::Png), QDir(dir).filePath(QStringLiteral("sample.png")));
+
+    // Oversized document fails gracefully before allocating an unbounded PNG and leaves no file behind.
+    const QString huge = QStringLiteral("一段测试正文行，用于验证超长文档导出 PNG 的高度上限保护。\n\n").repeated(600);
+    exporting::Job hugeJob(exporting::Format::Png, huge, path, dir + "/huge.png", {});
+    const QString hugeError = runExport(&hugeJob);
+    QVERIFY2(!hugeError.isEmpty(), "expected height-limit refusal for oversized PNG");
+    QVERIFY(!QFileInfo::exists(dir + "/huge.png"));
+
+    // The PNG is laid out as the export lays it out: slices of the plan, each
+    // as tall as the reading view makes it, 32 px above, 40 px below, 2x.
+    theme::setMode(theme::Mode::Light);
+    const qreal padX = theme::documentPaddingInline();
+    const qreal contentWidth = qMax<qreal>(160, theme::documentMaxWidth() - padX * 2);
+    const auto planBlocks = [](const QString& markdown) {
+      return bridge::exportPlan(markdown)
+          .value(QStringLiteral("plan"))
+          .toObject()
+          .value(QStringLiteral("blocks"))
+          .toArray();
+    };
+    const auto sliceHeight = [&](const QJsonArray& blocks, qsizetype from, qsizetype to) {
+      QJsonArray slice;
+      for (qsizetype index = from; index < to; ++index) slice.append(blocks.at(index));
+      DocumentView view;
+      view.setAttribute(Qt::WA_DontShowOnScreen, true);
+      view.setExportWidth(contentWidth);
+      view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, path);
+      return view.exportHeight();
+    };
+    const auto pngHeight = [](qreal content) { return qCeil((32.0 + content + 40.0) * 2.0); };
+    const auto physY = [](qreal logical) { return int(std::floor((32.0 + logical) * 2.0)); };
+    const int midX = int((padX + contentWidth / 2) * 2.0);
+    const auto hasInk = [&](const QImage& image, int fromY, int toY) {
+      for (int y = fromY; y < toY; y += 4)
+        for (int x = 0; x < image.width(); x += 4)
+          if (image.pixelColor(x, y) != lightSurface) return true;
+      return false;
+    };
+
+    // A callout that ends the document keeps its bottom edge and corners: its
+    // box ends 12.4 px below the last line, past the old 8 px bleed.
+    const QString tailMarkdown = QStringLiteral("# 末尾卡片\n\n正文。\n\n> [!NOTE]\n> 以提示卡片结尾。\n");
+    const QJsonArray tailBlocks = planBlocks(tailMarkdown);
+    QVERIFY(!tailBlocks.isEmpty());
+    const qreal tailHeight = sliceHeight(tailBlocks, 0, tailBlocks.size());
+    exporting::Job tailJob(exporting::Format::Png, tailMarkdown, path, dir + "/tail.png", {});
+    QCOMPARE(runExport(&tailJob), QString());
+    QImage tailImg(dir + "/tail.png");
+    QVERIFY(!tailImg.isNull());
+    QCOMPARE(tailImg.height(), pngHeight(tailHeight));
+    for (const qreal below : {9.0, 11.0}) {
+      QVERIFY2(tailImg.pixelColor(midX, physY(tailHeight + below)) != lightSurface,
+               qPrintable(QStringLiteral("callout cut off %1 px below the last line").arg(below)));
+    }
+    QCOMPARE(tailImg.pixelColor(midX, physY(tailHeight + 15.0)), lightSurface);
+
+    // More than one slice (160 blocks each), with a callout closing the first
+    // slice and another closing the document: the next slice's band must not
+    // cover the first callout's bottom edge.
+    QString chunked;
+    for (int index = 1; index <= 159; ++index) chunked += QStringLiteral("第 %1 段。\n\n").arg(index);
+    chunked += QStringLiteral("> [!TIP]\n> 分片边界的提示卡片。\n\n");
+    for (int index = 1; index <= 20; ++index) chunked += QStringLiteral("尾部第 %1 段。\n\n").arg(index);
+    chunked += QStringLiteral("> [!NOTE]\n> 文档末尾的提示卡片。\n");
+    const QJsonArray chunkBlocks = planBlocks(chunked);
+    QCOMPARE(chunkBlocks.size(), qsizetype(181));
+    QVERIFY(chunkBlocks.at(159).toObject().value(QStringLiteral("source")).toString().startsWith(QStringLiteral("> [!TIP]")));
+    const qreal firstHeight = sliceHeight(chunkBlocks, 0, 160);
+    const qreal total = firstHeight + 16.0 + sliceHeight(chunkBlocks, 160, chunkBlocks.size());
+    QVERIFY(pngHeight(total) <= 32768);
+    exporting::Job chunkJob(exporting::Format::Png, chunked, path, dir + "/chunks.png", {});
+    QCOMPARE(runExport(&chunkJob), QString());
+    QImage chunkImg(dir + "/chunks.png");
+    QVERIFY(!chunkImg.isNull());
+    QCOMPARE(chunkImg.width(), theme::documentMaxWidth() * 2);
+    QCOMPARE(chunkImg.height(), pngHeight(total));
+    QVERIFY(!chunkImg.hasAlphaChannel());
+    QCOMPARE(chunkImg.pixelColor(2, 2), lightSurface);
+    QVERIFY(hasInk(chunkImg, 0, chunkImg.height() / 4));
+    QVERIFY(hasInk(chunkImg, chunkImg.height() * 3 / 4, chunkImg.height()));
+    QVERIFY2(chunkImg.pixelColor(midX, physY(firstHeight + 10.0)) != lightSurface,
+             "the first slice's closing callout was covered by the next slice");
+    QVERIFY2(chunkImg.pixelColor(midX, physY(total + 10.0)) != lightSurface,
+             "the document's closing callout was cut off");
   }
 };
 QTEST_MAIN(NativeRegressions)

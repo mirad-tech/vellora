@@ -23,7 +23,7 @@
 namespace shortcuts {
 
 enum class Action {
-  Open, Save, Settings, ToggleMode, ToggleSidebar, RevealFile, Backlinks,
+  Open, Save, Export, Settings, ToggleMode, ToggleSidebar, RevealFile, Backlinks,
   Find, Replace,
   Bold, Italic, InlineCode, Strike, Math, Quote, CodeBlock, OrderedList, BulletList,
   Paragraph, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
@@ -52,10 +52,11 @@ inline const ActionSpec& spec(Action action) {
   static const ActionSpec kSpecs[kActionCount] = {
       {"open", Group::FileAndWindow, [] { return ui::tr("打开文件"); }, ctrl | Qt::Key_O},
       {"save", Group::FileAndWindow, [] { return ui::tr("保存"); }, ctrl | Qt::Key_S},
+      {"export", Group::FileAndWindow, [] { return ui::tr("导出为 HTML、PDF 或 PNG"); }, (ctrl | shift) | Qt::Key_E},
       {"settings", Group::FileAndWindow, [] { return ui::tr("打开设置"); }, ctrl | Qt::Key_Comma},
       {"toggleMode", Group::FileAndWindow, [] { return ui::tr("切换文档 / 源码"); }, QKeyCombination(Qt::Key_F6)},
       {"toggleSidebar", Group::FileAndWindow, [] { return ui::tr("显示或隐藏侧边栏"); }, ctrl | Qt::Key_Backslash},
-      {"revealFile", Group::FileAndWindow, [] { return ui::tr("在侧边栏显示文件"); }, (ctrl | shift) | Qt::Key_E},
+      {"revealFile", Group::FileAndWindow, [] { return ui::tr("在侧边栏显示文件"); }, (ctrl | shift) | Qt::Key_R},
       // Ctrl+Shift+B is the quote format below.
       {"backlinks", Group::FileAndWindow, [] { return ui::tr("查看反向链接"); }, (ctrl | shift) | Qt::Key_L},
       {"find", Group::Find, [] { return ui::tr("查找"); }, ctrl | Qt::Key_F},
