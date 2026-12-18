@@ -118,6 +118,7 @@ class SearchPanel : public QFrame {
   void setCounter(int current, int total);
   void setFeedback(const QString& text);
   void setReplaceVisible(bool visible);
+  void refreshShortcutHints();
   void applyTheme();
 
  signals:
@@ -133,6 +134,7 @@ class SearchPanel : public QFrame {
 
  private:
   bool hasNavigation() const;
+  void syncActionButtons();
   void updateReplaceToggleIcon();
   void animateRow(QWidget* row, QVariantAnimation* animation, bool visible, int openHeight);
   void setNavigationVisible(bool visible);
@@ -143,6 +145,7 @@ class SearchPanel : public QFrame {
   QLabel* searchIcon_ = nullptr;
   QLabel* replaceIcon_ = nullptr;
   bool composing_ = false;
+  int current_ = 0;
   int count_ = 0;
 
   QLineEdit* query_ = nullptr;

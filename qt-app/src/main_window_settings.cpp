@@ -46,8 +46,8 @@ void MainWindow::scheduleAutoSave() {
 void MainWindow::autoSaveNow() {
   if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return;
   if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_) return;
-  // Busy, a prompt or an IME composition: try again once it is over.
-  if (isBusy()) {
+  // Busy, a prompt, an IME composition or an open formula editor: try again once it is over.
+  if (isBusy() || (documentMode_ && documentView_->mathEditorOpen())) {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
     return;
   }
@@ -284,6 +284,7 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   const app_settings::Preferences previous = std::exchange(preferences_, preferences);
   shortcuts::setOverrides(preferences.shortcuts);
   toolbar_->refreshShortcutHints();
+  search_->refreshShortcutHints();
   if (preferences.autoSave != app_settings::AutoSave::AfterPause) autoSaveTimer_.stop();
   theme::setMode(preferences.theme == app_settings::ThemeChoice::Light  ? theme::Mode::Light
                  : preferences.theme == app_settings::ThemeChoice::Dark ? theme::Mode::Dark

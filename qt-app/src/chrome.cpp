@@ -693,7 +693,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   auto* prefix = makeInputRow(nullptr, ui::tr("查找"), fieldRow, fieldLayout, query_);
   auto* prefixLayout = zeroLayout<QHBoxLayout>(prefix, 4);
   replaceToggle_ = smallButton(prefix, ui::tr("展开替换"), false);
-  replaceToggle_->setToolTip(withShortcut(ui::tr("替换"), shortcuts::Action::Replace));
+  refreshShortcutHints();
   prefixLayout->addWidget(replaceToggle_);
   setTabOrder(replaceToggle_, query_);  // Tab reaches the toggle before the field
   // The magnifier sits over the down arrow below: its 20px column ends
@@ -943,6 +943,9 @@ void SearchPanel::closePanel() {
   // Back up the way it came.
   leaveSurface(this, QPointF(0, -4), theme::Elevation::Card);
   hide();
+  composing_ = false;
+  syncActionButtons();
+  setFeedback(QString());
   animateRow(replaceRow_, replacementAnimation_, replaceMode_, 40);
   setNavigationVisible(hasNavigation());
 }
@@ -957,15 +960,26 @@ void SearchPanel::setFeedback(const QString& text) {
   adjustSize();
 }
 
-void SearchPanel::setCounter(int current, int total) {
-  count_ = qMax(0, total);
+void SearchPanel::syncActionButtons() {
   previous_->setEnabled(count_ > 0 && !composing_);
   next_->setEnabled(count_ > 0 && !composing_);
-  replaceOne_->setEnabled(count_ > 0 && current > 0 && !composing_);
+  replaceOne_->setEnabled(count_ > 0 && current_ > 0 && !composing_);
   replaceAll_->setEnabled(count_ > 0 && !composing_);
+}
+
+void SearchPanel::setCounter(int current, int total) {
+  current_ = qMax(0, current);
+  count_ = qMax(0, total);
+  syncActionButtons();
 
   counter_->setText(total > 0 ? QStringLiteral("%1 / %2").arg(current).arg(total)
                               : QStringLiteral("0 / 0"));
+}
+
+void SearchPanel::refreshShortcutHints() {
+  const QString label = replaceMode_ ? ui::tr("收起替换") : ui::tr("展开替换");
+  replaceToggle_->setAccessibleName(label);
+  replaceToggle_->setToolTip(withShortcut(label, shortcuts::Action::Replace));
 }
 
 void SearchPanel::setReplaceVisible(bool visible) {
@@ -973,8 +987,8 @@ void SearchPanel::setReplaceVisible(bool visible) {
   if (!visible && composing_) return;
   if (!visible && replacement_->hasFocus()) query_->setFocus(Qt::OtherFocusReason);
   replaceMode_ = visible;
-  replaceToggle_->setAccessibleName(visible ? ui::tr("收起替换") : ui::tr("展开替换"));
-  replaceToggle_->setToolTip(replaceToggle_->accessibleName());
+  if (!visible) setFeedback(QString());
+  refreshShortcutHints();
   setNavigationVisible(hasNavigation());
   animateRow(replaceRow_, replacementAnimation_, visible, 40);
   replaceOne_->setVisible(visible);
@@ -987,10 +1001,7 @@ void SearchPanel::setReplaceVisible(bool visible) {
 bool SearchPanel::eventFilter(QObject* watched, QEvent* event) {
   if (event->type() == QEvent::InputMethod) {
     composing_ = !static_cast<QInputMethodEvent*>(event)->preeditString().isEmpty();
-    previous_->setEnabled(count_ > 0 && !composing_);
-    next_->setEnabled(count_ > 0 && !composing_);
-    replaceOne_->setEnabled(count_ > 0 && !composing_);
-    replaceAll_->setEnabled(count_ > 0 && !composing_);
+    syncActionButtons();
   }
   if (event->type() == QEvent::KeyPress &&
       static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
