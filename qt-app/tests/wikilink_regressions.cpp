@@ -672,7 +672,9 @@ class WikilinkRegressions : public QObject {
     w.openFolder(root + QStringLiteral("/notes"));
     waitIdle(w, 50);
     QVERIFY(waitIndex(w));
-    QVERIFY(same(w.wikiIndex()->root(), root + QStringLiteral("/notes")));
+    // The note's own sidebar folder: its index is the one the rename uses.
+    QTRY_VERIFY(w.wikiIndexFor(target)->ready());
+    QVERIFY(same(w.wikiIndexFor(target)->root(), root + QStringLiteral("/notes")));
     QVERIFY(same(w.documentPath(), outside));
     QJsonObject result;
     const QStringList dialogs =

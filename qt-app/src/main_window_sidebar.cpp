@@ -263,7 +263,19 @@ void MainWindow::openFolder(const QString& path) {
   const QFileInfo info(path);
   if (path.isEmpty() || !info.isDir()) return;
   closeSettings();
-  fileTree_->setRootPath(info.absoluteFilePath());
+  QString other;
+  switch (fileTree_->addRoot(info.absoluteFilePath(), true, &other)) {
+    case RootsPanel::AddResult::Inside:
+      showError(ui::tr("“%1”在侧边栏的“%2”里面，已经能看到了。")
+                    .arg(QDir::toNativeSeparators(info.absoluteFilePath()), QDir::toNativeSeparators(other)));
+      return;
+    case RootsPanel::AddResult::Contains:
+      showError(ui::tr("“%1”包含侧边栏里已有的“%2”。请先把“%2”从侧边栏移除。")
+                    .arg(QDir::toNativeSeparators(info.absoluteFilePath()), QDir::toNativeSeparators(other)));
+      return;
+    default: break;
+  }
+  if (FileTreePanel* panel = fileTree_->panelFor(info.absoluteFilePath())) panel->setCollapsed(false);
   showFiles(false);
   saveWorkspace();
 }
@@ -273,10 +285,11 @@ void MainWindow::chooseFolder() {
   QString folder;
   {
     QScopedValueRollback<bool> modal(modalOpen_, true);
-    QString start = fileTree_->rootPath();
+    QString start = fileTree_->activeRoot();
+    if (!start.isEmpty()) start = QFileInfo(start).absolutePath();
     if (start.isEmpty() && !documentPath_.isEmpty())
       start = QFileInfo(FileTreePanel::normalizedPath(documentPath_)).absolutePath();
-    folder = QFileDialog::getExistingDirectory(this, ui::tr("打开文件夹"), start);
+    folder = QFileDialog::getExistingDirectory(this, ui::tr("添加文件夹"), start);
   }
   restoreFocusAfterDialog();
   if (!folder.isEmpty()) openFolder(folder);
@@ -313,7 +326,7 @@ void MainWindow::runTreeWork(bool showErrors) {
     }
     // One plan per rename: one made while waiting for the input event to end
     // is used again unless the index or the open document changed since.
-    const bool reuse = next.planned && next.revision == wikiIndex_->revision() && next.document == documentPath_;
+    const bool reuse = next.planned && next.revision == wikiIndexFor(next.path)->revision() && next.document == documentPath_;
     const WikiRename plan = reuse ? next.plan : planWikiRename(renameMoves(inspected));
     // A rename that asks about wiki links asks outside the input event.
     if (!showErrors && (!plan.files.isEmpty() || plan.blocked > 0 || plan.unreachable > 0 ||
@@ -321,7 +334,7 @@ void MainWindow::runTreeWork(bool showErrors) {
       PendingRename& waiting = pendingRenames_.first();
       waiting.plan = plan;
       waiting.planned = true;
-      waiting.revision = wikiIndex_->revision();
+      waiting.revision = wikiIndexFor(next.path)->revision();
       waiting.document = documentPath_;
       break;
     }
@@ -365,7 +378,7 @@ void MainWindow::discardFreshFiles(bool keepCurrent) {
     }
     // The core removes it only while it is still an empty regular file.
     bridge::removeEmptyMarkdown(fresh);
-    if (!QFileInfo::exists(fresh)) wikiIndex_->removePath(fresh);
+    if (!QFileInfo::exists(fresh)) wikiIndexFor(fresh)->removePath(fresh);
   }
   freshFiles_ = kept;
 }
@@ -432,11 +445,15 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // A new file the user moved is theirs to keep, as after a rename.
   pruneFreshFiles(path, target.value("path").toString());
   // The index first: the session's new path then counts its backlinks at once.
-  wikiIndex_->applyMoves(plan.moves);
+  WikiIndex* index = plan.index ? plan.index.data() : wikiIndexFor(path);
+  index->applyMoves(plan.moves);
   retargetSessionPath(result.value("sessionPath").toString());
   retargetInactiveTabs(result.value("parked").toArray(), path, result.value("path").toString());
   if (update) applyWikiRename(plan);
-  wikiIndex_->refresh();
+  index->refresh();
+  // Into another sidebar folder: that folder's index lists it now.
+  WikiIndex* destination = wikiIndexFor(directory);
+  if (destination != index) destination->refresh();
 }
 
 void MainWindow::deleteFromTree(const QString& path) {
@@ -515,9 +532,10 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   pruneFreshFiles(path, result.value("path").toString());
   // The core's canonical path is the form the index holds; the panel's too.
   const QString removed = result.value("path").toString();
-  if (!removed.isEmpty()) wikiIndex_->removePath(removed);
-  wikiIndex_->removePath(path);
-  wikiIndex_->refresh();
+  WikiIndex* index = wikiIndexFor(path);
+  if (!removed.isEmpty()) index->removePath(removed);
+  index->removePath(path);
+  index->refresh();
   // The shown tab's file went: with other tabs open, its tab goes too.
   if (result.value("closedSession").toBool()) {
     if (tabCount() > 1) dropShownTab();
@@ -551,7 +569,7 @@ void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& 
     }
     const QString path = result.value("path").toString();
     const QString real = result.value("realPath").toString(path);
-    wikiIndex_->updateFile(real);
+    wikiIndexFor(real)->updateFile(real);
     if (trackFresh) {
       // Removed again if it is left empty: switched away from, not opened, or closed.
       freshFiles_ << real;

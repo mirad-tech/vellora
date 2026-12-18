@@ -23,6 +23,7 @@ class DocumentView;
 class QFileDialog;
 class QFileSystemWatcher;
 class FileTreePanel;
+class RootsPanel;
 class SidePanel;
 class OutlinePanel;
 class QGraphicsOpacityEffect;
@@ -83,6 +84,9 @@ class MainWindow : public QMainWindow {
   // cancelled rename returns {ok: false, code: "CANCELLED"} with no message.
   QJsonObject renameWithLinks(const QString& path, const QString& newName);
   WikiIndex* wikiIndex() const { return wikiIndex_; }
+  // The index of the sidebar folder holding `path` (the active one when no
+  // folder holds it): renaming, moving or deleting there updates its links.
+  WikiIndex* wikiIndexFor(const QString& path) const;
   // Tests: a place to go once a switched-to note opens is still waiting.
   bool hasPendingWikiReveal() const { return !wikiReveal_.path.isEmpty(); }
   BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
@@ -309,6 +313,8 @@ class MainWindow : public QMainWindow {
     // The open document's path before the moves, and its links' new notes.
     QString document;
     std::function<QString(const QString& note, const QString& fromPath)> retarget;
+    // The folder's index the plan was made from.
+    QPointer<WikiIndex> index;
   };
   WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves);
   // The move an inspectRename()/inspectMove() reply describes, in the core's
@@ -351,7 +357,7 @@ class MainWindow : public QMainWindow {
   SearchPanel* search_ = nullptr;
   SidePanel* side_ = nullptr;
   OutlinePanel* outline_ = nullptr;
-  FileTreePanel* fileTree_ = nullptr;
+  RootsPanel* fileTree_ = nullptr;
   QWidget* content_ = nullptr;
   QWidget* body_ = nullptr;
   QHBoxLayout* bodyLayout_ = nullptr;
@@ -481,6 +487,11 @@ class MainWindow : public QMainWindow {
   QJsonArray headings_;
 
   WikiIndex* wikiIndex_ = nullptr;
+  // One index per sidebar folder (and the open document's own folder when no
+  // sidebar folder holds it), by folder; wikiIndex_ is the active folder's.
+  QHash<QString, WikiIndex*> wikiIndexes_;
+  void syncWikiIndexes();
+  void refreshWikiIndexes();
   WikiCompleter* wikiCompleter_ = nullptr;
   BacklinksPopup* backlinksPopup_ = nullptr;
   // Links to the open document, as last counted, and which document that was.

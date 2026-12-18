@@ -47,7 +47,13 @@ class FileTreeRegressions : public QObject {
   static QString readAll(const QString& path) { return test_helpers::readUtf8(path); }
   static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static SidePanel* side(MainWindow& w) { return w.findChild<SidePanel*>(); }
-  static FileTreePanel* panel(MainWindow& w) { return w.findChild<FileTreePanel*>(); }
+  static FileTreePanel* panel(MainWindow& w) { return side(w)->files(); }
+  static RootsPanel* roots(MainWindow& w) { return side(w)->roots(); }
+  // The section listing `path`, else the first one.
+  static FileTreePanel* panel(MainWindow& w, const QString& path) {
+    FileTreePanel* owner = roots(w)->panelFor(path);
+    return owner ? owner : panel(w);
+  }
   static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
   static void start(MainWindow& w) {
     // Docked: the sidebar floats below 1024 px, like the original outline.
@@ -62,15 +68,21 @@ class FileTreeRegressions : public QObject {
     preferences.confirmMove = on;
     w.setPreferences(preferences);
   }
+  // The sidebar's folders scroll together (one section is as tall as its rows).
+  static void scrollSidebar(MainWindow& w, bool bottom) {
+    auto* area = w.findChild<QScrollArea*>(QStringLiteral("rootsScroll"));
+    area->verticalScrollBar()->setValue(bottom ? area->verticalScrollBar()->maximum() : 0);
+  }
   static bool listed(MainWindow& w, const QString& path) {
-    const QModelIndex index = panel(w)->indexForPath(path);
+    FileTreePanel* owner = panel(w, path);
+    const QModelIndex index = owner ? owner->indexForPath(path) : QModelIndex();
     if (!index.isValid()) return false;
-    panel(w)->tree()->scrollTo(index);
-    return !panel(w)->tree()->visualRect(index).isEmpty();
+    owner->tree()->scrollTo(index);
+    return !owner->tree()->visualRect(index).isEmpty();
   }
   static void click(MainWindow& w, const QString& path) {
-    auto* tree = panel(w)->tree();
-    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(panel(w)->indexForPath(path)).center());
+    auto* tree = panel(w, path)->tree();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(panel(w, path)->indexForPath(path)).center());
   }
   static void editBody(MainWindow& w) {
     auto* view = w.findChild<DocumentView*>();
@@ -83,10 +95,11 @@ class FileTreeRegressions : public QObject {
   // drops it there, as the panel's own drag does. True when the drop was taken.
   static bool dropOn(MainWindow& w, const QString& source, const QString& onto,
                      const QString& format = FileTreePanel::moveMimeType()) {
-    QTreeView* tree = panel(w)->tree();
+    FileTreePanel* target = onto.isEmpty() ? panel(w) : panel(w, onto);
+    QTreeView* tree = target->tree();
     QPoint position(20, tree->viewport()->height() - 4);
     if (!onto.isEmpty()) {
-      const QModelIndex index = panel(w)->indexForPath(onto);
+      const QModelIndex index = target->indexForPath(onto);
       if (!index.isValid()) qFatal("drop target is not listed");
       tree->scrollTo(index);
       position = tree->visualRect(index).center();
@@ -198,7 +211,7 @@ class FileTreeRegressions : public QObject {
     // Files and outline live in the one sidebar: no second panel, no second toggle.
     QCOMPARE(w.findChildren<OutlinePanel*>().size(), 1);
     QVERIFY(sidebar->isAncestorOf(w.findChild<OutlinePanel*>()));
-    QVERIFY(sidebar->isAncestorOf(panel(w)));
+    QVERIFY(sidebar->isAncestorOf(roots(w)));
     QToolButton* toggle = named(w.findChild<Toolbar*>(), QStringLiteral("侧边栏"));
     QVERIFY(toggle);
     QVERIFY(!named(w.findChild<Toolbar*>(), QStringLiteral("目录")));
@@ -221,7 +234,7 @@ class FileTreeRegressions : public QObject {
     QVERIFY(!outlineTab->isEnabled());
     bool offered = false;
     for (auto* button : sidebar->findChildren<QPushButton*>()) {
-      offered = offered || (button->isVisible() && button->text() == QStringLiteral("打开文件夹"));
+      offered = offered || (button->isVisible() && button->text() == QStringLiteral("添加文件夹"));
     }
     QVERIFY(offered);
 
@@ -570,17 +583,63 @@ class FileTreeRegressions : public QObject {
     w.openPath(dir + "/sub/b.md"); waitIdle(w);
     QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), dir), qPrintable(panel(w)->rootPath()));
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, dir + "/sub/b.md"), 5000);
-    // Ctrl+O, a drop or another window opens a file elsewhere: the panel follows it.
+    // Ctrl+O, a drop or another window opens a file elsewhere: its folder is
+    // listed too, as a temporary section after the remembered folder.
     w.openPath(other + "/x.md"); waitIdle(w);
     QVERIFY(FileTreePanel::samePath(w.documentPath(), other + "/x.md"));
-    QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), other), qPrintable(panel(w)->rootPath()));
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), dir));
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), other));
+    QCOMPARE(roots(w)->rememberedRoots().size(), 1);
+    QVERIFY(panel(w, other + "/x.md")->isTemporary());
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, other + "/x.md"), 5000);
-    QVERIFY(panel(w)->isCurrentIndex(panel(w)->indexForPath(other + "/x.md")));
-    // The same while the sidebar is closed.
+    QVERIFY(panel(w, other + "/x.md")->isCurrentIndex(panel(w, other + "/x.md")->indexForPath(other + "/x.md")));
+    QVERIFY(FileTreePanel::samePath(roots(w)->activeRoot(), other));
+    // Back in the remembered folder: it is the active one again.
     w.toggleSidebar();
     QVERIFY(!side(w)->isVisible());
     w.openPath(dir + "/a.md"); waitIdle(w);
-    QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), dir), qPrintable(panel(w)->rootPath()));
+    QVERIFY2(FileTreePanel::samePath(roots(w)->activeRoot(), dir), qPrintable(roots(w)->activeRoot()));
+    // A third folder takes the temporary section's place.
+    const QString third = folder();
+    write(third + "/y.md", "# Y\n");
+    w.openPath(third + "/y.md"); waitIdle(w);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), third));
+  }
+
+  void severalFoldersAreListedAndRemembered() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/one.md", "# One\n");
+    write(a + "/sub/inner.md", "# Inner\n");
+    write(b + "/two.md", "# Two\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/one.md") && listed(w, b + "/two.md"), 5000);
+    // Already there, inside one, or around one: refused, nothing changes.
+    w.openFolder(a);
+    w.openFolder(a + "/sub");
+    QCOMPARE(roots(w)->roots().size(), 2);
+    // Clicking opens in the folder it belongs to; [[links]] use that folder.
+    click(w, b + "/two.md"); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), b + "/two.md"));
+    QVERIFY(FileTreePanel::samePath(roots(w)->activeRoot(), b));
+    // Reordered, folded and removed from the sidebar: the files stay.
+    roots(w)->moveRoot(b, -1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), b));
+    panel(w, a + "/one.md")->setCollapsed(true);
+    QVERIFY(!panel(w, a + "/one.md")->tree()->isVisible());
+    roots(w)->removeRoot(a);
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(QFileInfo::exists(a + "/one.md"));
+    // An entry dragged onto another folder moves there.
+    roots(w)->addRoot(a);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/one.md"), 5000);
+    QVERIFY(dropOn(w, b + "/two.md", a + "/sub"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(a + "/sub/two.md"), 5000);
   }
 
   void abandonedNewFilesAreRemovedAndNamedOrWrittenOnesKept() {
@@ -663,6 +722,49 @@ class FileTreeRegressions : public QObject {
     QVERIFY(QFileInfo::exists(d));
     QCOMPARE(readAll(c), QStringLiteral("# C\n"));
     QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+  }
+
+  void severalFoldersComeBackAfterARestart() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    const QString b = folder();
+    const QString outside = folder();
+    write(outside + "/o.md", "# O\n");
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.openFolder(a);
+      w.openFolder(b);
+      // A temporary section is not remembered.
+      w.openPath(outside + "/o.md"); waitIdle(w);
+      QCOMPARE(roots(w)->roots().size(), 3);
+    }
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("sidebar/folders/size")).toInt(), 2);
+      QVERIFY(FileTreePanel::samePath(settings.value(QStringLiteral("sidebar/root")).toString(), a));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), a));
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), b));
+  }
+
+  void anOlderSingleFolderSettingStillOpens() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    {
+      QSettings settings;
+      settings.setValue(QStringLiteral("sidebar/root"), a);
+      settings.sync();
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), a));
   }
 
   void rememberedSidebarOpensOnlyWhereItDocks() {
@@ -904,19 +1006,19 @@ class FileTreeRegressions : public QObject {
     // Scrolling the row away keeps the field and what was typed.
     const QString first = dir + "/f00.md";
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, first), 5000);
-    tree->scrollToTop();
+    scrollSidebar(w, false);
     panel(w)->beginRename(first);
     QTRY_VERIFY_WITH_TIMEOUT(panel(w)->renameEditor(), 5000);
     editor = panel(w)->renameEditor();
     editor->selectAll();
     QTest::keyClicks(editor, "kept.md");
-    tree->scrollToBottom();
+    scrollSidebar(w, true);
     QTest::qWait(50);
-    QVERIFY(!tree->viewport()->rect().intersects(tree->visualRect(panel(w)->indexForPath(first))));
+    QVERIFY(editor->visibleRegion().isEmpty());
     QCOMPARE(panel(w)->renameEditor(), editor);
     QCOMPARE(editor->text(), QStringLiteral("kept.md"));
     QVERIFY(QFileInfo::exists(first));
-    tree->scrollToTop();
+    scrollSidebar(w, false);
     QTest::qWait(50);
     QVERIFY(editor->isVisible());
     QTest::keyClick(editor, Qt::Key_Return);

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <functional>
 #include <QFrame>
 #include <QPersistentModelIndex>
 #include <QIcon>
@@ -93,6 +94,21 @@ class FileTreePanel : public QFrame {
   bool canMoveInto(const QString& path, const QString& directory) const;
   void requestMove(const QString& path, const QString& directory);
 
+  // One folder among several in the sidebar (RootsPanel): the header names the
+  // folder with a caret that folds it, the tree is as tall as its rows (the
+  // sidebar scrolls them all together), and entries dragged from the other
+  // folders may be dropped here.
+  void setSectionMode(bool section);
+  bool isSectionMode() const { return section_; }
+  void setCollapsed(bool collapsed);
+  bool isCollapsed() const { return collapsed_; }
+  // Marks a folder shown only because a document outside every sidebar folder
+  // is open: it is not remembered, and the next such document replaces it.
+  void setTemporary(bool temporary);
+  bool isTemporary() const { return temporary_; }
+  // Whether `path` belongs to another folder of the sidebar and may move here.
+  std::function<bool(const QString&)> acceptsForeign;
+
  signals:
   void fileActivated(const QString& path);
   void openFolderRequested();
@@ -104,6 +120,12 @@ class FileTreePanel : public QFrame {
   void moveRequested(const QString& path, const QString& directory);
   // The open folder changed (opened, followed a document, renamed).
   void rootPathChanged(const QString& root);
+  // Section mode: the header was right-clicked (global position).
+  void sectionMenuRequested(const QPoint& global);
+  // Section mode: the rows' height changed, or a row wants to be seen
+  // (`rect` in this panel's coordinates).
+  void contentHeightChanged();
+  void rowShown(const QRect& rect);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -131,6 +153,9 @@ class FileTreePanel : public QFrame {
   void commitRename(bool refocus);
   void cancelRename(bool refocus = false);
   void closeRenameEditor(bool refocus);
+  void fitHeight();
+  void scheduleFit();
+  void showRow(const QModelIndex& index);
 
   QAbstractFileIconProvider* icons_ = nullptr;
   QFileSystemModel* model_ = nullptr;
@@ -163,6 +188,86 @@ class FileTreePanel : public QFrame {
   QPersistentModelIndex lastToggle_;
   QElapsedTimer lastToggleClock_;
   QIcon glyphs_[3];
+  QWidget* header_ = nullptr;
+  QToolButton* caretButton_ = nullptr;
+  bool section_ = false;
+  bool collapsed_ = false;
+  bool temporary_ = false;
+  bool fitQueued_ = false;
+};
+
+// The sidebar's folders: one FileTreePanel section per folder, in the order
+// the user added them, scrolled together. Every document opened goes to the
+// folder that holds it; one outside them all shows its own folder as a
+// temporary section until another takes its place.
+class RootsPanel : public QFrame {
+  Q_OBJECT
+ public:
+  explicit RootsPanel(QWidget* parent = nullptr);
+
+  enum class AddResult { Added, Exists, Inside, Contains, Missing };
+  // `remembered` false: the temporary section (see FileTreePanel::setTemporary).
+  AddResult addRoot(const QString& path, bool remembered = true, QString* other = nullptr);
+  void removeRoot(const QString& root);
+  void moveRoot(const QString& root, int delta);
+  void keepRoot(const QString& root);
+  void setRoots(const QStringList& roots);
+  QStringList roots() const;
+  // The folders to save: every section but the temporary one.
+  QStringList rememberedRoots() const;
+  const QList<FileTreePanel*>& panels() const { return panels_; }
+  FileTreePanel* panelFor(const QString& path) const;
+  // The folder whose notes [[links]] and backlinks search: the section holding
+  // the open document, else the document's own folder, else the first section.
+  QString activeRoot() const { return activeRoot_; }
+  // The first section's folder, as the single-folder sidebar had it.
+  QString rootPath() const;
+
+  void revealFile(const QString& path);
+  void setCurrentFile(const QString& path, bool dirty);
+  void suspendWatching();
+  void resumeWatching(const QString& renamedFrom = QString(), const QString& renamedTo = QString());
+  void beginRename(const QString& path);
+  bool isRenameEditor(const QWidget* widget) const;
+  void focusTree();
+  void collapseAll();
+  void applyTheme();
+
+ signals:
+  void fileActivated(const QString& path);
+  void addFolderRequested();
+  void newFileRequested(const QString& directory);
+  void renameRequested(const QString& path, const QString& newName);
+  void deleteRequested(const QString& path);
+  void moveRequested(const QString& path, const QString& directory);
+  // Added, removed, reordered, kept or renamed: the remembered list changed.
+  void rootsChanged();
+  void activeRootChanged(const QString& root);
+  // A short note for the user (a folder that could not be added).
+  void notice(const QString& message);
+
+ private:
+  FileTreePanel* makePanel(const QString& root);
+  void showSectionMenu(FileTreePanel* panel, const QPoint& global);
+  void relayout();
+  void refreshEmpty();
+  void updateActiveRoot();
+  int indexOfRoot(const QString& root) const;
+
+  QLabel* titleLabel_ = nullptr;
+  QToolButton* addButton_ = nullptr;
+  QToolButton* collapseButton_ = nullptr;
+  class QScrollArea* scroll_ = nullptr;
+  QWidget* list_ = nullptr;
+  class QVBoxLayout* listLayout_ = nullptr;
+  QWidget* empty_ = nullptr;
+  QLabel* emptyLabel_ = nullptr;
+  QLabel* emptyHint_ = nullptr;
+  QPushButton* emptyButton_ = nullptr;
+  QList<FileTreePanel*> panels_;
+  QString currentFile_;
+  bool currentDirty_ = false;
+  QString activeRoot_;
 };
 
 // The sidebar column: the file panel and the outline behind two tabs, opened by
@@ -173,7 +278,9 @@ class SidePanel : public QFrame {
   enum Tab { Files = 0, Outline = 1 };
   explicit SidePanel(QWidget* parent = nullptr);
 
-  FileTreePanel* files() const { return files_; }
+  // The first folder's section (tests and single-folder callers).
+  FileTreePanel* files() const;
+  RootsPanel* roots() const { return roots_; }
   OutlinePanel* outline() const { return outline_; }
   Tab currentTab() const;
   // The tab the user chose. The outline needs an open document, so until one
@@ -203,7 +310,7 @@ class SidePanel : public QFrame {
   QToolButton* outlineTab_ = nullptr;
   QToolButton* closeButton_ = nullptr;
   QStackedWidget* stack_ = nullptr;
-  FileTreePanel* files_ = nullptr;
+  RootsPanel* roots_ = nullptr;
   OutlinePanel* outline_ = nullptr;
   Tab preferred_ = Files;
   bool outlineAvailable_ = false;

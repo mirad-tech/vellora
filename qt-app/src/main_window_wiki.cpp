@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPlainTextEdit>
+#include <QScopedValueRollback>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTimer>
@@ -166,6 +167,58 @@ QString retargetLink(const WikiIndex& before, const WikiIndex& after, const QVec
 }
 }  // namespace
 
+WikiIndex* MainWindow::wikiIndexFor(const QString& path) const {
+  WikiIndex* best = nullptr;
+  for (WikiIndex* index : wikiIndexes_) {
+    if (index->root().isEmpty() || !(index->isInside(path) || WikiIndex::samePath(index->root(), path))) continue;
+    if (!best || index->root().size() > best->root().size()) best = index;
+  }
+  return best ? best : wikiIndex_;
+}
+
+void MainWindow::syncWikiIndexes() {
+  QStringList roots = fileTree_->roots();
+  const QString active = fileTree_->activeRoot();
+  if (!active.isEmpty() && !roots.contains(active)) roots << active;
+  QHash<QString, WikiIndex*> kept;
+  for (const QString& root : std::as_const(roots)) {
+    const QString key = WikiIndex::pathKey(WikiIndex::normalizedPath(root));
+    WikiIndex* index = wikiIndexes_.take(key);
+    if (!index) {
+      // The first folder reuses the index made with the window.
+      if (kept.isEmpty() && wikiIndexes_.isEmpty() && wikiIndex_ && wikiIndex_->root().isEmpty()) index = wikiIndex_;
+      else {
+        index = new WikiIndex(this);
+        connect(index, &WikiIndex::changed, this, [this, index] {
+          if (index == wikiIndex_) wikiChangedTimer_.start();
+        });
+      }
+      index->setRoot(root);
+    }
+    kept.insert(key, index);
+  }
+  for (WikiIndex* gone : std::as_const(wikiIndexes_)) {
+    if (gone == wikiIndex_) gone->setRoot(QString());
+    else gone->deleteLater();
+  }
+  wikiIndexes_ = kept;
+  WikiIndex* next = active.isEmpty() ? nullptr : wikiIndexes_.value(WikiIndex::pathKey(WikiIndex::normalizedPath(active)));
+  if (!next) {
+    // No folder at all: an empty index, as before any folder was opened.
+    if (wikiIndexes_.isEmpty()) next = wikiIndex_;
+    else next = wikiIndexes_.cbegin().value();
+  }
+  if (next == wikiIndex_) return;
+  wikiIndex_ = next;
+  wikiCompleter_->setIndex(wikiIndex_);
+  wikiChangedTimer_.start();
+}
+
+void MainWindow::refreshWikiIndexes() {
+  for (WikiIndex* index : std::as_const(wikiIndexes_)) index->refresh();
+  if (!wikiIndexes_.values().contains(wikiIndex_)) wikiIndex_->refresh();
+}
+
 QString MainWindow::folderRelative(const QString& path) const {
   const QString normal = WikiIndex::normalizedPath(path);
   const QString rel = relativeUnder(normal, wikiIndex_ ? wikiIndex_->root() : QString());
@@ -176,7 +229,14 @@ MainWindow::WikiRename MainWindow::planWikiRename(const QVector<QPair<QString, Q
   WikiRename plan;
   plan.moves = moves;
   plan.document = documentPath_;
+  // The folder the entries are in: its notes are the ones that link to them.
+  QScopedValueRollback<WikiIndex*> use(wikiIndex_, moves.isEmpty() ? wikiIndex_ : wikiIndexFor(moves.first().first));
+  plan.index = wikiIndex_;
   if (!wikiIndex_ || wikiIndex_->root().isEmpty()) return plan;
+  // Into another sidebar folder: links only ever name notes in their own
+  // folder, so there is nothing to update there.
+  for (const auto& move : moves)
+    if (wikiIndex_->isInside(move.first) && !wikiIndex_->isInside(move.second)) return plan;
   // A note or a folder in the opened folder, while the index cannot vouch for
   // every link to it: the rename goes ahead only once the user has been told.
   bool linkable = false;
@@ -292,6 +352,7 @@ bool MainWindow::confirmWikiPlan(const WikiRename& plan, const QString& name, co
 
 int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   if (documentPath_.isEmpty() || !plan.retarget || plan.document.isEmpty() || compositionActive()) return 0;
+  QScopedValueRollback<WikiIndex*> use(wikiIndex_, plan.index ? plan.index.data() : wikiIndex_);
   // A document outside the opened folder is not one of its notes: the
   // confirmation never listed it, so it is neither changed nor saved.
   if (!wikiIndex_ || !wikiIndex_->isInside(plan.document)) return 0;
@@ -336,6 +397,7 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
 }
 
 void MainWindow::applyWikiRename(const WikiRename& plan) {
+  QScopedValueRollback<WikiIndex*> use(wikiIndex_, plan.index ? plan.index.data() : wikiIndex_);
   QStringList failures;
   const QString documentKey = documentPath_.isEmpty() ? QString() : WikiIndex::pathKey(documentPath_);
   for (const QString& file : plan.files) {
@@ -398,9 +460,10 @@ QJsonObject MainWindow::renameWithPlan(const QString& path, const QString& newNa
     return QJsonObject{{"ok", false}, {"code", "CANCELLED"}, {"message", QString()}};
   const QJsonObject result = renameEntry(path, newName);
   if (!result.value("ok").toBool()) return result;
-  wikiIndex_->applyMoves(plan.moves);
+  WikiIndex* index = plan.index ? plan.index.data() : wikiIndexFor(path);
+  index->applyMoves(plan.moves);
   if (update) applyWikiRename(plan);
-  wikiIndex_->refresh();
+  index->refresh();
   refreshBacklinks();
   return result;
 }
