@@ -1,0 +1,38 @@
+{
+  "zh": {
+    "title": "现在可以直接导出 HTML、PDF 和 PNG 长图了",
+    "items": [
+      {
+        "title": "导出独立 HTML",
+        "description": "按 Ctrl+Shift+E 或右键导出为单个网页文件，保留主题配色、代码高亮、公式与提示块，可选内嵌本地图片。"
+      },
+      {
+        "title": "导出排版 PDF",
+        "description": "沿用阅读视图排版，带目录书签、内部标题跳转、脚注与可复制文本，可在设置里选择纸张和页边距。"
+      },
+      {
+        "title": "导出 PNG 长图",
+        "description": "把整篇文档按 2 倍清晰度导出为一张长图，方便直接保存或分享。"
+      }
+    ],
+    "extra": "另外：右键菜单统一了界面样式，「在侧栏中定位」快捷键调整为 Ctrl+Shift+R。"
+  },
+  "en": {
+    "title": "Export your documents to HTML, PDF, and PNG",
+    "items": [
+      {
+        "title": "Self-contained HTML",
+        "description": "Press Ctrl+Shift+E or right-click to export a single HTML file with theme styles, code highlighting, formulas, callouts, and optional embedded images."
+      },
+      {
+        "title": "Formatted PDF",
+        "description": "Reuses the reading view layout with bookmarks, internal heading jumps, footnotes, and copyable text; choose paper size and margins in Settings."
+      },
+      {
+        "title": "Long PNG image",
+        "description": "Renders the whole document as a single 2x-resolution PNG image ready to save or share."
+      }
+    ],
+    "extra": "Also: context menus now share the app menu style, and Reveal in Sidebar moved to Ctrl+Shift+R."
+  }
+}
