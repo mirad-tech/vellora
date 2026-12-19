@@ -78,8 +78,8 @@ class NativeRegressions : public QObject {
     if (real.isEmpty()) qFatal("cannot obtain native session path");
     return real;
   }
-  static DocumentView* doc(MainWindow& w) { return w.findChild<DocumentView*>(); }
-  static SourceView* source(MainWindow& w) { return w.findChild<SourceView*>(); }
+  static DocumentView* doc(MainWindow& w) { return w.currentDocumentView(); }
+  static SourceView* source(MainWindow& w) { return w.currentSourceView(); }
   static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static void mode(MainWindow& w, int value) { emit w.findChild<Toolbar*>()->modeChanged(value); waitIdle(w); }
   static void show(MainWindow& w, const QString& path) { w.show(); w.openPath(path); waitIdle(w); w.activateWindow(); QTest::qWait(20); }
@@ -126,9 +126,13 @@ class NativeRegressions : public QObject {
     const int before = dialogs_; QVERIFY(!w.close()); QVERIFY(dialogs_ > before); QVERIFY(w.isVisible()); QCOMPARE(read(path), original);
     mode(w, 1); QVERIFY(source(w)->markdown().contains("UNSAVED"));
   }
-  void dirtyOpenCancels() {
+  // Opening another file with unsaved changes asks nothing: it opens in a new
+  // tab and the edited document keeps its own.
+  void dirtyOpenKeepsItsTab() {
     const auto a = fixture("# First\n\nBody\n"); const auto b = fixture("# Second\n"); MainWindow w; show(w, a);
-    sourceAppend(w, "UNSAVED"); const int before = dialogs_; w.openPath(b); QVERIFY(dialogs_ > before);
+    sourceAppend(w, "UNSAVED"); const int before = dialogs_; w.openPath(b); waitIdle(w); QCOMPARE(dialogs_, before);
+    QCOMPARE(w.tabCount(), 2); QVERIFY(doc(w)->document()->toPlainText().contains("Second"));
+    w.activateTab(0); waitIdle(w); mode(w, 1);
     QVERIFY(source(w)->markdown().contains("UNSAVED")); QVERIFY(!source(w)->markdown().contains("Second"));
     save(w); QVERIFY(read(a).contains("UNSAVED")); QCOMPARE(read(b), QByteArray("# Second\n"));
   }
@@ -511,11 +515,11 @@ class NativeRegressions : public QObject {
     cancelDialogs_.stop();const auto a=fixture("# A\n");const auto b=fixture("# B\n");const auto c=fixture("# C\n");MainWindow w;show(w,a);sourceAppend(w,"UNSAVED");
     int phase=0;QTimer answer;connect(&answer,&QTimer::timeout,&w,[&]{
       for(auto* widget:QApplication::allWidgets())if(auto* dialog=qobject_cast<ModalDialog*>(widget))if(dialog->isVisible()){
-        if(phase==0){phase=1;w.openPath(b);w.openPath(c,true);QTest::keyClick(dialog,Qt::Key_Escape);return;}
-        if(phase==1){for(auto* button:dialog->findChildren<QPushButton*>())if(button->property("primary").toBool()){phase=2;QTest::mouseClick(button,Qt::LeftButton);return;}}
+        // Opens asked for while the close prompt is up wait for it; the latest wins.
+        if(phase==0){phase=2;w.openPath(b);w.openPath(c,true);QTest::keyClick(dialog,Qt::Key_Escape);return;}
       }
-    });answer.start(5);w.openPath(b);QTRY_COMPARE_WITH_TIMEOUT(phase,2,2000);QTRY_COMPARE_WITH_TIMEOUT(source(w)->markdown(),QString("# C\n"),2000);
-    QVERIFY(source(w)->isVisible());QCOMPARE(read(a),QByteArray("# A\n"));QCOMPARE(read(b),QByteArray("# B\n"));QCOMPARE(read(c),QByteArray("# C\n"));
+    });answer.start(5);w.closeTab(0);QTRY_COMPARE_WITH_TIMEOUT(phase,2,2000);QTRY_COMPARE_WITH_TIMEOUT(source(w)->markdown(),QString("# C\n"),2000);
+    QVERIFY(source(w)->isVisible());QCOMPARE(w.tabCount(),2);QVERIFY(w.tabDirty(0));QCOMPARE(read(a),QByteArray("# A\n"));QCOMPARE(read(b),QByteArray("# B\n"));QCOMPARE(read(c),QByteArray("# C\n"));
   }
   void imeSessionDoesNotCarryDeferredClose() {
     const auto a=fixture("# A\n");const auto b=fixture("# B\n");MainWindow w;show(w,a);doc(w)->setFocus();

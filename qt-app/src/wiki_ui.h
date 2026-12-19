@@ -68,8 +68,11 @@ class WikiCompleter : public QObject {
  public:
   WikiCompleter(WikiIndex* index, std::function<QString()> documentPath, QWidget* window);
   ~WikiCompleter() override;
+  // Each tab's views are attached once; only the shown pair (setActive)
+  // completes. A destroyed view is forgotten by itself.
   void attach(DocumentView* view);
   void attach(SourceView* view);
+  void setActive(DocumentView* document, SourceView* source);
   // The open note's headings as the editor holds them now, for [[# (and
   // [[its name#); unset, the index's saved copy is used.
   void setCurrentHeadings(std::function<QStringList()> headings) { currentHeadings_ = std::move(headings); }
@@ -103,6 +106,9 @@ class WikiCompleter : public QObject {
   QPointer<QWidget> window_;
   QPointer<DocumentView> documentView_;
   QPointer<SourceView> sourceView_;
+  // Every attached view, so none keeps calling into a destroyed completer.
+  QVector<QPointer<DocumentView>> documentViews_;
+  QVector<QPointer<SourceView>> sourceViews_;
   WikiCompletionPopup* popup_;
   Context open_;
   QVector<QString> targets_;

@@ -1390,7 +1390,8 @@ class WikilinkRegressions : public QObject {
     waitIdle(w, 50);
     QVERIFY(!w.hasPendingWikiReveal());
     write(dest, "# H\n");
-    // A declined switch: unsaved edits in a document gone from the disk always ask.
+    // Unsaved edits in a document gone from the disk: nothing to decline, the
+    // link opens in a new tab and the edited document keeps its own.
     view->setFocus();
     QTest::keyClick(view, Qt::Key_End);
     QTest::keyClicks(view, " edit");
@@ -1399,9 +1400,12 @@ class WikilinkRegressions : public QObject {
       emit view->linkActivated(QStringLiteral("vellora-wikilink:dest#H"));
     });
     waitIdle(w, 50);
-    QCOMPARE(dialogs.size(), 1);
-    QVERIFY(!w.hasPendingWikiReveal());
-    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(dialogs.size(), 0);
+    QTRY_VERIFY(!w.hasPendingWikiReveal());
+    QCOMPARE(w.tabCount(), 2);
+    QVERIFY(same(w.documentPath(), dest));
+    QVERIFY(same(w.tabPath(0), doc));
+    QVERIFY(w.tabDirty(0));
   }
 
   // Input methods: [[ then a composed word completes in both views; the list
@@ -1611,7 +1615,8 @@ class WikilinkRegressions : public QObject {
     view->setFocus();
     QTest::keyClick(view, Qt::Key_End);
     QTest::keyClicks(view, " edit");
-    // Unsaved edits in a document gone from the disk always ask.
+    // Unsaved edits in a document gone from the disk: the backlink opens in a
+    // new tab, the edited document stays in its own.
     QVERIFY(QFile::remove(target));
     BacklinksPopup* card = w.backlinksPopup();
     w.toggleBacklinks(true);
@@ -1621,10 +1626,11 @@ class WikilinkRegressions : public QObject {
       QTest::qWait(100);
     });
     waitIdle(w, 50);
-    QCOMPARE(dialogs.size(), 1);
-    QVERIFY(!w.hasPendingWikiReveal());
-    QVERIFY2(same(w.documentPath(), target), qPrintable(w.documentPath()));
-    Q_UNUSED(linker);
+    QCOMPARE(dialogs.size(), 0);
+    QTRY_VERIFY(!w.hasPendingWikiReveal());
+    QCOMPARE(w.tabCount(), 2);
+    QVERIFY2(same(w.documentPath(), linker), qPrintable(w.documentPath()));
+    QVERIFY(same(w.tabPath(0), target));
   }
 
   // Too narrow for the count: no count and no lone " ·" after the status,

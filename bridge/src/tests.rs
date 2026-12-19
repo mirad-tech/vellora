@@ -1020,6 +1020,41 @@ mod length_delimited_tests {
     std::fs::remove_dir_all(&dir).ok();
   }
 
+  #[test]
+  fn wiki_rewrite_file_never_writes_a_background_tab_with_unsaved_changes() {
+    let (dir, path) = temp_note("parked.md", "[[old]]\n");
+    let ids = ids_of(&path);
+    let state = SessionState::default();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let edits = json!([{"id": ids[0], "note": "old", "target": "new"}]).to_string();
+    // Opened under another spelling, then parked by leaving its tab with a draft.
+    let alias = dir.join("sub").join("..").join("parked.md");
+    let opened = vellora_core::file_access::read_markdown_file(alias.to_str().unwrap());
+    session::remember_opened(&state, &opened);
+    let held = match &opened {
+      vellora_core::CommandResult::Ok { data, .. } => data.document.path.clone(),
+      _ => panic!("open failed"),
+    };
+    assert!(matches!(
+      session::park_document_session(&state, &held, true),
+      vellora_core::CommandResult::Ok { .. }
+    ));
+    let reply = wiki_rewrite_file_in(&state, path.to_str().unwrap(), &edits);
+    assert_eq!(reply["code"], "DOCUMENT_UNSAVED", "{reply}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[old]]\n");
+    // The same tab without unsaved changes: its file is rewritten.
+    assert!(matches!(
+      session::activate_document_session(&state, &held),
+      vellora_core::CommandResult::Ok { .. }
+    ));
+    assert!(matches!(
+      session::park_document_session(&state, &held, false),
+      vellora_core::CommandResult::Ok { .. }
+    ));
+    assert_eq!(wiki_rewrite_file_in(&state, path.to_str().unwrap(), &edits)["changed"], 1);
+    std::fs::remove_dir_all(&dir).ok();
+  }
+
   #[cfg(unix)]
   #[test]
   fn wiki_rewrite_file_keeps_a_linked_note_a_link() {
