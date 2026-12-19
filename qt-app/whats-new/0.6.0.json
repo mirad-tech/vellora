@@ -4,35 +4,33 @@
     "items": [
       {
         "title": "多标签页",
-        "description": "同时打开多篇文档，Ctrl+Tab 切换、Ctrl+W 关闭、Ctrl+Shift+T 找回刚关闭的标签，还能固定常用标签。"
+        "description": "同时打开多篇文档，用标签页切换。"
       },
       {
         "title": "侧边栏多个文件夹",
-        "description": "把几个文件夹一起放进侧边栏，各自折叠和排序；[[链接]] 在笔记所在的文件夹里查找。"
+        "description": "可以把几个文件夹一起放进侧边栏。"
       },
       {
         "title": "更多阅读与编辑设置",
-        "description": "新增行距、中文段首缩进、源码 Tab 宽度与自动换行、PNG 导出清晰度。"
+        "description": "新增行距、段首缩进等选项。"
       }
-    ],
-    "extra": "另外：在侧边栏拖动文件前会先确认（可在设置里关闭），过长的文件夹名会显示省略号。"
+    ]
   },
   "en": {
     "title": "Tabs and multiple folders are here",
     "items": [
       {
         "title": "Tabs",
-        "description": "Keep several documents open: Ctrl+Tab to switch, Ctrl+W to close, Ctrl+Shift+T to bring a closed tab back, and pin the ones you use most."
+        "description": "Keep several documents open and switch between them with tabs."
       },
       {
         "title": "Several folders in the sidebar",
-        "description": "Add more than one folder to the sidebar, fold and reorder each; [[links]] are looked up in the note's own folder."
+        "description": "Add more than one folder to the sidebar."
       },
       {
         "title": "More reading and editing settings",
-        "description": "New line spacing, Chinese paragraph indent, source view tab width and line wrap, and PNG export resolution."
+        "description": "New options such as line spacing and paragraph indent."
       }
-    ],
-    "extra": "Also: moving files in the sidebar asks first (you can turn this off in Settings), and long folder names are shortened with an ellipsis."
+    ]
   }
 }
