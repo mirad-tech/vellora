@@ -286,7 +286,8 @@ void MainWindow::openFromTree(const QString& path) {
   if (path.isEmpty()) return;
   if (sideFloating_) setSidebarVisible(false, false);
   if (!documentPath_.isEmpty() && FileTreePanel::samePath(path, documentPath_)) return;
-  openPath(path, false, true);
+  // Ctrl+click: in a new tab.
+  openPath(path, false, true, QApplication::keyboardModifiers().testFlag(Qt::ControlModifier));
 }
 
 void MainWindow::renameFromTree(const QString& path, const QString& newName) {
@@ -357,7 +358,8 @@ void MainWindow::runTreeWork(bool showErrors) {
 void MainWindow::discardFreshFiles(bool keepCurrent) {
   QStringList kept;
   for (const QString& fresh : std::as_const(freshFiles_)) {
-    if (keepCurrent && FileTreePanel::samePath(fresh, documentPath_)) {
+    // Kept while it is open, in the shown tab or another one.
+    if (keepCurrent && (FileTreePanel::samePath(fresh, documentPath_) || tabIndexOf(fresh) >= 0)) {
       kept << fresh;
       continue;
     }
@@ -420,6 +422,7 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   // The index first: the session's new path then counts its backlinks at once.
   wikiIndex_->applyMoves(plan.moves);
   retargetSessionPath(result.value("sessionPath").toString());
+  retargetInactiveTabs(result.value("parked").toArray(), path, result.value("path").toString());
   if (update) applyWikiRename(plan);
   wikiIndex_->refresh();
 }
@@ -442,6 +445,17 @@ void MainWindow::deleteEntry(const QString& path) {
   const QString name = target.value("name").toString();
   const bool folder = target.value("isDir").toBool();
   const bool closes = target.value("containsSession").toBool() && !documentPath_.isEmpty();
+  // Tabs in the background whose unsaved changes are in this file or folder.
+  QStringList unsavedTabs;
+  const QString removing = target.value("path").toString();
+  for (int i = 0; i < tabCount(); ++i) {
+    const QString open = tabPath(i);
+    if (i == activeTab_ || open.isEmpty() || !tabDirty(i)) continue;
+    const bool affected = FileTreePanel::samePath(open, removing) || FileTreePanel::samePath(open, path) ||
+                          (folder && (FileTreePanel::isInside(open, removing) || FileTreePanel::isInside(open, path)));
+    if (affected) unsavedTabs << QFileInfo(FileTreePanel::normalizedPath(open)).fileName();
+  }
+  // Only the shown tab's changes are given up; background tabs keep theirs.
   const bool unsaved = closes && dirty_;
   // Settings > Editing: deleting may skip the recycle bin, after this one prompt.
   const bool permanent = !preferences_.moveToTrash;
@@ -458,6 +472,9 @@ void MainWindow::deleteEntry(const QString& path) {
   }
   if (unsaved) message += ui::tr("\n\n当前文档有未保存的更改，删除后这些更改会丢失。");
   else if (closes) message += ui::tr("\n\n当前打开的文档会被关闭。");
+  if (!unsavedTabs.isEmpty())
+    message += ui::tr("\n\n其他标签中的“%1”有未保存的更改。删除后这些标签会保留更改，但只能另存为或在原位置重新创建。")
+                   .arg(unsavedTabs.join(ui::tr("”、“")));
   const QString title = folder ? ui::tr("删除文件夹") : ui::tr("删除文件");
   const QString primary = unsaved ? ui::tr("放弃更改并删除") : permanent ? ui::tr("永久删除") : ui::tr("删除");
   if (ask(title, message, primary, ui::tr("取消"), true) != 2) return;
@@ -489,7 +506,12 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   if (!removed.isEmpty()) wikiIndex_->removePath(removed);
   wikiIndex_->removePath(path);
   wikiIndex_->refresh();
-  if (result.value("closedSession").toBool()) closeDeletedDocument();
+  // The shown tab's file went: with other tabs open, its tab goes too.
+  if (result.value("closedSession").toBool()) {
+    if (tabCount() > 1) dropShownTab();
+    else closeDeletedDocument();
+  }
+  closeDeletedTabs(removed.isEmpty() ? path : removed);
   return result;
 }
 
@@ -525,6 +547,8 @@ void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& 
       pendingTreeRenameReal_ = real;
     }
     // The switch was confirmed above, so open it directly, as chooseFile() does.
+    // Replacing the shown document, it goes into the tab's history.
+    noteHistory(path);
     startOpenFile(path, sourceMode);
   });
 }

@@ -1557,6 +1557,9 @@ void SettingsPage::buildEditing() {
              {ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")},
              "defaultViewChoice", &app_settings::Preferences::defaultView,
              {}, &defaultViewHint_);
+  addEnumRow(card, ui::tr("点击打开文档"), ui::tr("当前标签有未保存更改或已固定时，总会在新标签页打开。"),
+             {ui::tr("在当前标签页"), ui::tr("在新标签页")}, "openTargetChoice",
+             &app_settings::Preferences::openTarget);
   addToggleRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "),
                "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
                [this] { refreshEditingDescriptions(); }, &trashHint_);

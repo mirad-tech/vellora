@@ -180,6 +180,16 @@ pub struct RenamePayload {
   pub is_dir: bool,
   /// The open document's new path when the rename moved it; `None` otherwise.
   pub session_path: Option<String>,
+  /// Documents parked in other tabs that moved with it, each as the core
+  /// held it before and holds it now.
+  pub parked: Vec<RelocatedPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocatedPath {
+  pub from: String,
+  pub to: String,
 }
 
 /// A rename checked before it happens (see `session::inspect_rename_session`).

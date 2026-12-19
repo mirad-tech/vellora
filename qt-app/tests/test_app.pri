@@ -13,6 +13,8 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/main_window_settings.cpp \
         $$PWD/../src/main_window_sidebar.cpp \
         $$PWD/../src/main_window_wiki.cpp \
+        $$PWD/../src/main_window_tabs.cpp \
+        $$PWD/../src/tab_strip.cpp \
         $$PWD/../src/settings_page.cpp \
         $$PWD/../src/source_view.cpp \
         $$PWD/../src/ui_language.cpp \
@@ -29,6 +31,7 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/main_window.h \
         $$PWD/../src/settings_page.h \
         $$PWD/../src/source_view.h \
+        $$PWD/../src/tab_strip.h \
         $$PWD/../src/ui_language.h \
         $$PWD/../src/ui_text.h \
         $$PWD/../src/update_check.h \

@@ -340,6 +340,13 @@ void MainWindow::applyWikiRename(const WikiRename& plan) {
   const QString documentKey = documentPath_.isEmpty() ? QString() : WikiIndex::pathKey(documentPath_);
   for (const QString& file : plan.files) {
     if (WikiIndex::pathKey(file) == documentKey) continue;
+    // Open in another tab with unsaved changes: left alone, so the tab's
+    // draft never meets a file rewritten under it.
+    const int tab = tabIndexOf(file);
+    if (tab >= 0 && tab != activeTab_ && tabDirty(tab)) {
+      failures << ui::tr("%1：%2").arg(folderRelative(file), ui::tr("在另一个标签中有未保存更改"));
+      continue;
+    }
     const QJsonObject result = bridge::wikiRewriteFile(file, plan.edits.value(file));
     const QString code = result.value("code").toString();
     // The open document under another name: the core never overwrites it, and
@@ -348,6 +355,9 @@ void MainWindow::applyWikiRename(const WikiRename& plan) {
     const int skipped = result.value("skipped").toInt();
     if (result.value("ok").toBool() && skipped == 0) {
       wikiIndex_->updateFile(file);
+      // A saved tab in the background showing this file reads it again when
+      // shown, so it never shows the old links or calls the change external.
+      markTabsForReload(file);
       continue;
     }
     // Changed on disk since the plan (or a link no longer where it was): the
@@ -468,8 +478,18 @@ void MainWindow::openWikiLink(const QString& label) {
     createAndOpenMarkdown(canonical, name + QStringLiteral(".md"), false, openSourceByDefault());
     return;
   }
+  // Open in another tab: shown there.
+  if (const int tab = tabIndexOf(target); tab >= 0 && tab != activeTab_) {
+    activateTab(tab);
+    if (activeTab_ == tab) {
+      wikiReveal_ = WikiReveal{documentPath_, heading, -1, -1, 0, QString()};
+      revealPendingWikiTarget();
+    }
+    return;
+  }
   afterConfirmedSwitch([this, target, heading](quint64) {
     wikiReveal_ = WikiReveal{target, heading, -1, -1, 0, QString()};
+    noteHistory(target);
     startOpenFile(target, openSourceByDefault());
   });
 }
@@ -489,8 +509,18 @@ void MainWindow::openBacklink(const WikiBacklink& backlink) {
   // Opened from the source view, the note opens there too, its link selected.
   const QString path = backlink.path;
   const bool sourceMode = !documentMode_;
+  if (const int tab = tabIndexOf(path); tab >= 0 && tab != activeTab_) {
+    activateTab(tab);
+    if (activeTab_ == tab) {
+      wikiReveal_ = reveal;
+      wikiReveal_.path = documentPath_;
+      revealPendingWikiTarget();
+    }
+    return;
+  }
   afterConfirmedSwitch([this, reveal, path, sourceMode](quint64) {
     wikiReveal_ = reveal;
+    noteHistory(path);
     startOpenFile(path, sourceMode || openSourceByDefault());
   });
 }

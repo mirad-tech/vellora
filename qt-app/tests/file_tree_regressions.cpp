@@ -304,7 +304,7 @@ class FileTreeRegressions : public QObject {
     QVERIFY(panel(w)->isCurrentIndex(panel(w)->indexForPath(dir + "/a.md")));
   }
 
-  void clickingSwitchesAndAnUnsavedDocumentOffersSaveAndSwitch() {
+  void clickingSwitchesAndAnUnsavedDocumentKeepsItsTab() {
     const QString dir = folder();
     const QString a = dir + "/a.md", b = dir + "/b.md";
     write(a, "# A\n\nbody\n");
@@ -315,27 +315,23 @@ class FileTreeRegressions : public QObject {
     editBody(w);
     const QString local = draft(w);
 
-    answer_ = QStringLiteral("继续编辑");
+    // Nothing is asked: the edited document stays in its tab, b opens in a new one.
     click(w, b); waitIdle(w);
-    QCOMPARE(dialogs_.size(), 1);
-    QVERIFY2(dialogs_.first().contains(QStringLiteral("保存并切换")), qPrintable(dialogs_.first()));
-    QVERIFY(dialogs_.first().contains(QStringLiteral("放弃更改")));
-    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
-    QCOMPARE(draft(w), local);
-
-    answer_ = QStringLiteral("保存并切换");
-    click(w, b); waitIdle(w);
-    QCOMPARE(dialogs_.size(), 2);
+    QCOMPARE(dialogs_.size(), 0);
+    QCOMPARE(w.tabCount(), 2);
     QVERIFY(FileTreePanel::samePath(w.documentPath(), b));
-    QVERIFY(readAll(a).contains(QStringLiteral("LOCAL")));
+    QVERIFY(!readAll(a).contains(QStringLiteral("LOCAL")));
     QVERIFY(panel(w)->isCurrentIndex(panel(w)->indexForPath(b)));
     // Switching documents keeps the sidebar open on the files.
     QVERIFY(side(w)->isVisible());
     QCOMPARE(side(w)->currentTab(), SidePanel::Files);
 
+    // Clicking a shows its tab again, with the draft.
     click(w, a); waitIdle(w);
-    QCOMPARE(dialogs_.size(), 2);
+    QCOMPARE(dialogs_.size(), 0);
+    QCOMPARE(w.currentTab(), 0);
     QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QCOMPARE(draft(w), local);
   }
 
   void renamingAnExpandedFolderKeepsTheSessionAndExpansion() {
@@ -375,9 +371,11 @@ class FileTreeRegressions : public QObject {
     QTest::keyClicks(editor, "alpha.md");
     QTest::keyClick(editor, Qt::Key_Return);
     QVERIFY(!panel(w)->renameEditor());
+    // The rename may wait for work still running after the open (it is
+    // queued, never dropped), as it does on slower macOS runners.
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir + "/alpha.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(FileTreePanel::samePath(w.documentPath(), dir + "/alpha.md"), 5000);
     QCOMPARE(dialogs_, QStringList());
-    QVERIFY(QFileInfo::exists(dir + "/alpha.md"));
-    QVERIFY(FileTreePanel::samePath(w.documentPath(), dir + "/alpha.md"));
 
     panel(w)->beginRename(dir + "/alpha.md");
     QTRY_VERIFY_WITH_TIMEOUT(panel(w)->renameEditor(), 5000);
@@ -567,17 +565,7 @@ class FileTreeRegressions : public QObject {
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, a), 5000);
     const auto untitled = [dir] { return QDir(dir).entryList({QStringLiteral("未命名*.md")}, QDir::Files); };
 
-    // The switch is confirmed before anything is created.
-    editBody(w);
-    answer_ = QStringLiteral("继续编辑");
-    emit panel(w)->newFileRequested(dir);
-    waitIdle(w);
-    QCOMPARE(dialogs_.size(), 1);
-    QCOMPARE(untitled(), QStringList());
-    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
-
     // Created, opened and left empty: switching away removes it again.
-    answer_ = QStringLiteral("放弃更改");
     emit panel(w)->newFileRequested(dir);
     waitIdle(w);
     const QString first = dir + QStringLiteral("/未命名.md");

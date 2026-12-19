@@ -256,33 +256,63 @@ WikiCompleter::WikiCompleter(WikiIndex* index, std::function<QString()> document
 
 // The views may outlive the completer: they must not call into it then.
 WikiCompleter::~WikiCompleter() {
-  if (documentView_) documentView_->keyInterceptor = nullptr;
-  if (sourceView_) sourceView_->keyInterceptor = nullptr;
+  for (const QPointer<DocumentView>& view : std::as_const(documentViews_))
+    if (view) view->keyInterceptor = nullptr;
+  for (const QPointer<SourceView>& view : std::as_const(sourceViews_))
+    if (view) view->keyInterceptor = nullptr;
 }
 
 void WikiCompleter::attach(DocumentView* view) {
-  documentView_ = view;
-  view->keyInterceptor = [this](QKeyEvent* event) { return handleKey(event); };
-  connect(view, &DocumentView::contentEdited, this, [this] { refresh(true); });
-  connect(view, &DocumentView::viewportChanged, this, [this] { if (isOpen()) refresh(false); });
+  if (!view || documentViews_.contains(view)) return;
+  documentViews_.append(view);
+  if (!documentView_) documentView_ = view;
+  connect(view, &QObject::destroyed, this, [this] {
+    documentViews_.removeAll(QPointer<DocumentView>());
+    if (!documentView_) dismiss();
+  });
+  view->keyInterceptor = [this, view](QKeyEvent* event) { return view == documentView_ && handleKey(event); };
+  connect(view, &DocumentView::contentEdited, this, [this, view] { if (view == documentView_) refresh(true); });
+  connect(view, &DocumentView::viewportChanged, this, [this, view] {
+    if (view == documentView_ && isOpen()) refresh(false);
+  });
   view->installEventFilter(this);
   view->viewport()->installEventFilter(this);
 }
 
 void WikiCompleter::attach(SourceView* view) {
-  sourceView_ = view;
-  view->keyInterceptor = [this](QKeyEvent* event) { return handleKey(event); };
-  connect(view, &QPlainTextEdit::textChanged, this, [this] { refresh(true); });
+  if (!view || sourceViews_.contains(view)) return;
+  sourceViews_.append(view);
+  if (!sourceView_) sourceView_ = view;
+  connect(view, &QObject::destroyed, this, [this] {
+    sourceViews_.removeAll(QPointer<SourceView>());
+    if (!sourceView_) dismiss();
+  });
+  view->keyInterceptor = [this, view](QKeyEvent* event) { return view == sourceView_ && handleKey(event); };
+  connect(view, &QPlainTextEdit::textChanged, this, [this, view] { if (view == sourceView_) refresh(true); });
   // Text an input method commits arrives while the view still counts as
   // composing; look again once the composition has ended.
-  connect(view, &SourceView::compositionStateChanged, this, [this](bool composing) {
+  connect(view, &SourceView::compositionStateChanged, this, [this, view](bool composing) {
+    if (view != sourceView_) return;
     if (composing) dismiss();
     else refresh(true);
   });
-  connect(view, &QPlainTextEdit::cursorPositionChanged, this, &WikiCompleter::scheduleRefresh);
-  connect(view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { if (isOpen()) refresh(false); });
+  connect(view, &QPlainTextEdit::cursorPositionChanged, this, [this, view] {
+    if (view == sourceView_) scheduleRefresh();
+  });
+  connect(view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, view] {
+    if (view == sourceView_ && isOpen()) refresh(false);
+  });
   view->installEventFilter(this);
   view->viewport()->installEventFilter(this);
+}
+
+void WikiCompleter::setActive(DocumentView* document, SourceView* source) {
+  if (document == documentView_ && source == sourceView_) return;
+  dismiss();
+  attach(document);
+  attach(source);
+  documentView_ = document;
+  sourceView_ = source;
 }
 
 void WikiCompleter::scheduleRefresh() {

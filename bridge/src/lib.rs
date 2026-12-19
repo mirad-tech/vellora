@@ -485,6 +485,37 @@ ffi_cmd! {
 }
 
 ffi_cmd! {
+  /// Tabs: keeps the current document (`path`) open but not current, with its
+  /// save baseline, until `vellora_activate` makes it current again. `{ok}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  /// `dirty` is "1" when the tab keeps unsaved changes: the core then never
+  /// rewrites that file for a link update, under any name for it.
+  fn vellora_park(path, dirty) => command session::park_document_session(state(), &path, dirty == "1")
+}
+
+ffi_cmd! {
+  /// Tabs: makes a parked document current again (the current one is parked).
+  /// `{ok}`, or `{ok: false, code: "NOT_PARKED"}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_activate(path) => command session::activate_document_session(state(), &path)
+}
+
+ffi_cmd! {
+  /// Tabs: a closed tab's parked document is forgotten. `{ok}`.
+  ///
+  /// # Safety
+  ///
+  /// `path` must either be null or point to a valid NUL-terminated C string.
+  fn vellora_close_parked(path) => command session::close_parked_session(state(), &path)
+}
+
+ffi_cmd! {
   /// Removes a Markdown file only while it is still an empty regular file. Used for
   /// a new file the user abandoned; anything with content is kept. Returns `{ok}`.
   ///

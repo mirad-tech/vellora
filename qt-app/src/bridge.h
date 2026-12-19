@@ -52,6 +52,12 @@ QJsonObject inspectLink(const QString& documentPath, const QString& href);
 QJsonObject openLink(const QString& documentPath, const QString& href);
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits);
 QJsonObject sessionMatches(const QString& path);
+// Tabs: the current document stays open in a tab that is left (park), comes
+// back with its save baseline (activate), or is forgotten when its tab closes.
+// `dirty`: the tab keeps unsaved changes, so link updates never rewrite its file.
+QJsonObject parkDocument(const QString& path, bool dirty = false);
+QJsonObject activateDocument(const QString& path);
+QJsonObject closeParked(const QString& path);
 // Wiki links ([[note]]). Pure: the links and headings of a text, as
 // {ok, links: [{id, line, column, note, heading, alias, display, context,
 // contextStart, contextLength}], headings}.

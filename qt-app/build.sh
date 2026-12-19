@@ -216,6 +216,7 @@ if [[ "$run_tests" == 1 ]]; then
     "fidelity_regressions:fidelity-tests:vellora-fidelity-regressions"
     "theme_regressions:theme-tests:vellora-theme-regressions"
     "rename_regressions:rename-tests:vellora-rename-regressions"
+    "tab_regressions:tab-tests:vellora-tab-regressions"
     "body_layout_regressions:body-layout-tests:vellora-body-layout-regressions"
     "accessibility_regressions:accessibility-tests:vellora-accessibility-regressions"
     "serialization_regressions:serialization-tests:vellora-serialization-regressions"
