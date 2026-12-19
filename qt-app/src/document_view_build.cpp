@@ -894,7 +894,7 @@ struct DocumentView::BuildContext {
     // Presentation preference only: the retained plan keeps the authored
     // Markdown alignment markers for serialization and saving.
     cellBlock.setAlignment(column < columnAlignments.size() ? columnAlignments.at(column) : Qt::AlignLeft);
-    cellBlock.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
+    cellBlock.setLineHeight(theme::bodyLineHeight(), QTextBlockFormat::FixedHeight);
     cellBlock.setTopMargin(0);
     cellBlock.setBottomMargin(0);
     cellCursor.insertBlock(cellBlock);

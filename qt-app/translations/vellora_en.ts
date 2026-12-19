@@ -827,8 +827,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Heading 6</translation>
     </message>
     <message>
-        <source>主题、字号和阅读宽度。改动立即生效。</source>
-        <translation>Theme, text size and reading width. Changes apply right away.</translation>
+        <source>主题、字号、行距和阅读宽度。改动立即生效。</source>
+        <translation>Theme, text size, line spacing and reading width. Changes apply right away.</translation>
     </message>
     <message>
         <source>从 GitHub Releases 获取新版本。</source>
@@ -843,8 +843,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Sidebar files</translation>
     </message>
     <message>
-        <source>保存、打开方式、文件操作和导出。</source>
-        <translation>Saving, opening, file operations and export.</translation>
+        <source>保存、打开方式、源码视图、文件操作和导出。</source>
+        <translation>Saving, opening, the source view, file operations and export.</translation>
     </message>
     <message>
         <source>保留当前内容</source>
@@ -1518,6 +1518,62 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>Vellora %1 更新内容</source>
         <translation>What's new in Vellora %1</translation>
+    </message>
+    <message>
+        <source>行距</source>
+        <translation>Line spacing</translation>
+    </message>
+    <message>
+        <source>正文行与行之间的距离</source>
+        <translation>Space between lines of the document text</translation>
+    </message>
+    <message>
+        <source>紧凑</source>
+        <translation>Compact</translation>
+    </message>
+    <message>
+        <source>宽松</source>
+        <translation>Relaxed</translation>
+    </message>
+    <message>
+        <source>中文段首缩进</source>
+        <translation>Indent Chinese paragraphs</translation>
+    </message>
+    <message>
+        <source>中文段落开头空两格，只影响显示，不改动文件。</source>
+        <translation>Chinese paragraphs start two characters in. Display only; the file is unchanged.</translation>
+    </message>
+    <message>
+        <source>源码视图</source>
+        <translation>Source view</translation>
+    </message>
+    <message>
+        <source>Tab 宽度</source>
+        <translation>Tab width</translation>
+    </message>
+    <message>
+        <source>一个制表符显示为几个空格的宽度</source>
+        <translation>How many spaces wide a tab character looks</translation>
+    </message>
+    <message>
+        <source>%1 个空格</source>
+        <translation>%1 spaces</translation>
+    </message>
+    <message>
+        <source>自动换行</source>
+        <translation>Wrap lines</translation>
+    </message>
+    <message>
+        <source>关闭时，长行可以横向滚动查看。</source>
+        <translation>Off: long lines scroll sideways.</translation>
+    </message>
+    <message>
+        <source>PNG 清晰度</source>
+        <translation>PNG resolution</translation>
+    </message>
+    <message>
+        <source>倍数越高图片越清晰，文件也越大。</source>
+        <translation>Higher is sharper, and the file is larger.</translation>
     </message>
 </context>
 </TS>

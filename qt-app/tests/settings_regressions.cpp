@@ -1608,6 +1608,8 @@ class SettingsRegressions : public QObject {
         shot(&w, name + QStringLiteral("-wide"));
         page->setCurrentCategory(SettingsPage::Updates);
         shot(&w, name + QStringLiteral("-wide-updates"));
+        page->setCurrentCategory(SettingsPage::Editing);
+        shot(&w, name + QStringLiteral("-wide-editing"));
 
         // Narrow at the window's minimum width, and narrower still (480 px,
         // below what the window allows) to show the layout holds.
@@ -1680,6 +1682,79 @@ class SettingsRegressions : public QObject {
     toggle->click();
     QCOMPARE(changed.count(), 1);
     QVERIFY(page.preferences().showNetworkImages);
+  }
+
+  // Line spacing, the Chinese first-line indent, the source tab width and
+  // wrapping, and the PNG scale: stored only when changed, shown on the
+  // settings page, and applied to the open document and source view at once.
+  void layoutAndExportChoicesPersistAndApply() {
+    clearStore();
+    QSettings settings;
+    const Preferences defaults = app_settings::loadPreferences(settings);
+    QCOMPARE(defaults.lineSpacing, app_settings::LineSpacing::Standard);
+    QVERIFY(defaults.chineseIndent);
+    QCOMPARE(defaults.sourceTabWidth, app_settings::SourceTabWidth::Two);
+    QVERIFY(defaults.sourceWrap);
+    QCOMPARE(defaults.pngScale, app_settings::PngScale::Two);
+    QCOMPARE(app_settings::lineSpacingFactor(defaults.lineSpacing), 1.0);
+    QCOMPARE(app_settings::pngScaleFactor(defaults.pngScale), 2.0);
+    Preferences changed;
+    changed.lineSpacing = app_settings::LineSpacing::Relaxed;
+    changed.chineseIndent = false;
+    changed.sourceTabWidth = app_settings::SourceTabWidth::Four;
+    changed.sourceWrap = false;
+    changed.pngScale = app_settings::PngScale::Three;
+    app_settings::savePreferences(settings, changed);
+    QCOMPARE(app_settings::loadPreferences(settings), changed);
+    app_settings::savePreferences(settings, Preferences());
+    QVERIFY(settings.allKeys().isEmpty());
+
+    SettingsPage page(Preferences{});
+    for (const char* name : {"lineSpacingChoice", "pngScaleChoice", "sourceTabWidthChoice"})
+      QVERIFY2(page.findChild<QWidget*>(QString::fromLatin1(name)), name);
+    auto* indent = page.findChild<ToggleSwitch*>(QStringLiteral("chineseIndentToggle"));
+    auto* wrap = page.findChild<ToggleSwitch*>(QStringLiteral("sourceWrapToggle"));
+    QVERIFY(indent && wrap);
+    QVERIFY(indent->isChecked() && wrap->isChecked());
+    indent->click();
+    wrap->click();
+    QVERIFY(!page.preferences().chineseIndent);
+    QVERIFY(!page.preferences().sourceWrap);
+
+    const QString chinese = files_.filePath(QStringLiteral("chinese.md"));
+    write(chinese, "\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe3\x80\x82\n");
+    MainWindow w;
+    w.resize(900, 700);
+    w.show();
+    w.openPath(chinese);
+    waitIdle(w);
+    auto* view = w.findChild<DocumentView*>();
+    auto bodyFormat = [view] {
+      for (QTextBlock block = view->document()->begin(); block.isValid(); block = block.next())
+        if (block.text().contains(QChar(0x4e2d))) return block.blockFormat();
+      return QTextBlockFormat();
+    };
+    QCOMPARE(bodyFormat().lineHeight(), 28.0);
+    QVERIFY(bodyFormat().textIndent() > 0);
+    auto* source = w.findChild<SourceView*>();
+    const qreal space = QFontMetricsF(theme::monoFont(14)).horizontalAdvance(QLatin1Char(' '));
+    QCOMPARE(source->tabStopDistance(), space * 2);
+    QCOMPARE(source->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+
+    w.setPreferences(changed);
+    waitIdle(w);
+    QCOMPARE(theme::bodyLineHeight(), 32.0);
+    QCOMPARE(bodyFormat().lineHeight(), 32.0);
+    QCOMPARE(bodyFormat().textIndent(), 0.0);
+    QCOMPARE(source->tabStopDistance(), space * 4);
+    QCOMPARE(source->lineWrapMode(), QPlainTextEdit::NoWrap);
+
+    w.setPreferences(Preferences());
+    waitIdle(w);
+    QCOMPARE(theme::bodyLineHeight(), 28.0);
+    QVERIFY(bodyFormat().textIndent() > 0);
+    QCOMPARE(source->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+    clearStore();
   }
 
   void releaseAssetsNeedADigestAndAProjectDownload() {

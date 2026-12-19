@@ -411,7 +411,7 @@ QTextBlockFormat bodyBlock() {
   // CSS line-height: 1.75 is a multiple of the *font size* (28px at 16px).
   // Qt's proportional height is a percentage of the font metrics instead, which
   // would give ~37px, so the line box is pinned in device pixels.
-  format.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
+  format.setLineHeight(theme::bodyLineHeight(), QTextBlockFormat::FixedHeight);
   format.setTopMargin(16);
   // CSS margins collapse: a 16px top margin already supplies the gap, so the
   // bottom margin is dropped instead of adding 32px between every paragraph.
@@ -423,7 +423,7 @@ QTextBlockFormat bodyBlock() {
 qreal chineseFirstLineIndent(const QString& text) {
   // A presentation preference, never characters inserted into Markdown. Any
   // authored visible leading whitespace already supplies its own indentation.
-  if (text.isEmpty() || text.front().isSpace()) return 0;
+  if (!theme::chineseIndent() || text.isEmpty() || text.front().isSpace()) return 0;
   bool chinese = false;
   for (const QChar ch : text) if (ch.script() == QChar::Script_Han) { chinese = true; break; }
   return chinese ? QFontMetricsF(theme::bodyFont(kBody)).horizontalAdvance(QString(2, QChar(0x3000))) : 0;
@@ -1282,7 +1282,7 @@ void DocumentView::rebuildDecorations() {
       const qreal top = isCodeBlock ? codeOuterRect.top() : blockRect.top();
       const qreal height = isCodeBlock
           ? codeOuterRect.height()
-          : qMax(blockRect.height(), block.layout()->lineCount() * theme::scaled(28.0)) + 6.4;
+          : qMax(blockRect.height(), block.layout()->lineCount() * theme::bodyLineHeight()) + 6.4;
       const QVariantList insets = format.property(QuoteListInsetsProperty).toList();
       const int owner = quoteOwner(format);
       for (int level = 1; level <= quoteLevels; ++level) {

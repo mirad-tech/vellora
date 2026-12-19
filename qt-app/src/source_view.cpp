@@ -70,10 +70,23 @@ void SourceView::applyTheme() {
 
 void SourceView::applyTextSize() {
   const QFont mono = theme::monoFont(14);
-  setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * 2);
+  setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * tabSpaces_);
   document()->setDefaultFont(mono);
   setFont(mono);
   applyTheme();
+  rebuildMargins();
+}
+
+void SourceView::setTabSpaces(int spaces) {
+  if (spaces == tabSpaces_) return;
+  tabSpaces_ = spaces;
+  setTabStopDistance(QFontMetricsF(theme::monoFont(14)).horizontalAdvance(QLatin1Char(' ')) * tabSpaces_);
+}
+
+void SourceView::setWrapLines(bool wrap) {
+  if (wrap == (lineWrapMode() == QPlainTextEdit::WidgetWidth)) return;
+  setLineWrapMode(wrap ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+  setHorizontalScrollBarPolicy(wrap ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
   rebuildMargins();
 }
 

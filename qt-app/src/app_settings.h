@@ -65,6 +65,12 @@ enum class DefaultView { Document, Source, Remember };
 // Export as PDF: paper size and page margins.
 enum class ExportPaper { A4, Letter };
 enum class ExportMargin { Narrow, Standard, Wide };
+// Document body line height; Standard is the designed 28 px at 16 px text.
+enum class LineSpacing { Compact, Standard, Relaxed };
+// Width of a tab character in the source view, in spaces.
+enum class SourceTabWidth { Two, Four };
+// Pixel density of an exported PNG.
+enum class PngScale { One, Two, Three };
 
 // Scale applied to document and source text for `size`.
 qreal textScale(TextSize size);
@@ -72,6 +78,10 @@ qreal textScale(TextSize size);
 int readingWidthPixels(ReadingWidth width);
 // Page margin of an exported PDF, in millimetres.
 qreal exportMarginMillimeters(ExportMargin margin);
+// Multiple of the designed 28 px body line for `spacing`.
+qreal lineSpacingFactor(LineSpacing spacing);
+int sourceTabSpaces(SourceTabWidth width);
+qreal pngScaleFactor(PngScale scale);
 
 struct Preferences {
   ThemeChoice theme = ThemeChoice::System;
@@ -99,6 +109,13 @@ struct Preferences {
   bool exportEmbedImages = true;
   // A dark-theme HTML export prints in the light theme. Off: it prints dark.
   bool exportPrintLight = true;
+  LineSpacing lineSpacing = LineSpacing::Standard;
+  // Chinese paragraphs start with two full-width spaces of indent (display only).
+  bool chineseIndent = true;
+  SourceTabWidth sourceTabWidth = SourceTabWidth::Two;
+  // Off: long source lines scroll sideways instead of wrapping.
+  bool sourceWrap = true;
+  PngScale pngScale = PngScale::Two;
 
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
@@ -109,7 +126,9 @@ struct Preferences {
            defaultView == other.defaultView && moveToTrash == other.moveToTrash &&
            shortcuts == other.shortcuts && exportPaper == other.exportPaper &&
            exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages &&
-           exportPrintLight == other.exportPrintLight;
+           exportPrintLight == other.exportPrintLight && lineSpacing == other.lineSpacing &&
+           chineseIndent == other.chineseIndent && sourceTabWidth == other.sourceTabWidth &&
+           sourceWrap == other.sourceWrap && pngScale == other.pngScale;
   }
   bool operator!=(const Preferences& other) const { return !(*this == other); }
 };

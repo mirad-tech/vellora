@@ -23,6 +23,9 @@ class SourceView : public QPlainTextEdit {
   bool isComposing() const { return composing_; }
   void applyTheme();
   void applyTextSize();
+  // Settings > tab width (in spaces) and line wrapping.
+  void setTabSpaces(int spaces);
+  void setWrapLines(bool wrap);
   // Settings > Reading width: centre the column at the new maximum width.
   void applyReadingWidth() { rebuildMargins(); }
   // Keys go here first while a completion list is open; true when taken.
@@ -44,4 +47,5 @@ class SourceView : public QPlainTextEdit {
   bool composing_ = false;
   bool marginPending_ = false;
   int topInset_ = 32;
+  int tabSpaces_ = 2;
 };

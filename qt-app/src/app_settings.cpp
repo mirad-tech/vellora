@@ -137,6 +137,11 @@ const QString kExportPaperKey = QStringLiteral("export/paper");
 const QString kExportMarginKey = QStringLiteral("export/margin");
 const QString kExportEmbedImagesKey = QStringLiteral("export/embedImages");
 const QString kExportPrintLightKey = QStringLiteral("export/printLight");
+const QString kLineSpacingKey = QStringLiteral("appearance/lineSpacing");
+const QString kChineseIndentKey = QStringLiteral("appearance/chineseIndent");
+const QString kSourceTabWidthKey = QStringLiteral("editing/sourceTabWidth");
+const QString kSourceWrapKey = QStringLiteral("editing/sourceWrap");
+const QString kPngScaleKey = QStringLiteral("export/pngScale");
 
 }  // namespace
 
@@ -166,6 +171,26 @@ qreal exportMarginMillimeters(ExportMargin margin) {
     case ExportMargin::Standard: break;
   }
   return 20;
+}
+
+qreal lineSpacingFactor(LineSpacing spacing) {
+  switch (spacing) {
+    case LineSpacing::Compact: return 24.0 / 28.0;  // 24 px at 16 px text
+    case LineSpacing::Relaxed: return 32.0 / 28.0;  // 32 px
+    case LineSpacing::Standard: break;
+  }
+  return 1.0;
+}
+
+int sourceTabSpaces(SourceTabWidth width) { return width == SourceTabWidth::Four ? 4 : 2; }
+
+qreal pngScaleFactor(PngScale scale) {
+  switch (scale) {
+    case PngScale::One: return 1.0;
+    case PngScale::Three: return 3.0;
+    case PngScale::Two: break;
+  }
+  return 2.0;
 }
 
 Preferences loadPreferences(const QSettings& settings) {
@@ -204,6 +229,15 @@ Preferences loadPreferences(const QSettings& settings) {
   else if (margin == QStringLiteral("wide")) preferences.exportMargin = ExportMargin::Wide;
   preferences.exportEmbedImages = settings.value(kExportEmbedImagesKey, true).toBool();
   preferences.exportPrintLight = settings.value(kExportPrintLightKey, true).toBool();
+  const QString spacing = settings.value(kLineSpacingKey).toString();
+  if (spacing == QStringLiteral("compact")) preferences.lineSpacing = LineSpacing::Compact;
+  else if (spacing == QStringLiteral("relaxed")) preferences.lineSpacing = LineSpacing::Relaxed;
+  preferences.chineseIndent = settings.value(kChineseIndentKey, true).toBool();
+  if (settings.value(kSourceTabWidthKey).toInt() == 4) preferences.sourceTabWidth = SourceTabWidth::Four;
+  preferences.sourceWrap = settings.value(kSourceWrapKey, true).toBool();
+  const int png = settings.value(kPngScaleKey, 2).toInt();
+  if (png == 1) preferences.pngScale = PngScale::One;
+  else if (png == 3) preferences.pngScale = PngScale::Three;
   // QSettings groups are not const; read the flat keys under "shortcuts/".
   const QString prefix = kShortcutsGroup + QLatin1Char('/');
   for (const QString& key : settings.allKeys()) {
@@ -247,6 +281,13 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
         preferences.exportMargin == ExportMargin::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
   store(kExportEmbedImagesKey, preferences.exportEmbedImages == defaults.exportEmbedImages, false);
   store(kExportPrintLightKey, preferences.exportPrintLight == defaults.exportPrintLight, false);
+  store(kLineSpacingKey, preferences.lineSpacing == defaults.lineSpacing,
+        preferences.lineSpacing == LineSpacing::Compact ? QStringLiteral("compact") : QStringLiteral("relaxed"));
+  store(kChineseIndentKey, preferences.chineseIndent == defaults.chineseIndent, false);
+  store(kSourceTabWidthKey, preferences.sourceTabWidth == defaults.sourceTabWidth, 4);
+  store(kSourceWrapKey, preferences.sourceWrap == defaults.sourceWrap, false);
+  store(kPngScaleKey, preferences.pngScale == defaults.pngScale,
+        preferences.pngScale == PngScale::One ? 1 : 3);
   settings.remove(kShortcutsGroup);
   for (auto it = preferences.shortcuts.constBegin(); it != preferences.shortcuts.constEnd(); ++it)
     settings.setValue(kShortcutsGroup + QLatin1Char('/') + it.key(), it.value());

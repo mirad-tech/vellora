@@ -471,6 +471,20 @@ inline qreal textScale() {
 inline void setTextScale(qreal scale) { setAppProperty("velloraTextScale", scale); }
 // A document line box or text size at the chosen text size.
 inline qreal scaled(qreal designed) { return designed * textScale(); }
+// Settings > Line spacing: a multiple of the designed 28 px body line.
+inline qreal lineSpacing() {
+  const qreal factor = appProperty("velloraLineSpacing").toReal();
+  return factor > 0 ? factor : 1.0;
+}
+inline void setLineSpacing(qreal factor) { setAppProperty("velloraLineSpacing", factor); }
+// The body line box: 28 px at the standard text size and line spacing.
+inline qreal bodyLineHeight() { return scaled(28) * lineSpacing(); }
+// Settings > Chinese first-line indent. On unless turned off.
+inline bool chineseIndent() {
+  const QVariant value = appProperty("velloraChineseIndent");
+  return !value.isValid() || value.toBool();
+}
+inline void setChineseIndent(bool on) { setAppProperty("velloraChineseIndent", on); }
 inline int documentPaddingInline() { return 32; }
 
 struct ReadingColumn {
