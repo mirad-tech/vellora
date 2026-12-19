@@ -63,6 +63,10 @@ enum class AutoSave { Off, AfterPause, OnLeave };
 enum class ExternalChange { Ask, Reload };
 // The view a document opens in.
 enum class DefaultView { Document, Source, Remember };
+// Where a document opened with a plain click goes. CurrentTab replaces the
+// shown tab unless it has unsaved changes or is pinned; NewTab always opens
+// another tab (a document already open in a tab is shown there instead).
+enum class OpenTarget { CurrentTab, NewTab };
 // Export as PDF: paper size and page margins.
 enum class ExportPaper { A4, Letter };
 enum class ExportMargin { Narrow, Standard, Wide };
@@ -99,6 +103,7 @@ struct Preferences {
   int autoSaveDelaySeconds = 3;
   ExternalChange externalChange = ExternalChange::Ask;
   DefaultView defaultView = DefaultView::Document;
+  OpenTarget openTarget = OpenTarget::CurrentTab;
   // Off: deleting from the file panel removes permanently (after asking).
   bool moveToTrash = true;
   // Ask before an entry dragged in the file panel moves. Off: it moves at once.
@@ -126,7 +131,8 @@ struct Preferences {
            restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
            showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
-           defaultView == other.defaultView && moveToTrash == other.moveToTrash && confirmMove == other.confirmMove &&
+           defaultView == other.defaultView && openTarget == other.openTarget && moveToTrash == other.moveToTrash &&
+           confirmMove == other.confirmMove &&
            shortcuts == other.shortcuts && exportPaper == other.exportPaper &&
            exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages &&
            exportPrintLight == other.exportPrintLight && lineSpacing == other.lineSpacing &&

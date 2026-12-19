@@ -491,7 +491,9 @@ ffi_cmd! {
   /// # Safety
   ///
   /// `path` must either be null or point to a valid NUL-terminated C string.
-  fn vellora_park(path) => command session::park_document_session(state(), &path)
+  /// `dirty` is "1" when the tab keeps unsaved changes: the core then never
+  /// rewrites that file for a link update, under any name for it.
+  fn vellora_park(path, dirty) => command session::park_document_session(state(), &path, dirty == "1")
 }
 
 ffi_cmd! {

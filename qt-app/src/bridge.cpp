@@ -36,7 +36,7 @@ char* vellora_image(const char* documentPath, const char* src);
 char* vellora_inspect_link(const char* documentPath, const char* href);
 char* vellora_open_link(const char* documentPath, const char* href);
 char* vellora_session_matches(const char* path);
-char* vellora_park(const char* path);
+char* vellora_park(const char* path, const char* dirty);
 char* vellora_activate(const char* path);
 char* vellora_close_parked(const char* path);
 char* vellora_rename(const char* path, const char* newName);
@@ -309,7 +309,9 @@ QJsonObject wikiRewriteFile(const QString& path, const QJsonArray& edits) {
 }
 
 QJsonObject sessionMatches(const QString& path) { return call(vellora_session_matches, path); }
-QJsonObject parkDocument(const QString& path) { return call(vellora_park, path); }
+QJsonObject parkDocument(const QString& path, bool dirty) {
+  return call(vellora_park, path, dirty ? QStringLiteral("1") : QStringLiteral("0"));
+}
 QJsonObject activateDocument(const QString& path) { return call(vellora_activate, path); }
 QJsonObject closeParked(const QString& path) { return call(vellora_close_parked, path); }
 QJsonObject renameEntry(const QString& path, const QString& newName) { return call(vellora_rename, path, newName); }

@@ -5,8 +5,11 @@
 #include "document_view.h"
 #include "file_tree_panel.h"
 #include "main_window.h"
+#include "source_view.h"
 #include "tab_strip.h"
 #include "test_helpers.h"
+#include "wiki_index.h"
+#include "wiki_ui.h"
 
 // Document tabs: an open replaces the shown document unless it has unsaved
 // changes or is pinned; every tab keeps its own draft and its own place in the
@@ -18,6 +21,9 @@ class TabRegressions : public QObject {
   int sequence_ = 0;
   QTimer dialogTimer_;
   QStringList dialogs_;
+  // Each dialog's message, in the order they came.
+  QStringList messages_;
+  // The button to press: the first of these "|"-separated labels a dialog has.
   QString answer_;
 
   QString folder() {
@@ -70,19 +76,32 @@ class TabRegressions : public QObject {
         dialog->setProperty("answered", true);
         QStringList labels;
         QPushButton* target = nullptr;
-        for (auto* button : dialog->findChildren<QPushButton*>()) {
-          labels << button->text();
-          if (button->text() == answer_) target = button;
+        const QStringList wanted = answer_.split(QLatin1Char('|'));
+        for (auto* button : dialog->findChildren<QPushButton*>()) labels << button->text();
+        for (const QString& choice : wanted) {
+          for (auto* button : dialog->findChildren<QPushButton*>())
+            if (!choice.isEmpty() && button->text() == choice) { target = button; break; }
+          if (target) break;
         }
+        QStringList text;
+        for (auto* label : dialog->findChildren<QLabel*>()) text << label->text();
+        messages_ << text.join(QLatin1Char('\n'));
         dialogs_ << labels.join(QLatin1Char('|'));
         if (target) target->click();
         else QTest::keyClick(dialog, Qt::Key_Escape);
       }
     });
     dialogTimer_.start(10);
+    // Never the real recycle bin: deleted here.
+    bridge::setDiskDeleterForTesting([](const QString& path, bool) {
+      const bool removed = QFileInfo(path).isDir() ? QDir(path).removeRecursively() : QFile::remove(path);
+      return removed ? 0 : static_cast<int>(0x80004005u);
+    });
   }
+  void cleanupTestCase() { bridge::setDiskDeleterForTesting({}); }
   void init() {
     dialogs_.clear();
+    messages_.clear();
     answer_.clear();
   }
 
@@ -223,6 +242,404 @@ class TabRegressions : public QObject {
     w.pinTab(0, true);
     w.openPath(c); waitIdle(w);
     QCOMPARE(w.tabCount(), 3);
+    const int cTab = w.currentTab();
+    QVERIFY(FileTreePanel::samePath(w.tabPath(cTab), c));
+    w.activateTab(0); waitIdle(w);
+    answer_ = QStringLiteral("删除");
+    w.deletePath(c);
+    QTRY_COMPARE(w.tabCount(), 2);
+    QVERIFY(!QFileInfo::exists(c));
+    for (int i = 0; i < w.tabCount(); ++i) QVERIFY(!FileTreePanel::samePath(w.tabPath(i), c));
+    QCOMPARE(w.currentTab(), 0);
+  }
+
+  // Background tabs keep the core's own spelling of their path when their file
+  // or a folder above it is renamed or moved, so they can be shown and saved.
+  void backgroundTabsSaveAfterTheirFileOrFolderIsRenamedOrMoved() {
+    const QString dir = folder();
+    QVERIFY(QDir().mkpath(dir + "/sub"));
+    QVERIFY(QDir().mkpath(dir + "/dest"));
+    const QString a = write(dir + "/sub/a.md", "# A\n\nalpha\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    w.openPath(a); waitIdle(w);
+    type(w, QStringLiteral("alpha"), QStringLiteral(" 1"));
+    w.openPath(b); waitIdle(w);
+    QCOMPARE(w.currentTab(), 1);
+    // The file itself.
+    QVERIFY(w.renameEntry(a, QStringLiteral("a2.md")).value("ok").toBool());
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), dir + "/sub/a2.md"));
+    w.activateTab(0); waitIdle(w);
+    QCOMPARE(w.currentTab(), 0);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(dir + "/sub/a2.md"), QStringLiteral("# A\n\nalpha 1\n"));
+    QCOMPARE(dialogs_, QStringList());
+    // Its folder.
+    type(w, QStringLiteral("alpha 1"), QStringLiteral("2"));
+    w.activateTab(1); waitIdle(w);
+    QVERIFY(w.renameEntry(dir + "/sub", QStringLiteral("sub2")).value("ok").toBool());
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), dir + "/sub2/a2.md"));
+    w.activateTab(0); waitIdle(w);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(dir + "/sub2/a2.md"), QStringLiteral("# A\n\nalpha 12\n"));
+    // Moved to another folder.
+    type(w, QStringLiteral("alpha 12"), QStringLiteral("3"));
+    w.activateTab(1); waitIdle(w);
+    w.movePath(dir + "/sub2/a2.md", dir + "/dest");
+    waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), dir + "/dest/a2.md"));
+    w.activateTab(0); waitIdle(w);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(dir + "/dest/a2.md"), QStringLiteral("# A\n\nalpha 123\n"));
+    // Its folder moved into another one.
+    QVERIFY(QDir().mkpath(dir + "/outer"));
+    type(w, QStringLiteral("alpha 123"), QStringLiteral("4"));
+    w.activateTab(1); waitIdle(w);
+    w.movePath(dir + "/dest", dir + "/outer");
+    waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), dir + "/outer/dest/a2.md"));
+    w.activateTab(0); waitIdle(w);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(dir + "/outer/dest/a2.md"), QStringLiteral("# A\n\nalpha 1234\n"));
+    QCOMPARE(dialogs_, QStringList());
+    QVERIFY(!w.tabDirty(0));
+  }
+
+  // [[ completes in whichever tab is shown, also after the newest tab closed.
+  void wikiCompletionWorksInEveryTab() {
+    const QString dir = folder();
+    write(dir + "/target note.md", "# T\n");
+    const QString a = write(dir + "/a.md", "Alpha\n");
+    const QString b = write(dir + "/b.md", "Beta\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    QTRY_VERIFY_WITH_TIMEOUT(w.wikiIndex()->ready(), 5000);
+    w.openPath(a); waitIdle(w);
+    type(w, QStringLiteral("Alpha"), QStringLiteral(" x"));
+    w.openPath(b); waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    auto* popup = w.findChild<WikiCompletionPopup*>();
+    QVERIFY(popup);
+    // Empty when [[ offered the note, else what happened instead.
+    auto completes = [&](const QString& anchor) -> QString {
+      DocumentView* shown = view(w);
+      if (!shown || shown != w.currentDocumentView()) return QStringLiteral("not the shown tab's view");
+      w.activateWindow();
+      shown->setFocus();
+      if (!shown->revealText(anchor)) return QStringLiteral("anchor not found");
+      QTest::keyClick(shown, Qt::Key_End);
+      QTest::keyClicks(shown, QStringLiteral(" [[tar"));
+      const bool open = QTest::qWaitFor([&] { return popup->isVisible(); }, 2000);
+      const QString first = popup->items().value(0).title;
+      QTest::keyClick(shown, Qt::Key_Escape);
+      if (!open) return QStringLiteral("no list; focus=%1 draft=%2")
+                            .arg(QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : QStringLiteral("none"),
+                                 test_helpers::windowDraft(w));
+      return first == QStringLiteral("target note") ? QString() : QStringLiteral("offered ") + first;
+    };
+    QString failure = completes(QStringLiteral("Beta"));
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    w.activateTab(0); waitIdle(w);
+    QVERIFY(!popup->isVisible());
+    failure = completes(QStringLiteral("Alpha"));
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    // The newest tab closes: the one left still completes.
+    answer_ = QStringLiteral("不保存");
+    w.closeTab(1);
+    QTRY_COMPARE(w.tabCount(), 1);
+    failure = completes(QStringLiteral("Alpha"));
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+  }
+
+  // Deleting a file a background tab has unsaved changes in warns first; the
+  // tab keeps them, and saving or closing it recreates the file or saves it
+  // elsewhere, though the core no longer holds its session.
+  void deletingADirtyBackgroundTabsFileWarnsAndItsDraftCanBeRecovered() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\nalpha\n");
+    const QString c = write(dir + "/c.md", "# C\n\ngamma\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    w.openPath(a); waitIdle(w);
+    type(w, QStringLiteral("alpha"), QStringLiteral(" mine"));
+    w.openPath(c); waitIdle(w);
+    w.pinTab(w.currentTab(), true);
+    type(w, QStringLiteral("gamma"), QStringLiteral(" mine"));
+    w.openPath(b); waitIdle(w);
+    QCOMPARE(w.tabCount(), 3);
+    answer_ = QStringLiteral("删除");
+    w.deletePath(a);
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QVERIFY2(messages_.first().contains(QStringLiteral("a.md")) &&
+                 messages_.first().contains(QStringLiteral("未保存")),
+             qPrintable(messages_.first()));
+    QVERIFY(!QFileInfo::exists(a));
+    QCOMPARE(w.tabCount(), 3);
+    // Ctrl+S on it: recreated where it was.
+    const int aTab = [&] { for (int i = 0; i < w.tabCount(); ++i) if (QFileInfo(w.tabPath(i)).fileName() == "a.md") return i; return -1; }();
+    QVERIFY(aTab >= 0);
+    w.activateTab(aTab); waitIdle(w);
+    answer_ = QStringLiteral("在原位置重新创建");
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE(read(a), QStringLiteral("# A\n\nalpha mine\n"));
+    QVERIFY(!w.tabDirty(w.currentTab()));
+    // The pinned one, deleted too, then closed with "save": saved elsewhere.
+    w.activateTab(w.tabCount() - 1); waitIdle(w);
+    dialogs_.clear();
+    answer_ = QStringLiteral("删除");
+    w.deletePath(c);
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QVERIFY(!QFileInfo::exists(c));
+    const QString kept = dir + "/kept.md";
+    w.saveAsPathHook = [&] { return kept; };
+    const int cTab = [&] { for (int i = 0; i < w.tabCount(); ++i) if (QFileInfo(w.tabPath(i)).fileName() == "c.md") return i; return -1; }();
+    QVERIFY(cTab >= 0);
+    w.pinTab(cTab, false);
+    const int unpinned = [&] { for (int i = 0; i < w.tabCount(); ++i) if (QFileInfo(w.tabPath(i)).fileName() == "c.md") return i; return -1; }();
+    answer_ = QStringLiteral("保存并关闭|另存为…");
+    w.closeTab(unpinned);
+    QTRY_COMPARE(read(kept), QStringLiteral("# C\n\ngamma mine\n"));
+    QTRY_COMPARE(w.tabCount(), 2);
+  }
+
+  void theStripFollowsEditsAndSavesAndSaveAsNeverMakesTwoTabsOnOneFile() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\nalpha\n");
+    const QString b = write(dir + "/b.md", "# B\n\nbeta\n");
+    const QString c = write(dir + "/c.md", "# C\n\ngamma\n");
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    QVERIFY(!strip(w)->items().at(0).dirty);
+    type(w, QStringLiteral("alpha"), QStringLiteral(" x"));
+    QTRY_VERIFY(strip(w)->items().at(0).dirty);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(!strip(w)->items().at(0).dirty);
+    // b replaces a (saved); c opens beside it once b has changes.
+    w.openPathInNewTab(b); waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    type(w, QStringLiteral("beta"), QStringLiteral(" y"));
+    // Saved as a, which the other tab holds without changes: that tab goes.
+    QVERIFY(w.saveShownTo(a));
+    QCOMPARE(w.tabCount(), 1);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QCOMPARE(read(a), QStringLiteral("# B\n\nbeta y\n"));
+    QCOMPARE(strip(w)->items().at(0).title, QStringLiteral("a.md"));
+    // c with unsaved changes in another tab: saving over it is refused.
+    w.openPathInNewTab(c); waitIdle(w);
+    type(w, QStringLiteral("gamma"), QStringLiteral(" z"));
+    w.activateTab(0); waitIdle(w);
+    type(w, QStringLiteral("beta y"), QStringLiteral("y"));
+    answer_ = QStringLiteral("知道了");
+    QVERIFY(!w.saveShownTo(c));
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(read(c), QStringLiteral("# C\n\ngamma\n"));
+    QVERIFY(w.tabDirty(1));
+    w.activateTab(1); waitIdle(w);
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(c), QStringLiteral("# C\n\ngamma z\n"));
+    answer_ = QStringLiteral("不保存");
+  }
+
+  void closingTheWindowAsksOnceForEachTabWithUnsavedChanges() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\nalpha\n");
+    const QString b = write(dir + "/b.md", "# B\n\nbeta\n");
+    const QString c = write(dir + "/c.md", "# C\n\ngamma\n");
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    type(w, QStringLiteral("alpha"), QStringLiteral(" 1"));
+    w.openPath(b); waitIdle(w);
+    type(w, QStringLiteral("beta"), QStringLiteral(" 2"));
+    w.openPath(c); waitIdle(w);
+    type(w, QStringLiteral("gamma"), QStringLiteral(" 3"));
+    // Closing from the middle tab: each tab is asked about exactly once.
+    w.activateTab(1); waitIdle(w);
+    answer_ = QStringLiteral("不保存并退出");
+    QVERIFY(w.close());
+    QCOMPARE(dialogs_.size(), 3);
+    QCOMPARE(read(a), QStringLiteral("# A\n\nalpha\n"));
+    QCOMPARE(read(b), QStringLiteral("# B\n\nbeta\n"));
+    QCOMPARE(read(c), QStringLiteral("# C\n\ngamma\n"));
+  }
+
+  void readingWidthAndTextSizeReachBackgroundTabs() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\nalpha\n");
+    const QString b = write(dir + "/b.md", "# B\n\nbeta\n");
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    w.openPathInNewTab(b); waitIdle(w);
+    auto preferences = w.preferences();
+    preferences.readingWidth = app_settings::ReadingWidth::Narrow;
+    preferences.textSize = app_settings::TextSize::Larger;
+    w.setPreferences(preferences);
+    waitIdle(w);
+    const qreal width = w.currentDocumentView()->document()->textWidth();
+    const qreal points = w.currentSourceView()->font().pointSizeF();
+    w.activateTab(0); waitIdle(w);
+    QCOMPARE(w.currentDocumentView()->document()->textWidth(), width);
+    QCOMPARE(w.currentSourceView()->font().pointSizeF(), points);
+    preferences.readingWidth = app_settings::ReadingWidth::Standard;
+    preferences.textSize = app_settings::TextSize::Standard;
+    w.setPreferences(preferences);
+  }
+
+  void pinnedTabsStayFirstWhenDraggedAndDeletingTheShownTabLeavesNoEmptyTab() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    const QString c = write(dir + "/c.md", "# C\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    w.openPath(a); waitIdle(w);
+    w.openPathInNewTab(b); waitIdle(w);
+    w.openPathInNewTab(c); waitIdle(w);
+    w.pinTab(0, true);
+    QApplication::processEvents();
+    TabStrip* tabs = strip(w);
+    auto drag = [&](int from, const QPoint& to) {
+      const QPoint start = tabs->tabRect(from).center();
+      QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, start);
+      for (int step = 1; step <= 4; ++step) {
+        const QPoint at = start + (to - start) * step / 4;
+        QMouseEvent move(QEvent::MouseMove, at, tabs->mapToGlobal(at), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(tabs, &move);
+      }
+      QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, to);
+      QApplication::processEvents();
+    };
+    // An unpinned tab dropped before the pinned one stays after it.
+    drag(2, tabs->tabRect(0).topLeft() + QPoint(2, 5));
+    QVERIFY(w.tabPinned(0));
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), a));
+    QVERIFY(FileTreePanel::samePath(w.tabPath(1), c));
+    // The pinned tab dropped at the end stays first.
+    drag(0, tabs->tabRect(2).topRight() + QPoint(-2, 5));
+    QVERIFY(FileTreePanel::samePath(w.tabPath(0), a));
+    QVERIFY(w.tabPinned(0));
+    // The shown tab's file deleted: its tab goes, a neighbour is shown.
+    w.activateTab(2); waitIdle(w);
+    const QString shown = w.documentPath();
+    answer_ = QStringLiteral("删除");
+    w.deletePath(shown);
+    QTRY_COMPARE(w.tabCount(), 2);
+    QVERIFY(!w.documentPath().isEmpty());
+    for (int i = 0; i < w.tabCount(); ++i) QVERIFY(!w.tabPath(i).isEmpty());
+  }
+
+  // Settings > Editing > Open documents: "in a new tab" gives every document
+  // opened with a plain click its own tab; one already open is shown, an empty
+  // tab takes the first, and Back/Forward stay within their tab.
+  void theNewTabChoiceOpensEachDocumentInItsOwnTab() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\n[to c](c.md) and [[e]]\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    const QString c = write(dir + "/c.md", "# C\n");
+    const QString d = write(dir + "/d.md", "# D\n");
+    const QString e = write(dir + "/e.md", "# E\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    QTRY_VERIFY_WITH_TIMEOUT(w.wikiIndex()->ready(), 5000);
+    auto preferences = w.preferences();
+    preferences.openTarget = app_settings::OpenTarget::NewTab;
+    w.setPreferences(preferences);
+    // Clicks in the file panel (openPath with offerSave, as openFromTree does).
+    w.openPath(a, false, true); waitIdle(w);
+    QCOMPARE(w.tabCount(), 1);
+    w.openPath(b, false, true); waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(w.currentTab(), 1);
+    w.openPath(a, false, true); waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(w.currentTab(), 0);
+    // A relative link and a wiki link from a.
+    emit w.currentDocumentView()->linkActivated(QStringLiteral("c.md"));
+    waitIdle(w);
+    QCOMPARE(w.tabCount(), 3);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+    w.activateTab(0); waitIdle(w);
+    emit w.currentDocumentView()->linkActivated(QStringLiteral("vellora-wikilink:e"));
+    waitIdle(w);
+    QCOMPARE(w.tabCount(), 4);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), e));
+    QCOMPARE(dialogs_, QStringList());
+    // "In this tab" again: a saved tab is replaced, and gains history.
+    preferences.openTarget = app_settings::OpenTarget::CurrentTab;
+    w.setPreferences(preferences);
+    const int shown = w.currentTab();
+    w.openPath(d, false, true); waitIdle(w);
+    QCOMPARE(w.tabCount(), 4);
+    QCOMPARE(w.currentTab(), shown);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), d));
+    // Back and Forward stay in that tab whatever the choice.
+    preferences.openTarget = app_settings::OpenTarget::NewTab;
+    w.setPreferences(preferences);
+    w.goBack(); waitIdle(w);
+    QCOMPARE(w.tabCount(), 4);
+    QCOMPARE(w.currentTab(), shown);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), e));
+    w.goForward(); waitIdle(w);
+    QCOMPARE(w.tabCount(), 4);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), d));
+    preferences.openTarget = app_settings::OpenTarget::CurrentTab;
+    w.setPreferences(preferences);
+  }
+
+  void aSinglePinnedTabAndTabsHeldBackByADialogComeBack() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    {
+      QSettings settings;
+      settings.setValue(QStringLiteral("session/restoreLastFile"), true);
+      settings.sync();
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      start(w);
+      w.openPath(a); waitIdle(w);
+      w.pinTab(0, true);
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      start(w);
+      QVERIFY(w.openLastFile());
+      QTRY_VERIFY_WITH_TIMEOUT(FileTreePanel::samePath(w.documentPath(), a), 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(w.tabPinned(0), 5000);
+      QCOMPARE(w.tabCount(), 1);
+      w.openPathInNewTab(b); waitIdle(w);
+      QCOMPARE(w.tabCount(), 2);
+    }
+    // A dialog open while the tabs come back: they wait for it, none is lost.
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      start(w);
+      w.holdModalForTest(true);
+      QVERIFY(w.openLastFile());
+      QTest::qWait(600);
+      w.holdModalForTest(false);
+      QTRY_COMPARE_WITH_TIMEOUT(w.tabCount(), 2, 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(w.tabPinned(0), 5000);
+      QVERIFY(FileTreePanel::samePath(w.tabPath(0), a));
+      QVERIFY(FileTreePanel::samePath(w.tabPath(1), b));
+    }
+    // The file shown last is gone: the other tabs still come back.
+    QVERIFY(QFile::remove(b));
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      start(w);
+      QVERIFY(w.openLastFile());
+      QTRY_VERIFY_WITH_TIMEOUT(FileTreePanel::samePath(w.documentPath(), a), 5000);
+      QCOMPARE(w.tabCount(), 1);
+    }
   }
 
   void openTabsComeBackAfterARestart() {

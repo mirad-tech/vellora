@@ -84,8 +84,15 @@ inline const ActionSpec& spec(Action action) {
       {"previousTab", Group::Tabs, [] { return ui::tr("上一个标签"); }, (ctrl | shift) | Qt::Key_Tab, ctrl | Qt::Key_PageUp},
       {"closeTab", Group::Tabs, [] { return ui::tr("关闭标签"); }, ctrl | Qt::Key_W},
       {"reopenTab", Group::Tabs, [] { return ui::tr("重新打开关闭的标签"); }, (ctrl | shift) | Qt::Key_T},
+#ifdef Q_OS_MACOS
+      // Option+Left/Right move the caret by word on macOS: Cmd+[ and Cmd+]
+      // go back and forward instead, as in Finder and Safari.
+      {"back", Group::Tabs, [] { return ui::tr("后退"); }, ctrl | Qt::Key_BracketLeft},
+      {"forward", Group::Tabs, [] { return ui::tr("前进"); }, ctrl | Qt::Key_BracketRight},
+#else
       {"back", Group::Tabs, [] { return ui::tr("后退"); }, alt | Qt::Key_Left},
       {"forward", Group::Tabs, [] { return ui::tr("前进"); }, alt | Qt::Key_Right},
+#endif
   };
   return kSpecs[static_cast<int>(action)];
 }

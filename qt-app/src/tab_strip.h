@@ -20,6 +20,10 @@ class TabStrip : public QWidget {
     QString tooltip;
     bool dirty = false;
     bool pinned = false;
+    bool operator==(const Item& other) const {
+      return title == other.title && hint == other.hint && tooltip == other.tooltip && dirty == other.dirty &&
+             pinned == other.pinned;
+    }
   };
 
   explicit TabStrip(QWidget* parent = nullptr);
@@ -60,6 +64,8 @@ class TabStrip : public QWidget {
   int stripWidth() const;
   void layoutTabs();
   void keepCurrentVisible();
+  // Where a drag of the pressed tab would land: never across the line between
+  // pinned and other tabs.
   int dropIndex(int x) const;
 
   QVector<Item> items_;

@@ -70,7 +70,8 @@ class MainWindow : public QMainWindow {
   explicit MainWindow(QWidget* parent = nullptr);
   // offerSave: the switch came from the file panel, so an unsaved document
   // offers "保存并切换" next to discarding.
-  void openPath(const QString& path, bool sourceMode = false, bool offerSave = false);
+  // `newTab`: in a new tab whatever the shown one holds (Ctrl+click).
+  void openPath(const QString& path, bool sourceMode = false, bool offerSave = false, bool newTab = false);
   // Renames a Markdown file or a folder in place. When it is, or contains, the
   // open document, the session follows without reopening: the draft, undo
   // history, dirty state, scroll and selection are kept. Returns the bridge
@@ -456,6 +457,7 @@ class MainWindow : public QMainWindow {
   QString pendingOpenPath_;
   bool pendingOpenSource_ = false;
   bool pendingOpenOfferSave_ = false;
+  bool pendingOpenNewTab_ = false;
   int documentScroll_ = 0;
   int sourceScroll_ = 0;
   int sourceTopInset_ = 32;
@@ -514,6 +516,8 @@ class MainWindow : public QMainWindow {
     VELLORA_TAB_FIELDS(VELLORA_TAB_FIELD)
 #undef VELLORA_TAB_FIELD
     bool pinned = false;
+    // Its file was rewritten by a link update while it was hidden.
+    bool reloadPending = false;
     // Documents this tab showed before (back) and after (forward) this one.
     QStringList back;
     QStringList forward;
@@ -533,7 +537,9 @@ class MainWindow : public QMainWindow {
   void stashTab(DocumentTab& tab);
   void loadTab(DocumentTab& tab);
   // Leaves the shown tab: its document is parked in the core.
-  bool leaveTab();
+  // False when auto-save tried and failed: the tab stays shown. `autoSave`
+  // false when the tab is closing and the user already answered for it.
+  bool leaveTab(bool autoSave = true);
   void enterTab(int index, bool parked);
   void afterTabSwitch();
   bool tabSwitchAllowed() const;
@@ -543,13 +549,21 @@ class MainWindow : public QMainWindow {
   void dropFailedNewTab();
   // The next open goes to a new tab: the shown one has unsaved changes, is
   // pinned, or the user asked for one.
-  bool opensInNewTab() const;
-  bool forceNewTab_ = false;
+  bool opensInNewTab(bool asked = false) const;
   // Makes the new tab an open about to start (startOpen) goes to.
-  void beginNewTabForOpen();
+  bool beginNewTabForOpen();
   // Remembers the shown document in the tab's history before it is replaced.
   void noteHistory(const QString& next);
   void closeTabs(QVector<int> indexes);
+  // A Back/Forward open under way: the history moves only once it succeeds.
+  struct HistoryStep {
+    const DocumentTab* tab = nullptr;
+    int delta = 0;
+    QString path;
+    QString previous;
+  };
+  std::optional<HistoryStep> historyStep_;
+  void commitHistoryStep();
   void moveTab(int from, int to);
   void setTabPinned(int index, bool pinned);
   void showTabMenu(int index, const QPoint& global);
@@ -557,15 +571,42 @@ class MainWindow : public QMainWindow {
   void reopenClosedTab();
   void navigateHistory(int delta);
   void refreshTabStrip();
+  // Shown when there is something to show.
+  void syncTabStripVisibility();
+  // While the top bar floats, the tab strip floats right below it (at the top
+  // once the bar has gone), and tabStripSlot_ holds its place in the column.
+  void placeFloatingTabStrip();
+  QWidget* tabStripSlot_ = nullptr;
   // Restoring the tabs of the last session (openLastFile).
   QVector<app_settings::OpenTab> restoreTabs_;
   QString restoreTabsActive_;
   bool restoringTabs_ = false;
+  // Pinned again once every restored tab is open, in this order.
+  QStringList restorePinned_;
+  int restoreRetries_ = 0;
   void restoreNextTab();
   // Every tab with unsaved changes asks in turn (closing the window).
   bool confirmCloseAllTabs();
-  // Inactive tabs whose document is at or inside `path` follow a rename/move.
-  void retargetInactiveTabs(const QString& from, const QString& to);
+  // Set while closing the window asks about each tab: leaving a tab never
+  // auto-saves then, and nothing else may save behind the prompts.
+  bool closingWindow_ = false;
+  // Inactive tabs whose document is at or inside `from` follow a rename/move;
+  // `parked` is the core's report of each parked document's old and new path.
+  // Tab histories and the closed tabs follow too.
+  void retargetInactiveTabs(const QJsonArray& parked, const QString& from, const QString& to);
+  // `path` after `from` moved to `to` (normalized), or empty when not at or inside it.
+  static QString movedPath(const QString& path, const QString& from, const QString& to);
+  // The shown tab's file was deleted with other tabs open: its tab goes and a
+  // neighbour is shown, rather than an empty tab staying behind.
+  void dropShownTab();
+  // Saved background tabs showing `file` read it again when next shown.
+  void markTabsForReload(const QString& file);
+  // Before the shown tab saves to `path`: a saved tab holding it closes, and
+  // one with unsaved changes refuses (false, with the reason shown).
+  bool releaseOtherTab(const QString& path);
+  // A text size or image setting changed: every tab lays its reading view out
+  // again when next shown; `resizeSource` resizes every source view now.
+  void markTextSizeStale(bool resizeSource);
   // Inactive tabs whose document was deleted are closed.
   void closeDeletedTabs(const QString& path);
 
@@ -583,4 +624,10 @@ class MainWindow : public QMainWindow {
   void openPathInNewTab(const QString& path) { openInNewTab(path, false); }
   void goBack() { navigateHistory(-1); }
   void goForward() { navigateHistory(1); }
+  // Sidebar actions and saves, as the file panel and Save As run them.
+  void deletePath(const QString& path) { deleteEntry(path); }
+  void movePath(const QString& path, const QString& directory) { moveEntry(path, directory); }
+  bool saveShownTo(const QString& path) { return saveTo(path); }
+  // A dialog standing open (what's new, an update card), for restore tests.
+  void holdModalForTest(bool open) { modalOpen_ = open; }
 };

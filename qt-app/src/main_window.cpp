@@ -244,8 +244,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     const QString path = std::exchange(pendingOpenPath_, QString());
     const bool source = pendingOpenSource_;
     const bool offerSave = pendingOpenOfferSave_;
+    const bool newTab = std::exchange(pendingOpenNewTab_, false);
     pendingOpenTimer_.stop();
-    openPath(path, source, offerSave);
+    openPath(path, source, offerSave, newTab);
   });
   treeWorkTimer_.setInterval(40);
   connect(&treeWorkTimer_, &QTimer::timeout, this, [this] { runTreeWork(true); });
@@ -515,11 +516,13 @@ void MainWindow::chooseFile() {
     }
     restoreFocusAfterDialog();
     if (path.isEmpty() || request != openRequestId_) return;
+    // Replacing the shown document, it goes into the tab's history.
+    noteHistory(path);
     startOpenFile(path, openSourceByDefault());
   });
 }
 
-void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) {
+void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave, bool newTab) {
   if (path.isEmpty()) return;
   // A document opened from elsewhere (another instance, a drop, the file
   // panel) is shown, so the settings page gives way to it.
@@ -531,29 +534,29 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave) 
     pendingOpenPath_ = path;
     pendingOpenSource_ = sourceMode;
     pendingOpenOfferSave_ = offerSave;
+    pendingOpenNewTab_ = newTab;
     pendingOpenTimer_.start();
     return;
   }
   pendingOpenPath_.clear();
+  pendingOpenNewTab_ = false;
   pendingOpenTimer_.stop();
   if (compositionActive()) {
     // Earlier IME-deferred actions may start a plan. Re-enter the open queue
     // when this request runs instead of dropping it through the generic gate.
-    enqueueAfterComposition([this, path, sourceMode, offerSave, request] {
-      if (request == openRequestId_) openPath(path, sourceMode, offerSave);
+    enqueueAfterComposition([this, path, sourceMode, offerSave, newTab, request] {
+      if (request == openRequestId_) openPath(path, sourceMode, offerSave, newTab);
     });
     return;
   }
   // Already open in a tab: that tab is shown.
   const int existing = tabIndexOf(path);
   if (existing >= 0 && existing != activeTab_) {
-    forceNewTab_ = false;
     activateTab(existing);
     notifyIfAsyncIdle();
     return;
   }
-  if (existing < 0 && opensInNewTab()) {
-    forceNewTab_ = false;
+  if (existing < 0 && opensInNewTab(newTab)) {
     openInNewTab(path, sourceMode);
     return;
   }
@@ -621,7 +624,7 @@ QJsonObject MainWindow::renameEntry(const QString& path, const QString& newName)
   const QString sessionPath = result.value("sessionPath").toString();
   pruneFreshFiles(path, sessionPath.isEmpty() ? QString() : documentPath_);
   retargetSessionPath(sessionPath, result.value("isDir").toBool() ? QString() : result.value("name").toString());
-  retargetInactiveTabs(path, result.value("path").toString());
+  retargetInactiveTabs(result.value("parked").toArray(), path, result.value("path").toString());
   return result;
 }
 
@@ -650,7 +653,6 @@ void MainWindow::startOpenFile(const QString& path, bool sourceMode) {
   // Already open in another tab: that tab is shown instead.
   if (const int tab = tabIndexOf(path); tab >= 0 && tab != activeTab_) {
     newTabPending_ = false;
-    forceNewTab_ = false;
     activateTab(tab);
     return;
   }
@@ -658,13 +660,20 @@ void MainWindow::startOpenFile(const QString& path, bool sourceMode) {
 }
 
 void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourceMode) {
-  if (std::exchange(newTabPending_, false) && !documentPath_.isEmpty()) beginNewTabForOpen();
+  // Only an open started by Back/Forward moves that tab's history.
+  if (!navigating_) historyStep_.reset();
+  if (std::exchange(newTabPending_, false) && !documentPath_.isEmpty() && !beginNewTabForOpen()) {
+    // The shown tab could not be left (its auto-save failed): nothing opens.
+    notifyIfAsyncIdle();
+    return;
+  }
   runWorker(opening_, std::move(openDocument), [this, sourceMode](QJsonObject payload) {
     if (payload.value("ok").toBool()) {
       const QJsonObject openedPlan =
           sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
       openingNewTab_ = false;
-      forceNewTab_ = false;
+      // Back/Forward moves the history only once its document is shown.
+      commitHistoryStep();
       applyDocument(std::move(payload));
       opening_ = false;
       heap_trim::releaseSoon(this);
@@ -674,6 +683,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
       }
     } else {
       opening_ = false;
+      historyStep_.reset();
       dropFailedNewTab();
       showOpenError(payload.value("message").toString());
     }
@@ -947,6 +957,8 @@ void MainWindow::refreshIdentity() {
   setWindowTitle(QStringLiteral("Vellora"));
   if (fileTree_) fileTree_->setCurrentFile(documentPath_, dirty_);
   if (side_) side_->setOutlineAvailable(!documentPath_.isEmpty());
+  // The shown tab's title and unsaved dot follow every change to the document.
+  refreshTabStrip();
   updateToolbarAutoHide();
   watchDocument();
 }
@@ -1025,7 +1037,11 @@ bool MainWindow::save(QString conflictToken) {
     return answer == 2 && current() && !dirty_;
   }
   // Deleted or moved by another program: recreate it, or save it elsewhere.
-  if (result.value("code").toString() == QStringLiteral("NOT_FOUND")) return recoverMissingDocument();
+  // A tab whose file was deleted while it waited in the background has no
+  // session in the core any more (NO_DOCUMENT): its draft is recovered the same way.
+  const QString code = result.value("code").toString();
+  if (code == QStringLiteral("NOT_FOUND") || (code == QStringLiteral("NO_DOCUMENT") && documentMissing()))
+    return recoverMissingDocument();
   showError(failure_);
   return false;
 }
@@ -1093,6 +1109,8 @@ bool MainWindow::saveTo(const QString& target) {
     return false;
   };
   QString path = target;
+  // Open in another tab: never two tabs on one file.
+  if (!releaseOtherTab(path)) return false;
   if (!QFileInfo::exists(path)) {
     // Created empty and only if still absent, through the core as the file
     // panel does; the draft is written by the ordinary save below.
@@ -1330,7 +1348,16 @@ void MainWindow::openLink(const QString& href) {
       if (opensInNewTab()) {
         // The link is followed from this document, into a new tab.
         const QString target = inspected.value("document").toObject().value("path").toString();
-        openInNewTab(target, openSourceByDefault());
+        const int existing = tabIndexOf(target);
+        if (existing >= 0) { activateTab(existing); return; }
+        if (!tabSwitchAllowed()) return;
+        closeSettings();
+        ++openRequestId_;
+        // Through the core's link open, from the document now parked in its
+        // tab: the link is checked again as it is opened, so a folder swapped
+        // for a link meanwhile never leads outside.
+        newTabPending_ = true;
+        startOpen([originDocument, href] { return bridge::openLink(originDocument, href); }, openSourceByDefault());
         return;
       }
       const quint64 expectedSession = session_;
@@ -1517,23 +1544,29 @@ void MainWindow::restoreWorkspace() {
 }
 
 bool MainWindow::openLastFile() {
-  if (!preferences_.restoreLastFile || lastFile_.isEmpty() || !documentPath_.isEmpty()) return false;
+  if (!preferences_.restoreLastFile || !documentPath_.isEmpty()) return false;
   const QFileInfo info(lastFile_);
-  if (!info.isFile() || !WikiIndex::isMarkdownPath(lastFile_)) return false;
-  // The other tabs open after it, one at a time, in their order.
+  const bool lastAvailable = !lastFile_.isEmpty() && info.isFile() && WikiIndex::isMarkdownPath(lastFile_);
+  // The tabs open one at a time, in their order; the one shown last is shown
+  // again. Its file gone, the others still come back.
   const auto settings = app_settings::open();
   restoreTabs_ = app_settings::loadOpenTabs(*settings);
-  restoreTabsActive_ = info.absoluteFilePath();
-  if (restoreTabs_.size() < 2) restoreTabs_.clear();
-  if (!restoreTabs_.isEmpty()) {
-    const app_settings::OpenTab first = restoreTabs_.takeFirst();
-    restoringTabs_ = true;
-    connect(this, &MainWindow::asyncIdle, this, &MainWindow::restoreNextTab, Qt::QueuedConnection);
-    openPath(first.path);
-    if (first.pinned) tabs_[activeTab_]->pinned = true;
+  restoreTabsActive_ = lastAvailable ? info.absoluteFilePath() : QString();
+  restorePinned_.clear();
+  for (const app_settings::OpenTab& tab : std::as_const(restoreTabs_))
+    if (tab.pinned) restorePinned_ << tab.path;
+  if (restoreTabs_.isEmpty()) {
+    if (!lastAvailable) return false;
+    openPath(info.absoluteFilePath());
     return true;
   }
-  openPath(info.absoluteFilePath());
+  const app_settings::OpenTab first = restoreTabs_.takeFirst();
+  restoringTabs_ = true;
+  restoreRetries_ = 0;
+  connect(this, &MainWindow::asyncIdle, this, &MainWindow::restoreNextTab, Qt::QueuedConnection);
+  openPath(first.path);
+  // A single tab: nothing else opens, so finish (pins included) once it has.
+  if (!isAsyncBusy()) QTimer::singleShot(0, this, &MainWindow::restoreNextTab);
   return true;
 }
 
@@ -1627,7 +1660,10 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
       if (updateNotice_) updateNotice_->place();
     });
   }
-  if (widget && widget == centralWidget() && event->type() == QEvent::Resize) placeFloatingToolbar();
+  // The document column too: the floating tab strip spans it.
+  if (widget && event->type() == QEvent::Resize &&
+      (widget == centralWidget() || (tabStrip_ && widget == tabStrip_->parentWidget())))
+    placeFloatingToolbar();
   if (preferences_.autoHideToolbar && widget && widget->window() == this) {
     switch (event->type()) {
       case QEvent::Enter:
