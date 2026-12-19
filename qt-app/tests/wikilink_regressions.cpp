@@ -773,6 +773,10 @@ class WikilinkRegressions : public QObject {
     QToolButton* count = toolbar(w)->backlinksButton();
     QTest::mouseClick(count, Qt::LeftButton);
     QTRY_VERIFY(card->isVisible());
+    // Opened by click: nothing is preselected until the user hovers or uses keys.
+    QCOMPARE(card->current(), -1);
+    QVERIFY(!card->row(0)->property("current").toBool());
+    QVERIFY(!card->row(1)->property("current").toBool());
     // No heading: the list starts at the card's top.
     QVERIFY(card->card()->findChildren<QLabel*>().size() == 1);  // the truncation note, hidden
     QVERIFY(card->row(0)->mapTo(card->card(), QPoint(0, 0)).y() <= 10);
@@ -865,7 +869,27 @@ class WikilinkRegressions : public QObject {
     QVERIFY(waitIndex(w));
     QTRY_VERIFY(countShown(w));
     BacklinksPopup* card = w.backlinksPopup();
-    w.toggleBacklinks();
+    // Opened from the count button: nothing is selected until a key moves in.
+    QTest::mouseClick(toolbar(w)->backlinksButton(), Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
+    QCOMPARE(card->current(), -1);
+    QTest::keyClick(card, Qt::Key_Return);
+    QVERIFY(card->isVisible());
+    QVERIFY(same(w.documentPath(), target));
+    QTest::keyClick(card, Qt::Key_Down);
+    QCOMPARE(card->current(), 0);
+    card->dismiss();
+    QTRY_VERIFY(!card->isVisible());
+    // Up from no selection lands on the last row.
+    QTest::mouseClick(toolbar(w)->backlinksButton(), Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
+    QCOMPARE(card->current(), -1);
+    QTest::keyClick(card, Qt::Key_Up);
+    QCOMPARE(card->current(), 2);
+    card->dismiss();
+    QTRY_VERIFY(!card->isVisible());
+    // Opened by shortcut: the first row starts selected so Return opens it at once.
+    w.toggleBacklinks(true);
     QVERIFY(card->isVisible());
     QCOMPARE(card->current(), 0);
     QTest::keyClick(card, Qt::Key_Down);
@@ -879,6 +903,73 @@ class WikilinkRegressions : public QObject {
     waitIdle(w, 100);
     QVERIFY2(same(w.documentPath(), root + QStringLiteral("/c.md")), qPrintable(w.documentPath()));
     QVERIFY(!card->isVisible());
+  }
+
+  void backlinksCardHighlightsOnlyOneRowAcrossHoverAndKeys() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n");
+    write(root + QStringLiteral("/a.md"), "[[target]]\n");
+    write(root + QStringLiteral("/b.md"), "[[target]]\n");
+    write(root + QStringLiteral("/c.md"), "[[target]]\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    BacklinksPopup* card = w.backlinksPopup();
+    auto countHighlighted = [card] {
+      int lit = 0;
+      for (int i = 0; i < card->rowCount(); ++i)
+        if (card->row(i)->property("current").toBool()) ++lit;
+      return lit;
+    };
+    auto movePointerTo = [](QWidget* widget, const QPoint& local) {
+      QMouseEvent move(QEvent::MouseMove, QPointF(local), QPointF(widget->mapToGlobal(local)),
+                       Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(widget, &move);
+    };
+
+    // Opened by shortcut: row 0 is highlighted, and a stationary synthetic Enter
+    // at the current cursor position does not steal it to another row.
+    w.toggleBacklinks(true);
+    QTRY_VERIFY(card->isVisible());
+    QTRY_VERIFY(card->windowOpacity() > 0.99);
+    QCOMPARE(card->current(), 0);
+    QCOMPARE(countHighlighted(), 1);
+    {
+      const QPoint cursorGlobal = QCursor::pos();
+      const QPointF local(card->row(2)->mapFromGlobal(cursorGlobal));
+      QEnterEvent synthetic(local, local, QPointF(cursorGlobal));
+      QApplication::sendEvent(card->row(2), &synthetic);
+      QCOMPARE(card->current(), 0);
+      QCOMPARE(countHighlighted(), 1);
+    }
+
+    // Moving the mouse onto row 1 transfers the single highlight there (row 0 clears).
+    const QPoint r1Center = card->row(1)->rect().center();
+    const QPoint r1Pos = card->row(1)->mapToGlobal(r1Center) == QCursor::pos() ? r1Center + QPoint(3, 0) : r1Center;
+    movePointerTo(card->row(1), r1Pos);
+    QCOMPARE(card->current(), 1);
+    QCOMPARE(countHighlighted(), 1);
+    QVERIFY(!card->row(0)->property("current").toBool());
+    QVERIFY(card->row(1)->property("current").toBool());
+
+    // Keyboard navigation takes over from hover and leaves only the new row lit.
+    QTest::keyClick(card, Qt::Key_Down);
+    QCOMPARE(card->current(), 2);
+    QCOMPARE(countHighlighted(), 1);
+    QVERIFY(!card->row(1)->property("current").toBool());
+    QVERIFY(card->row(2)->property("current").toBool());
+
+    // Moving the mouse again on row 1 takes back the single highlight, and leaving clears it.
+    const QPoint r1Pos2 = r1Pos == r1Center ? r1Center + QPoint(3, 0) : r1Center;
+    movePointerTo(card->row(1), r1Pos2);
+    QCOMPARE(card->current(), 1);
+    QCOMPARE(countHighlighted(), 1);
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(card->row(1), &leave);
+    QCOMPARE(card->current(), -1);
+    QCOMPARE(countHighlighted(), 0);
+    card->dismiss();
   }
 
   void shortcutTogglesTheCardInSourceModeToo() {
@@ -1515,7 +1606,7 @@ class WikilinkRegressions : public QObject {
     // Unsaved edits in a document gone from the disk always ask.
     QVERIFY(QFile::remove(target));
     BacklinksPopup* card = w.backlinksPopup();
-    w.toggleBacklinks();
+    w.toggleBacklinks(true);
     QTRY_VERIFY(card->isVisible());
     const QStringList dialogs = answering(w, {QStringLiteral("继续编辑")}, [&] {
       QTest::keyClick(card, Qt::Key_Return);

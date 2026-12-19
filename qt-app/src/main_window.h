@@ -83,8 +83,9 @@ class MainWindow : public QMainWindow {
   bool hasPendingWikiReveal() const { return !wikiReveal_.path.isEmpty(); }
   BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
   // The card listing the notes that link here, opened from the top bar's
-  // count (and its shortcut, Ctrl+Shift+L by default).
-  void toggleBacklinks();
+  // count (and its shortcut, Ctrl+Shift+L by default). Only a keyboard
+  // activation (`selectFirst`) preselects the first row.
+  void toggleBacklinks(bool selectFirst = false);
   QString documentPath() const { return documentPath_; }
   // Shows a folder in the file panel and remembers it for the next launch.
   void openFolder(const QString& path);

@@ -12,6 +12,7 @@
 
 class DocumentView;
 class SourceView;
+class QEnterEvent;
 class QKeyEvent;
 class QLabel;
 class QScrollArea;
@@ -120,9 +121,16 @@ class BacklinkButton : public QPushButton {
   const WikiBacklink& backlink() const { return backlink_; }
   void setCurrent(bool current);
 
+ signals:
+  void pointerMoved(const QPoint& globalPos);
+  void pointerLeft();
+
  protected:
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
+  void enterEvent(QEnterEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void leaveEvent(QEvent* event) override;
 
  private:
   int layoutContext(QTextLayout& layout, int textWidth, int lineStep,
@@ -142,8 +150,9 @@ class BacklinksPopup : public QWidget {
   explicit BacklinksPopup(QWidget* parent);
   void setBacklinks(const QVector<WikiBacklink>& backlinks, bool truncated = false);
   // Shows the card under `anchor`, left-aligned with it and kept inside the
-  // window `anchor` belongs to.
-  void open(QWidget* anchor);
+  // window `anchor` belongs to. Preselects the first row only when opened from
+  // the keyboard (`selectFirst`).
+  void open(QWidget* anchor, bool selectFirst = false);
   void dismiss();
   // Follows the anchor after the window or the top bar moved.
   void reposition();
@@ -172,6 +181,8 @@ class BacklinksPopup : public QWidget {
   void hideEvent(QHideEvent* event) override;
 
  private:
+  void setCurrentRow(int index, bool ensureVisible, bool fromMouse);
+  void updateHoverAt(const QPoint& globalPos);
   void updateMask();
   void activate(int index);
   void watch(bool on);
@@ -183,6 +194,11 @@ class BacklinksPopup : public QWidget {
   QVBoxLayout* list_ = nullptr;
   QVector<BacklinkButton*> rows_;
   int current_ = -1;
+  bool hovered_ = false;
+  bool hasLastMouse_ = false;
+  QPoint lastMouseGlobal_;
+  bool syncHoverOnWheel_ = false;
+  QPoint wheelHoverGlobal_;
   qint64 anchorPressAt_ = -1;
   QVariantAnimation* entrance_ = nullptr;
   // Where reposition() put the window, and how far above it the entrance

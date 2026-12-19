@@ -2473,6 +2473,57 @@ class NativeRegressions : public QObject {
     QVERIFY2(chunkImg.pixelColor(midX, physY(total + 10.0)) != lightSurface,
              "the document's closing callout was cut off");
   }
+
+  void mathEditorEscCancelsWithoutClosingSearchAndActionsFlushEdits() {
+    const QString path = fixture("公式 $x^2$ 结尾\n");
+    MainWindow w;
+    show(w, path);
+    auto* view = doc(w);
+    auto* search = w.findChild<SearchPanel*>();
+    QVERIFY(view && search);
+    const auto mathPos = [view] { return view->document()->toPlainText().indexOf(QChar::ObjectReplacementCharacter); };
+    QVERIFY(mathPos() >= 0);
+
+    // Esc inside the inline math editor cancels the formula edit and leaves Search open.
+    w.openSearchPanel(false);
+    QTRY_VERIFY(search->isVisible());
+    QVERIFY(view->editMathAt(mathPos()));
+    QVERIFY(view->mathEditorOpen());
+    view->setMathEditorText(QStringLiteral("y^3"));
+    auto* mathInput = view->findChild<QPlainTextEdit*>();
+    QVERIFY(mathInput);
+    QTest::keyClick(mathInput, Qt::Key_Escape);
+    QTRY_VERIFY(!view->mathEditorOpen());
+    QVERIFY(search->isVisible());
+    QCOMPARE(QString::fromUtf8(read(path)), QStringLiteral("公式 $x^2$ 结尾\n"));
+    // Switching to Source confirms the cancelled edit was not committed.
+    QTest::keyClick(&w, Qt::Key_F6);
+    waitIdle(w);
+    auto* source = w.findChild<SourceView*>();
+    QVERIFY(source);
+    QCOMPARE(source->toPlainText(), QStringLiteral("公式 $x^2$ 结尾\n"));
+
+    // Back in Document mode: switching mode while the math editor is still open flushes it.
+    QTest::keyClick(&w, Qt::Key_F6);
+    waitIdle(w);
+    QVERIFY(view->editMathAt(mathPos()));
+    QVERIFY(view->mathEditorOpen());
+    view->setMathEditorText(QStringLiteral("a+b"));
+    QTest::keyClick(view->findChild<QPlainTextEdit*>(), Qt::Key_F6);
+    waitIdle(w);
+    QVERIFY(!view->mathEditorOpen());
+    QCOMPARE(source->toPlainText(), QStringLiteral("公式 $a+b$ 结尾\n"));
+
+    // Saving while the math editor is open flushes the new formula to disk.
+    QTest::keyClick(&w, Qt::Key_F6);
+    waitIdle(w);
+    QVERIFY(view->editMathAt(mathPos()));
+    QVERIFY(view->mathEditorOpen());
+    view->setMathEditorText(QStringLiteral("c^2"));
+    QTest::keyClick(view->findChild<QPlainTextEdit*>(), Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE(QString::fromUtf8(read(path)), QStringLiteral("公式 $c^2$ 结尾\n"));
+    QVERIFY(!view->mathEditorOpen());
+  }
 };
 QTEST_MAIN(NativeRegressions)
 #include "regressions.moc"

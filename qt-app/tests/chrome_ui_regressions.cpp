@@ -1,6 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
 #include "chrome.h"
+#include "shortcuts.h"
 #include "test_helpers.h"
 
 namespace {
@@ -437,6 +438,62 @@ class ChromeUiRegressions : public QObject {
     const QColor dimmed=at(4,4);QVERIFY2(dimmed.red()<60&&dimmed.green()>100,qPrintable(dimmed.name()));
     const QColor shown=at(250,200);  // the dialog fades out with the dimming
     QVERIFY2(qAbs(shown.red()-dimmed.red())+qAbs(shown.green()-dimmed.green())+qAbs(shown.blue()-dimmed.blue())>60,qPrintable(shown.name()));
+  }
+  void searchPanelClearsFeedbackKeepsShortcutTooltipAndResetsComposition() {
+    QWidget host;
+    host.resize(820, 600);
+    host.show();
+    SearchPanel panel(&host);
+    panel.openWith(true, QStringLiteral("foo"));
+    QToolButton* toggle = nullptr;
+    QToolButton* replaceOne = nullptr;
+    for (QToolButton* btn : panel.findChildren<QToolButton*>()) {
+      if (btn->accessibleName() == QStringLiteral("收起替换")) toggle = btn;
+      else if (btn->text() == QStringLiteral("替换")) replaceOne = btn;
+    }
+    QVERIFY(toggle);
+    QVERIFY(replaceOne);
+    // Toggle tooltip keeps the Replace shortcut both expanded and collapsed.
+    const QString replaceKey = shortcuts::sequence(shortcuts::Action::Replace).toString(QKeySequence::NativeText);
+    QVERIFY(!replaceKey.isEmpty());
+    QVERIFY2(toggle->toolTip().contains(replaceKey), qPrintable(toggle->toolTip()));
+    panel.setFeedback(QStringLiteral("已替换 1 处"));
+    auto* feedback = [&]() -> QLabel* {
+      for (QLabel* label : panel.findChildren<QLabel*>())
+        if (label->text() == QStringLiteral("已替换 1 处")) return label;
+      return nullptr;
+    }();
+    QVERIFY(feedback && feedback->isVisibleTo(&panel));
+    // Collapsing Replace clears stale replace feedback and preserves the shortcut hint.
+    panel.setReplaceVisible(false);
+    QVERIFY(!feedback->isVisibleTo(&panel));
+    QVERIFY(feedback->text().isEmpty());
+    QCOMPARE(toggle->accessibleName(), QStringLiteral("展开替换"));
+    QVERIFY2(toggle->toolTip().contains(replaceKey), qPrintable(toggle->toolTip()));
+    // Reopening Find after closing Replace starts with no stale replace feedback.
+    panel.setReplaceVisible(true);
+    panel.setFeedback(QStringLiteral("已替换 2 处"));
+    QVERIFY(feedback->isVisibleTo(&panel));
+    // Active IME composition + zero current match: close resets composing_, and
+    // committing IME with current == 0 leaves Replace disabled.
+    panel.setCounter(0, 3);
+    QVERIFY(!replaceOne->isEnabled());
+    auto fields = panel.findChildren<QLineEdit*>();
+    QCOMPARE(fields.size(), 2);
+    QInputMethodEvent startPreedit(QStringLiteral("ni"), {});
+    QApplication::sendEvent(fields[1], &startPreedit);
+    QVERIFY(panel.isComposing());
+    QInputMethodEvent endPreedit;
+    QApplication::sendEvent(fields[1], &endPreedit);
+    QVERIFY(!panel.isComposing());
+    QVERIFY(!replaceOne->isEnabled());
+    QApplication::sendEvent(fields[1], &startPreedit);
+    QVERIFY(panel.isComposing());
+    panel.closePanel();
+    QVERIFY(!panel.isComposing());
+    QVERIFY(feedback->text().isEmpty());
+    panel.openWith(false);
+    QVERIFY(!feedback->isVisibleTo(&panel));
   }
 };
 QTEST_MAIN(ChromeUiRegressions)

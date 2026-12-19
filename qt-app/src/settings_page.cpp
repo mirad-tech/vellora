@@ -79,9 +79,9 @@ QString appVersionText() {
   return QStringLiteral("Vellora %1").arg(version.isEmpty() ? QStringLiteral("-") : version);
 }
 
-QString firstShortcutText(shortcuts::Action action) {
-  const QKeySequence seq = shortcuts::sequence(action);
-  return shortcuts::toText(seq.isEmpty() ? QKeyCombination() : seq[0]);
+QString firstShortcutText(shortcuts::Action action, const QMap<QString, QString>& overrides) {
+  const QList<QKeyCombination> list = shortcuts::bindings(action, overrides);
+  return list.isEmpty() ? QString() : shortcuts::toText(list.first());
 }
 
 int keyCapWidth(const QString& part, const QFontMetrics& metrics) {
@@ -181,7 +181,7 @@ class SelectPopup final : public QWidget {
 
   // A child of the window rather than a top-level popup, so its rounded
   // corners need no window compositor and look the same everywhere.
-  explicit SelectPopup(SelectBox* owner) : QWidget(owner->window()), owner_(owner) {
+  explicit SelectPopup(SelectBox* owner, bool selectCurrent = false) : QWidget(owner->window()), owner_(owner) {
     setAttribute(Qt::WA_DeleteOnClose, true);
     setAttribute(Qt::WA_Hover, true);
     setMouseTracking(true);
@@ -189,7 +189,7 @@ class SelectPopup final : public QWidget {
     qApp->installEventFilter(this);
     setAccessibleName(owner->accessibleName());
     setProperty("velloraMenuRadius", theme::menuRadius());
-    hovered_ = owner->current();
+    hovered_ = selectCurrent ? owner->current() : -1;
     // At least as wide as the button; wider only for an option in medium
     // weight (the checked one) that would not fit.
     const QFontMetrics metrics(theme::uiFont(13, QFont::Medium));
@@ -270,25 +270,52 @@ class SelectPopup final : public QWidget {
   }
   void mouseMoveEvent(QMouseEvent* event) override {
     const int row = rowAt(event->position().toPoint());
-    if (row >= 0 && row != hovered_) { hovered_ = row; update(); }
+    if (row >= 0) {
+      hoveredByMouse_ = true;
+      if (row != hovered_) { hovered_ = row; update(); }
+    } else if (hoveredByMouse_ && hovered_ >= 0) {
+      hovered_ = -1;
+      hoveredByMouse_ = false;
+      update();
+    }
+  }
+  void leaveEvent(QEvent* event) override {
+    if (hoveredByMouse_ && hovered_ >= 0) {
+      hovered_ = -1;
+      hoveredByMouse_ = false;
+      update();
+    }
+    QWidget::leaveEvent(event);
   }
   // Keep the press: an ignored press goes on to the window, where the
   // outside-click filter below would close the menu before the release
   // picks the option.
-  void mousePressEvent(QMouseEvent* event) override { event->accept(); }
+  void mousePressEvent(QMouseEvent* event) override {
+    pressedRow_ = event->button() == Qt::LeftButton ? rowAt(event->position().toPoint()) : -1;
+    event->accept();
+  }
   void mouseReleaseEvent(QMouseEvent* event) override {
-    if (event->button() != Qt::LeftButton) return;
+    const int pressed = std::exchange(pressedRow_, -1);
+    if (event->button() != Qt::LeftButton || pressed < 0) return;
     const int row = rowAt(event->position().toPoint());
-    if (row >= 0) choose(row);
+    if (row == pressed) choose(row);
   }
   void keyPressEvent(QKeyEvent* event) override {
     if (!owner_) { close(); return; }
     const int last = owner_->count() - 1;
     switch (event->key()) {
-      case Qt::Key_Down: hovered_ = hovered_ >= last ? 0 : hovered_ + 1; update(); break;
-      case Qt::Key_Up: hovered_ = hovered_ <= 0 ? last : hovered_ - 1; update(); break;
-      case Qt::Key_Home: hovered_ = 0; update(); break;
-      case Qt::Key_End: hovered_ = last; update(); break;
+      case Qt::Key_Down:
+        hoveredByMouse_ = false;
+        hovered_ = (hovered_ < 0 || hovered_ >= last) ? 0 : hovered_ + 1;
+        update();
+        break;
+      case Qt::Key_Up:
+        hoveredByMouse_ = false;
+        hovered_ = hovered_ <= 0 ? last : hovered_ - 1;
+        update();
+        break;
+      case Qt::Key_Home: hoveredByMouse_ = false; hovered_ = 0; update(); break;
+      case Qt::Key_End: hoveredByMouse_ = false; hovered_ = last; update(); break;
       case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space:
         if (hovered_ >= 0) choose(hovered_);
         break;
@@ -350,6 +377,8 @@ class SelectPopup final : public QWidget {
   QPointer<SelectBox> owner_;
   QSize menuSize_;
   int hovered_ = -1;
+  bool hoveredByMouse_ = false;
+  int pressedRow_ = -1;
   bool opensUp_ = false;
   QVariantAnimation enter_{this};
   qreal shown_ = 1;
@@ -401,9 +430,9 @@ bool SelectBox::isOpen() const { return popup_ && popup_->isVisible(); }
 
 QWidget* SelectBox::popup() const { return isOpen() ? popup_ : nullptr; }
 
-void SelectBox::openPopup() {
+void SelectBox::openPopup(bool selectCurrent) {
   if (isOpen() || !isEnabled()) return;
-  popup_ = new SelectPopup(this);
+  popup_ = new SelectPopup(this, selectCurrent);
   popup_->place();
   popup_->show();
   popup_->setFocus(Qt::PopupFocusReason);
@@ -447,7 +476,7 @@ void SelectBox::keyPressEvent(QKeyEvent* event) {
   switch (event->key()) {
     case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space:
     case Qt::Key_Down: case Qt::Key_Up:
-      openPopup();
+      openPopup(true);
       event->accept();
       return;
     default: break;
@@ -529,29 +558,37 @@ class SettingRow final : public QWidget {
     }
   }
   QLabel* description() const { return description_; }
+  // Stacked, the wrapped text needs its full height above the control.
+  void refit() {
+    const bool stacked = layout_->direction() == QBoxLayout::TopToBottom;
+    const QMargins margins = layout_->contentsMargins();
+    const int contentWidth = width() - margins.left() - margins.right();
+    const int height = stacked && contentWidth > 0 ? textBox_->layout()->totalHeightForWidth(contentWidth) : 0;
+    if (textBox_->minimumHeight() != height) {
+      textBox_->setMinimumHeight(height);
+      layout_->invalidate();
+      updateGeometry();
+    }
+  }
 
  protected:
   void showEvent(QShowEvent* event) override {
     QWidget::showEvent(event);
     refit();
   }
-  // Stacked, the wrapped text needs its full height above the control.
-  void refit() {
-    const bool stacked = layout_->direction() == QBoxLayout::TopToBottom;
-    const QMargins margins = layout_->contentsMargins();
-    const int height = stacked ? textBox_->layout()->totalHeightForWidth(width() - margins.left() - margins.right()) : 0;
-    if (textBox_->minimumHeight() != height) textBox_->setMinimumHeight(height);
-  }
   void resizeEvent(QResizeEvent* event) override {
     QWidget::resizeEvent(event);
     if (!control_) return;
     refit();
-    // The text keeps at least 160 px (about eight Chinese characters).
-    const bool stacked = width() < control_->sizeHint().width() + layout_->spacing() + 160 + 32;
+    const QMargins margins = layout_->contentsMargins();
+    const int controlWidth = qMax(control_->sizeHint().width(), control_->minimumWidth());
+    // The text keeps at least 160 px (about eight Chinese characters). Measure
+    // against the horizontal spacing so toggling stacked mode never oscillates.
+    const bool stacked = width() < controlWidth + kHorizontalSpacing + 160 + margins.left() + margins.right();
     const auto direction = stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
     if (layout_->direction() == direction) return;
     layout_->setDirection(direction);
-    layout_->setSpacing(stacked ? 8 : 16);
+    layout_->setSpacing(stacked ? kStackedSpacing : kHorizontalSpacing);
     layout_->setAlignment(control_, stacked ? (Qt::AlignLeft | Qt::AlignVCenter)
                                             : (Qt::AlignRight | Qt::AlignVCenter));
     // The row is now taller (or shorter): the card lays out again.
@@ -561,12 +598,24 @@ class SettingRow final : public QWidget {
   }
 
  private:
+  static constexpr int kHorizontalSpacing = 16;
+  static constexpr int kStackedSpacing = 8;
   QBoxLayout* layout_ = nullptr;
   QLabel* label_ = nullptr;
   QLabel* description_ = nullptr;
   QWidget* textBox_ = nullptr;
   QWidget* control_ = nullptr;
 };
+
+void refitSettingRow(QLabel* description) {
+  if (!description) return;
+  for (QWidget* widget = description->parentWidget(); widget; widget = widget->parentWidget()) {
+    if (auto* row = dynamic_cast<SettingRow*>(widget)) {
+      row->refit();
+      return;
+    }
+  }
+}
 
 // Rows on a card are separated by hairlines: every row but the first visible
 // one draws its top border. The first and last rows also learn their edge, so
@@ -818,6 +867,13 @@ class KeyCapsButton final : public SettingsButton {
   explicit KeyCapsButton(QWidget* parent) : SettingsButton(parent) {
     setFixedHeight(30);
   }
+  ~KeyCapsButton() override {
+    if (recording_) {
+      recording_ = false;
+      shortcuts::recording() = false;
+      releaseKeyboard();
+    }
+  }
   void setCombination(const QString& combination, bool changed) {
     combination_ = combination;
     changed_ = changed;
@@ -891,6 +947,10 @@ class KeyCapsButton final : public SettingsButton {
       onKey(&cancel);
     }
   }
+  void hideEvent(QHideEvent* event) override {
+    if (recording_) setRecording(false);
+    SettingsButton::hideEvent(event);
+  }
 
  private:
   QString combination_;
@@ -961,7 +1021,7 @@ class ShortcutRow final : public QWidget {
     const bool changed = overrides.contains(id());
     const QList<QKeyCombination> defaults = shortcuts::defaults(action_);
     keys_->setCombination(combination_, changed);
-    if (texts.size() > 1) keys_->setToolTip(texts.join(QStringLiteral("  ")));
+    keys_->setToolTip(texts.size() > 1 ? texts.join(QStringLiteral("  ")) : QString());
     tag_->setText(ui::tr("默认 %1").arg(defaults.isEmpty() ? ui::tr("无") : shortcuts::toText(defaults.first())));
     tag_->setVisible(changed);
     reset_->setVisible(changed);
@@ -1517,7 +1577,7 @@ void SettingsPage::buildEditing() {
 }
 
 void SettingsPage::refreshEditingDescriptions() {
-  const QString save = firstShortcutText(shortcuts::Action::Save);
+  const QString save = firstShortcutText(shortcuts::Action::Save, preferences_.shortcuts);
   switch (preferences_.autoSave) {
     case app_settings::AutoSave::Off:
       autoSaveHint_->setText(save.isEmpty() ? ui::tr("只在手动保存时保存。")
@@ -1530,11 +1590,14 @@ void SettingsPage::refreshEditingDescriptions() {
   }
   delayRow_->setVisible(preferences_.autoSave == app_settings::AutoSave::AfterPause);
   updateRowDividers(delayRow_->parentWidget());
-  const QString mode = firstShortcutText(shortcuts::Action::ToggleMode);
+  const QString mode = firstShortcutText(shortcuts::Action::ToggleMode, preferences_.shortcuts);
   defaultViewHint_->setText(mode.isEmpty() ? ui::tr("打开文档时使用的视图。")
                                            : ui::tr("打开文档时使用的视图，可随时按 %1 切换。").arg(mode));
   trashHint_->setText(preferences_.moveToTrash ? ui::trTrash("在侧边栏删除的文件和文件夹可以从回收站找回。")
                                                : ui::tr("删除会立即永久生效，删除前会再确认一次。"));
+  refitSettingRow(autoSaveHint_);
+  refitSettingRow(defaultViewHint_);
+  refitSettingRow(trashHint_);
 }
 
 // ---- Interface: reading behaviour, startup and language.
@@ -1564,6 +1627,7 @@ void SettingsPage::buildShortcuts() {
   resetShortcuts_ = actionButton(ui::tr("全部恢复默认"), nullptr, 32, "resetShortcutsButton");
   connect(resetShortcuts_, &QPushButton::clicked, this, [this] {
     if (preferences_.shortcuts.isEmpty()) return;
+    clearShortcutConflicts();
     preferences_.shortcuts.clear();
     refreshShortcuts();
     publish();
@@ -1624,7 +1688,7 @@ void SettingsPage::buildShortcuts() {
       assignShortcut(row, shortcuts::toText(combination));
     };
     connect(row->resetButton(), &QToolButton::clicked, this, [this, row] {
-      row->hideConflict();
+      clearShortcutConflicts();
       preferences_.shortcuts.remove(row->id());
       refreshShortcuts();
       publish();
@@ -1672,7 +1736,11 @@ void SettingsPage::filterShortcuts() {
   shortcutsEmpty_->setVisible(!any);
 }
 
-void SettingsPage::setShortcut(shortcuts::Action action, const QString& combination) {
+void SettingsPage::clearShortcutConflicts() {
+  for (ShortcutRow* row : shortcutRows_) row->hideConflict();
+}
+
+void SettingsPage::storeShortcut(shortcuts::Action action, const QString& combination) {
   // Only differences from the defaults are stored.
   const QString id = shortcuts::id(action);
   const QList<QKeyCombination> defaults = shortcuts::defaults(action);
@@ -1680,6 +1748,10 @@ void SettingsPage::setShortcut(shortcuts::Action action, const QString& combinat
                                                : (defaults.size() == 1 && shortcuts::toText(defaults.first()) == combination);
   if (isDefault) preferences_.shortcuts.remove(id);
   else preferences_.shortcuts.insert(id, combination);
+}
+
+void SettingsPage::setShortcut(shortcuts::Action action, const QString& combination) {
+  storeShortcut(action, combination);
   refreshShortcuts();
   publish();
 }
@@ -1702,11 +1774,11 @@ void SettingsPage::assignShortcut(ShortcutRow* row, const QString& combination) 
     row->showConflict(ui::tr("%1 已用于「%2」。").arg(combination, shortcuts::name(other->action())), true);
     disconnect(row->replaceButton(), nullptr, this, nullptr);
     connect(row->replaceButton(), &QPushButton::clicked, this, [this, row, other, combination] {
-      row->hideConflict();
+      clearShortcutConflicts();
       // The other action keeps any second default it has; otherwise it is left without one.
       QList<QKeyCombination> remaining = shortcuts::bindings(other->action(), preferences_.shortcuts);
       remaining.removeAll(shortcuts::fromText(combination));
-      preferences_.shortcuts.insert(other->id(), remaining.isEmpty() ? QString() : shortcuts::toText(remaining.first()));
+      storeShortcut(other->action(), remaining.isEmpty() ? QString() : shortcuts::toText(remaining.first()));
       setShortcut(row->action(), combination);
     });
     return;
@@ -1841,6 +1913,7 @@ void SettingsPage::setPreferences(const app_settings::Preferences& preferences) 
   preferences_ = preferences;
   for (const auto& sync : syncers_) sync(preferences);
   updating_ = previous;
+  clearShortcutConflicts();
   refreshShortcuts();
   refreshEditingDescriptions();
   refreshLanguageHint();
@@ -1855,6 +1928,7 @@ void SettingsPage::refreshLanguageHint() {
   const bool restart =
       ui_language::startupChoice(languageTag(preferences_.language)) != ui_language::applied();
   languageHint_->setVisible(restart);
+  refitSettingRow(languageHint_);
 }
 
 void SettingsPage::syncReleaseButton() {

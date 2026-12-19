@@ -211,6 +211,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setAcceptDrops(true);
   buildUi();
   toolbar_->refreshShortcutHints();
+  search_->refreshShortcutHints();
   applyTheme();
   theme::onColorSchemeChanged(this, &MainWindow::applyTheme);
   dirtyTimer_.setSingleShot(true);
@@ -419,7 +420,7 @@ void MainWindow::buildUi() {
     toolbar_->setBacklinksOpen(open);
     updateToolbarAutoHide();
   });
-  connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(); });
+  connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(false); });
   // Changes other programs make to the folder: looked for when Vellora comes
   // back to the front, and every 15 seconds while it is there.
   wikiRefreshTimer_.setInterval(15000);
@@ -804,6 +805,9 @@ bool MainWindow::collectDraft(bool showFailure) {
   if (compositionActive()) { dirty_ = true; return false; }
   QString content;
   if (documentMode_) {
+    // User-initiated actions (save, mode switch, close, export) flush an open
+    // inline formula editor before splicing; background syncs leave it open.
+    if (showFailure && documentView_->mathEditorOpen()) documentView_->commitMathEditor(true);
     if (!splicePendingEdits(&content)) {
       dirty_ = true;
       refreshIdentity();
@@ -1626,9 +1630,11 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     if (matchWindowShortcut(key) != shortcuts::Action::Count) {
       keyPressEvent(key);return true;
     }
-    // Esc in the rename field only cancels the rename. A docked sidebar stays.
-    // An open link completion list takes Esc itself.
-    if(key->key()==Qt::Key_Escape && !search_->isAncestorOf(widget) && widget!=fileTree_->renameEditor() &&
+    // Esc in the rename field or inline math editor only cancels that edit.
+    // A docked sidebar stays. An open link completion list takes Esc itself.
+    if(key->key()==Qt::Key_Escape && key->modifiers()==Qt::NoModifier &&
+       !search_->isAncestorOf(widget) && widget!=fileTree_->renameEditor() &&
+       !(documentMode_ && documentView_->mathEditorOpen()) &&
        !(wikiCompleter_ && wikiCompleter_->isOpen()) &&
        (search_->isVisible()||(sideFloating_&&side_->isVisible()))) {
       keyPressEvent(key);return true;
@@ -1661,7 +1667,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Export: showExportMenu(); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
-    case Action::Backlinks: toggleBacklinks(); return;
+    case Action::Backlinks: toggleBacklinks(true); return;
     default: break;
   }
   QMainWindow::keyPressEvent(event);
