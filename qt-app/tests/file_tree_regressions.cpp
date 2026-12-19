@@ -304,6 +304,26 @@ class FileTreeRegressions : public QObject {
     QVERIFY(panel(w)->isCurrentIndex(panel(w)->indexForPath(dir + "/a.md")));
   }
 
+  // A folder name wider than the header is elided in the middle, like the
+  // tree's names, instead of being cut off under the buttons.
+  void longRootFolderNameIsElided() {
+    const QString name = QStringLiteral("a-very-long-folder-name-that-cannot-fit-in-the-sidebar-header-end");
+    const QString dir = files_.filePath(name);
+    QVERIFY(QDir().mkpath(dir));
+    write(dir + "/a.md", "# A\n");
+    MainWindow w; start(w);
+    w.openPath(dir + "/a.md"); waitIdle(w);
+    auto* label = dynamic_cast<ElidedLabel*>(panel(w)->findChild<QLabel*>(QStringLiteral("fileTreeTitle")));
+    QVERIFY(label);
+    QCOMPARE(label->text(), name);
+    const QString shown = label->displayedText();
+    QVERIFY2(shown.contains(QChar(0x2026)), qPrintable(shown));
+    QVERIFY(shown.startsWith(QStringLiteral("a-very")));
+    QVERIFY(shown.endsWith(QStringLiteral("end")));
+    QVERIFY(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width());
+    QCOMPARE(label->toolTip(), QDir::toNativeSeparators(panel(w)->rootPath()));
+  }
+
   void clickingSwitchesAndAnUnsavedDocumentOffersSaveAndSwitch() {
     const QString dir = folder();
     const QString a = dir + "/a.md", b = dir + "/b.md";

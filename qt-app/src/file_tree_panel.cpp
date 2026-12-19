@@ -354,6 +354,17 @@ bool FileTreePanel::isInside(const QString& child, const QString& parent) {
 
 // ---------------------------------------------------------------- panel
 
+QString ElidedLabel::displayedText() const {
+  return fontMetrics().elidedText(text(), Qt::ElideMiddle, qMax(0, contentsRect().width()));
+}
+
+void ElidedLabel::paintEvent(QPaintEvent*) {
+  QPainter painter(this);
+  painter.setPen(palette().color(foregroundRole()));
+  painter.setFont(font());
+  painter.drawText(contentsRect(), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, displayedText());
+}
+
 FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShellIcons) {
   setObjectName(QStringLiteral("fileTreePanel"));
   setAccessibleName(ui::tr("文件"));
@@ -366,7 +377,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   auto* headerLayout = new QHBoxLayout(header);
   headerLayout->setContentsMargins(8, 0, 12, 0);
   headerLayout->setSpacing(2);
-  titleLabel_ = new QLabel(ui::tr("文件"), header);
+  titleLabel_ = new ElidedLabel(ui::tr("文件"), header);
   titleLabel_->setObjectName(QStringLiteral("fileTreeTitle"));
   titleLabel_->setTextFormat(Qt::PlainText);
   titleLabel_->setMinimumWidth(0);

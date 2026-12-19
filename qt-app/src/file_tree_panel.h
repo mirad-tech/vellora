@@ -7,6 +7,7 @@
 #include <QFrame>
 #include <QPersistentModelIndex>
 #include <QIcon>
+#include <QLabel>
 #include <QSet>
 #include <QTimer>
 
@@ -14,13 +15,23 @@ class OutlinePanel;
 class QAbstractFileIconProvider;
 class QStackedWidget;
 class QFileSystemModel;
-class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSortFilterProxyModel;
 class QToolButton;
 class QTreeView;
 class QWidget;
+
+// The sidebar header's folder name: elided in the middle when it does not fit,
+// like the names in the tree. text() keeps the whole name.
+class ElidedLabel : public QLabel {
+ public:
+  using QLabel::QLabel;
+  QString displayedText() const;
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+};
 
 class FileTreePanel : public QFrame {
   Q_OBJECT
