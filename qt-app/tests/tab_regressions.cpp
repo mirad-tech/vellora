@@ -262,6 +262,10 @@ class TabRegressions : public QObject {
     const QString a = write(dir + "/sub/a.md", "# A\n\nalpha\n");
     const QString b = write(dir + "/b.md", "# B\n");
     MainWindow w; start(w);
+    // This case is about the tabs following a move; asking first has its own test.
+    auto preferences = w.preferences();
+    preferences.confirmMove = false;
+    w.setPreferences(preferences);
     w.openFolder(dir);
     w.openPath(a); waitIdle(w);
     type(w, QStringLiteral("alpha"), QStringLiteral(" 1"));
