@@ -398,9 +398,11 @@ class FileTreeRegressions : public QObject {
     QTest::keyClicks(editor, "alpha.md");
     QTest::keyClick(editor, Qt::Key_Return);
     QVERIFY(!panel(w)->renameEditor());
+    // The rename may wait for work still running after the open (it is
+    // queued, never dropped), as it does on slower macOS runners.
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir + "/alpha.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(FileTreePanel::samePath(w.documentPath(), dir + "/alpha.md"), 5000);
     QCOMPARE(dialogs_, QStringList());
-    QVERIFY(QFileInfo::exists(dir + "/alpha.md"));
-    QVERIFY(FileTreePanel::samePath(w.documentPath(), dir + "/alpha.md"));
 
     panel(w)->beginRename(dir + "/alpha.md");
     QTRY_VERIFY_WITH_TIMEOUT(panel(w)->renameEditor(), 5000);
