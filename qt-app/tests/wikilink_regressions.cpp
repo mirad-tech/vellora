@@ -1878,6 +1878,7 @@ class WikilinkRegressions : public QObject {
     const QString note = write(a + QStringLiteral("/note.md"), "# N\n");
     write(b + QStringLiteral("/other.md"), "x\n");
     MainWindow w;
+    noMoveConfirmation(w);
     test_helpers::openWindowDoc(w, open);
     w.openFolder(b);
     waitIdle(w, 50);
@@ -1914,6 +1915,7 @@ class WikilinkRegressions : public QObject {
     const QString plain = write(b + QStringLiteral("/deep/linker.md"), "see [[target]]\n");
     const QString odd = write(b + QStringLiteral("/we#ird [x]/linker.md"), "see [[target]]\n");
     MainWindow w;
+    noMoveConfirmation(w);
     test_helpers::openWindowDoc(w, doc);
     w.openFolder(b);
     waitIdle(w, 50);
@@ -2015,6 +2017,7 @@ class WikilinkRegressions : public QObject {
     const QString linkGone = linkB + QStringLiteral("/gone.md");
 
     MainWindow w;
+    noMoveConfirmation(w);
     test_helpers::openWindowDoc(w, doc);
     w.openFolder(linkB);
     waitIdle(w, 50);

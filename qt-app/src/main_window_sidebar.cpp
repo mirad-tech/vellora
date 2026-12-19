@@ -406,9 +406,33 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   const int links = target.value("relativeReferences").toInt();
   // A folder moves together with what it links to inside it, so only files warn.
   const bool warnLinks = !folder && links > 0;
-  // Settings > Editing: a drag is confirmed before anything moves, unless the
-  // warning below already asks about this move.
-  if (preferences_.confirmMove && !warnLinks) {
+  // Into another sidebar folder: [[links]] only find notes in their own
+  // folder, so the notes left behind lose their links to what moves.
+  int lostLinks = 0;
+  const FileTreePanel* from = fileTree_->panelFor(path);
+  const FileTreePanel* into = fileTree_->panelFor(directory);
+  WikiIndex* sourceIndex = wikiIndexFor(path);
+  if (from && into && from != into && sourceIndex->ready()) {
+    const QVector<QPair<QString, QString>> moves = renameMoves(target);
+    const auto moved = [&](const QString& note) {
+      return WikiIndex::pathKey(WikiIndex::movedPath(note, moves)) != WikiIndex::pathKey(note);
+    };
+    for (const QString& note : sourceIndex->paths()) {
+      if (!moved(note)) continue;
+      for (const WikiBacklink& link : sourceIndex->backlinks(note))
+        if (!moved(link.path)) ++lostLinks;
+    }
+  }
+  if (lostLinks > 0) {
+    const QString message =
+        ui::tr("这个文件夹里有 %1 处链接指向“%2”。链接只在同一个侧边栏文件夹里查找，移到“%3”后，这些链接会失效。\n\n要继续移动吗？")
+            .arg(lostLinks)
+            .arg(target.value("name").toString(), QFileInfo(into->rootPath()).fileName());
+    if (ask(folder ? ui::tr("移动文件夹") : ui::tr("移动文件"), message, ui::tr("仍然移动"), ui::tr("取消")) != 2) return;
+  }
+  // Settings > Editing: a drag is confirmed before anything moves, unless a
+  // warning already asks about this move.
+  if (preferences_.confirmMove && !warnLinks && lostLinks == 0) {
     const QString into = folderRelative(
         QFileInfo(FileTreePanel::normalizedPath(target.value("target").toString())).absolutePath(), wikiIndexFor(directory));
     const QString message =

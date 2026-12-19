@@ -60,6 +60,14 @@ Delete it permanently? This can&apos;t be undone.</translation>
 Delete it permanently? This can&apos;t be undone.</translation>
     </message>
     <message>
+        <source>这个文件夹里有 %1 处链接指向“%2”。链接只在同一个侧边栏文件夹里查找，移到“%3”后，这些链接会失效。
+
+要继续移动吗？</source>
+        <translation>%1 links in this folder point to "%2". Links only find notes in the same sidebar folder, so after the move to "%3" they will no longer work.
+
+Move anyway?</translation>
+    </message>
+    <message>
         <source>“%1”里有 %2 处用相对路径写的图片或链接，例如 %3。移到“%4”后，它们可能找不到。
 
 要继续移动吗？</source>

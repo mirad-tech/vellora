@@ -1800,6 +1800,46 @@ class FileTreeRegressions : public QObject {
     scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
     QVERIFY(!p->addButtonRect(sub).isValid());
   }
+
+  // A note other notes link to, dragged into another sidebar folder, asks
+  // first: links only find notes in their own folder. Once asked, the usual
+  // move confirmation does not ask again.
+  void movingALinkedNoteToAnotherFolderWarns() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/t.md", "# T\n");
+    write(a + "/n.md", "# N\n\n[[t]]\n");
+    write(a + "/plain.md", "# P\n");
+    write(b + "/inbox/x.md", "# X\n");
+    MainWindow w; start(w);
+    setConfirmMove(w, true);
+    w.openFolder(a);
+    w.openFolder(b);
+    QTRY_VERIFY_WITH_TIMEOUT(w.wikiIndexFor(a + "/t.md")->ready(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!w.wikiIndexFor(a + "/t.md")->backlinks(a + "/t.md").isEmpty(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/t.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/inbox"), 5000);
+    // Cancelled: nothing moves.
+    QVERIFY(dropOn(w, a + "/t.md", b + "/inbox"));
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QVERIFY2(dialogs_.at(0).contains(QStringLiteral("仍然移动")), qPrintable(dialogs_.at(0)));
+    QTest::qWait(50);
+    QVERIFY(QFileInfo::exists(a + "/t.md"));
+    // Moved anyway: one question, not two.
+    answer_ = QStringLiteral("仍然移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/t.md"), 5000);
+    QVERIFY(dropOn(w, a + "/t.md", b + "/inbox"));
+    QTRY_VERIFY(QFileInfo::exists(b + "/inbox/t.md"));
+    QCOMPARE(dialogs_.size(), 2);
+    // A note nothing links to gets the usual confirmation.
+    answer_ = QStringLiteral("移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/plain.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/inbox"), 5000);
+    QVERIFY(dropOn(w, a + "/plain.md", b + "/inbox"));
+    QTRY_VERIFY(QFileInfo::exists(b + "/inbox/plain.md"));
+    QCOMPARE(dialogs_.size(), 3);
+    QVERIFY(!dialogs_.at(2).contains(QStringLiteral("仍然移动")));
+  }
 };
 QTEST_MAIN(FileTreeRegressions)
 #include "file_tree_regressions.moc"
