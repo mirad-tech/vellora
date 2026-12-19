@@ -822,9 +822,15 @@ var ACTIONS=[
   ['Format','heading2','二级标题','Heading 2','Ctrl+Alt+2'],
   ['Format','heading3','三级标题','Heading 3','Ctrl+Alt+3'],
   ['Files','rename','重命名','Rename','F2'],
-  ['Files','delete','删除','Delete','Del']
+  ['Files','delete','删除','Delete','Del'],
+  ['Tabs','nextTab','下一个标签','Next tab','Ctrl+Tab'],
+  ['Tabs','previousTab','上一个标签','Previous tab','Ctrl+Shift+Tab'],
+  ['Tabs','closeTab','关闭标签','Close tab','Ctrl+W'],
+  ['Tabs','reopenTab','重新打开关闭的标签','Reopen closed tab','Ctrl+Shift+T'],
+  ['Tabs','back','后退','Back','Alt+Left'],
+  ['Tabs','forward','前进','Forward','Alt+Right']
 ];
-var GROUPS={FileAndWindow:['文件与窗口','Files and window'],Find:['查找','Find'],Format:['文本格式','Text formatting'],Files:['侧边栏文件','Sidebar files']};
+var GROUPS={FileAndWindow:['文件与窗口','Files and window'],Find:['查找','Find'],Format:['文本格式','Text formatting'],Files:['侧边栏文件','Sidebar files'],Tabs:['标签页','Tabs']};
 var SYSTEM=[['撤销','Undo','Ctrl+Z'],['重做','Redo','Ctrl+Y'],['复制 / 剪切 / 粘贴','Copy / cut / paste','Ctrl+C'],['全选','Select all','Ctrl+A'],['关闭面板或取消','Close panel or cancel','Esc'],['显示顶部栏','Show top bar','Alt']];
 function comboOf(e){
   var k=e.key; if(['Control','Shift','Alt','Meta'].indexOf(k)>=0) return null;
@@ -1353,7 +1359,7 @@ App.prototype.openSettings=function(cat){
   var set=el('<div class="set"><nav aria-label="'+t('设置分类','Settings Categories')+'"><div class="back">'+I.back+'<b style="font-size:15px;color:var(--a-text);font-weight:600;margin-left:6px">'+t('设置','Settings')+'</b></div></nav><div class="pane"></div></div>');
   var nav=set.querySelector('nav');
   cats.forEach(function(c){ var r=el('<div class="row" data-c="'+c[0]+'">'+c[1]+'<span>'+c[2]+'</span></div>'); r.onclick=function(){ self.showCat(c[0]); }; nav.appendChild(r); });
-  nav.insertAdjacentHTML('beforeend','<div style="position:absolute;bottom:0;left:0;width:200px;padding:12px 18px;box-shadow:inset -1px 1px 0 var(--a-border)"><div class="rs" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.5.1</div></div>');
+  nav.insertAdjacentHTML('beforeend','<div style="position:absolute;bottom:0;left:0;width:200px;padding:12px 18px;box-shadow:inset -1px 1px 0 var(--a-border)"><div class="rs" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.0</div></div>');
   nav.style.position='relative';
   nav.querySelector('.back').onclick=function(){ self.closeSettings(); };
   nav.querySelector('.rs').onclick=function(){ self.dialog(t('恢复默认设置','Reset All Settings'),t('所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。','All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.'),[{label:t('取消','Cancel')},{label:t('恢复默认','Restore Defaults'),primary:true,run:function(){ var fresh=new App(document.createElement('div'),{}); instances.pop(); self.s=fresh.s; self.keys=fresh.keys; self.themeMode='system'; self.langMode='system'; self.lang=siteLang(); self.applyTheme(); self.applyReading(); self.rebuildChrome(); self.openSettings(self.cat); }}]); };
@@ -1398,11 +1404,11 @@ App.prototype.showCat=function(c){
       '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:14px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border);color:var(--a-faint)">'+I.search+'<input class="ks" placeholder="'+t('搜索操作或按键','Search shortcuts')+'" style="flex:1;border:0;background:transparent;color:var(--a-text);font:13px var(--a-ui);outline:none"></div><button class="sbtn rsk">'+t('全部恢复默认','Reset All')+'</button></div><div class="klist"></div></div>';
   } else if(c==='updates'){
     h=head(t('更新','Updates'),t('从 GitHub Releases 获取新版本。','Get new versions from GitHub Releases.'))+
-      '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.5.1</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
+      '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.6.0</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
       opt(t('启动时自动检查更新','Check for updates at startup'),t('只在有新版本时提示，不会自动下载或安装。','Only tells you about new versions. Never downloads or installs.'),tg('checkStartup',s.checkStartup))+'</div></div>';
   } else if(c==='about'){
     h=head(t('关于','About'),t('版本、设置保存位置和项目链接。','Version, where settings are kept, and project links.'))+
-      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora 0.5.1</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
+      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora 0.6.0</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
       '<div class="opt wn" style="cursor:pointer"><div class="l"><b>'+t('更新内容','What’s new')+'</b></div>'+I.chevR+'</div>'+
       '<div class="opt" style="display:block;padding:12px 0"><b style="font-weight:400;font-size:13.5px">'+t('设置保存位置','Settings stored in')+'</b><div style="margin-top:8px;font:12px var(--a-mono);color:var(--a-muted);background:var(--a-surface);box-shadow:0 0 0 1px var(--a-border);border-radius:8px;padding:7px 10px">~/.config/Vellora Contributors/Vellora.conf</div></div></div>'+
       label(t('链接','Links'))+'<div class="card">'+[[t('项目主页','Project page'),'https://github.com/mirad-tech/vellora'],[t('问题反馈','Feedback'),'https://github.com/mirad-tech/vellora/issues'],[t('许可证 (MIT)','License (MIT)'),'https://github.com/mirad-tech/vellora/blob/main/LICENSE']].map(function(x){ return '<a class="opt" href="'+x[1]+'" target="_blank" rel="noopener" style="min-height:44px;color:inherit;text-decoration:none"><div class="l"><b>'+x[0]+'</b></div>'+I.ext+'</a>'; }).join('')+'</div></div>';
@@ -1466,7 +1472,7 @@ App.prototype.wireUpdate=function(pane){
   function show(){
     if(stage==='idle'){ st.textContent='● '+t('尚未检查','Not checked yet'); btn.textContent=t('检查更新','Check for Updates'); bar.hidden=true; }
     if(stage==='checking'){ st.textContent=t('正在检查…','Checking…'); btn.disabled=true; }
-    if(stage==='found'){ st.innerHTML='<span style="color:var(--a-accent)">●</span> '+(self.lang==='en'?'New version: 0.5.2':'有新版本：0.5.2'); btn.disabled=false; btn.textContent=t('下载并安装','Download and Install'); btn.className='pbtn ubt'; }
+    if(stage==='found'){ st.innerHTML='<span style="color:var(--a-accent)">●</span> '+(self.lang==='en'?'New version: 0.6.1':'有新版本：0.6.1'); btn.disabled=false; btn.textContent=t('下载并安装','Download and Install'); btn.className='pbtn ubt'; }
     if(stage==='dl'){ btn.disabled=true; bar.hidden=false; }
     if(stage==='ready'){ st.textContent=t('新版本已下载并通过校验，重新启动 Vellora 即可完成更新。','The new version is downloaded and verified. Restart Vellora to finish updating.'); bar.hidden=true; btn.disabled=false; btn.textContent=t('重新启动并更新','Restart and Update'); btn.className='pbtn ubt'; }
   }
@@ -1479,11 +1485,11 @@ App.prototype.wireUpdate=function(pane){
 };
 App.prototype.whatsNew=function(){
   var en=this.lang==='en';
-  var items=en?[['Callouts','Supports NOTE, TIP, IMPORTANT, WARNING, and CAUTION with icons and tinted cards; click the title line to edit the marker.'],['More code highlighting','Adds syntax highlighting for C/C++, Python, Rust, Java, and Go, including raw strings, text blocks, and macros.'],['Scrollable long formulas','Long display formulas shrink no smaller than 75% and scroll sideways by dragging or Shift-scrolling.']]
-    :[['Callout 提示块','支持 NOTE、TIP、IMPORTANT、WARNING 和 CAUTION 五种样式，点击标题行可展开标记编辑。'],['更多代码高亮','新增 C/C++、Python、Rust、Java 和 Go 语法高亮，兼容原生字符串、文本块与宏。'],['长公式横向滚动','超长块级公式最多缩放到 75%，超出部分可横向拖动或 Shift + 滚轮浏览。']];
-  var sc=el('<div class="scrim"><div class="dlg" style="width:min(420px,calc(100% - 32px))"><div style="font-size:12px;color:var(--a-muted)">'+(en?'What’s new in Vellora 0.5.1':'Vellora 0.5.1 更新内容')+'</div><h4 style="font-size:17px;margin:6px 0 14px">'+(en?'Callouts, more code languages, and readable long formulas':'提示块、代码高亮和长公式都更好看了')+'</h4>'+
+  var items=en?[['Tabs','Keep several documents open: Ctrl+Tab to switch, Ctrl+W to close, Ctrl+Shift+T to bring a closed tab back, and pin the ones you use most.'],['Several folders in the sidebar','Add more than one folder to the sidebar, fold and reorder each; [[links]] are looked up in the note\'s own folder.'],['More reading and editing settings','New line spacing, Chinese paragraph indent, source view tab width and line wrap, and PNG export resolution.']]
+    :[['多标签页','同时打开多篇文档，Ctrl+Tab 切换、Ctrl+W 关闭、Ctrl+Shift+T 找回刚关闭的标签，还能固定常用标签。'],['侧边栏多个文件夹','把几个文件夹一起放进侧边栏，各自折叠和排序；[[链接]] 在笔记所在的文件夹里查找。'],['更多阅读与编辑设置','新增行距、中文段首缩进、源码 Tab 宽度与自动换行、PNG 导出清晰度。']];
+  var sc=el('<div class="scrim"><div class="dlg" style="width:min(420px,calc(100% - 32px))"><div style="font-size:12px;color:var(--a-muted)">'+(en?'What’s new in Vellora 0.6.0':'Vellora 0.6.0 更新内容')+'</div><h4 style="font-size:17px;margin:6px 0 14px">'+(en?'Tabs and multiple folders are here':'多标签页和多个文件夹来了')+'</h4>'+
     items.map(function(x){ return '<div style="padding:9px 0;box-shadow:inset 0 1px 0 var(--a-border)"><b style="font-size:13.5px;font-weight:600">'+esc(x[0])+'</b><div style="font-size:13px;color:var(--a-muted);margin-top:2px;line-height:1.55">'+esc(x[1])+'</div></div>'; }).join('')+
-    '<div style="font-size:12.5px;color:var(--a-muted);margin-top:8px">'+(en?'Also: task list checkboxes are now vector-drawn so they never clip at the left edge.':'另外：任务列表复选框改为矢量绘制，修复了左边缘裁切问题。')+'</div><div class="acts"><button class="sbtn">'+(en?'View full release notes':'查看完整更新日志')+'</button><button class="pbtn">'+(en?'Close':'知道了')+'</button></div></div></div>');
+    '<div style="font-size:12.5px;color:var(--a-muted);margin-top:8px">'+(en?'Also: moving files in the sidebar asks first (you can turn this off in Settings), and long folder names are shortened with an ellipsis.':'另外：在侧边栏拖动文件前会先确认（可在设置里关闭），过长的文件夹名会显示省略号。')+'</div><div class="acts"><button class="sbtn">'+(en?'View full release notes':'查看完整更新日志')+'</button><button class="pbtn">'+(en?'Close':'知道了')+'</button></div></div></div>');
   sc.querySelectorAll('button').forEach(function(b,i){ b.onclick=function(){ if(i===0) window.open('https://github.com/mirad-tech/vellora/releases','_blank','noopener'); sc.remove(); }; });
   sc.addEventListener('mousedown',function(e){ if(e.target===sc) sc.remove(); });
   this.app.appendChild(sc);
