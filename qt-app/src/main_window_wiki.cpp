@@ -355,6 +355,9 @@ void MainWindow::applyWikiRename(const WikiRename& plan) {
     const int skipped = result.value("skipped").toInt();
     if (result.value("ok").toBool() && skipped == 0) {
       wikiIndex_->updateFile(file);
+      // A saved tab in the background showing this file reads it again when
+      // shown, so it never shows the old links or calls the change external.
+      markTabsForReload(file);
       continue;
     }
     // Changed on disk since the plan (or a link no longer where it was): the

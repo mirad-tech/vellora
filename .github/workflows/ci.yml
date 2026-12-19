@@ -174,7 +174,7 @@ jobs:
           # On PRs, run the Windows-sensitive and end-to-end suites here (all 20
           # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
           # workflow_dispatch runs all 20 suites on Windows too.
-          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions' }}
+          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' }}
         run: |
           sccache --zero-stats
           try {

@@ -21,10 +21,33 @@ pub fn normalize_path(path: &Path) -> PathBuf {
   out
 }
 
+/// The spelling two Windows paths are compared in: without the verbatim
+/// `\\?\` prefix `fs::canonicalize` adds (`\\?\UNC\` back to `\\`), with
+/// backslashes and without a trailing separator, so `\\?\C:\a\b.md` and
+/// `C:/a/b.md` name the same file.
+#[cfg(any(windows, test))]
+fn windows_comparable(path: &Path) -> String {
+  let text = path.to_string_lossy().replace('/', "\\");
+  let text = if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+    format!("\\\\{rest}")
+  } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+    rest.to_string()
+  } else {
+    text
+  };
+  let trimmed = text.trim_end_matches('\\');
+  // "C:\" keeps its separator; only a deeper path loses a trailing one.
+  if trimmed.ends_with(':') {
+    text
+  } else {
+    trimmed.to_string()
+  }
+}
+
 pub fn paths_equal(a: &Path, b: &Path) -> bool {
   #[cfg(windows)]
   {
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    windows_comparable(a).eq_ignore_ascii_case(&windows_comparable(b))
   }
   #[cfg(not(windows))]
   {
@@ -143,6 +166,44 @@ mod tests {
   use std::fs;
   use std::path::PathBuf;
   use tempfile::tempdir;
+
+  #[test]
+  fn windows_spellings_of_one_path_compare_equal() {
+    // What fs::canonicalize returns and what the Qt side spells compare alike.
+    let pairs = [
+      (r"\\?\C:\Notes\a.md", "C:/Notes/a.md"),
+      (r"\\?\C:\Notes\Sub\", r"c:\notes\sub"),
+      (r"\\?\UNC\server\share\a.md", r"\\server\share\a.md"),
+    ];
+    for (a, b) in pairs {
+      assert_eq!(
+        windows_comparable(Path::new(a)).to_lowercase(),
+        windows_comparable(Path::new(b)).to_lowercase(),
+        "{a} vs {b}"
+      );
+    }
+    assert_eq!(windows_comparable(Path::new(r"\\?\C:\")), r"C:\");
+    assert_ne!(
+      windows_comparable(Path::new("C:/Notes/a.md")),
+      windows_comparable(Path::new("C:/Notes/b.md"))
+    );
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn canonical_and_plain_windows_paths_are_equal() {
+    let dir = tempdir().unwrap();
+    let doc = dir.path().join("a.md");
+    fs::write(&doc, "# a").unwrap();
+    let canonical = fs::canonicalize(&doc).unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let plain = PathBuf::from(doc.to_string_lossy().replace('\\', "/"));
+    assert!(paths_equal(&canonical, &plain));
+    assert!(is_path_inside_directory(
+      &canonical,
+      &PathBuf::from(dir.path().to_string_lossy().replace('\\', "/"))
+    ));
+  }
 
   #[test]
   fn allows_same_directory_relative_path() {

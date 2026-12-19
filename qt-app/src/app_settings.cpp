@@ -131,6 +131,7 @@ const QString kAutoSaveDelayKey = QStringLiteral("editing/autoSaveDelay");
 const QString kExternalChangeKey = QStringLiteral("editing/externalChange");
 const QString kDefaultViewKey = QStringLiteral("editing/defaultView");
 const QString kMoveToTrashKey = QStringLiteral("editing/moveToTrash");
+const QString kOpenTargetKey = QStringLiteral("editing/openTarget");
 const QString kLastViewKey = QStringLiteral("session/lastView");
 const QString kShortcutsGroup = QStringLiteral("shortcuts");
 const QString kExportPaperKey = QStringLiteral("export/paper");
@@ -197,6 +198,7 @@ Preferences loadPreferences(const QSettings& settings) {
   const QString view = settings.value(kDefaultViewKey).toString();
   if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
   else if (view == QStringLiteral("last")) preferences.defaultView = DefaultView::Remember;
+  if (settings.value(kOpenTargetKey).toString() == QStringLiteral("newTab")) preferences.openTarget = OpenTarget::NewTab;
   preferences.moveToTrash = settings.value(kMoveToTrashKey, true).toBool();
   if (settings.value(kExportPaperKey).toString() == QStringLiteral("letter")) preferences.exportPaper = ExportPaper::Letter;
   const QString margin = settings.value(kExportMarginKey).toString();
@@ -241,6 +243,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kExternalChangeKey, preferences.externalChange == defaults.externalChange, QStringLiteral("reload"));
   store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
         preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));
+  store(kOpenTargetKey, preferences.openTarget == defaults.openTarget, QStringLiteral("newTab"));
   store(kMoveToTrashKey, preferences.moveToTrash == defaults.moveToTrash, false);
   store(kExportPaperKey, preferences.exportPaper == defaults.exportPaper, QStringLiteral("letter"));
   store(kExportMarginKey, preferences.exportMargin == defaults.exportMargin,
@@ -260,15 +263,26 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   settings.sync();
 }
 
-QString loadLastFile(const QSettings& settings) {
-  // Like loadFolder(): the relative spelling while it still names the file.
-  const QString relative = settings.value(kLastFileKey + QStringLiteral("Relative")).toString();
+namespace {
+// Like loadFolder(), for a file: the relative spelling (portable mode) while
+// it still names a file, otherwise the absolute one as saved.
+QString loadFile(const QSettings& settings, const QString& key) {
+  const QString relative = settings.value(key + QStringLiteral("Relative")).toString();
   if (!relative.isEmpty()) {
     const QString resolved = resolvePath(relative);
     if (QFileInfo(resolved).isFile()) return resolved;
   }
-  return settings.value(kLastFileKey).toString();
+  return settings.value(key).toString();
 }
+
+bool isMarkdownFile(const QString& path) {
+  const QFileInfo info(path);
+  const QString suffix = info.suffix().toLower();
+  return info.isFile() && (suffix == QStringLiteral("md") || suffix == QStringLiteral("markdown"));
+}
+}  // namespace
+
+QString loadLastFile(const QSettings& settings) { return loadFile(settings, kLastFileKey); }
 
 void saveLastFile(QSettings& settings, const QString& path) {
   if (path.isEmpty()) {
@@ -286,9 +300,9 @@ QVector<OpenTab> loadOpenTabs(QSettings& settings) {
   for (int i = 0; i < count; ++i) {
     settings.setArrayIndex(i);
     OpenTab tab;
-    tab.path = loadFolder(settings, QStringLiteral("path"));
+    tab.path = loadFile(settings, QStringLiteral("path"));
     tab.pinned = settings.value(QStringLiteral("pinned"), false).toBool();
-    if (QFileInfo(tab.path).isFile()) tabs << tab;
+    if (isMarkdownFile(tab.path)) tabs << tab;
   }
   settings.endArray();
   return tabs;

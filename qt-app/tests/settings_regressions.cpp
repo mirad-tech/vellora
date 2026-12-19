@@ -12,6 +12,7 @@
 #include "main_window.h"
 #include "settings_page.h"
 #include "source_view.h"
+#include "tab_strip.h"
 #include "theme.h"
 #include "ui_language.h"
 #include "test_helpers.h"
@@ -263,6 +264,22 @@ class SettingsRegressions : public QObject {
                    key != QStringLiteral("toolbar/autoHide"),
                qPrintable(key));
     }
+  }
+
+  void openTargetIsThisTabByDefaultAndPersists() {
+    QCOMPARE(Preferences().openTarget, app_settings::OpenTarget::CurrentTab);
+    QSettings settings;
+    QCOMPARE(app_settings::loadPreferences(settings).openTarget, app_settings::OpenTarget::CurrentTab);
+    Preferences chosen;
+    chosen.openTarget = app_settings::OpenTarget::NewTab;
+    app_settings::savePreferences(settings, chosen);
+    QCOMPARE(settings.value(QStringLiteral("editing/openTarget")).toString(), QStringLiteral("newTab"));
+    QCOMPARE(app_settings::loadPreferences(settings).openTarget, app_settings::OpenTarget::NewTab);
+    QCOMPARE(app_settings::loadPreferences(settings), chosen);
+    // Back to the default: the key goes.
+    app_settings::savePreferences(settings, Preferences());
+    QVERIFY(!settings.contains(QStringLiteral("editing/openTarget")));
+    QCOMPARE(app_settings::loadPreferences(settings).openTarget, app_settings::OpenTarget::CurrentTab);
   }
 
   void unknownStoredValuesReadAsDefaults() {
@@ -1093,6 +1110,74 @@ class SettingsRegressions : public QObject {
     QVERIFY(med.toolbarHidden());
     QCOMPARE(medBar->value(), medBar->maximum());
     QCOMPARE(medView->viewport()->mapTo(&med, QPoint(0, 0)).y() - medBar->value(), textTopBeforeHide);
+  }
+
+  // The tab strip stays right below the bar in every state: at the top while
+  // the bar is gone, below the bar while it floats over the document, below
+  // it in its place again; the text never moves on screen.
+  void autoHideKeepsTheTabStripRightBelowTheBar() {
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, guide_, QSize(1200, 760), false, 50, true));
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    auto* strip = w.findChild<TabStrip*>();
+    QWidget* central = w.centralWidget();
+    view->setFocus();
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    pointAtDocument(w);
+    const auto top = [&](QWidget* widget) { return widget->mapTo(central, QPoint(0, 0)).y(); };
+    QScrollBar* bar = view->verticalScrollBar();
+    const auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+    const auto stripSpansTheColumn = [&] {
+      return strip->x() == 0 && strip->width() == strip->parentWidget()->width() &&
+             strip->parentWidget()->isAncestorOf(view);
+    };
+    QVERIFY(strip->isVisible());
+    QCOMPARE(top(toolbar), 0);
+    QCOMPARE(top(strip), toolbar->height());
+    // Hidden: the strip is at the top, the text where it was.
+    bar->setValue(toolbar->height() + 120);
+    const int beforeHide = textTop();
+    w.autoHideToolbarNow();
+    QVERIFY(w.toolbarHidden());
+    QCOMPARE(textTop(), beforeHide);
+    QTRY_VERIFY(!toolbar->isVisible());
+    QVERIFY(strip->isVisible());
+    QCOMPARE(top(strip), 0);
+    QVERIFY(stripSpansTheColumn());
+    QCOMPARE(textTop(), beforeHide);
+    // Shown over the document (Alt): the bar at the top, the strip right below
+    // it, neither over the other.
+    QTest::keyClick(view, Qt::Key_Alt);
+    QVERIFY(!w.toolbarHidden());
+    QTRY_VERIFY(toolbar->isVisible());
+    QTRY_COMPARE(top(toolbar), 0);
+    QTRY_COMPARE(top(strip), toolbar->height());
+    QVERIFY(stripSpansTheColumn());
+    QCOMPARE(textTop(), beforeHide);
+    // The docked sidebar starts at the bar's lower edge, level with the strip,
+    // and the strip keeps to the document column.
+    if (side->isHidden()) w.toggleSidebar();
+    QVERIFY(side->isVisible() && !side->isFloating());
+    QAbstractButton* tab = nullptr;
+    for (auto* button : side->findChildren<QAbstractButton*>(QStringLiteral("sideTab")))
+      if (!tab || button->mapTo(&w, QPoint(0, 0)).y() < tab->mapTo(&w, QPoint(0, 0)).y()) tab = button;
+    QVERIFY(tab);
+    QTRY_VERIFY(top(tab) >= toolbar->height());
+    QVERIFY2(top(tab) < toolbar->height() + strip->height(), qPrintable(QString::number(top(tab))));
+    QTRY_VERIFY(stripSpansTheColumn());
+    QTRY_COMPARE(top(strip), toolbar->height());
+    // Back near the top: both in their places, still in that order.
+    bar->setValue(10);
+    const int nearTop = textTop();
+    QVERIFY(!w.toolbarHidden());
+    QTRY_COMPARE(top(toolbar), 0);
+    QTRY_COMPARE(top(strip), toolbar->height());
+    QCOMPARE(textTop(), nearTop);
+    shot(&w, QStringLiteral("topbar-tabstrip-docked"));
   }
 
   void autoHideBarNeverCoversTheFloatingSidebar() {

@@ -28,6 +28,7 @@
 #include "remote_images.h"
 #include "settings_page.h"
 #include "source_view.h"
+#include "tab_strip.h"
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
@@ -44,7 +45,7 @@ void MainWindow::scheduleAutoSave() {
 }
 
 void MainWindow::autoSaveNow() {
-  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return;
+  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off || closingWindow_) return;
   if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_) return;
   // Busy, a prompt, an IME composition or an open formula editor: try again once it is over.
   if (isBusy() || (documentMode_ && documentView_->mathEditorOpen())) {
@@ -292,21 +293,27 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   const int width = app_settings::readingWidthPixels(preferences.readingWidth);
   if (width != theme::documentMaxWidth()) {
     theme::setDocumentMaxWidth(width);
-    documentView_->applyReadingWidth();
-    sourceView_->applyReadingWidth();
+    // Every tab's views, so a tab in the background is right when shown.
+    for (const auto& tab : tabs_) {
+      DocumentView* document = tab.get() == tabs_[activeTab_].get() ? documentView_ : tab->documentView;
+      SourceView* source = tab.get() == tabs_[activeTab_].get() ? sourceView_ : tab->sourceView;
+      if (document) document->applyReadingWidth();
+      if (source) source->applyReadingWidth();
+    }
   }
   const qreal scale = app_settings::textScale(preferences.textSize);
   if (!qFuzzyCompare(scale, theme::textScale())) {
     theme::setTextScale(scale);
-    sourceView_->applyTextSize();
-    textSizeStale_ = true;
+    // The source views take the size at once; each reading view is laid out
+    // again when its tab is shown (afterTabSwitch -> applyTextSize).
+    markTextSizeStale(true);
     applyTextSize();
   }
   // Network images change how image runs are built: lay the document out
   // again (after a save when the reading view holds unsaved edits).
   if (preferences.showNetworkImages != remote_images::enabled()) {
     remote_images::setEnabled(preferences.showNetworkImages);
-    textSizeStale_ = true;
+    markTextSizeStale(false);
     applyTextSize();
   }
   // Turned on with a document open: that is the one to reopen. (At startup
@@ -489,6 +496,11 @@ bool MainWindow::toolbarAutoHideAllowed() const {
 bool MainWindow::toolbarMayHide() const {
   // Nor while the pointer or keyboard focus is on the bar.
   if (!toolbarAutoHideAllowed()) return false;
+  // Nor while the pointer is on the tab strip right below the shown bar: the
+  // reader is reaching for a tab.
+  if (toolbarFloating_ && !toolbarHidden_ && tabStrip_ && tabStrip_->isVisible() &&
+      tabStrip_->rect().contains(tabStrip_->mapFromGlobal(QCursor::pos())))
+    return false;
   // The first hide gives the bar's space to the document and scrolls it by the
   // bar's height to keep the text still. Near the top, or in a document too
   // short to scroll that far, the scroll would be cut short and the text would
@@ -549,6 +561,11 @@ void MainWindow::keepDocumentStill(int documentTopShift) {
   const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
   QWidget* central = centralWidget();
   if (central && central->layout()) central->layout()->activate();
+  // The document column too: the tab strip may just have traded places with
+  // its slot there (setToolbarFloating), and a later layout pass would move
+  // the text outside this guard.
+  if (body_ && body_->layout()) body_->layout()->activate();
+  if (tabStrip_ && tabStrip_->parentWidget()->layout()) tabStrip_->parentWidget()->layout()->activate();
   if (!keep) return;
   bar->setValue(before + documentTopShift);
   lastDocumentScroll_ = bar->value();
@@ -561,7 +578,28 @@ void MainWindow::setToolbarFloating(bool floating) {
   if (!layout) return;
   const int height = toolbar_->height();
   toolbarFloating_ = floating;
+  // The tab strip stays right below the bar whatever the bar does: while the
+  // bar floats, the strip floats too, over the document column, and a slot of
+  // its height holds its place in the column, so the text never moves.
+  QWidget* column = tabStrip_ ? tabStrip_->parentWidget() : nullptr;
+  auto* columnLayout = column ? static_cast<QBoxLayout*>(column->layout()) : nullptr;
   if (floating) {
+    // The strip trades places with its slot first, while the bar still holds
+    // its space: showing the slot lays the window out at once, and that must
+    // not move the text before keepDocumentStill below can follow it.
+    if (columnLayout) {
+      if (!tabStripSlot_) {
+        tabStripSlot_ = new QWidget(column);
+        tabStripSlot_->setObjectName(QStringLiteral("tabStripSlot"));
+        tabStripSlot_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+      }
+      tabStripSlot_->setFixedHeight(tabStrip_->isVisibleTo(column) ? tabStrip_->height()
+                                                                   : tabStrip_->sizeHint().height());
+      tabStripSlot_->setVisible(tabStrip_->isVisibleTo(column));
+      const int index = columnLayout->indexOf(tabStrip_);
+      columnLayout->removeWidget(tabStrip_);
+      columnLayout->insertWidget(qMax(0, index), tabStripSlot_);
+    }
     // The document takes the bar's space.
     layout->removeWidget(toolbar_);
     if (!toolbarHotZone_) {
@@ -577,9 +615,38 @@ void MainWindow::setToolbarFloating(bool floating) {
     if (toolbarHotZone_) toolbarHotZone_->hide();
     toolbar_->show();
     layout->insertWidget(0, toolbar_);
+    if (columnLayout && tabStripSlot_) {
+      const int index = columnLayout->indexOf(tabStripSlot_);
+      columnLayout->removeWidget(tabStripSlot_);
+      tabStripSlot_->hide();
+      columnLayout->insertWidget(qMax(0, index), tabStrip_);
+    }
     keepDocumentStill(height);
   }
   updateSidebarInset();
+}
+
+void MainWindow::syncTabStripVisibility() {
+  if (!tabStrip_) return;
+  // One empty tab needs no strip.
+  const bool wanted = tabs_.size() > 1 || !documentPath_.isEmpty();
+  if (toolbarFloating_ && tabStripSlot_) tabStripSlot_->setVisible(wanted);
+  if (wanted == tabStrip_->isVisibleTo(tabStrip_->parentWidget())) return;
+  tabStrip_->setVisible(wanted);
+  if (toolbarFloating_) placeFloatingToolbar();
+}
+
+void MainWindow::placeFloatingTabStrip() {
+  QWidget* central = centralWidget();
+  if (!central || !tabStrip_ || !toolbarFloating_) return;
+  // Right below the bar while it shows (following it as it slides), at the
+  // top of the window once it has gone; across the document column.
+  const int below = toolbar_->isVisible() ? toolbar_->y() + toolbar_->height() : 0;
+  QWidget* column = tabStrip_->parentWidget();
+  const int y = column->mapFrom(central, QPoint(0, qMax(0, below))).y();
+  tabStrip_->setGeometry(0, y, column->width(),
+                         tabStripSlot_ ? tabStripSlot_->height() : tabStrip_->sizeHint().height());
+  tabStrip_->raise();
 }
 
 void MainWindow::updateSidebarInset() {
@@ -601,8 +668,12 @@ void MainWindow::placeFloatingToolbar() {
   if (!central || !toolbarFloating_) return;
   toolbar_->setGeometry(0, 0, central->width(), toolbar_->sizeHint().height());
   toolbar_->raise();
+  placeFloatingTabStrip();
   if (toolbarHotZone_) {
     toolbarHotZone_->setGeometry(0, 0, central->width(), 6);
+    // Over the tab strip at the top the edge only listens (the strip's own
+    // mouse moves reveal the bar): clicks reach the tabs.
+    toolbarHotZone_->setAttribute(Qt::WA_TransparentForMouseEvents, tabStrip_ && tabStrip_->isVisibleTo(central));
     toolbarHotZone_->raise();
   }
 }
@@ -655,7 +726,10 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   // Over the document the bar comes down from the window's top edge and goes
   // back up into it as it fades.
   connect(fade, &QPropertyAnimation::valueChanged, this, [this](const QVariant& value) {
-    if (toolbarFloating_) toolbar_->move(0, -qRound((1 - value.toReal()) * toolbar_->height()));
+    if (!toolbarFloating_) return;
+    toolbar_->move(0, -qRound((1 - value.toReal()) * toolbar_->height()));
+    // The tab strip keeps to the bar's lower edge as it slides.
+    placeFloatingTabStrip();
   });
   connect(fade, &QPropertyAnimation::finished, this, finish);
   fade->start(QAbstractAnimation::DeleteWhenStopped);

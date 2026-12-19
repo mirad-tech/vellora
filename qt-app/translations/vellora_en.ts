@@ -1591,5 +1591,37 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>重新打开关闭的标签</source>
         <translation>Reopen Closed Tab</translation>
     </message>
+    <message>
+        <source>“%1”已在另一个标签中打开，并且有未保存的更改。请先保存或关闭那个标签。</source>
+        <translation>“%1” is open in another tab with unsaved changes. Save or close that tab first.</translation>
+    </message>
+    <message>
+        <source>
+
+其他标签中的“%1”有未保存的更改。删除后这些标签会保留更改，但只能另存为或在原位置重新创建。</source>
+        <translation>
+
+“%1” has unsaved changes in another tab. Those tabs keep the changes, but they can only be saved under another name or by recreating the file.</translation>
+    </message>
+    <message>
+        <source>”、“</source>
+        <translation>”, “</translation>
+    </message>
+    <message>
+        <source>点击打开文档</source>
+        <translation>Open documents</translation>
+    </message>
+    <message>
+        <source>当前标签有未保存更改或已固定时，总会在新标签页打开。</source>
+        <translation>Pinned tabs and tabs with unsaved changes always open documents in a new tab.</translation>
+    </message>
+    <message>
+        <source>在当前标签页</source>
+        <translation>In this tab</translation>
+    </message>
+    <message>
+        <source>在新标签页</source>
+        <translation>In a new tab</translation>
+    </message>
 </context>
 </TS>

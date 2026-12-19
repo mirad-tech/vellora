@@ -8,6 +8,7 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "file_tree_panel.h"
 #include "main_window.h"
 #include "single_instance.h"
 #include "source_view.h"
@@ -22,7 +23,7 @@
 namespace {
 // A directory link the document session must not follow: an NTFS junction on
 // Windows (no privilege needed), a symbolic link elsewhere. Returns an error.
-[[maybe_unused]] QString makeDirLink(const QString& link, const QString& target) {
+QString makeDirLink(const QString& link, const QString& target) {
 #ifdef Q_OS_WIN
   auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
   const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
@@ -52,7 +53,7 @@ namespace {
 #endif
 }
 
-[[maybe_unused]] bool removeDirLink(const QString& link) {
+bool removeDirLink(const QString& link) {
 #ifdef Q_OS_WIN
   if (RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()))) return true;
   qWarning() << "Cannot remove test junction" << link << GetLastError();
@@ -270,6 +271,74 @@ class ConflictRegressions : public QObject {
     QVERIFY(view->hasPendingEdits()); QVERIFY(view->document()->isUndoAvailable());
     save(w);
     QFile saved(origin); QVERIFY(saved.open(QIODevice::ReadOnly)); QCOMPARE(saved.readAll(), local.toUtf8());
+  }
+  // The link's folder is swapped for a junction/symlink to a folder outside
+  // the document's after the link was checked: the core checks it again when
+  // the link is followed, so the outside file is never opened, in a new tab
+  // or any other, and the edited document keeps its draft and session.
+  void localLinkRevalidatesWhenItsFolderBecomesALink() {
+    QTemporaryDir tree; QVERIFY(tree.isValid());
+    const QString notes = tree.filePath("notes");
+    const QString sub = notes + "/sub";
+    const QString originalSub = notes + "/sub-original";
+    const QString outside = tree.filePath("outside");
+    QVERIFY(QDir().mkpath(sub)); QVERIFY(QDir().mkpath(outside));
+    const QByteArray original = "# Origin\n\nbody\n\n[go](sub/target.md)\n";
+    const QByteArray insideBytes = "# Inside target\n";
+    const QByteArray outsideBytes = "# Outside target\n";
+    const QString origin = notes + "/origin.md";
+    for (const auto& entry : {qMakePair(origin, original), qMakePair(sub + "/target.md", insideBytes),
+                              qMakePair(outside + "/target.md", outsideBytes)}) {
+      QFile file(entry.first); QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(entry.second), qint64(entry.second.size()));
+    }
+    MainWindow w; w.show(); w.openPath(origin); waitIdle(w); edit(w, false);
+    const QString local = draft(w, false);
+    const QString originSession = w.documentPath();
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(view->hasPendingEdits()); QVERIFY(view->document()->isUndoAvailable());
+    // Checked while the folder is still the real one.
+    QVERIFY(bridge::inspectLink(originSession, "sub/target.md").value("ok").toBool());
+    QString junction;
+    auto cleanup = qScopeGuard([&] { if (!junction.isEmpty()) removeDirLink(junction); });
+    QVERIFY(QDir().rename(sub, originalSub));
+    const QString fixtureError = makeDirLink(sub, outside);
+    if (QFileInfo(sub).isSymLink() || QFileInfo::exists(sub)) junction = sub;
+    QVERIFY2(fixtureError.isEmpty(), qPrintable(fixtureError));
+    {
+      QFile redirected(sub + "/target.md");
+      QVERIFY(redirected.open(QIODevice::ReadOnly));
+      QCOMPARE(redirected.readAll(), outsideBytes);
+    }
+    // The core refuses the same link now, however it was checked before.
+    QCOMPARE(bridge::inspectLink(originSession, "sub/target.md").value("code").toString(), QString("UNSUPPORTED_LINK"));
+    QVERIFY(!bridge::openLink(originSession, "sub/target.md").value("ok").toBool());
+    // Followed from the window: refused with a message, no tab is left for it.
+    stopPrompts();
+    int acknowledged = 0;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &w, [&] {
+      for (auto* dialog : w.findChildren<ModalDialog*>()) {
+        if (!dialog->isVisible()) continue;
+        if (auto* ok = button(dialog, QStringLiteral("知道了"))) { ++acknowledged; ok->click(); return; }
+      }
+    });
+    poll.start(5);
+    emit view->linkActivated("sub/target.md");
+    QTRY_VERIFY_WITH_TIMEOUT(acknowledged >= 1, 5000);
+    waitIdle(w); poll.stop();
+    QCOMPARE(w.tabCount(), 1);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), originSession));
+    QVERIFY(bridge::sessionMatches(originSession).value("matches").toBool());
+    QCOMPARE(draft(w, false), local);
+    QVERIFY(view->hasPendingEdits()); QVERIFY(view->document()->isUndoAvailable());
+    save(w);
+    QFile saved(origin); QVERIFY(saved.open(QIODevice::ReadOnly)); QCOMPARE(saved.readAll(), local.toUtf8());
+    for (const auto& entry : {qMakePair(originalSub + "/target.md", insideBytes), qMakePair(outside + "/target.md", outsideBytes)}) {
+      QFile target(entry.first); QVERIFY(target.open(QIODevice::ReadOnly)); QCOMPARE(target.readAll(), entry.second);
+    }
+    QVERIFY(removeDirLink(junction));
+    junction.clear();
   }
   void newerPathSupersedesLocalLink_data() {
     QTest::addColumn<bool>("duringIme");

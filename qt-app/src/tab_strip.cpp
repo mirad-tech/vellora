@@ -53,8 +53,19 @@ QSize TabStrip::sizeHint() const { return QSize(400, kHeight); }
 QSize TabStrip::minimumSizeHint() const { return QSize(120, kHeight); }
 
 void TabStrip::setItems(const QVector<Item>& items, int current) {
+  const int nextCurrent = items.isEmpty() ? -1 : qBound(0, current, int(items.size()) - 1);
+  // Called on every edit and status change: nothing to lay out or draw again.
+  if (items == items_ && nextCurrent == current_) return;
+  // A press or drag began on a tab that may no longer be the same one.
+  if (items.size() != items_.size()) {
+    pressed_ = -1;
+    dragging_ = false;
+  } else if (pressed_ >= items.size()) {
+    pressed_ = -1;
+    dragging_ = false;
+  }
   items_ = items;
-  current_ = items.isEmpty() ? -1 : qBound(0, current, int(items.size()) - 1);
+  current_ = nextCurrent;
   if (hover_ >= items_.size()) hover_ = -1;
   layoutTabs();
   keepCurrentVisible();
@@ -118,11 +129,16 @@ int TabStrip::indexAt(const QPoint& position) const {
 }
 
 int TabStrip::dropIndex(int x) const {
+  int index = int(rects_.size());
   for (int i = 0; i < rects_.size(); ++i) {
     const QRect r = tabRect(i);
-    if (x < r.center().x()) return i;
+    if (x < r.center().x()) { index = i; break; }
   }
-  return int(rects_.size());
+  if (pressed_ < 0 || pressed_ >= items_.size()) return index;
+  int pinned = 0;
+  while (pinned < items_.size() && items_.at(pinned).pinned) ++pinned;
+  // Pinned tabs come first: a pinned tab stays among them, any other after them.
+  return items_.at(pressed_).pinned ? qMin(index, pinned) : qMax(index, pinned);
 }
 
 void TabStrip::paintEvent(QPaintEvent*) {

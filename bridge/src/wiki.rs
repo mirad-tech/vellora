@@ -251,13 +251,22 @@ pub(crate) fn wiki_rewrite_file_in(state: &SessionState, path: &str, raw: &str) 
     let file = ok_or_error(vellora_core::wiki_folder::read_text_file(path))?;
     // The open document's text is the editor's draft; writing the file would
     // lose unsaved edits, whatever path spelling reached it.
-    if session::is_open_document(state, std::path::Path::new(&file.path)) {
+    let file_path = std::path::Path::new(&file.path);
+    if session::is_open_document(state, file_path) {
+      if session::is_current_document(state, file_path) {
+        return Err(error_json(
+          "DOCUMENT_OPEN",
+          i18n::text(
+            "这是当前打开的文档，请在编辑器中更新它的链接。",
+            "This is the open document; update its links in the editor.",
+          ),
+        ));
+      }
+      // Open in a background tab with unsaved changes: its draft never meets
+      // a file rewritten under it.
       return Err(error_json(
-        "DOCUMENT_OPEN",
-        i18n::text(
-          "这是当前打开的文档，请在编辑器中更新它的链接。",
-          "This is the open document; update its links in the editor.",
-        ),
+        "DOCUMENT_UNSAVED",
+        i18n::text("在另一个标签中有未保存更改", "Has unsaved changes in another tab"),
       ));
     }
     let checked = wiki_edits(&file.content, raw)?;
