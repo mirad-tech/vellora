@@ -1722,7 +1722,9 @@ class SettingsRegressions : public QObject {
     QVERIFY(!page.preferences().sourceWrap);
 
     const QString chinese = files_.filePath(QStringLiteral("chinese.md"));
-    write(chinese, "\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe3\x80\x82\n");
+    write(chinese, "\xe4\xb8\xad\xe6\x96\x87\xe6\xae\xb5\xe8\x90\xbd\xe3\x80\x82\n\n"
+                   "| a long table row | that runs well past the reading column of the source view, on and on,"
+                   " far wider than any window this test opens, so it can only scroll sideways | x |\n");
     MainWindow w;
     w.resize(900, 700);
     w.show();
@@ -1748,6 +1750,10 @@ class SettingsRegressions : public QObject {
     QCOMPARE(bodyFormat().textIndent(), 0.0);
     QCOMPARE(source->tabStopDistance(), space * 4);
     QCOMPARE(source->lineWrapMode(), QPlainTextEdit::NoWrap);
+    w.showSourceMode();
+    waitIdle(w);
+    QTRY_VERIFY(source->horizontalScrollBar()->maximum() > 0);
+    shot(&w, QStringLiteral("source-nowrap"));
 
     w.setPreferences(Preferences());
     waitIdle(w);

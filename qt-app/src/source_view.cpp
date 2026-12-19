@@ -63,7 +63,7 @@ void SourceView::applyTheme() {
                     .arg(theme::surface().name(), theme::text().name(),
                          theme::cssFamilies(theme::monoFamilies()))
                     .arg(theme::monoFont(14).pixelSize()) +
-                theme::verticalScrollBarCss(true));
+                theme::verticalScrollBarCss(true) + theme::horizontalScrollBarCss());
   updateSelectionPalette();
   viewport()->update();
 }
@@ -140,7 +140,10 @@ void SourceView::rebuildMargins() {
   // the user's source workspace extends to the application's lower edge.
   const int layoutWidth = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
   const int side = theme::readingColumn(layoutWidth, window()->width() < 760).side;
-  const QMargins wanted(side, topInset_, side, 0);
+  // Unwrapped, long lines run on to the window's edge rather than stopping
+  // short at the reading column's.
+  const bool wrap = lineWrapMode() != QPlainTextEdit::NoWrap;
+  const QMargins wanted(side, topInset_, wrap ? side : 0, 0);
   if (wanted == viewportMargins()) return;
   setViewportMargins(wanted.left(), wanted.top(), wanted.right(), wanted.bottom());
 }

@@ -411,6 +411,17 @@ inline QString verticalScrollBarCss(bool zeroBorder = false) {
       .arg(rgbaCss(scrollbarThumb()), rgbaCss(scrollbarThumbHover()), borderDecl);
 }
 
+// The horizontal counterpart, for the source view with line wrapping off.
+inline QString horizontalScrollBarCss() {
+  return QStringLiteral(
+             "QScrollBar:horizontal { height: 10px; background: transparent; margin: 0; border: 0; }"
+             "QScrollBar::handle:horizontal { background: %1; margin: 5px 0 1px 0; border-radius: 2px; min-width: 32px; }"
+             "QScrollBar::handle:horizontal:hover { background: %2; }"
+             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: 0; background: transparent; }"
+             "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; border: 0; }")
+      .arg(rgbaCss(scrollbarThumb()), rgbaCss(scrollbarThumbHover()));
+}
+
 template <typename Receiver, typename Slot>
 inline void onColorSchemeChanged(Receiver* receiver, Slot&& slot) {
   if (auto* hints = QGuiApplication::styleHints()) {
