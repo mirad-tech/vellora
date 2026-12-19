@@ -627,6 +627,34 @@ Move anyway?</translation>
         <translation>Move File</translation>
     </message>
     <message>
+        <source>移动文件夹</source>
+        <translation>Move Folder</translation>
+    </message>
+    <message>
+        <source>移动</source>
+        <translation>Move</translation>
+    </message>
+    <message>
+        <source>要把“%1”移到“%2”吗？</source>
+        <translation>Move “%1” to “%2”?</translation>
+    </message>
+    <message>
+        <source>要把文件夹“%1”移到“%2”吗？</source>
+        <translation>Move the folder “%1” to “%2”?</translation>
+    </message>
+    <message>
+        <source>可以在设置里关闭移动前的确认。</source>
+        <translation>You can turn off this confirmation in Settings.</translation>
+    </message>
+    <message>
+        <source>移动文件和文件夹前确认</source>
+        <translation>Confirm before moving files and folders</translation>
+    </message>
+    <message>
+        <source>在侧边栏拖动文件或文件夹时，先确认一次再移动。</source>
+        <translation>When you drag a file or folder in the sidebar, you&apos;ll be asked before it moves.</translation>
+    </message>
+    <message>
         <source>窄</source>
         <translation>Narrow</translation>
     </message>
@@ -951,8 +979,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Reset All Settings</translation>
     </message>
     <message>
-        <source>打开与删除</source>
-        <translation>Opening and deleting</translation>
+        <source>打开、移动与删除</source>
+        <translation>Opening, moving and deleting</translation>
     </message>
     <message>
         <source>打开文档时使用的视图。</source>

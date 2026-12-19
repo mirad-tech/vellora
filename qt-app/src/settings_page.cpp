@@ -1563,7 +1563,7 @@ void SettingsPage::buildEditing() {
              {ui::tr("询问"), ui::tr("自动重新加载")}, "externalChangeChoice",
              &app_settings::Preferences::externalChange);
 
-  card = section(body, layout, ui::tr("打开与删除"));
+  card = section(body, layout, ui::tr("打开、移动与删除"));
   addEnumRow(card, ui::tr("默认查看方式"), QStringLiteral(" "),
              {ui::tr("文档"), ui::tr("源码"), ui::tr("记住上次")},
              "defaultViewChoice", &app_settings::Preferences::defaultView,
@@ -1571,6 +1571,8 @@ void SettingsPage::buildEditing() {
   addToggleRow(card, ui::trTrash("删除文件时移到回收站"), QStringLiteral(" "),
                "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
                [this] { refreshEditingDescriptions(); }, &trashHint_);
+  addToggleRow(card, ui::tr("移动文件和文件夹前确认"), ui::tr("在侧边栏拖动文件或文件夹时，先确认一次再移动。"),
+               "confirmMoveToggle", &app_settings::Preferences::confirmMove);
 
   card = section(body, layout, ui::tr("源码视图"));
   addEnumRow(card, ui::tr("Tab 宽度"), ui::tr("一个制表符显示为几个空格的宽度"),

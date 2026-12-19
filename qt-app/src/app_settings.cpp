@@ -131,6 +131,7 @@ const QString kAutoSaveDelayKey = QStringLiteral("editing/autoSaveDelay");
 const QString kExternalChangeKey = QStringLiteral("editing/externalChange");
 const QString kDefaultViewKey = QStringLiteral("editing/defaultView");
 const QString kMoveToTrashKey = QStringLiteral("editing/moveToTrash");
+const QString kConfirmMoveKey = QStringLiteral("editing/confirmMove");
 const QString kLastViewKey = QStringLiteral("session/lastView");
 const QString kShortcutsGroup = QStringLiteral("shortcuts");
 const QString kExportPaperKey = QStringLiteral("export/paper");
@@ -223,6 +224,7 @@ Preferences loadPreferences(const QSettings& settings) {
   if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
   else if (view == QStringLiteral("last")) preferences.defaultView = DefaultView::Remember;
   preferences.moveToTrash = settings.value(kMoveToTrashKey, true).toBool();
+  preferences.confirmMove = settings.value(kConfirmMoveKey, true).toBool();
   if (settings.value(kExportPaperKey).toString() == QStringLiteral("letter")) preferences.exportPaper = ExportPaper::Letter;
   const QString margin = settings.value(kExportMarginKey).toString();
   if (margin == QStringLiteral("narrow")) preferences.exportMargin = ExportMargin::Narrow;
@@ -276,6 +278,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
         preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));
   store(kMoveToTrashKey, preferences.moveToTrash == defaults.moveToTrash, false);
+  store(kConfirmMoveKey, preferences.confirmMove == defaults.confirmMove, false);
   store(kExportPaperKey, preferences.exportPaper == defaults.exportPaper, QStringLiteral("letter"));
   store(kExportMarginKey, preferences.exportMargin == defaults.exportMargin,
         preferences.exportMargin == ExportMargin::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));

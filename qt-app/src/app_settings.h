@@ -100,6 +100,8 @@ struct Preferences {
   DefaultView defaultView = DefaultView::Document;
   // Off: deleting from the file panel removes permanently (after asking).
   bool moveToTrash = true;
+  // Ask before an entry dragged in the file panel moves. Off: it moves at once.
+  bool confirmMove = true;
   // Shortcut changes only: action id -> combination ("" = none). See shortcuts.h.
   QMap<QString, QString> shortcuts;
   // Export defaults. Off: an exported HTML file links its local images by
@@ -123,7 +125,7 @@ struct Preferences {
            restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
            showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
-           defaultView == other.defaultView && moveToTrash == other.moveToTrash &&
+           defaultView == other.defaultView && moveToTrash == other.moveToTrash && confirmMove == other.confirmMove &&
            shortcuts == other.shortcuts && exportPaper == other.exportPaper &&
            exportMargin == other.exportMargin && exportEmbedImages == other.exportEmbedImages &&
            exportPrintLight == other.exportPrintLight && lineSpacing == other.lineSpacing &&
