@@ -23,7 +23,9 @@
 #include <QMenu>
 #include <QPainter>
 #include <QAction>
+#include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShowEvent>
 #include <QScrollBar>
 #include <QSortFilterProxyModel>
@@ -53,6 +55,8 @@ namespace {
 constexpr int kRowHeight = 30;
 constexpr int kIconInset = 4;
 constexpr int kTextInset = kIconInset + 16 + 6;
+// The tree's indentation, and how far a section's entries sit in from its folder.
+constexpr int kSectionIndent = 14;
 constexpr int kGlyphFolder = 0;
 constexpr int kGlyphFolderOpen = 1;
 constexpr int kGlyphFile = 2;
@@ -129,21 +133,26 @@ class FileTreeDelegate final : public QStyledItemDelegate {
     painter->setFont(font);
     const QFontMetrics metrics(font);
     const bool dot = current && panel_->isCurrentDirty();
+    // A hovered folder shows its own "new document" button at the right.
+    const QRect add = directory ? panel_->addButtonRect(index) : QRect();
+    if (add.isValid()) panel_->addIcon().paint(painter, add.adjusted(5, 5, -5, -5));
     const int left = row.left() + kTextInset;
-    const QRect text(left, row.top(), qMax(0, row.right() - left - (dot ? 16 : 4)), row.height());
+    const int right = add.isValid() ? add.left() - 2 : row.right() - (dot ? 16 : 4);
+    const QRect text(left, row.top(), qMax(0, right - left), row.height());
     const QString name = index.data(Qt::DisplayRole).toString();
     const int split = directory ? -1 : name.lastIndexOf(QLatin1Char('.'));
+    // One baseline for the name and its extension: centring each part on its
+    // own puts a Chinese name (a fallback font) and ".md" at different heights.
+    const qreal baseline = text.top() + (text.height() + metrics.ascent() - metrics.descent()) / 2.0;
     if (split > 0 && metrics.horizontalAdvance(name) <= text.width()) {
       const QString base = name.left(split);
       painter->setPen(theme::text());
-      painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter, base);
+      painter->drawText(QPointF(text.left(), baseline), base);
       painter->setPen(theme::faint());
-      painter->drawText(text.adjusted(metrics.horizontalAdvance(base), 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                        name.mid(split));
+      painter->drawText(QPointF(text.left() + metrics.horizontalAdvance(base), baseline), name.mid(split));
     } else {
       painter->setPen(theme::text());
-      painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter,
-                        metrics.elidedText(name, Qt::ElideMiddle, text.width()));
+      painter->drawText(QPointF(text.left(), baseline), metrics.elidedText(name, Qt::ElideMiddle, text.width()));
     }
     if (dot) {
       painter->setPen(Qt::NoPen);
@@ -201,6 +210,16 @@ class FileTreeView final : public QTreeView {
       painter->restore();
     }
     QTreeView::drawRow(painter, option, index);
+  }
+
+  // A folder's arrow, drawn here so it is the same solid triangle as a
+  // sidebar folder's own caret on every level.
+  void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+    if (!panel_->isDirectory(index)) return;
+    const int column = indentation();
+    const QRect cell(rect.right() + 1 - column, rect.top(), column, rect.height());
+    const QRect icon(cell.left() + (cell.width() - 12) / 2, cell.top() + (cell.height() - 12) / 2, 12, 12);
+    panel_->chevron(isExpanded(index)).paint(painter, icon);
   }
 
   void currentChanged(const QModelIndex& current, const QModelIndex& previous) override {
@@ -373,10 +392,22 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   auto* layout = zeroLayout<QVBoxLayout>(this, 4);
 
   auto* header = new QWidget(this);
+  header_ = header;
   header->setFixedHeight(32);
   auto* headerLayout = new QHBoxLayout(header);
   headerLayout->setContentsMargins(8, 0, 12, 0);
   headerLayout->setSpacing(2);
+  caretButton_ = makeIconButton(header, ui::tr("折叠"), 20, 12);
+  caretButton_->setObjectName(QStringLiteral("fileTreeCaret"));
+  caretButton_->hide();
+  headerLayout->addWidget(caretButton_);
+  // A section's folder icon: the root reads as the tree's first level.
+  folderIcon_ = new QLabel(header);
+  folderIcon_->setObjectName(QStringLiteral("fileTreeFolderIcon"));
+  folderIcon_->setFixedSize(18, 16);
+  folderIcon_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  folderIcon_->hide();
+  headerLayout->addWidget(folderIcon_);
   titleLabel_ = new ElidedLabel(ui::tr("文件"), header);
   titleLabel_->setObjectName(QStringLiteral("fileTreeTitle"));
   titleLabel_->setTextFormat(Qt::PlainText);
@@ -393,7 +424,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   tree_->setObjectName(QStringLiteral("fileTree"));
   tree_->setAccessibleName(ui::tr("文件列表"));
   tree_->setHeaderHidden(true);
-  tree_->setIndentation(14);
+  tree_->setIndentation(kSectionIndent);
   tree_->setUniformRowHeights(true);
   tree_->setAnimated(false);
   tree_->setExpandsOnDoubleClick(false);
@@ -406,6 +437,7 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   tree_->setItemDelegate(new FileTreeDelegate(this));
   tree_->installEventFilter(this);
   tree_->viewport()->installEventFilter(this);
+  tree_->viewport()->setMouseTracking(true);
   layout->addWidget(tree_, 1);
 
   empty_ = new QWidget(this);
@@ -430,6 +462,22 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   connect(newButton_, &QToolButton::clicked, this, [this] {
     emit newFileRequested(targetDirectory(tree_->currentIndex()));
   });
+  connect(caretButton_, &QToolButton::clicked, this, [this] { setCollapsed(!collapsed_); });
+  header->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(header, &QWidget::customContextMenuRequested, this, [this, header](const QPoint& position) {
+    if (section_) emit sectionMenuRequested(header->mapToGlobal(position));
+  });
+  titleLabel_->installEventFilter(this);
+  header->installEventFilter(this);
+  {
+    // A section's "new document" button shows only while the mouse is over
+    // its folder's row; its place is kept so the name does not shift.
+    QSizePolicy policy = newButton_->sizePolicy();
+    policy.setRetainSizeWhenHidden(true);
+    newButton_->setSizePolicy(policy);
+  }
+  connect(tree_, &QTreeView::expanded, this, &FileTreePanel::scheduleFit);
+  connect(tree_, &QTreeView::collapsed, this, &FileTreePanel::scheduleFit);
   connect(folderButton_, &QToolButton::clicked, this, &FileTreePanel::openFolderRequested);
   connect(emptyButton_, &QPushButton::clicked, this, &FileTreePanel::openFolderRequested);
   connect(collapseButton_, &QToolButton::clicked, this, [this] {
@@ -471,6 +519,8 @@ void FileTreePanel::applyTheme() {
       QStringLiteral(
           "#fileTreePanel { background: transparent; border: 0; }"
           "QLabel#fileTreeTitle { color: %1; font-size: 12px; }"
+          "QLabel#fileTreeTitle[section=\"true\"] { color: %3; font-weight: 600; }"
+          "QLabel#fileTreeTitle[temporary=\"true\"] { font-style: italic; }"
           "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
           "QLabel#fileTreeEmptyHint { color: %5; font-size: 12px; }"
           "#fileTreePanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
@@ -479,30 +529,68 @@ void FileTreePanel::applyTheme() {
           "#fileTreePanel QPushButton:focus { outline: 0; }"
           "QTreeView { background: transparent; border: 0; outline: 0; show-decoration-selected: 0;"
           "  selection-background-color: transparent; }"
+          // A section's entries sit one level in from its folder.
+          "QTreeView#fileTree[section=\"true\"] { padding-left: %8px; }"
           "QTreeView::item { border: 0; }"
           "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"
           "QLineEdit#fileTreeRenameEditor { border: 1px solid transparent; border-radius: 6px; padding: 0 5px;"
           "  background: %2; color: %3; font-size: 13px; selection-background-color: %4; selection-color: %3; }")
           .arg(theme::muted().name(), theme::raised().name(), theme::text().name(),
                theme::selectionBg().name(), theme::faint().name(),
-               theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
+               theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())).arg(kSectionIndent) +
       chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
                              QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
       theme::verticalScrollBarCss(true));
   newButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M10 4.5v11M4.5 10h11'/>"), theme::muted()));
+  addIcon_ = newButton_->icon();
   folderButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted()));
   collapseButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"), theme::muted()));
+  // Small solid triangles, like the platform's tree arrows.
+  const QString fill = theme::muted().name();
+  chevrons_[0] = chromeStrokeIcon(QStringLiteral("<path d='M7.5 5.5l5 4.5-5 4.5z' fill='%1' stroke-width='1'/>").arg(fill),
+                                  theme::muted());
+  chevrons_[1] = chromeStrokeIcon(QStringLiteral("<path d='M5.5 7.5l4.5 5 4.5-5z' fill='%1' stroke-width='1'/>").arg(fill),
+                                  theme::muted());
+  caretButton_->setIcon(chevron(!collapsed_));
   glyphs_[kGlyphFolder] = chromeStrokeIcon(QString::fromLatin1(kFolderSvg), theme::muted());
   glyphs_[kGlyphFolderOpen] = chromeStrokeIcon(QString::fromLatin1(kFolderOpenSvg), theme::muted());
   glyphs_[kGlyphFile] = chromeStrokeIcon(QString::fromLatin1(kFileSvg), theme::faint());
+  folderIcon_->setPixmap(glyphs_[collapsed_ ? kGlyphFolder : kGlyphFolderOpen].pixmap(QSize(16, 16), devicePixelRatioF()));
   tree_->viewport()->update();
   update();
 }
 
 const QIcon& FileTreePanel::glyph(int kind) const { return glyphs_[qBound(0, kind, 2)]; }
 
+const QIcon& FileTreePanel::chevron(bool open) const { return chevrons_[open ? 1 : 0]; }
+
+const QIcon& FileTreePanel::addIcon() const { return addIcon_; }
+
+void FileTreePanel::clearHover() {
+  if (headerHovered_) {
+    headerHovered_ = false;
+    newButton_->setVisible(!rootPath_.isEmpty() && !section_);
+  }
+  if (hoveredRow_.isValid()) {
+    hoveredRow_ = QPersistentModelIndex();
+    tree_->viewport()->update();
+  }
+}
+
+QRect FileTreePanel::addButtonRect(const QModelIndex& index) const {
+  // Only on the folder under the mouse, and only in a sidebar section: the
+  // same 24 px button as the section's own, in the same column.
+  if (!section_ || !index.isValid() || !isDirectory(index)) return {};
+  if (!hoveredRow_.isValid() || QModelIndex(hoveredRow_) != index.siblingAtColumn(0)) return {};
+  const QRect item = tree_->visualRect(index);
+  const QPoint headerButton = tree_->viewport()->mapFromGlobal(newButton_->mapToGlobal(QPoint(0, 0)));
+  return QRect(headerButton.x(), item.top() + (item.height() - 24) / 2, 24, 24);
+}
+
 void FileTreePanel::focusTree() {
   if (rootPath_.isEmpty()) emptyButton_->setFocus(Qt::OtherFocusReason);
+  // A folded section keeps the fold the user chose: its caret takes focus.
+  else if (section_ && collapsed_) caretButton_->setFocus(Qt::OtherFocusReason);
   else tree_->setFocus(Qt::OtherFocusReason);
 }
 
@@ -520,10 +608,96 @@ void FileTreePanel::refreshHeader() {
     titleLabel_->setText(ui::tr("文件"));
     titleLabel_->setToolTip(QString());
   }
-  newButton_->setVisible(open);
-  collapseButton_->setVisible(open);
-  tree_->setVisible(open);
-  empty_->setVisible(!open);
+  newButton_->setVisible(open && (!section_ || headerHovered_));
+  collapseButton_->setVisible(open && !section_);
+  folderButton_->setVisible(!section_);
+  caretButton_->setVisible(section_);
+  folderIcon_->setVisible(section_);
+  tree_->setVisible(open && !(section_ && collapsed_));
+  empty_->setVisible(!open && !section_);
+  if (section_ && temporary_)
+    titleLabel_->setToolTip(QDir::toNativeSeparators(rootPath_) + QLatin1Char('\n') + ui::tr("临时显示：右键可保留在侧边栏。"));
+  scheduleFit();
+}
+
+// ---------------------------------------------------------------- section
+
+void FileTreePanel::setSectionMode(bool section) {
+  if (section_ == section) return;
+  section_ = section;
+  titleLabel_->setProperty("section", section);
+  tree_->setProperty("section", section);
+  // A section's header is laid out like a first-level row of the tree: the
+  // caret where the tree's arrows are, the folder icon and name after it, and
+  // the entries one level in (kSectionIndent) below.
+  if (auto* headerLayout = qobject_cast<QHBoxLayout*>(header_->layout())) {
+    headerLayout->setContentsMargins(section ? 0 : 8, 0, 12, 0);
+  }
+  caretButton_->setFixedWidth(section ? kSectionIndent : 20);
+  // Caret, spacing, the 18 px icon slot and spacing before the name: the name
+  // then starts where a first-level row's name does (indentation + kTextInset).
+  titleLabel_->setContentsMargins(section ? kSectionIndent + kTextInset - (kSectionIndent + 2 + 18 + 2) : 0, 0, 0, 0);
+  tree_->setVerticalScrollBarPolicy(section ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+  if (section) {
+    tree_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    static_cast<QBoxLayout*>(layout())->setStretchFactor(tree_, 0);
+    titleLabel_->setCursor(Qt::PointingHandCursor);
+  }
+  applyTheme();
+  refreshHeader();
+}
+
+void FileTreePanel::setCollapsed(bool collapsed) {
+  if (collapsed_ == collapsed) return;
+  collapsed_ = collapsed;
+  caretButton_->setAccessibleName(collapsed ? ui::tr("展开") : ui::tr("折叠"));
+  caretButton_->setToolTip(caretButton_->accessibleName());
+  if (collapsed) cancelRename();
+  applyTheme();
+  refreshHeader();
+  emit contentHeightChanged();
+}
+
+void FileTreePanel::setTemporary(bool temporary) {
+  temporary_ = temporary;
+  titleLabel_->setProperty("temporary", temporary);
+  applyTheme();
+  refreshHeader();
+}
+
+void FileTreePanel::scheduleFit() {
+  if (!section_ || fitQueued_) return;
+  fitQueued_ = true;
+  QTimer::singleShot(0, this, &FileTreePanel::fitHeight);
+}
+
+void FileTreePanel::fitHeight() {
+  fitQueued_ = false;
+  if (!section_) return;
+  int rows = 0;
+  int rowHeight = 30;
+  if (tree_->model()) {
+    QModelIndex index = tree_->model()->index(0, 0, tree_->rootIndex());
+    if (index.isValid()) rowHeight = qMax(1, tree_->visualRect(index).height() > 0 ? tree_->visualRect(index).height()
+                                                                                   : tree_->sizeHintForRow(0));
+    for (; index.isValid(); index = tree_->indexBelow(index)) ++rows;
+  }
+  const int height = qMax(rowHeight, rows * rowHeight) + 4;
+  if (tree_->height() != height || tree_->minimumHeight() != height) {
+    tree_->setFixedHeight(height);
+    emit contentHeightChanged();
+  }
+}
+
+void FileTreePanel::showRow(const QModelIndex& index) {
+  if (!section_ || !index.isValid()) return;
+  // Just unfolded or grown: the sidebar lays the sections out again first, or
+  // the row would be placed where it was before. Each pass lays out one level
+  // (tree, section, list of sections, scroll area) and asks the next.
+  for (int level = 0; level < 4; ++level) QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+  const QRect rect = tree_->visualRect(index);
+  if (rect.isEmpty()) return;
+  emit rowShown(QRect(tree_->viewport()->mapTo(this, rect.topLeft()), rect.size()));
 }
 
 // ---------------------------------------------------------------- model
@@ -581,13 +755,31 @@ void FileTreePanel::rebuildModel() {
     if (pendingScroll_ >= 0 && samePath(path, rootPath_)) {
       tree_->verticalScrollBar()->setValue(std::exchange(pendingScroll_, -1));
     }
+    // Folders open before the listing was released come back as their
+    // parents are listed again.
+    if (!expanded_.isEmpty()) restoreExpanded();
     positionRenameEditor();
   });
   connect(proxy_, &QAbstractItemModel::rowsInserted, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
   connect(proxy_, &QAbstractItemModel::rowsRemoved, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
   connect(proxy_, &QAbstractItemModel::layoutChanged, this, &FileTreePanel::positionRenameEditor, Qt::QueuedConnection);
+  connect(proxy_, &QAbstractItemModel::rowsInserted, this, &FileTreePanel::scheduleFit);
+  connect(proxy_, &QAbstractItemModel::rowsRemoved, this, &FileTreePanel::scheduleFit);
+  connect(proxy_, &QAbstractItemModel::layoutChanged, this, &FileTreePanel::scheduleFit);
+  connect(proxy_, &QAbstractItemModel::modelReset, this, &FileTreePanel::scheduleFit);
+  connect(tree_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+          [this](const QModelIndex& current) {
+            // Keyboard moves in the list; a reveal shows its row itself.
+            if (tree_->hasFocus()) QTimer::singleShot(0, this, [this, current = QPersistentModelIndex(current)] {
+              if (tree_->hasFocus()) showRow(current);
+            });
+          });
+  scheduleFit();
   restoreExpanded();
-  if (revealPending_.isEmpty() && isInside(currentFile_, rootPath_)) revealPending_ = currentFile_;
+  // Returning from a suspended listing keeps the user's scroll place unless
+  // another file was explicitly revealed meanwhile.
+  if (revealPending_.isEmpty() && pendingScroll_ < 0 && isInside(currentFile_, rootPath_))
+    revealPending_ = currentFile_;
   applyReveal();
 }
 
@@ -596,8 +788,12 @@ void FileTreePanel::restoreExpanded() {
   std::sort(paths.begin(), paths.end(), [](const QString& a, const QString& b) { return a.size() < b.size(); });
   for (const QString& path : paths) {
     const QModelIndex index = indexForPath(path);
-    if (index.isValid() && isDirectory(index)) tree_->expand(index);
-    else expanded_.remove(path);
+    if (index.isValid() && isDirectory(index)) {
+      if (!tree_->isExpanded(index)) tree_->expand(index);
+    } else if (!QFileInfo(path).isDir()) {
+      // Gone from disk. One not listed yet stays until its parent is.
+      expanded_.remove(path);
+    }
   }
 }
 
@@ -706,7 +902,9 @@ void FileTreePanel::revealFile(const QString& path) {
   if (file.isEmpty()) return;
   // Opened from elsewhere (Ctrl+O, a drop, a link, another window): the panel
   // follows the document to its folder, so it is always listed.
-  if (rootPath_.isEmpty() || !isUnderRoot(file)) setRootPath(QFileInfo(file).absolutePath());
+  if (!section_ && (rootPath_.isEmpty() || !isUnderRoot(file))) setRootPath(QFileInfo(file).absolutePath());
+  // A folded section opens now, not only once its listing has arrived.
+  if (section_) setCollapsed(false);
   revealPending_ = file;
   applyReveal();
 }
@@ -720,6 +918,11 @@ void FileTreePanel::applyReveal() {
     if (index.isValid()) {
       tree_->setCurrentIndex(index);
       tree_->scrollTo(index);
+      if (section_) {
+        setCollapsed(false);
+        fitHeight();
+        showRow(index);
+      }
     }
   });
 }
@@ -754,7 +957,7 @@ QString FileTreePanel::moveMimeType() { return QStringLiteral("application/x-vel
 
 bool FileTreePanel::canMoveInto(const QString& path, const QString& directory) const {
   if (path.isEmpty() || directory.isEmpty() || rootPath_.isEmpty()) return false;
-  if (!isInside(path, rootPath_)) return false;
+  if (!isInside(path, rootPath_) && !(acceptsForeign && acceptsForeign(path))) return false;
   if (!samePath(directory, rootPath_) && !isInside(directory, rootPath_)) return false;
   if (samePath(QFileInfo(path).absolutePath(), directory)) return false;
   return !samePath(path, directory) && !isInside(directory, path);
@@ -797,7 +1000,44 @@ void FileTreePanel::showContextMenu(const QPoint& position) {
 }
 
 bool FileTreePanel::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == header_ && (event->type() == QEvent::Enter || event->type() == QEvent::Leave)) {
+    const bool hovered = event->type() == QEvent::Enter;
+    if (hovered != headerHovered_) {
+      headerHovered_ = hovered;
+      newButton_->setVisible(!rootPath_.isEmpty() && (!section_ || headerHovered_));
+    }
+    return QFrame::eventFilter(watched, event);
+  }
+  if (watched == titleLabel_) {
+    if (section_ && event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+      setCollapsed(!collapsed_);
+      return true;
+    }
+    return QFrame::eventFilter(watched, event);
+  }
   if (watched == tree_->viewport()) {
+    const QEvent::Type type = event->type();
+    if (type == QEvent::MouseMove || type == QEvent::HoverMove || type == QEvent::Leave || type == QEvent::HoverLeave) {
+      QModelIndex row;
+      if (type == QEvent::MouseMove)
+        row = tree_->indexAt(static_cast<QMouseEvent*>(event)->position().toPoint()).siblingAtColumn(0);
+      else if (type == QEvent::HoverMove)
+        row = tree_->indexAt(static_cast<QHoverEvent*>(event)->position().toPoint()).siblingAtColumn(0);
+      if (QModelIndex(hoveredRow_) != row) {
+        hoveredRow_ = row;
+        tree_->viewport()->update();
+      }
+    }
+    if (event->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+      const auto* mouse = static_cast<const QMouseEvent*>(event);
+      const QModelIndex index = tree_->indexAt(mouse->pos());
+      if (addButtonRect(index).contains(mouse->pos())) {
+        // A new document in this folder, as the context menu's "New" does.
+        emit newFileRequested(pathForIndex(index));
+        return true;
+      }
+    }
     if (event->type() == QEvent::MouseButtonPress) {
       const auto* mouse = static_cast<const QMouseEvent*>(event);
       const QModelIndex index = tree_->indexAt(mouse->pos());
@@ -848,6 +1088,8 @@ void FileTreePanel::beginRename(const QString& path) {
   pendingRename_ = expandedPath(path);
   renameAttempts_ = 0;
   if (pendingRename_.isEmpty()) return;
+  // The field needs its row on screen: a folded section opens first.
+  if (section_) setCollapsed(false);
   renameTimer_.start();
   tryBeginRename();
 }
@@ -857,12 +1099,14 @@ void FileTreePanel::tryBeginRename() {
   // The model lists a new or renamed entry asynchronously; give up after ~3 s.
   if (++renameAttempts_ > 60) { pendingRename_.clear(); renameTimer_.stop(); return; }
   const QModelIndex index = indexForPath(pendingRename_);
-  if (!index.isValid() || !isVisible()) return;
+  if (!index.isValid() || !tree_->isVisible()) return;
   expandAncestors(pendingRename_);
   tree_->scrollTo(index);
   const QRect rect = tree_->visualRect(index);
   if (!rect.isValid() || rect.isEmpty()) return;
   renameTimer_.stop();
+  // In the sidebar's scrolled list of folders, the row is brought into view.
+  showRow(index);
   openRenameEditor(index, std::exchange(pendingRename_, QString()));
 }
 
@@ -971,10 +1215,10 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   layout->addWidget(header);
 
   stack_ = new QStackedWidget(this);
-  files_ = new FileTreePanel(stack_);
+  roots_ = new RootsPanel(stack_);
   outline_ = new OutlinePanel(stack_);
   outline_->setEmbedded(true);
-  stack_->addWidget(files_);
+  stack_->addWidget(roots_);
   stack_->addWidget(outline_);
   layout->addWidget(stack_, 1);
 
@@ -983,6 +1227,10 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   applyTheme();
   theme::onColorSchemeChanged(this, &SidePanel::applyTheme);
   refreshTabs();
+}
+
+FileTreePanel* SidePanel::files() const {
+  return roots_->panels().isEmpty() ? nullptr : roots_->panels().first();
 }
 
 SidePanel::Tab SidePanel::currentTab() const {
@@ -1003,7 +1251,7 @@ void SidePanel::setOutlineAvailable(bool available) {
 void SidePanel::showTab(Tab tab) {
   const Tab shown = tab == Outline && outlineAvailable_ ? Outline : Files;
   const bool changed = currentTab() != shown;
-  stack_->setCurrentWidget(shown == Outline ? static_cast<QWidget*>(outline_) : files_);
+  stack_->setCurrentWidget(shown == Outline ? static_cast<QWidget*>(outline_) : roots_);
   refreshTabs();
   if (changed) emit currentTabChanged(shown);
 }
@@ -1015,7 +1263,7 @@ void SidePanel::refreshTabs() {
 }
 
 void SidePanel::focusCurrent() {
-  if (currentTab() == Files) files_->focusTree();
+  if (currentTab() == Files) roots_->focusTree();
   else outlineTab_->setFocus(Qt::OtherFocusReason);
 }
 
@@ -1051,4 +1299,486 @@ void SidePanel::applyTheme() {
       chromeGhostButtonStyle(QStringLiteral("QToolButton#sideClose"), 6));
   closeButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
   update();
+}
+
+// ---------------------------------------------------------------- folders
+
+RootsPanel::RootsPanel(QWidget* parent) : QFrame(parent) {
+  setObjectName(QStringLiteral("rootsPanel"));
+  setAccessibleName(ui::tr("文件"));
+  setAttribute(Qt::WA_StyledBackground, true);
+  auto* layout = zeroLayout<QVBoxLayout>(this, 4);
+
+  auto* header = new QWidget(this);
+  header->setFixedHeight(32);
+  auto* headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(8, 0, 12, 0);
+  headerLayout->setSpacing(2);
+  titleLabel_ = new QLabel(ui::tr("文件夹"), header);
+  titleLabel_->setObjectName(QStringLiteral("rootsTitle"));
+  headerLayout->addWidget(titleLabel_, 1);
+  addButton_ = makeIconButton(header, ui::tr("添加文件夹"), 24, 14);
+  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), 24, 14);
+  headerLayout->addWidget(addButton_);
+  headerLayout->addWidget(collapseButton_);
+  layout->addWidget(header);
+
+  scroll_ = new QScrollArea(this);
+  scroll_->setObjectName(QStringLiteral("rootsScroll"));
+  scroll_->setFrameShape(QFrame::NoFrame);
+  scroll_->setWidgetResizable(true);
+  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll_->viewport()->setAutoFillBackground(false);
+  list_ = new QWidget(scroll_);
+  list_->setObjectName(QStringLiteral("rootsList"));
+  list_->setAutoFillBackground(false);
+  listLayout_ = new QVBoxLayout(list_);
+  listLayout_->setContentsMargins(0, 0, 0, 8);
+  listLayout_->setSpacing(6);
+  listLayout_->addStretch(1);
+  scroll_->setWidget(list_);
+  layout->addWidget(scroll_, 1);
+
+  empty_ = new QWidget(this);
+  auto* emptyLayout = new QVBoxLayout(empty_);
+  emptyLayout->setContentsMargins(8, 8, 12, 8);
+  emptyLayout->setSpacing(10);
+  emptyLabel_ = new QLabel(ui::tr("还没有打开文件夹。"), empty_);
+  emptyLabel_->setObjectName(QStringLiteral("fileTreeEmptyLabel"));
+  emptyLabel_->setWordWrap(true);
+  emptyButton_ = new QPushButton(ui::tr("添加文件夹"), empty_);
+  emptyButton_->setCursor(Qt::PointingHandCursor);
+  emptyButton_->setFixedHeight(32);
+  emptyHint_ = new QLabel(ui::tr("可以添加多个文件夹，也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。"), empty_);
+  emptyHint_->setObjectName(QStringLiteral("fileTreeEmptyHint"));
+  emptyHint_->setWordWrap(true);
+  emptyLayout->addWidget(emptyLabel_);
+  emptyLayout->addWidget(emptyButton_, 0, Qt::AlignLeft);
+  emptyLayout->addWidget(emptyHint_);
+  emptyLayout->addStretch(1);
+  layout->addWidget(empty_, 1);
+
+  connect(addButton_, &QToolButton::clicked, this, &RootsPanel::addFolderRequested);
+  connect(emptyButton_, &QPushButton::clicked, this, &RootsPanel::addFolderRequested);
+  connect(collapseButton_, &QToolButton::clicked, this, &RootsPanel::collapseAll);
+  connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, &RootsPanel::restoreScroll);
+  connect(scroll_->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this] { pendingScroll_ = -1; });
+  // The rows moved under a still mouse: no folder's "+" stays on the wrong row.
+  connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+    for (FileTreePanel* panel : std::as_const(panels_)) panel->clearHover();
+  });
+  applyTheme();
+  theme::onColorSchemeChanged(this, &RootsPanel::applyTheme);
+  refreshEmpty();
+}
+
+void RootsPanel::applyTheme() {
+  setStyleSheet(
+      QStringLiteral(
+          "#rootsPanel { background: transparent; border: 0; }"
+          "QLabel#rootsTitle { color: %1; font-size: 12px; }"
+          "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
+          "QLabel#fileTreeEmptyHint { color: %2; font-size: 12px; }"
+          "#rootsPanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
+          "  background: %4; color: %3; font-size: 13px; }"
+          "#rootsPanel QPushButton:hover { background: %5; }"
+          "#rootsPanel QPushButton:focus { outline: 0; }"
+          "QScrollArea#rootsScroll, QWidget#rootsList { background: transparent; border: 0; }")
+          .arg(theme::muted().name(), theme::faint().name(), theme::text().name(),
+               theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
+      chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
+                             QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
+      theme::verticalScrollBarCss(true));
+  addButton_->setIcon(chromeStrokeIcon(
+      QStringLiteral("<path d='M2.5 5.5a1 1 0 0 1 1-1h4l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z'/>"
+                     "<path d='M10 9v5M7.5 11.5h5'/>"),
+      theme::muted()));
+  collapseButton_->setIcon(QIcon());  // drawn again in the new colours
+  refreshCollapseButton();
+}
+
+int RootsPanel::indexOfRoot(const QString& root) const {
+  for (int i = 0; i < panels_.size(); ++i)
+    if (FileTreePanel::samePath(panels_.at(i)->rootPath(), root)) return i;
+  return -1;
+}
+
+QStringList RootsPanel::roots() const {
+  QStringList list;
+  for (const FileTreePanel* panel : panels_) list << panel->rootPath();
+  return list;
+}
+
+QStringList RootsPanel::rememberedRoots() const {
+  QStringList list;
+  for (const FileTreePanel* panel : panels_)
+    if (!panel->isTemporary()) list << panel->rootPath();
+  return list;
+}
+
+QString RootsPanel::rootPath() const { return panels_.isEmpty() ? QString() : panels_.first()->rootPath(); }
+
+FileTreePanel* RootsPanel::panelFor(const QString& path) const {
+  FileTreePanel* best = nullptr;
+  const QString normal = FileTreePanel::normalizedPath(path);
+  for (FileTreePanel* panel : panels_) {
+    const QString root = panel->rootPath();
+    if (!FileTreePanel::samePath(normal, root) && !FileTreePanel::isInside(normal, root)) {
+      // Resolved once per folder, not on every call (drags ask on each move).
+      const QString resolved = panel->resolvedRootPath();
+      if (resolved.isEmpty() || (!FileTreePanel::samePath(normal, resolved) && !FileTreePanel::isInside(normal, resolved)))
+        continue;
+    }
+    if (!best || root.size() > best->rootPath().size()) best = panel;
+  }
+  return best;
+}
+
+FileTreePanel* RootsPanel::makePanel(const QString& root) {
+  auto* panel = new FileTreePanel(list_);
+  panel->setSectionMode(true);
+  panel->setRootPath(root);
+  panel->setCurrentFile(currentFile_, currentDirty_);
+  panel->acceptsForeign = [this, panel](const QString& path) {
+    FileTreePanel* owner = panelFor(path);
+    return owner && owner != panel;
+  };
+  connect(panel, &FileTreePanel::fileActivated, this, &RootsPanel::fileActivated);
+  connect(panel, &FileTreePanel::contentHeightChanged, this, &RootsPanel::refreshCollapseButton);
+  connect(panel, &FileTreePanel::openFolderRequested, this, &RootsPanel::addFolderRequested);
+  connect(panel, &FileTreePanel::newFileRequested, this, &RootsPanel::newFileRequested);
+  connect(panel, &FileTreePanel::renameRequested, this, &RootsPanel::renameRequested);
+  connect(panel, &FileTreePanel::deleteRequested, this, &RootsPanel::deleteRequested);
+  connect(panel, &FileTreePanel::moveRequested, this, &RootsPanel::moveRequested);
+  connect(panel, &FileTreePanel::sectionMenuRequested, this,
+          [this, panel](const QPoint& global) { showSectionMenu(panel, global); });
+  connect(panel, &FileTreePanel::rowShown, this, [this, panel](const QRect& rect) {
+    // A row the user should see wins over the position kept for a rename.
+    pendingScroll_ = -1;
+    const QPoint top = panel->mapTo(list_, rect.topLeft());
+    scroll_->ensureVisible(top.x(), top.y() + rect.height() / 2, 0, rect.height() / 2 + 4);
+  });
+  connect(panel, &FileTreePanel::rootPathChanged, this, [this, panel](const QString&) {
+    sectionsUpdated(!panel->isTemporary());
+  });
+  return panel;
+}
+
+namespace {
+// How a folder being added stands to one already in the sidebar, compared as
+// written and with links / junctions resolved, so an alias is caught too.
+enum class Relation { None, Same, Inside, Contains };
+
+Relation relationOf(const QString& root, const QString& rootResolved, const QString& existing) {
+  const QString existingResolved = FileTreePanel::normalizedPath(QFileInfo(existing).canonicalFilePath());
+  const auto same = [](const QString& a, const QString& b) { return !a.isEmpty() && FileTreePanel::samePath(a, b); };
+  if (same(root, existing) || same(rootResolved, existingResolved)) return Relation::Same;
+  if (FileTreePanel::isInside(root, existing) ||
+      (!rootResolved.isEmpty() && FileTreePanel::isInside(rootResolved, existingResolved)))
+    return Relation::Inside;
+  if (FileTreePanel::isInside(existing, root) ||
+      (!existingResolved.isEmpty() && FileTreePanel::isInside(existingResolved, rootResolved)))
+    return Relation::Contains;
+  return Relation::None;
+}
+}  // namespace
+
+RootsPanel::AddResult RootsPanel::addRoot(const QString& path, bool remembered, QString* other) {
+  const QString root = FileTreePanel::expandedPath(path);
+  if (root.isEmpty() || !QFileInfo(root).isDir()) return AddResult::Missing;
+  const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+  // Read only first: nothing is removed unless the folder is then added.
+  QList<FileTreePanel*> givingWay;
+  for (FileTreePanel* panel : std::as_const(panels_)) {
+    const QString existing = panel->rootPath();
+    const Relation relation = relationOf(root, resolved, existing);
+    if (relation == Relation::None) continue;
+    if (relation == Relation::Same) {
+      if (other) *other = existing;
+      if (remembered && panel->isTemporary()) keepRoot(existing);
+      return AddResult::Exists;
+    }
+    // A temporary folder gives way to the one around it, and to a folder
+    // inside it the user adds.
+    if (panel->isTemporary() && (relation == Relation::Contains || remembered)) {
+      givingWay << panel;
+      continue;
+    }
+    if (other) *other = existing;
+    return relation == Relation::Inside ? AddResult::Inside : AddResult::Contains;
+  }
+  // The next temporary folder takes the place of the last.
+  if (!remembered) {
+    for (FileTreePanel* panel : std::as_const(panels_))
+      if (panel->isTemporary() && !givingWay.contains(panel)) givingWay << panel;
+  }
+  for (FileTreePanel* panel : std::as_const(givingWay)) takeRoot(int(panels_.indexOf(panel)));
+  FileTreePanel* panel = makePanel(root);
+  panel->setTemporary(!remembered);
+  panels_.append(panel);
+  sectionsUpdated(remembered);
+  return AddResult::Added;
+}
+
+bool RootsPanel::takeRoot(int index) {
+  if (index < 0 || index >= panels_.size()) return false;
+  FileTreePanel* panel = panels_.takeAt(index);
+  const bool remembered = !panel->isTemporary();
+  panel->hide();
+  panel->deleteLater();
+  return remembered;
+}
+
+void RootsPanel::sectionsUpdated(bool rememberedChanged) {
+  relayout();
+  updateActiveRoot();
+  emit sectionsChanged();
+  if (rememberedChanged) emit rememberedRootsChanged();
+}
+
+void RootsPanel::removeRoot(const QString& root) {
+  const int index = indexOfRoot(root);
+  if (index < 0) return;
+  sectionsUpdated(takeRoot(index));
+}
+
+void RootsPanel::moveRoot(const QString& root, int delta) {
+  const int index = indexOfRoot(root);
+  const int target = index + delta;
+  if (index < 0 || target < 0 || target >= panels_.size()) return;
+  const QStringList before = rememberedRoots();
+  const bool firstMoves = index == 0 || target == 0;
+  panels_.move(index, target);
+  relayout();
+  // Without an open document the first folder is the active one.
+  if (firstMoves) updateActiveRoot();
+  if (rememberedRoots() != before) emit rememberedRootsChanged();
+}
+
+void RootsPanel::keepRoot(const QString& root) {
+  const int index = indexOfRoot(root);
+  if (index < 0 || !panels_.at(index)->isTemporary()) return;
+  panels_.at(index)->setTemporary(false);
+  emit rememberedRootsChanged();
+}
+
+void RootsPanel::setRoots(const QStringList& roots) {
+  for (FileTreePanel* panel : std::exchange(panels_, {})) {
+    panel->hide();
+    panel->deleteLater();
+  }
+  for (const QString& path : roots) {
+    const QString root = FileTreePanel::expandedPath(path);
+    if (root.isEmpty() || !QFileInfo(root).isDir()) continue;
+    // Saved by hand or by another version: the same rules as adding one.
+    const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+    const bool clash = std::any_of(panels_.cbegin(), panels_.cend(), [&](const FileTreePanel* panel) {
+      return relationOf(root, resolved, panel->rootPath()) != Relation::None;
+    });
+    if (!clash) panels_.append(makePanel(root));
+  }
+  sectionsUpdated(false);
+}
+
+void RootsPanel::relayout() {
+  for (int i = listLayout_->count() - 1; i >= 0; --i) {
+    QLayoutItem* item = listLayout_->itemAt(i);
+    if (item->widget()) listLayout_->removeItem(item), delete item;
+  }
+  for (int i = 0; i < panels_.size(); ++i) {
+    listLayout_->insertWidget(i, panels_.at(i));
+    panels_.at(i)->show();
+  }
+  refreshEmpty();
+}
+
+void RootsPanel::refreshEmpty() {
+  const bool none = panels_.isEmpty();
+  scroll_->setVisible(!none);
+  empty_->setVisible(none);
+  collapseButton_->setVisible(!none);
+  refreshCollapseButton();
+}
+
+void RootsPanel::updateActiveRoot() {
+  QString root;
+  if (FileTreePanel* panel = currentFile_.isEmpty() ? nullptr : panelFor(currentFile_)) root = panel->rootPath();
+  else if (!currentFile_.isEmpty()) root = QFileInfo(currentFile_).absolutePath();
+  else if (!panels_.isEmpty()) root = panels_.first()->rootPath();
+  if (root == activeRoot_) return;
+  activeRoot_ = root;
+  emit activeRootChanged(root);
+}
+
+void RootsPanel::revealFile(const QString& path) {
+  const QString file = FileTreePanel::expandedPath(path);
+  if (file.isEmpty()) return;
+  FileTreePanel* panel = panelFor(file);
+  if (!panel) {
+    // Opened from elsewhere (Ctrl+O, a drop, a link, another window): its
+    // folder shows too. The first folder of all is remembered; later ones are
+    // temporary until the user keeps them.
+    addRoot(QFileInfo(file).absolutePath(), panels_.isEmpty());
+    panel = panelFor(file);
+  }
+  if (!panel) {
+    // Its folder holds a sidebar folder, and sections never nest: no section
+    // lists it, and the temporary one, for a file no longer open, goes.
+    for (int i = int(panels_.size()) - 1; i >= 0; --i)
+      if (panels_.at(i)->isTemporary()) {
+        takeRoot(i);
+        sectionsUpdated(false);
+      }
+    return;
+  }
+  panel->revealFile(file);
+}
+
+void RootsPanel::setCurrentFile(const QString& path, bool dirty) {
+  currentFile_ = FileTreePanel::normalizedPath(path);
+  currentDirty_ = dirty;
+  for (FileTreePanel* panel : std::as_const(panels_)) panel->setCurrentFile(path, dirty);
+  updateActiveRoot();
+}
+
+void RootsPanel::showEvent(QShowEvent* event) {
+  QFrame::showEvent(event);
+  if (event->spontaneous()) return;
+  armScrollRestore();
+}
+
+void RootsPanel::hideEvent(QHideEvent* event) {
+  QFrame::hideEvent(event);
+  // A minimised window keeps its listing; only a real hide releases it.
+  if (event->spontaneous() || (window() && window()->isMinimized())) return;
+  rememberScroll();
+}
+
+void RootsPanel::rememberScroll() {
+  if (pendingScroll_ < 0) {
+    const int value = scroll_->verticalScrollBar()->value();
+    if (value > 0) pendingScroll_ = value;
+  }
+  ++scrollGeneration_;
+}
+
+void RootsPanel::armScrollRestore() {
+  if (pendingScroll_ < 0 || !isVisible()) return;
+  // Put back by restoreScroll() as the listings grow again; given up once
+  // they had time to (a folder now shorter never reaches the old position).
+  QTimer::singleShot(3000, this, [this, generation = ++scrollGeneration_] {
+    if (generation == scrollGeneration_) pendingScroll_ = -1;
+  });
+}
+
+void RootsPanel::suspendWatching() {
+  // Each listing goes and comes back shorter at first: keep the place in the
+  // sidebar too, not only in each (unscrolled) tree.
+  rememberScroll();
+  for (FileTreePanel* panel : std::as_const(panels_)) panel->suspendWatching();
+}
+
+void RootsPanel::resumeWatching(const QString& renamedFrom, const QString& renamedTo) {
+  for (FileTreePanel* panel : std::as_const(panels_)) panel->resumeWatching(renamedFrom, renamedTo);
+  armScrollRestore();
+}
+
+void RootsPanel::restoreScroll() {
+  QScrollBar* bar = scroll_->verticalScrollBar();
+  if (pendingScroll_ < 0 || bar->maximum() < pendingScroll_) return;
+  bar->setValue(std::exchange(pendingScroll_, -1));
+}
+
+void RootsPanel::beginRename(const QString& path) {
+  if (FileTreePanel* panel = panelFor(path)) panel->beginRename(path);
+}
+
+bool RootsPanel::isRenameEditor(const QWidget* widget) const {
+  if (!widget) return false;
+  for (const FileTreePanel* panel : panels_)
+    if (panel->renameEditor() == widget) return true;
+  return false;
+}
+
+void RootsPanel::focusTree() {
+  if (panels_.isEmpty()) { emptyButton_->setFocus(Qt::OtherFocusReason); return; }
+  FileTreePanel* panel = currentFile_.isEmpty() ? nullptr : panelFor(currentFile_);
+  (panel ? panel : panels_.first())->focusTree();
+}
+
+bool RootsPanel::allFolded() const {
+  if (panels_.isEmpty()) return false;
+  for (FileTreePanel* panel : std::as_const(panels_))
+    if (!panel->isCollapsed()) return false;
+  return true;
+}
+
+void RootsPanel::collapseAll() {
+  if (!allFolded()) {
+    // Remember which folders were open, so the same button can bring them
+    // back. What was open inside each folder stays with its section anyway.
+    foldSnapshot_.clear();
+    for (FileTreePanel* panel : std::as_const(panels_)) foldSnapshot_.insert(panel->rootPath(), panel->isCollapsed());
+    for (FileTreePanel* panel : std::as_const(panels_)) panel->setCollapsed(true);
+  } else {
+    // Back to how they were before folding all; a folder added since, or
+    // nothing to go back to, opens.
+    bool anyOpen = false;
+    for (FileTreePanel* panel : std::as_const(panels_)) {
+      const bool folded = foldSnapshot_.value(panel->rootPath(), false);
+      panel->setCollapsed(folded);
+      anyOpen = anyOpen || !folded;
+    }
+    if (!anyOpen)
+      for (FileTreePanel* panel : std::as_const(panels_)) panel->setCollapsed(false);
+    foldSnapshot_.clear();
+  }
+  refreshCollapseButton();
+}
+
+void RootsPanel::refreshCollapseButton() {
+  const bool expand = allFolded();
+  if (collapseButton_->property("expandAll").toBool() == expand && !collapseButton_->icon().isNull()) return;
+  collapseButton_->setProperty("expandAll", expand);
+  collapseButton_->setAccessibleName(expand ? ui::tr("全部展开") : ui::tr("全部折叠"));
+  collapseButton_->setToolTip(collapseButton_->accessibleName());
+  collapseButton_->setIcon(chromeStrokeIcon(expand ? QStringLiteral("<path d='M6 4l4 4 4-4M6 12l4 4 4-4'/>")
+                                                   : QStringLiteral("<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>"),
+                                            theme::muted()));
+}
+
+void RootsPanel::showSectionMenu(FileTreePanel* section, const QPoint& global) {
+  // The menu runs its own event loop: the section may be removed meanwhile.
+  const QPointer<FileTreePanel> panel(section);
+  const QString root = panel->rootPath();
+  const int index = int(panels_.indexOf(panel));
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("rootsMenu"));
+  menu.setToolTipsVisible(true);
+  styleMenu(&menu);
+  QAction* create = menu.addAction(ui::tr("新建"));
+  QAction* fold = menu.addAction(panel->isCollapsed() ? ui::tr("展开") : ui::tr("折叠"));
+  QAction* copy = menu.addAction(ui::tr("复制路径"));
+  QAction* keep = nullptr;
+  if (panel->isTemporary()) {
+    menu.addSeparator();
+    keep = menu.addAction(ui::tr("保留在侧边栏"));
+  }
+  menu.addSeparator();
+  QAction* up = menu.addAction(ui::tr("上移"));
+  up->setEnabled(index > 0);
+  QAction* down = menu.addAction(ui::tr("下移"));
+  down->setEnabled(index >= 0 && index < panels_.size() - 1);
+  menu.addSeparator();
+  QAction* remove = menu.addAction(ui::tr("从侧边栏移除"));
+  remove->setToolTip(ui::tr("只是不再显示，文件夹里的文件不会删除。"));
+  QAction* chosen = menu.exec(global);
+  if (!chosen || !panel || !panels_.contains(panel.data())) return;
+  if (chosen == create) emit newFileRequested(root);
+  else if (chosen == fold) panel->setCollapsed(!panel->isCollapsed());
+  else if (chosen == copy) QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(root));
+  else if (chosen == keep) keepRoot(root);
+  else if (chosen == up) moveRoot(root, -1);
+  else if (chosen == down) moveRoot(root, 1);
+  else if (chosen == remove) removeRoot(root);
 }

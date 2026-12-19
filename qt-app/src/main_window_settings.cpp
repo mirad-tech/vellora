@@ -176,7 +176,7 @@ void MainWindow::reloadFromDisk() {
   autoSaveTimer_.stop();
   const QString path = documentPath_;
   // The file changed elsewhere: its links and headings in the index too.
-  wikiIndex_->updateFile(path);
+  wikiIndexFor(path)->updateFile(path);
   startOpenFile(path, !documentMode_);
 }
 

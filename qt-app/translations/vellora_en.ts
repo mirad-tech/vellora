@@ -60,6 +60,14 @@ Delete it permanently? This can&apos;t be undone.</translation>
 Delete it permanently? This can&apos;t be undone.</translation>
     </message>
     <message>
+        <source>这个文件夹里有 %1 处链接指向“%2”。链接只在同一个侧边栏文件夹里查找，移到“%3”后，这些链接会失效。
+
+要继续移动吗？</source>
+        <translation>%1 links in this folder point to "%2". Links only find notes in the same sidebar folder, so after the move to "%3" they will no longer work.
+
+Move anyway?</translation>
+    </message>
+    <message>
         <source>“%1”里有 %2 处用相对路径写的图片或链接，例如 %3。移到“%4”后，它们可能找不到。
 
 要继续移动吗？</source>
@@ -1706,6 +1714,62 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>在新标签页</source>
         <translation>In a new tab</translation>
+    </message>
+    <message>
+        <source>折叠</source>
+        <translation>Collapse</translation>
+    </message>
+    <message>
+        <source>展开</source>
+        <translation>Expand</translation>
+    </message>
+    <message>
+        <source>文件夹</source>
+        <translation>Folders</translation>
+    </message>
+    <message>
+        <source>添加文件夹</source>
+        <translation>Add Folder</translation>
+    </message>
+    <message>
+        <source>临时显示：右键可保留在侧边栏。</source>
+        <translation>Shown for the open file. Right-click to keep it in the sidebar.</translation>
+    </message>
+    <message>
+        <source>可以添加多个文件夹，也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。</source>
+        <translation>Add as many folders as you like, or drag one into the window. Opening a file shows its folder too.</translation>
+    </message>
+    <message>
+        <source>保留在侧边栏</source>
+        <translation>Keep in Sidebar</translation>
+    </message>
+    <message>
+        <source>上移</source>
+        <translation>Move Up</translation>
+    </message>
+    <message>
+        <source>下移</source>
+        <translation>Move Down</translation>
+    </message>
+    <message>
+        <source>从侧边栏移除</source>
+        <translation>Remove from Sidebar</translation>
+    </message>
+    <message>
+        <source>只是不再显示，文件夹里的文件不会删除。</source>
+        <translation>Only hides it here; nothing in the folder is deleted.</translation>
+    </message>
+    <message>
+        <source>“%1”在侧边栏的“%2”里面，已经能看到了。</source>
+        <translation>“%1” is inside “%2”, which is already in the sidebar.</translation>
+    </message>
+    <message>
+        <source>“%1”包含侧边栏里已有的“%2”。请先把“%2”从侧边栏移除。</source>
+        <translation>“%1” contains “%2”, which is already in the sidebar. Remove “%2” from the sidebar first.</translation>
+    </message>
+    <message>
+        <source>全部展开</source>
+        <translation>Expand All</translation>
     </message>
 </context>
 </TS>

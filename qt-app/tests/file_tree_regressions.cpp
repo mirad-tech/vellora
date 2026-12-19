@@ -10,6 +10,9 @@
 #include "main_window.h"
 #include "theme.h"
 #include "test_helpers.h"
+#include <QScrollArea>
+#include <QScrollBar>
+#include "wiki_index.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -47,7 +50,13 @@ class FileTreeRegressions : public QObject {
   static QString readAll(const QString& path) { return test_helpers::readUtf8(path); }
   static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w); }
   static SidePanel* side(MainWindow& w) { return w.findChild<SidePanel*>(); }
-  static FileTreePanel* panel(MainWindow& w) { return w.findChild<FileTreePanel*>(); }
+  static FileTreePanel* panel(MainWindow& w) { return side(w)->files(); }
+  static RootsPanel* roots(MainWindow& w) { return side(w)->roots(); }
+  // The section listing `path`, else the first one.
+  static FileTreePanel* panel(MainWindow& w, const QString& path) {
+    FileTreePanel* owner = roots(w)->panelFor(path);
+    return owner ? owner : panel(w);
+  }
   static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
   static void start(MainWindow& w) {
     // Docked: the sidebar floats below 1024 px, like the original outline.
@@ -62,15 +71,21 @@ class FileTreeRegressions : public QObject {
     preferences.confirmMove = on;
     w.setPreferences(preferences);
   }
+  // The sidebar's folders scroll together (one section is as tall as its rows).
+  static void scrollSidebar(MainWindow& w, bool bottom) {
+    auto* area = w.findChild<QScrollArea*>(QStringLiteral("rootsScroll"));
+    area->verticalScrollBar()->setValue(bottom ? area->verticalScrollBar()->maximum() : 0);
+  }
   static bool listed(MainWindow& w, const QString& path) {
-    const QModelIndex index = panel(w)->indexForPath(path);
+    FileTreePanel* owner = panel(w, path);
+    const QModelIndex index = owner ? owner->indexForPath(path) : QModelIndex();
     if (!index.isValid()) return false;
-    panel(w)->tree()->scrollTo(index);
-    return !panel(w)->tree()->visualRect(index).isEmpty();
+    owner->tree()->scrollTo(index);
+    return !owner->tree()->visualRect(index).isEmpty();
   }
   static void click(MainWindow& w, const QString& path) {
-    auto* tree = panel(w)->tree();
-    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(panel(w)->indexForPath(path)).center());
+    auto* tree = panel(w, path)->tree();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(panel(w, path)->indexForPath(path)).center());
   }
   static void editBody(MainWindow& w) {
     auto* view = w.findChild<DocumentView*>();
@@ -83,10 +98,11 @@ class FileTreeRegressions : public QObject {
   // drops it there, as the panel's own drag does. True when the drop was taken.
   static bool dropOn(MainWindow& w, const QString& source, const QString& onto,
                      const QString& format = FileTreePanel::moveMimeType()) {
-    QTreeView* tree = panel(w)->tree();
+    FileTreePanel* target = onto.isEmpty() ? panel(w) : panel(w, onto);
+    QTreeView* tree = target->tree();
     QPoint position(20, tree->viewport()->height() - 4);
     if (!onto.isEmpty()) {
-      const QModelIndex index = panel(w)->indexForPath(onto);
+      const QModelIndex index = target->indexForPath(onto);
       if (!index.isValid()) qFatal("drop target is not listed");
       tree->scrollTo(index);
       position = tree->visualRect(index).center();
@@ -198,7 +214,7 @@ class FileTreeRegressions : public QObject {
     // Files and outline live in the one sidebar: no second panel, no second toggle.
     QCOMPARE(w.findChildren<OutlinePanel*>().size(), 1);
     QVERIFY(sidebar->isAncestorOf(w.findChild<OutlinePanel*>()));
-    QVERIFY(sidebar->isAncestorOf(panel(w)));
+    QVERIFY(sidebar->isAncestorOf(roots(w)));
     QToolButton* toggle = named(w.findChild<Toolbar*>(), QStringLiteral("侧边栏"));
     QVERIFY(toggle);
     QVERIFY(!named(w.findChild<Toolbar*>(), QStringLiteral("目录")));
@@ -221,7 +237,7 @@ class FileTreeRegressions : public QObject {
     QVERIFY(!outlineTab->isEnabled());
     bool offered = false;
     for (auto* button : sidebar->findChildren<QPushButton*>()) {
-      offered = offered || (button->isVisible() && button->text() == QStringLiteral("打开文件夹"));
+      offered = offered || (button->isVisible() && button->text() == QStringLiteral("添加文件夹"));
     }
     QVERIFY(offered);
 
@@ -570,17 +586,63 @@ class FileTreeRegressions : public QObject {
     w.openPath(dir + "/sub/b.md"); waitIdle(w);
     QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), dir), qPrintable(panel(w)->rootPath()));
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, dir + "/sub/b.md"), 5000);
-    // Ctrl+O, a drop or another window opens a file elsewhere: the panel follows it.
+    // Ctrl+O, a drop or another window opens a file elsewhere: its folder is
+    // listed too, as a temporary section after the remembered folder.
     w.openPath(other + "/x.md"); waitIdle(w);
     QVERIFY(FileTreePanel::samePath(w.documentPath(), other + "/x.md"));
-    QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), other), qPrintable(panel(w)->rootPath()));
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), dir));
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), other));
+    QCOMPARE(roots(w)->rememberedRoots().size(), 1);
+    QVERIFY(panel(w, other + "/x.md")->isTemporary());
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, other + "/x.md"), 5000);
-    QVERIFY(panel(w)->isCurrentIndex(panel(w)->indexForPath(other + "/x.md")));
-    // The same while the sidebar is closed.
+    QVERIFY(panel(w, other + "/x.md")->isCurrentIndex(panel(w, other + "/x.md")->indexForPath(other + "/x.md")));
+    QVERIFY(FileTreePanel::samePath(roots(w)->activeRoot(), other));
+    // Back in the remembered folder: it is the active one again.
     w.toggleSidebar();
     QVERIFY(!side(w)->isVisible());
     w.openPath(dir + "/a.md"); waitIdle(w);
-    QVERIFY2(FileTreePanel::samePath(panel(w)->rootPath(), dir), qPrintable(panel(w)->rootPath()));
+    QVERIFY2(FileTreePanel::samePath(roots(w)->activeRoot(), dir), qPrintable(roots(w)->activeRoot()));
+    // A third folder takes the temporary section's place.
+    const QString third = folder();
+    write(third + "/y.md", "# Y\n");
+    w.openPath(third + "/y.md"); waitIdle(w);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), third));
+  }
+
+  void severalFoldersAreListedAndRemembered() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/one.md", "# One\n");
+    write(a + "/sub/inner.md", "# Inner\n");
+    write(b + "/two.md", "# Two\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/one.md") && listed(w, b + "/two.md"), 5000);
+    // Already there, inside one, or around one: refused, nothing changes.
+    w.openFolder(a);
+    w.openFolder(a + "/sub");
+    QCOMPARE(roots(w)->roots().size(), 2);
+    // Clicking opens in the folder it belongs to; [[links]] use that folder.
+    click(w, b + "/two.md"); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), b + "/two.md"));
+    QVERIFY(FileTreePanel::samePath(roots(w)->activeRoot(), b));
+    // Reordered, folded and removed from the sidebar: the files stay.
+    roots(w)->moveRoot(b, -1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), b));
+    panel(w, a + "/one.md")->setCollapsed(true);
+    QVERIFY(!panel(w, a + "/one.md")->tree()->isVisible());
+    roots(w)->removeRoot(a);
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(QFileInfo::exists(a + "/one.md"));
+    // An entry dragged onto another folder moves there.
+    roots(w)->addRoot(a);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/one.md"), 5000);
+    QVERIFY(dropOn(w, b + "/two.md", a + "/sub"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(a + "/sub/two.md"), 5000);
   }
 
   void abandonedNewFilesAreRemovedAndNamedOrWrittenOnesKept() {
@@ -663,6 +725,220 @@ class FileTreeRegressions : public QObject {
     QVERIFY(QFileInfo::exists(d));
     QCOMPARE(readAll(c), QStringLiteral("# C\n"));
     QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+  }
+
+  void severalFoldersComeBackAfterARestart() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    const QString b = folder();
+    const QString outside = folder();
+    write(outside + "/o.md", "# O\n");
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.openFolder(a);
+      w.openFolder(b);
+      // A temporary section is not remembered.
+      w.openPath(outside + "/o.md"); waitIdle(w);
+      QCOMPARE(roots(w)->roots().size(), 3);
+    }
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("sidebar/folders/size")).toInt(), 2);
+      QVERIFY(FileTreePanel::samePath(settings.value(QStringLiteral("sidebar/root")).toString(), a));
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), a));
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(1), b));
+  }
+
+  // Restoring the saved folders writes nothing back: the sidebar's saved
+  // visibility and tab are read as they were saved.
+  void restartKeepsTheSidebarsVisibilityAndTab() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    const QString b = folder();
+    const QString c = folder();
+    {
+      QSettings settings;
+      settings.beginWriteArray(QStringLiteral("sidebar/folders"), 3);
+      const QStringList folders{a, b, c};
+      for (int i = 0; i < folders.size(); ++i) {
+        settings.setArrayIndex(i);
+        app_settings::saveFolder(settings, QStringLiteral("path"), folders.at(i));
+      }
+      settings.endArray();
+      app_settings::saveFolder(settings, QStringLiteral("sidebar/root"), a);
+      settings.setValue(QStringLiteral("sidebar/visible"), true);
+      settings.setValue(QStringLiteral("sidebar/tab"), QStringLiteral("outline"));
+      settings.sync();
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    {
+      QSettings settings;
+      QCOMPARE(settings.value(QStringLiteral("sidebar/visible")).toBool(), true);
+      QCOMPARE(settings.value(QStringLiteral("sidebar/tab")).toString(), QStringLiteral("outline"));
+      QCOMPARE(settings.value(QStringLiteral("sidebar/folders/size")).toInt(), 3);
+    }
+    QCOMPARE(roots(w)->roots().size(), 3);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(2), c));
+    QCOMPARE(side(w)->preferredTab(), SidePanel::Outline);
+    w.resize(1200, 700);
+    w.show();
+    QTRY_VERIFY(side(w)->isVisible());
+  }
+
+  // Each folder shown has its own link index, the temporary one too: it goes
+  // with its section. A folder that cannot be added leaves the sections alone.
+  void temporaryFolderIndexesFollowTheirSectionAndFailedAddsChangeNothing() {
+    const auto indexRoots = [](MainWindow& w) {
+      QStringList list;
+      for (auto* index : w.findChildren<WikiIndex*>(Qt::FindDirectChildrenOnly))
+        if (!index->root().isEmpty()) list << FileTreePanel::normalizedPath(index->root());
+      return list;
+    };
+    const auto indexed = [&](MainWindow& w, const QString& root) {
+      for (const QString& path : indexRoots(w))
+        if (FileTreePanel::samePath(path, root)) return true;
+      return false;
+    };
+    const QString base = folder();
+    const QString kept = base + "/kept";
+    const QString one = base + "/one";
+    const QString two = base + "/two";
+    write(kept + "/k.md", "# K\n");
+    write(one + "/1.md", "# 1\n");
+    write(two + "/2.md", "# 2\n");
+    MainWindow w; start(w);
+    w.openFolder(kept);
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    QTRY_VERIFY(indexed(w, one) && indexed(w, kept));
+    // Replaced by the next temporary folder: its index goes too.
+    w.openPath(two + "/2.md"); waitIdle(w);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY(indexed(w, two) && !indexed(w, one));
+    QTRY_COMPARE(indexRoots(w).size(), 2);
+    // Kept: still listed and indexed, now remembered.
+    roots(w)->keepRoot(two);
+    QVERIFY(!panel(w, two + "/2.md")->isTemporary());
+    QCOMPARE(roots(w)->rememberedRoots().size(), 2);
+    QVERIFY(indexed(w, two));
+    // Removed from the sidebar while another folder's document is open.
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    w.openPath(kept + "/k.md"); waitIdle(w);
+    QTRY_VERIFY(indexed(w, one));
+    roots(w)->removeRoot(one);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QTRY_VERIFY(!indexed(w, one));
+    QTRY_COMPARE(indexRoots(w).size(), 2);
+
+    // A folder around the temporary one and a remembered one is refused, and
+    // the temporary section stays, wherever it is in the list.
+    roots(w)->removeRoot(two);
+    w.openPath(one + "/1.md"); waitIdle(w);
+    QVERIFY(panel(w, one + "/1.md")->isTemporary());
+    roots(w)->moveRoot(one, -1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), one));
+    QCOMPARE(roots(w)->rememberedRoots().size(), 1);
+    QString other;
+    QCOMPARE(roots(w)->addRoot(base, true, &other), RootsPanel::AddResult::Contains);
+    QVERIFY2(FileTreePanel::samePath(other, kept), qPrintable(other));
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(roots(w)->panelFor(one + "/1.md") && roots(w)->panelFor(one + "/1.md")->isTemporary());
+    QVERIFY(indexed(w, one));
+#ifndef Q_OS_WIN
+    // A link to a folder in the sidebar, or into one, is the same folder.
+    QVERIFY(QFile::link(kept, base + "/alias"));
+    QCOMPARE(roots(w)->addRoot(base + "/alias"), RootsPanel::AddResult::Exists);
+    QDir().mkpath(kept + "/sub");
+    QVERIFY(QFile::link(kept + "/sub", files_.filePath(QStringLiteral("alias-sub%1").arg(sequence_))));
+    QCOMPARE(roots(w)->addRoot(files_.filePath(QStringLiteral("alias-sub%1").arg(sequence_))),
+             RootsPanel::AddResult::Inside);
+    QCOMPARE(roots(w)->roots().size(), 2);
+    QVERIFY(QFile::remove(base + "/alias"));
+#endif
+    // A file in a folder around a remembered one: sections never nest, so no
+    // section lists it, and no unrelated temporary section is left behind.
+    write(base + "/readme.md", "# R\n");
+    w.openPath(base + "/readme.md"); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), base + "/readme.md"));
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), kept));
+    QTRY_VERIFY(!indexed(w, one));
+  }
+
+  // A folded section opens for a new file's name field and for a reveal.
+  void foldedSectionsOpenForANewFileAndAReveal() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/x.md", "# X\n");
+    write(b + "/y.md", "# Y\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    FileTreePanel* section = panel(w, b + "/y.md");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/y.md"), 5000);
+    section->setCollapsed(true);
+    QVERIFY(!section->tree()->isVisible());
+    // New from the section's header: it opens and the field is usable.
+    // (Its button shows while the mouse is over the folder's row.)
+    QToolButton* create = named(section, QStringLiteral("新建"));
+    QVERIFY(create);
+    QEvent enter(QEvent::Enter);
+    QApplication::sendEvent(create->parentWidget(), &enter);
+    QVERIFY(create->isVisible());
+    create->click();
+    QTRY_VERIFY_WITH_TIMEOUT(section->renameEditor() && section->renameEditor()->isVisible(), 5000);
+    QVERIFY(!section->isCollapsed());
+    QVERIFY(section->tree()->isVisible());
+    QLineEdit* editor = section->renameEditor();
+    // Seen once the sidebar has slid in.
+    QTRY_VERIFY(!editor->visibleRegion().isEmpty());
+    editor->selectAll();
+    QTest::keyClicks(editor, "fresh.md");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(b + "/fresh.md"), 5000);
+    waitIdle(w);
+    // Folded again, then a document in it opens elsewhere: listed and shown.
+    w.openPath(a + "/x.md"); waitIdle(w);
+    section->setCollapsed(true);
+    w.openPath(b + "/y.md"); waitIdle(w);
+    QTRY_VERIFY(!section->isCollapsed());
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/y.md"), 5000);
+    QVERIFY(section->isCurrentIndex(section->indexForPath(b + "/y.md")));
+    // And a rename asked for while it is folded.
+    section->setCollapsed(true);
+    roots(w)->beginRename(b + "/y.md");
+    QTRY_VERIFY_WITH_TIMEOUT(section->renameEditor() && section->renameEditor()->isVisible(), 5000);
+    QVERIFY(!section->isCollapsed());
+    QTest::keyClick(section->renameEditor(), Qt::Key_Escape);
+    QVERIFY(!section->renameEditor());
+    // Focus on a folded section lands on its caret and leaves it folded.
+    section->setCollapsed(true);
+    roots(w)->focusTree();
+    QVERIFY(section->isCollapsed());
+  }
+
+  void anOlderSingleFolderSettingStillOpens() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString a = folder();
+    {
+      QSettings settings;
+      settings.setValue(QStringLiteral("sidebar/root"), a);
+      settings.sync();
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    QCOMPARE(roots(w)->roots().size(), 1);
+    QVERIFY(FileTreePanel::samePath(roots(w)->roots().at(0), a));
   }
 
   void rememberedSidebarOpensOnlyWhereItDocks() {
@@ -904,19 +1180,19 @@ class FileTreeRegressions : public QObject {
     // Scrolling the row away keeps the field and what was typed.
     const QString first = dir + "/f00.md";
     QTRY_VERIFY_WITH_TIMEOUT(listed(w, first), 5000);
-    tree->scrollToTop();
+    scrollSidebar(w, false);
     panel(w)->beginRename(first);
     QTRY_VERIFY_WITH_TIMEOUT(panel(w)->renameEditor(), 5000);
     editor = panel(w)->renameEditor();
     editor->selectAll();
     QTest::keyClicks(editor, "kept.md");
-    tree->scrollToBottom();
+    scrollSidebar(w, true);
     QTest::qWait(50);
-    QVERIFY(!tree->viewport()->rect().intersects(tree->visualRect(panel(w)->indexForPath(first))));
+    QVERIFY(editor->visibleRegion().isEmpty());
     QCOMPARE(panel(w)->renameEditor(), editor);
     QCOMPARE(editor->text(), QStringLiteral("kept.md"));
     QVERIFY(QFileInfo::exists(first));
-    tree->scrollToTop();
+    scrollSidebar(w, false);
     QTest::qWait(50);
     QVERIFY(editor->isVisible());
     QTest::keyClick(editor, Qt::Key_Return);
@@ -1243,6 +1519,326 @@ class FileTreeRegressions : public QObject {
     QCOMPARE(app_settings::loadPreferences(settings), chosen);
     app_settings::savePreferences(settings, app_settings::Preferences());
     QVERIFY(!settings.contains(QStringLiteral("editing/confirmMove")));
+  }
+
+  // Hiding and showing the sidebar, or switching to the outline tab and back,
+  // releases each folder's file model and rebuilds it on return while keeping
+  // the outer sidebar scroll position. An explicit reveal still scrolls to the
+  // newly opened file.
+  void sidebarScrollSurvivesHidingAndOutlineTabSwitch() {
+    const QString a = folder();
+    const QString b = folder();
+    const QString topDoc = a + "/f00.md";
+    const QString otherTopDoc = a + "/f01.md";
+    write(topDoc, "# First\n\nbody\n\n## Second\n");
+    for (int i = 1; i < 40; ++i) write(a + QStringLiteral("/f%1.md").arg(i, 2, 10, QLatin1Char('0')), "# F\n");
+    for (int i = 0; i < 20; ++i) write(b + QStringLiteral("/g%1.md").arg(i, 2, 10, QLatin1Char('0')), "# G\n");
+    const QString sub = b + "/sub";
+    write(sub + "/x.md", "# X\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    w.openPath(topDoc); waitIdle(w);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/g19.md"), 5000);
+    auto* area = w.findChild<QScrollArea*>(QStringLiteral("rootsScroll"));
+    QVERIFY(area);
+    QScrollBar* bar = area->verticalScrollBar();
+    QTRY_VERIFY_WITH_TIMEOUT(bar->maximum() > 200, 5000);
+    const int saved = qMin(bar->maximum(), qMax(120, bar->maximum() * 2 / 3));
+    const auto waitReloaded = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(panel(w, topDoc)->visibleChildNames(a).contains(QStringLiteral("f39.md")), 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(panel(w, b + "/g19.md")->visibleChildNames(b).contains(QStringLiteral("g19.md")), 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(bar->maximum() >= saved, 5000);
+      QTRY_COMPARE_WITH_TIMEOUT(bar->value(), saved, 5000);
+      QTest::qWait(100);
+      QCOMPARE(bar->value(), saved);
+    };
+    bar->setValue(saved);
+    QCOMPARE(bar->value(), saved);
+
+    // Outline tab and back: models are released while hidden, scroll returns.
+    QToolButton* outlineTab = named(side(w), QStringLiteral("大纲"));
+    QVERIFY(outlineTab && outlineTab->isEnabled());
+    outlineTab->click();
+    QCOMPARE(side(w)->currentTab(), SidePanel::Outline);
+    QVERIFY(!panel(w, topDoc)->findChild<QFileSystemModel*>());
+    named(side(w), QStringLiteral("文件"))->click();
+    QCOMPARE(side(w)->currentTab(), SidePanel::Files);
+    waitReloaded();
+
+    // Closing and reopening the sidebar keeps the scroll position too.
+    w.toggleSidebar();
+    QVERIFY(!side(w)->isVisible());
+    QVERIFY(!panel(w, topDoc)->findChild<QFileSystemModel*>());
+    w.toggleSidebar();
+    QVERIFY(side(w)->isVisible());
+    waitReloaded();
+
+    // Renaming a folder while scrolled down keeps the outer scroll position
+    // even when the open document sits at the top of another folder.
+    emit panel(w, sub)->renameRequested(sub, QStringLiteral("moved"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(b + "/moved/x.md"), 5000);
+    waitReloaded();
+
+    // Opening another document while the sidebar is hidden reveals that file
+    // on return instead of overriding it with the previous scroll position.
+    w.toggleSidebar();
+    QVERIFY(!side(w)->isVisible());
+    w.openPath(otherTopDoc); waitIdle(w);
+    w.toggleSidebar();
+    QVERIFY(side(w)->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, otherTopDoc), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(bar->value() < saved, 5000);
+  }
+
+  // A folder in the sidebar reads as the tree's first level: its caret sits
+  // where the tree's arrows are, then a folder icon and its name where a row's
+  // icon and name are, and its entries one level in below it.
+  void sectionHeaderLinesUpWithItsEntries() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/doc.md", "# D\n");
+    write(a + "/sub/x.md", "# X\n");
+    write(b + "/other.md", "# O\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    w.openPath(a + "/doc.md"); waitIdle(w);
+    FileTreePanel* p = panel(w, a + "/doc.md");
+    QTRY_VERIFY(p->indexForPath(a + "/sub").isValid());
+    auto* caret = p->findChild<QToolButton*>(QStringLiteral("fileTreeCaret"));
+    auto* icon = p->findChild<QLabel*>(QStringLiteral("fileTreeFolderIcon"));
+    auto* title = p->findChild<QLabel*>(QStringLiteral("fileTreeTitle"));
+    QVERIFY(caret && icon && title);
+    QVERIFY(caret->isVisible() && icon->isVisible());
+    QVERIFY(!icon->pixmap().isNull());
+    const auto x = [p](QWidget* widget) { return widget->mapTo(p, QPoint(0, 0)).x(); };
+    const int indent = p->tree()->indentation();
+    // Root caret in the first indentation column, entries one column in.
+    QCOMPARE(x(p->tree()->viewport()), x(caret) + indent);
+    QCOMPARE(caret->width(), indent);
+    // The folder icon where a first-level row's icon is (indentation + 4).
+    QCOMPARE(x(icon) + icon->width() - 16, x(caret) + indent + 4);
+    // The name where a first-level row's name is (indentation + 26).
+    QCOMPARE(x(title) + title->contentsMargins().left(), x(caret) + indent + 26);
+  }
+
+  // Folding a folder in the floating sidebar (narrow window) by its name keeps
+  // the sidebar open, and unfolding it, or hiding and showing the sidebar,
+  // brings back the folders that were open inside it, however deep.
+  void foldingAFolderKeepsTheSidebarAndWhatWasOpen() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/doc.md", "# D\n");
+    write(a + "/sub/deeper/x.md", "# X\n");
+    write(a + "/sub/y.md", "# Y\n");
+    write(b + "/other.md", "# O\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    w.openPath(b + "/other.md"); waitIdle(w);
+    w.resize(822, 800);
+    QTRY_VERIFY(!side(w)->isVisible() || side(w)->width() > 0);
+    if (!side(w)->isVisible()) w.toggleSidebar();
+    QTRY_VERIFY(side(w)->isVisible());
+    FileTreePanel* p = panel(w, a + "/doc.md");
+    QTRY_VERIFY(p->indexForPath(a + "/sub").isValid());
+    p->tree()->expand(p->indexForPath(a + "/sub"));
+    QTRY_VERIFY(p->indexForPath(a + "/sub/deeper").isValid());
+    p->tree()->expand(p->indexForPath(a + "/sub/deeper"));
+    const auto stillOpen = [&] {
+      QTRY_VERIFY(p->indexForPath(a + "/sub/deeper").isValid());
+      QTRY_VERIFY(p->tree()->isExpanded(p->indexForPath(a + "/sub")));
+      QTRY_VERIFY(p->tree()->isExpanded(p->indexForPath(a + "/sub/deeper")));
+    };
+    auto* title = p->findChild<QLabel*>(QStringLiteral("fileTreeTitle"));
+    auto* caret = p->findChild<QToolButton*>(QStringLiteral("fileTreeCaret"));
+    QVERIFY(title && caret);
+    for (QWidget* toggle : {static_cast<QWidget*>(title), static_cast<QWidget*>(caret)}) {
+      QTest::mouseClick(toggle, Qt::LeftButton);
+      QVERIFY(!p->tree()->isVisible());
+      QVERIFY(side(w)->isVisible());
+      QTest::mouseClick(toggle, Qt::LeftButton);
+      QVERIFY(p->tree()->isVisible());
+      QVERIFY(side(w)->isVisible());
+      stillOpen();
+    }
+    // The listings are released while the sidebar is hidden.
+    w.toggleSidebar();
+    QTRY_VERIFY(!side(w)->isVisible());
+    w.toggleSidebar();
+    QTRY_VERIFY(side(w)->isVisible());
+    stillOpen();
+    // A press beside the sidebar still closes it.
+    QTest::mouseClick(w.findChild<DocumentView*>()->viewport(), Qt::LeftButton, {}, QPoint(500, 200));
+    QTRY_VERIFY(!side(w)->isVisible());
+  }
+
+  // The fold-all button folds every folder and remembers which were open; the
+  // same button, now "expand all", puts exactly those back, and each folder
+  // keeps what was open inside it.
+  void foldAllRemembersAndRestoresWhatWasOpen() {
+    const QString a = folder();
+    const QString b = folder();
+    const QString c = folder();
+    write(a + "/sub/x.md", "# X\n");
+    write(b + "/y.md", "# Y\n");
+    write(c + "/z.md", "# Z\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(b);
+    w.openFolder(c);
+    w.openPath(c + "/z.md"); waitIdle(w);
+    FileTreePanel* pa = panel(w, a + "/sub/x.md");
+    FileTreePanel* pb = panel(w, b + "/y.md");
+    FileTreePanel* pc = panel(w, c + "/z.md");
+    QVERIFY(pa != pb && pb != pc);
+    QTRY_VERIFY(pa->indexForPath(a + "/sub").isValid());
+    pa->tree()->expand(pa->indexForPath(a + "/sub"));
+    pb->setCollapsed(true);
+    auto* button = named(roots(w), QStringLiteral("全部折叠"));
+    QVERIFY(button);
+    button->click();
+    QVERIFY(pa->isCollapsed() && pb->isCollapsed() && pc->isCollapsed());
+    QVERIFY(roots(w)->allFolded());
+    QCOMPARE(button->accessibleName(), QStringLiteral("全部展开"));
+    button->click();
+    QVERIFY(!pa->isCollapsed());
+    QVERIFY(pb->isCollapsed());
+    QVERIFY(!pc->isCollapsed());
+    QVERIFY(pa->tree()->isExpanded(pa->indexForPath(a + "/sub")));
+    QCOMPARE(button->accessibleName(), QStringLiteral("全部折叠"));
+    // Folded one by one, the button still offers to open them all.
+    pa->setCollapsed(true);
+    pc->setCollapsed(true);
+    QCOMPARE(button->accessibleName(), QStringLiteral("全部展开"));
+    button->click();
+    QVERIFY(!pa->isCollapsed() && !pb->isCollapsed() && !pc->isCollapsed());
+  }
+
+  // A folder inside a sidebar section shows a "new document" button while the
+  // mouse is over it, in the same column as the section's own; pressing it
+  // asks for a new document in that folder without opening or folding it.
+  void hoveredFolderOffersANewDocument() {
+    const QString a = folder();
+    write(a + "/doc.md", "# D\n");
+    write(a + "/sub/x.md", "# X\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(folder());
+    w.openPath(a + "/doc.md"); waitIdle(w);
+    FileTreePanel* p = panel(w, a + "/doc.md");
+    QTRY_VERIFY(p->indexForPath(a + "/sub").isValid());
+    const QModelIndex sub = p->indexForPath(a + "/sub");
+    const QModelIndex doc = p->indexForPath(a + "/doc.md");
+    QWidget* viewport = p->tree()->viewport();
+    const QPoint over = p->tree()->visualRect(sub).center();
+    QMouseEvent move(QEvent::MouseMove, QPointF(over), viewport->mapToGlobal(QPointF(over)), Qt::NoButton, Qt::NoButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(viewport, &move);
+    const QRect add = p->addButtonRect(sub);
+    QVERIFY(add.isValid());
+    QVERIFY(!p->addButtonRect(doc).isValid());
+    QSignalSpy requested(p, &FileTreePanel::newFileRequested);
+    QSignalSpy opened(p, &FileTreePanel::fileActivated);
+    const bool wasExpanded = p->tree()->isExpanded(sub);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, add.center());
+    QCOMPARE(requested.count(), 1);
+    QVERIFY(FileTreePanel::samePath(requested.at(0).at(0).toString(), a + "/sub"));
+    QCOMPARE(p->tree()->isExpanded(sub), wasExpanded);
+    QCOMPARE(opened.count(), 0);
+  }
+
+  // A sidebar folder's own "new document" button shows only while the mouse
+  // is over its row, and keeps its place so the name does not move.
+  void sectionNewButtonShowsOnHover() {
+    const QString a = folder();
+    write(a + "/doc.md", "# D\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(folder());
+    w.openPath(a + "/doc.md"); waitIdle(w);
+    FileTreePanel* p = panel(w, a + "/doc.md");
+    QToolButton* add = named(p, QStringLiteral("新建"));
+    auto* title = p->findChild<QLabel*>(QStringLiteral("fileTreeTitle"));
+    QVERIFY(add && title);
+    QWidget* header = title->parentWidget();
+    QVERIFY(!add->isVisible());
+    const int width = title->width();
+    QEvent enter(QEvent::Enter);
+    QApplication::sendEvent(header, &enter);
+    QVERIFY(add->isVisible());
+    QCOMPARE(title->width(), width);
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(header, &leave);
+    QVERIFY(!add->isVisible());
+  }
+
+  // Scrolling the sidebar under a still mouse leaves no "+" on a row that
+  // moved away from it.
+  void scrollingForgetsTheHoveredFolder() {
+    const QString a = folder();
+    for (int i = 0; i < 40; ++i) write(a + QStringLiteral("/n%1.md").arg(i, 2, 10, QLatin1Char('0')), "# N\n");
+    write(a + "/sub/x.md", "# X\n");
+    MainWindow w; start(w);
+    w.openFolder(a);
+    w.openFolder(folder());
+    w.openPath(a + "/n00.md"); waitIdle(w);
+    FileTreePanel* p = panel(w, a + "/n00.md");
+    QTRY_VERIFY(p->indexForPath(a + "/sub").isValid());
+    auto* scroll = side(w)->findChild<QScrollArea*>(QStringLiteral("rootsScroll"));
+    QVERIFY(scroll);
+    QTRY_VERIFY(scroll->verticalScrollBar()->maximum() > 0);
+    scroll->verticalScrollBar()->setValue(0);
+    const QModelIndex sub = p->indexForPath(a + "/sub");
+    QWidget* viewport = p->tree()->viewport();
+    const QPoint over = p->tree()->visualRect(sub).center();
+    QMouseEvent move(QEvent::MouseMove, QPointF(over), viewport->mapToGlobal(QPointF(over)), Qt::NoButton, Qt::NoButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(viewport, &move);
+    QVERIFY(p->addButtonRect(sub).isValid());
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    QVERIFY(!p->addButtonRect(sub).isValid());
+  }
+
+  // A note other notes link to, dragged into another sidebar folder, asks
+  // first: links only find notes in their own folder. Once asked, the usual
+  // move confirmation does not ask again.
+  void movingALinkedNoteToAnotherFolderWarns() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + "/t.md", "# T\n");
+    write(a + "/n.md", "# N\n\n[[t]]\n");
+    write(a + "/plain.md", "# P\n");
+    write(b + "/inbox/x.md", "# X\n");
+    MainWindow w; start(w);
+    setConfirmMove(w, true);
+    w.openFolder(a);
+    w.openFolder(b);
+    QTRY_VERIFY_WITH_TIMEOUT(w.wikiIndexFor(a + "/t.md")->ready(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!w.wikiIndexFor(a + "/t.md")->backlinks(a + "/t.md").isEmpty(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/t.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/inbox"), 5000);
+    // Cancelled: nothing moves.
+    QVERIFY(dropOn(w, a + "/t.md", b + "/inbox"));
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QVERIFY2(dialogs_.at(0).contains(QStringLiteral("仍然移动")), qPrintable(dialogs_.at(0)));
+    QTest::qWait(50);
+    QVERIFY(QFileInfo::exists(a + "/t.md"));
+    // Moved anyway: one question, not two.
+    answer_ = QStringLiteral("仍然移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/t.md"), 5000);
+    QVERIFY(dropOn(w, a + "/t.md", b + "/inbox"));
+    QTRY_VERIFY(QFileInfo::exists(b + "/inbox/t.md"));
+    QCOMPARE(dialogs_.size(), 2);
+    // A note nothing links to gets the usual confirmation.
+    answer_ = QStringLiteral("移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a + "/plain.md"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, b + "/inbox"), 5000);
+    QVERIFY(dropOn(w, a + "/plain.md", b + "/inbox"));
+    QTRY_VERIFY(QFileInfo::exists(b + "/inbox/plain.md"));
+    QCOMPARE(dialogs_.size(), 3);
+    QVERIFY(!dialogs_.at(2).contains(QStringLiteral("仍然移动")));
   }
 };
 QTEST_MAIN(FileTreeRegressions)

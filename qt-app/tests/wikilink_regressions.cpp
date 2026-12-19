@@ -1,6 +1,11 @@
 #include <QtWidgets>
 #include <QtTest>
 #include <QFileInfo>
+#include <QScopeGuard>
+#ifdef Q_OS_WIN
+#include <QProcess>
+#include <qt_windows.h>
+#endif
 
 #include "bridge.h"
 #include "chrome.h"
@@ -14,6 +19,53 @@
 #include "wiki_ui.h"
 
 using test_helpers::waitIdle;
+
+namespace {
+// A directory link: an NTFS junction on Windows (no privilege needed), a
+// symbolic link elsewhere. Returns an error message on failure.
+QString makeDirLink(const QString& link, const QString& target) {
+#ifdef Q_OS_WIN
+  auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
+  const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
+      + literal(QDir::toNativeSeparators(link)) + " -Target " + literal(QDir::toNativeSeparators(target))
+      + " | Out-Null";
+  const QByteArray encoded(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
+  QProcess process;
+  process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+    args->flags |= CREATE_NO_WINDOW;
+  });
+  const QString powershell = QDir(qEnvironmentVariable("SystemRoot"))
+      .filePath(QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+  process.start(powershell,
+                {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-EncodedCommand"),
+                 QString::fromLatin1(encoded.toBase64())});
+  if (!process.waitForStarted(5000)) return process.errorString();
+  if (!process.waitForFinished(10000)) {
+    process.kill();
+    process.waitForFinished(5000);
+    return QStringLiteral("Junction creation timed out");
+  }
+  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+    return QStringLiteral("Junction creation failed: ") + QString::fromLocal8Bit(process.readAllStandardError());
+  const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
+  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    return QStringLiteral("Fixture directory is not a reparse point");
+  return {};
+#else
+  if (!QFile::link(target, link)) return QStringLiteral("Cannot create the fixture symlink");
+  if (!QFileInfo(link).isSymLink()) return QStringLiteral("Fixture directory is not a symlink");
+  return {};
+#endif
+}
+
+bool removeDirLink(const QString& link) {
+#ifdef Q_OS_WIN
+  return RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16())) != 0;
+#else
+  return QFile::remove(link);
+#endif
+}
+}  // namespace
 
 // Wiki links ([[note]], [[note|alias]], [[note#heading]]): parsing in the
 // reading view, saving without rewriting, resolving names in the open folder,
@@ -672,7 +724,9 @@ class WikilinkRegressions : public QObject {
     w.openFolder(root + QStringLiteral("/notes"));
     waitIdle(w, 50);
     QVERIFY(waitIndex(w));
-    QVERIFY(same(w.wikiIndex()->root(), root + QStringLiteral("/notes")));
+    // The note's own sidebar folder: its index is the one the rename uses.
+    QTRY_VERIFY(w.wikiIndexFor(target)->ready());
+    QVERIFY(same(w.wikiIndexFor(target)->root(), root + QStringLiteral("/notes")));
     QVERIFY(same(w.documentPath(), outside));
     QJsonObject result;
     const QStringList dialogs =
@@ -1814,6 +1868,97 @@ class WikilinkRegressions : public QObject {
     QCOMPARE(read(linker), QStringLiteral("see [[a]]\n"));
   }
 
+  // A note moved into another sidebar folder leaves its old folder's index at
+  // once (it never names a path outside that folder); the new folder's index
+  // lists it after looking again.
+  void aNoteMovedToAnotherFolderChangesIndexes() {
+    const QString a = folder();
+    const QString b = folder();
+    const QString open = write(a + QStringLiteral("/open.md"), "o\n");
+    const QString note = write(a + QStringLiteral("/note.md"), "# N\n");
+    write(b + QStringLiteral("/other.md"), "x\n");
+    MainWindow w;
+    noMoveConfirmation(w);
+    test_helpers::openWindowDoc(w, open);
+    w.openFolder(b);
+    waitIdle(w, 50);
+    const QPointer<WikiIndex> source = w.wikiIndexFor(note);
+    const QPointer<WikiIndex> target = w.wikiIndexFor(b + QStringLiteral("/other.md"));
+    QVERIFY(source && target && source != target);
+    QTRY_VERIFY(source->ready() && !source->building() && target->ready() && !target->building());
+    QVERIFY(source->contains(note));
+    const QString moved = b + QStringLiteral("/note.md");
+    QVERIFY(!target->contains(moved));
+    const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->moveRequested(note, b);
+      QTRY_VERIFY(QFileInfo::exists(moved));
+      // Checked as soon as the move is done, before any refresh.
+      QVERIFY(!source->contains(note));
+      QVERIFY(!source->contains(moved));
+      for (const QString& path : source->paths()) QVERIFY2(source->isInside(path), qPrintable(path));
+    });
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    QTRY_VERIFY(target->contains(moved));
+    QTest::qWait(300);  // the source folder's own refresh after the move
+    QVERIFY(source && !source->contains(moved));
+    QVERIFY(same(w.documentPath(), open));
+  }
+
+  // The open document is in folder A; a note in folder B is renamed or moved.
+  // The prompts name B's files by their path inside B, and A is untouched.
+  void renamingInAnotherFolderNamesPathsInThatFolder() {
+    const QString a = folder();
+    const QString b = folder();
+    write(a + QStringLiteral("/x.md"), "ax\n");
+    const QString doc = write(a + QStringLiteral("/doc.md"), "[[x]]\n");
+    const QString target = write(b + QStringLiteral("/sub/target.md"), "t\n");
+    const QString plain = write(b + QStringLiteral("/deep/linker.md"), "see [[target]]\n");
+    const QString odd = write(b + QStringLiteral("/we#ird [x]/linker.md"), "see [[target]]\n");
+    MainWindow w;
+    noMoveConfirmation(w);
+    test_helpers::openWindowDoc(w, doc);
+    w.openFolder(b);
+    waitIdle(w, 50);
+    QTRY_VERIFY(w.wikiIndexFor(target)->ready() && !w.wikiIndexFor(target)->building());
+    QVERIFY(same(w.wikiIndexFor(target)->root(), b));
+    QVERIFY(waitIndex(w));
+    QVERIFY(same(w.wikiIndex()->root(), a));
+    QJsonObject result;
+    QStringList dialogs = answering(w, {QStringLiteral("更新链接")}, [&] {
+      result = w.renameWithLinks(target, QStringLiteral("renamed.md"));
+    });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("· deep/linker.md")), qPrintable(dialogs.at(0)));
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("· we#ird [x]/linker.md")), qPrintable(dialogs.at(0)));
+    waitIdle(w, 50);
+    QCOMPARE(read(plain), QStringLiteral("see [[renamed]]\n"));
+    QCOMPARE(read(odd), QStringLiteral("see [[renamed]]\n"));
+    // A's document and its links are as they were.
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[x]]\n"));
+    QVERIFY(same(w.wikiIndex()->root(), a));
+    QVERIFY(same(w.wikiIndex()->resolve(QStringLiteral("x"), doc), a + QStringLiteral("/x.md")));
+
+    // Moving one into a folder links cannot spell names it by its path in B.
+    const QString nested = write(b + QStringLiteral("/n/a.md"), "nested\n");
+    write(b + QStringLiteral("/a.md"), "top\n");
+    write(b + QStringLiteral("/l.md"), "see [[n/a]]\n");
+    QDir().mkpath(b + QStringLiteral("/w#x"));
+    w.wikiIndexFor(nested)->refresh();
+    QTRY_VERIFY(w.wikiIndexFor(nested)->contains(nested) && !w.wikiIndexFor(nested)->building());
+    dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->moveRequested(nested, b + QStringLiteral("/w#x"));
+      QTest::qWait(200);
+    });
+    waitIdle(w, 50);
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("“w#x/a.md”")), qPrintable(dialogs.at(0)));
+    QVERIFY(QFileInfo::exists(nested));
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[x]]\n"));
+  }
+
   // On-demand heading reads: a transient failure is never cached as empty,
   // and updating a note clears its cached headings even when size matches.
   void headingsCacheRecoversAfterFailureAndClearsOnUpdate() {
@@ -1833,6 +1978,106 @@ class WikilinkRegressions : public QObject {
     write(path, "# Two\n");
     index.updateFile(path);
     QCOMPARE(index.headings(path), QStringList{QStringLiteral("Two")});
+  }
+
+  // A sidebar folder opened through a symbolic link / NTFS junction keeps that
+  // link prefix in FileTreePanel while WikiIndex normalizes its root to the
+  // canonical target: wikiIndexFor() still finds that folder's index for
+  // renames, cross-root moves, deletes and paths whose target no longer exists.
+  void symlinkRootOperationsMatchTheirOwnIndex() {
+    const QString a = folder();
+    const QString realB = folder();
+    const QString linkB = folder();
+    const QString aliasB = folder();
+    QVERIFY(QDir().mkpath(realB));
+    const QString linkError = makeDirLink(linkB, realB);
+    if (!linkError.isEmpty()) QSKIP(qPrintable(linkError));
+    bool linked = true;
+    const auto unlinkGuard = qScopeGuard([&] {
+      if (linked) removeDirLink(linkB);
+    });
+    const QString aliasError = makeDirLink(aliasB, realB);
+    if (!aliasError.isEmpty()) QSKIP(qPrintable(aliasError));
+    const auto aliasGuard = qScopeGuard([&] { removeDirLink(aliasB); });
+    const auto deleterGuard = qScopeGuard([] { bridge::setDiskDeleterForTesting({}); });
+    bridge::setDiskDeleterForTesting([](const QString& path, bool) {
+      const bool removed = QFileInfo(path).isDir() ? QDir(path).removeRecursively() : QFile::remove(path);
+      return removed ? 0 : static_cast<int>(0x80004005u);
+    });
+
+    const QString doc = write(a + QStringLiteral("/doc.md"), "[[x]]\n");
+    write(a + QStringLiteral("/x.md"), "ax\n");
+    const QString carry = write(a + QStringLiteral("/carry.md"), "carry\n");
+    const QString targetReal = write(realB + QStringLiteral("/sub/target.md"), "t\n");
+    const QString linkerReal = write(realB + QStringLiteral("/deep/linker.md"), "see [[target]]\n");
+    const QString goneReal = write(realB + QStringLiteral("/gone.md"), "g\n");
+    const QString canonicalA = WikiIndex::normalizedPath(QFileInfo(a).canonicalFilePath());
+    const QString canonicalB = WikiIndex::normalizedPath(QFileInfo(realB).canonicalFilePath());
+    const QString linkTarget = linkB + QStringLiteral("/sub/target.md");
+    const QString linkGone = linkB + QStringLiteral("/gone.md");
+
+    MainWindow w;
+    noMoveConfirmation(w);
+    test_helpers::openWindowDoc(w, doc);
+    w.openFolder(linkB);
+    waitIdle(w, 50);
+
+    QVERIFY(waitIndex(w));
+    WikiIndex* indexA = w.wikiIndex();
+    QVERIFY(same(indexA->root(), canonicalA));
+    WikiIndex* indexB = w.wikiIndexFor(linkTarget);
+    QVERIFY(indexB && indexB != indexA);
+    QVERIFY2(!same(linkB, canonicalB), qPrintable(linkB));
+    QVERIFY2(same(indexB->root(), canonicalB), qPrintable(indexB->root()));
+    QTRY_VERIFY(indexB->ready() && !indexB->building());
+    QCOMPARE(w.wikiIndexFor(linkB), indexB);
+    // Missing leaf under the symlink root: resolves existing ancestor + tail.
+    QCOMPARE(w.wikiIndexFor(linkB + QStringLiteral("/missing/future.md")), indexB);
+    // Another link to the same real folder (not registered as a root key):
+    // verifies canonical & ancestor resolution independently of key lookup.
+    QCOMPARE(w.wikiIndexFor(aliasB + QStringLiteral("/sub/target.md")), indexB);
+    QCOMPARE(w.wikiIndexFor(aliasB + QStringLiteral("/missing/future.md")), indexB);
+    QVERIFY(indexB->contains(targetReal));
+    QVERIFY(indexB->contains(goneReal));
+
+    // Rename through the symlink path while folder A is active: B's links update.
+    QJsonObject result;
+    QStringList dialogs = answering(w, {QStringLiteral("更新链接")}, [&] {
+      result = w.renameWithLinks(linkTarget, QStringLiteral("renamed.md"));
+    });
+    QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+    QCOMPARE(dialogs.size(), 1);
+    QVERIFY2(dialogs.at(0).contains(QStringLiteral("· deep/linker.md")), qPrintable(dialogs.at(0)));
+    waitIdle(w, 50);
+    QCOMPARE(read(linkerReal), QStringLiteral("see [[renamed]]\n"));
+    QVERIFY(indexB->contains(realB + QStringLiteral("/sub/renamed.md")));
+    QVERIFY(!indexB->contains(targetReal));
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("[[x]]\n"));
+
+    // Cross-root move from A into the symlink root: B's index refreshes and lists it.
+    const QString movedReal = realB + QStringLiteral("/carry.md");
+    QVERIFY(!indexB->contains(movedReal));
+    dialogs = answering(w, {QStringLiteral("取消")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->moveRequested(carry, linkB);
+      QTRY_VERIFY(QFileInfo::exists(movedReal));
+    });
+    QVERIFY2(dialogs.isEmpty(), qPrintable(dialogs.join(QLatin1Char('|'))));
+    QVERIFY(!indexA->contains(carry));
+    QTRY_VERIFY(indexB->contains(movedReal));
+
+    // Delete via the symlink path: post-deletion lookup still hits B's index.
+    dialogs = answering(w, {QStringLiteral("删除")}, [&] {
+      emit w.findChild<SidePanel*>()->roots()->deleteRequested(linkGone);
+      QTRY_VERIFY(!QFileInfo::exists(goneReal));
+    });
+    QCOMPARE(dialogs.size(), 1);
+    QTRY_VERIFY(!indexB->contains(goneReal));
+
+    // Even if the symlink itself is gone, the root-key prefix fallback finds B.
+    QVERIFY(removeDirLink(linkB));
+    linked = false;
+    QCOMPARE(w.wikiIndexFor(linkB + QStringLiteral("/sub/renamed.md")), indexB);
   }
 };
 

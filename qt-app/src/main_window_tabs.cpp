@@ -92,8 +92,10 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   document->setWikiLinkResolver([this, document](const QString& label) {
     const QString note = WikiIndex::splitLabel(label).first;
     const QString from = document == documentView_ ? documentPath_ : QString();
-    if (note.isEmpty() || from.isEmpty() || !wikiIndex_->ready()) return true;
-    return !wikiIndex_->resolve(note, from).isEmpty();
+    // Links resolve in the sidebar folder that holds the note.
+    WikiIndex* index = from.isEmpty() ? nullptr : wikiIndexFor(from);
+    if (note.isEmpty() || !index || !index->ready()) return true;
+    return !index->resolve(note, from).isEmpty();
   });
   wikiCompleter_->attach(document);
   wikiCompleter_->attach(source);

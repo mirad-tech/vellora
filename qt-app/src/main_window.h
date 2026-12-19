@@ -23,6 +23,7 @@ class DocumentView;
 class QFileDialog;
 class QFileSystemWatcher;
 class FileTreePanel;
+class RootsPanel;
 class SidePanel;
 class OutlinePanel;
 class QGraphicsOpacityEffect;
@@ -83,6 +84,9 @@ class MainWindow : public QMainWindow {
   // cancelled rename returns {ok: false, code: "CANCELLED"} with no message.
   QJsonObject renameWithLinks(const QString& path, const QString& newName);
   WikiIndex* wikiIndex() const { return wikiIndex_; }
+  // The index of the sidebar folder holding `path` (the active one when no
+  // folder holds it): renaming, moving or deleting there updates its links.
+  WikiIndex* wikiIndexFor(const QString& path) const;
   // Tests: a place to go once a switched-to note opens is still waiting.
   bool hasPendingWikiReveal() const { return !wikiReveal_.path.isEmpty(); }
   BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
@@ -309,8 +313,12 @@ class MainWindow : public QMainWindow {
     // The open document's path before the moves, and its links' new notes.
     QString document;
     std::function<QString(const QString& note, const QString& fromPath)> retarget;
+    // The index of the folder the entries are in, the plan was made from:
+    // confirming and applying use it, whichever folder is active by then.
+    QPointer<WikiIndex> index;
   };
-  WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves);
+  // `index`: the folder the entries are in (wikiIndexFor() their path).
+  WikiRename planWikiRename(const QVector<QPair<QString, QString>>& moves, WikiIndex* index);
   // The move an inspectRename()/inspectMove() reply describes, in the core's
   // canonical form (the index's own).
   static QVector<QPair<QString, QString>> renameMoves(const QJsonObject& inspected);
@@ -331,7 +339,8 @@ class MainWindow : public QMainWindow {
   bool revealHeadingNamed(const QString& heading);
   void refreshBacklinks();
   void refreshBacklinkCount();
-  QString folderRelative(const QString& path) const;
+  // `path` relative to `index`'s folder, else its file name.
+  static QString folderRelative(const QString& path, const WikiIndex* index);
   QString currentMarkdown() const;
   QString sourceMarkdown() const;
   bool collectDraft(bool showFailure = true);
@@ -351,7 +360,7 @@ class MainWindow : public QMainWindow {
   SearchPanel* search_ = nullptr;
   SidePanel* side_ = nullptr;
   OutlinePanel* outline_ = nullptr;
-  FileTreePanel* fileTree_ = nullptr;
+  RootsPanel* fileTree_ = nullptr;
   QWidget* content_ = nullptr;
   QWidget* body_ = nullptr;
   QHBoxLayout* bodyLayout_ = nullptr;
@@ -361,6 +370,8 @@ class MainWindow : public QMainWindow {
   std::function<void()> sideMotionDone_;
   bool sidePreferred_ = false;
   bool settingsEnabled_ = false;
+  // restoreWorkspace() is reading the saved workspace: saveWorkspace() waits.
+  bool restoringWorkspace_ = false;
   QString pendingTreeRename_;
   QString pendingTreeRenameReal_;
   // New files made from the file panel, as the core reports them, until the
@@ -481,6 +492,13 @@ class MainWindow : public QMainWindow {
   QJsonArray headings_;
 
   WikiIndex* wikiIndex_ = nullptr;
+  // One index per sidebar folder (and the open document's own folder when no
+  // sidebar folder holds it), by folder; wikiIndex_ is the active folder's.
+  QHash<QString, WikiIndex*> wikiIndexes_;
+  void syncWikiIndexes();
+  void refreshWikiIndexes();
+  // A new index whose changes refresh links and backlinks while it is the active one.
+  WikiIndex* makeWikiIndex();
   WikiCompleter* wikiCompleter_ = nullptr;
   BacklinksPopup* backlinksPopup_ = nullptr;
   // Links to the open document, as last counted, and which document that was.

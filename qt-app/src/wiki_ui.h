@@ -67,6 +67,8 @@ class WikiCompleter : public QObject {
   Q_OBJECT
  public:
   WikiCompleter(WikiIndex* index, std::function<QString()> documentPath, QWidget* window);
+  // The sidebar folder of the open document changed: complete from its notes.
+  void setIndex(WikiIndex* index) { index_ = index; }
   ~WikiCompleter() override;
   // Each tab's views are attached once; only the shown pair (setActive)
   // completes. A destroyed view is forgotten by itself.

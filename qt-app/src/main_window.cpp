@@ -265,7 +265,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     }
     if (state == Qt::ApplicationActive) {
       externalChangeTimer_.start();
-      if (settingsEnabled_) wikiIndex_->refresh();
+      if (settingsEnabled_) refreshWikiIndexes();
     }
   });
   qApp->installEventFilter(this);
@@ -283,7 +283,7 @@ void MainWindow::buildUi() {
   side_ = new SidePanel(body);
   side_->hide();
   bodyLayout->addWidget(side_);
-  fileTree_ = side_->files();
+  fileTree_ = side_->roots();
   outline_ = side_->outline();
   // The tabs sit over the document, in the same column.
   auto* column = new QWidget(body);
@@ -323,12 +323,13 @@ void MainWindow::buildUi() {
   connect(side_, &SidePanel::tabChosen, this, [this] { saveWorkspace(); });
   // Queued: the outline tab becomes available from inside refreshIdentity().
   connect(side_, &SidePanel::currentTabChanged, this, [this] { sidebarShown(); }, Qt::QueuedConnection);
-  connect(fileTree_, &FileTreePanel::openFolderRequested, this, &MainWindow::chooseFolder);
-  connect(fileTree_, &FileTreePanel::fileActivated, this, &MainWindow::openFromTree);
-  connect(fileTree_, &FileTreePanel::renameRequested, this, &MainWindow::renameFromTree);
-  connect(fileTree_, &FileTreePanel::deleteRequested, this, &MainWindow::deleteFromTree);
-  connect(fileTree_, &FileTreePanel::moveRequested, this, &MainWindow::moveFromTree);
-  connect(fileTree_, &FileTreePanel::newFileRequested, this, &MainWindow::createFileIn);
+  connect(fileTree_, &RootsPanel::addFolderRequested, this, &MainWindow::chooseFolder);
+  connect(fileTree_, &RootsPanel::fileActivated, this, &MainWindow::openFromTree);
+  connect(fileTree_, &RootsPanel::renameRequested, this, &MainWindow::renameFromTree);
+  connect(fileTree_, &RootsPanel::deleteRequested, this, &MainWindow::deleteFromTree);
+  connect(fileTree_, &RootsPanel::moveRequested, this, &MainWindow::moveFromTree);
+  connect(fileTree_, &RootsPanel::newFileRequested, this, &MainWindow::createFileIn);
+  connect(fileTree_, &RootsPanel::rememberedRootsChanged, this, &MainWindow::saveWorkspace);
   connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
   connect(search_, &SearchPanel::queryChanged, this, [this](const QString&) { refreshSearch(true); });
   connect(search_, &SearchPanel::navigateRequested, this, [this](int delta) {
@@ -357,15 +358,15 @@ void MainWindow::buildUi() {
 
   // Wiki links: the open folder's index, link state in the reading view,
   // `[[` completion in both views and the backlinks card under the top bar.
-  wikiIndex_ = new WikiIndex(this);
-  connect(fileTree_, &FileTreePanel::rootPathChanged, this, [this](const QString& root) { wikiIndex_->setRoot(root); });
+  wikiIndex_ = makeWikiIndex();
+  connect(fileTree_, &RootsPanel::activeRootChanged, this, &MainWindow::syncWikiIndexes);
+  connect(fileTree_, &RootsPanel::sectionsChanged, this, &MainWindow::syncWikiIndexes);
   wikiChangedTimer_.setSingleShot(true);
   wikiChangedTimer_.setInterval(120);
   connect(&wikiChangedTimer_, &QTimer::timeout, this, [this] {
     documentView_->refreshWikiLinks();
     refreshBacklinks();
   });
-  connect(wikiIndex_, &WikiIndex::changed, this, [this] { wikiChangedTimer_.start(); });
   wikiCompleter_ = new WikiCompleter(wikiIndex_, [this] { return documentPath_; }, this);
   // [[# in the open note offers the headings it has now, saved or not.
   wikiCompleter_->setCurrentHeadings([this] {
@@ -386,7 +387,7 @@ void MainWindow::buildUi() {
   // back to the front, and every 15 seconds while it is there.
   wikiRefreshTimer_.setInterval(15000);
   connect(&wikiRefreshTimer_, &QTimer::timeout, this, [this] {
-    if (settingsEnabled_ && isActiveWindow()) wikiIndex_->refresh();
+    if (settingsEnabled_ && isActiveWindow()) refreshWikiIndexes();
   });
   wikiRefreshTimer_.start();
   // The first tab, with the views made above.
@@ -763,10 +764,10 @@ void MainWindow::applyDocument(QJsonObject payload) {
   updateActiveHeading();
   refreshIdentity();
   documentView_->setFocus();
-  const QString folderBefore = fileTree_->rootPath();
+  const QStringList foldersBefore = fileTree_->rememberedRoots();
   fileTree_->revealFile(documentPath_);
   // The panel followed the document to another folder: remember it.
-  if (fileTree_->rootPath() != folderBefore) saveWorkspace();
+  if (fileTree_->rememberedRoots() != foldersBefore) saveWorkspace();
   rememberLastFile();
   // Switching away leaves a new file abandoned: remove it while still empty.
   discardFreshFiles(true);
@@ -996,11 +997,11 @@ bool MainWindow::save(QString conflictToken) {
         applyDocument(std::move(payload));
         heap_trim::releaseSoon(this);
         // The draft's links are gone: the index reads the file as it is.
-        wikiIndex_->updateFile(path);
+        wikiIndexFor(path)->updateFile(path);
       } else {
         savedMarkdown_ = content;
         savedFeedback_ = true;
-        wikiIndex_->updateFile(path);
+        wikiIndexFor(path)->updateFile(path);
         pruneFreshFiles(documentPath_);
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
@@ -1515,6 +1516,9 @@ void MainWindow::closeSearch() {
 
 void MainWindow::restoreWorkspace() {
   settingsEnabled_ = true;
+  // Nothing is written back while it is read: the folders coming back would
+  // otherwise save the sidebar's defaults over the saved visibility and tab.
+  QScopedValueRollback<bool> restoring(restoringWorkspace_, true);
   const auto settings = app_settings::open();
   // Without the window size the sidebar would never be wide enough to dock.
   if (restoreGeometry(settings->value(QStringLiteral("window/geometry")).toByteArray()) && hasRealScreens() &&
@@ -1523,8 +1527,17 @@ void MainWindow::restoreWorkspace() {
     const QRect visible = window_placement::keepVisible(geometry(), availableGeometries(), QCursor::pos());
     if (visible != geometry()) setGeometry(visible);
   }
-  const QString folder = app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
-  if (!folder.isEmpty() && QFileInfo(folder).isDir()) fileTree_->setRootPath(folder);
+  QStringList folders;
+  const int count = settings->beginReadArray(QStringLiteral("sidebar/folders"));
+  for (int i = 0; i < count; ++i) {
+    settings->setArrayIndex(i);
+    folders << app_settings::loadFolder(*settings, QStringLiteral("path"));
+  }
+  settings->endArray();
+  // Earlier versions saved one sidebar folder.
+  if (count == 0) folders << app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
+  folders.removeIf([](const QString& folder) { return folder.isEmpty() || !QFileInfo(folder).isDir(); });
+  if (!folders.isEmpty()) fileTree_->setRoots(folders);
   const QString tab = settings->value(QStringLiteral("sidebar/tab")).toString();
   side_->setCurrentTab(tab == QStringLiteral("outline") ? SidePanel::Outline : SidePanel::Files);
   sidePreferred_ = settings->value(QStringLiteral("sidebar/visible"), false).toBool();
@@ -1612,10 +1625,18 @@ void MainWindow::applyTextSize() {
 }
 
 void MainWindow::saveWorkspace() {
-  if (!settingsEnabled_) return;
+  if (!settingsEnabled_ || restoringWorkspace_) return;
   const auto settings = app_settings::open();
   settings->setValue(QStringLiteral("window/geometry"), saveGeometry());
-  app_settings::saveFolder(*settings, QStringLiteral("sidebar/root"), fileTree_->rootPath());
+  const QStringList folders = fileTree_->rememberedRoots();
+  app_settings::saveFolder(*settings, QStringLiteral("sidebar/root"), folders.value(0));
+  settings->remove(QStringLiteral("sidebar/folders"));
+  settings->beginWriteArray(QStringLiteral("sidebar/folders"), int(folders.size()));
+  for (int i = 0; i < folders.size(); ++i) {
+    settings->setArrayIndex(i);
+    app_settings::saveFolder(*settings, QStringLiteral("path"), folders.at(i));
+  }
+  settings->endArray();
   settings->setValue(QStringLiteral("sidebar/visible"), sidePreferred_);
   const SidePanel::Tab tab = side_->preferredTab();
   settings->setValue(QStringLiteral("sidebar/tab"), tab == SidePanel::Outline ? QStringLiteral("outline") : QStringLiteral("files"));
@@ -1701,15 +1722,19 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     // Esc in the rename field or inline math editor only cancels that edit.
     // A docked sidebar stays. An open link completion list takes Esc itself.
     if(key->key()==Qt::Key_Escape && key->modifiers()==Qt::NoModifier &&
-       !search_->isAncestorOf(widget) && widget!=fileTree_->renameEditor() &&
+       !search_->isAncestorOf(widget) && !fileTree_->isRenameEditor(widget) &&
        !(documentMode_ && documentView_->mathEditorOpen()) &&
        !(wikiCompleter_ && wikiCompleter_->isOpen()) &&
        (search_->isVisible()||(sideFloating_&&side_->isVisible()))) {
       keyPressEvent(key);return true;
     }
   }
+  // A press outside the floating sidebar closes it. Judged by where the press
+  // is, not by the widget that sees it: a press nothing inside the sidebar
+  // accepts (a folder's name, the gaps) travels on to the sidebar's parents.
   if(widget&&widget->window()==this&&event->type()==QEvent::MouseButtonPress&&sideFloating_&&side_->isVisible()&&!modalOpen_&&
-      !side_->isAncestorOf(widget)&&widget!=side_&&!toolbar_->isAncestorOf(widget)) {
+      !side_->isAncestorOf(widget)&&widget!=side_&&!toolbar_->isAncestorOf(widget)&&
+      !side_->rect().contains(side_->mapFromGlobal(static_cast<QMouseEvent*>(event)->globalPosition().toPoint()))) {
     setSidebarVisible(false,false);
   }
   return QMainWindow::eventFilter(watched,event);
