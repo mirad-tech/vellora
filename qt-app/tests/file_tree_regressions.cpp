@@ -54,6 +54,13 @@ class FileTreeRegressions : public QObject {
     w.resize(1200, 700); w.show(); w.activateWindow(); QTest::qWait(20);
     side(w)->setCurrentTab(SidePanel::Files);
     if (!side(w)->isVisible()) w.toggleSidebar();
+    // These cases are about the move itself; asking first has its own test.
+    setConfirmMove(w, false);
+  }
+  static void setConfirmMove(MainWindow& w, bool on) {
+    app_settings::Preferences preferences = w.preferences();
+    preferences.confirmMove = on;
+    w.setPreferences(preferences);
   }
   static bool listed(MainWindow& w, const QString& path) {
     const QModelIndex index = panel(w)->indexForPath(path);
@@ -1157,6 +1164,77 @@ class FileTreeRegressions : public QObject {
     QVERIFY2(dialogs_.first().contains(QStringLiteral("知道了")), qPrintable(dialogs_.first()));
     QCOMPARE(readAll(a), QStringLiteral("mine"));
     QCOMPARE(readAll(sub + "/a.md"), QStringLiteral("keep"));
+  }
+
+  // On by default: a dragged file or folder moves only once the user says so.
+  // A file whose relative links already ask asks once, not twice. Turned off
+  // in Settings, it moves at once; the choice is stored like the others.
+  void movesAskFirstUnlessTurnedOffInSettings() {
+    QVERIFY(app_settings::Preferences().confirmMove);
+    const QString dir = folder();
+    const QString a = dir + "/a.md", linked = dir + "/linked.md", sub = dir + "/sub", box = dir + "/box";
+    write(a, "# A\n");
+    write(linked, "# L\n\n![p](img/p.png)\n");
+    write(sub + "/x.md", "# X\n");
+    write(box + "/y.md", "# Y\n");
+    MainWindow w; start(w);
+    setConfirmMove(w, true);
+    w.openFolder(dir);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, box), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, sub), 5000);
+    const auto buttons = [&](int i) { return dialogs_.value(i).split(QLatin1Char('|')); };
+
+    // Esc: nothing moves.
+    QVERIFY(dropOn(w, a, sub));
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QVERIFY2(buttons(0).contains(QStringLiteral("移动")) && buttons(0).contains(QStringLiteral("取消")),
+             qPrintable(dialogs_.first()));
+    QTest::qWait(50);
+    QVERIFY(QFileInfo::exists(a));
+    QVERIFY(!QFileInfo::exists(sub + "/a.md"));
+
+    // Confirmed: the file moves, and a folder asks too.
+    answer_ = QStringLiteral("移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a), 5000);
+    QVERIFY(dropOn(w, a, sub));
+    QTRY_VERIFY(QFileInfo::exists(sub + "/a.md"));
+    QCOMPARE(dialogs_.size(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, box), 5000);
+    QVERIFY(dropOn(w, box, sub));
+    QTRY_VERIFY(QFileInfo::exists(sub + "/box/y.md"));
+    QCOMPARE(dialogs_.size(), 3);
+    QVERIFY(buttons(2).contains(QStringLiteral("移动")));
+
+    // The relative-link warning is the one question for that file.
+    answer_ = QStringLiteral("仍然移动");
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, linked), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, sub), 5000);
+    QVERIFY(dropOn(w, linked, sub));
+    QTRY_VERIFY(QFileInfo::exists(sub + "/linked.md"));
+    QCOMPARE(dialogs_.size(), 4);
+    QVERIFY(buttons(3).contains(QStringLiteral("仍然移动")));
+
+    // Off: it moves without a word.
+    setConfirmMove(w, false);
+    answer_.clear();
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, sub), 5000);
+    panel(w)->tree()->expand(panel(w)->indexForPath(sub));
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, sub + "/a.md"), 5000);
+    QVERIFY(dropOn(w, sub + "/a.md", QString()));
+    QTRY_VERIFY(QFileInfo::exists(a));
+    QTest::qWait(50);
+    QCOMPARE(dialogs_.size(), 4);
+
+    QTemporaryDir store;
+    QSettings settings(store.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    app_settings::Preferences chosen;
+    chosen.confirmMove = false;
+    app_settings::savePreferences(settings, chosen);
+    QCOMPARE(settings.value(QStringLiteral("editing/confirmMove")).toBool(), false);
+    QCOMPARE(app_settings::loadPreferences(settings), chosen);
+    app_settings::savePreferences(settings, app_settings::Preferences());
+    QVERIFY(!settings.contains(QStringLiteral("editing/confirmMove")));
   }
 };
 QTEST_MAIN(FileTreeRegressions)

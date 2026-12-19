@@ -388,7 +388,19 @@ void MainWindow::moveEntry(const QString& path, const QString& directory) {
   const bool folder = target.value("isDir").toBool();
   const int links = target.value("relativeReferences").toInt();
   // A folder moves together with what it links to inside it, so only files warn.
-  if (!folder && links > 0) {
+  const bool warnLinks = !folder && links > 0;
+  // Settings > Editing: a drag is confirmed before anything moves, unless the
+  // warning below already asks about this move.
+  if (preferences_.confirmMove && !warnLinks) {
+    const QString into = folderRelative(
+        QFileInfo(FileTreePanel::normalizedPath(target.value("target").toString())).absolutePath());
+    const QString message =
+        (folder ? ui::tr("要把文件夹“%1”移到“%2”吗？") : ui::tr("要把“%1”移到“%2”吗？"))
+            .arg(target.value("name").toString(), QDir::toNativeSeparators(into)) +
+        QStringLiteral("\n\n") + ui::tr("可以在设置里关闭移动前的确认。");
+    if (ask(folder ? ui::tr("移动文件夹") : ui::tr("移动文件"), message, ui::tr("移动"), ui::tr("取消")) != 2) return;
+  }
+  if (warnLinks) {
     QStringList examples;
     for (const auto& value : target.value("examples").toArray()) examples << value.toString();
     const QString destination =

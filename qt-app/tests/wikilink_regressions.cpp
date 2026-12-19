@@ -66,6 +66,13 @@ class WikilinkRegressions : public QObject {
     return seen;
   }
 
+  // Only the link questions: asking before every move is tested with the file panel.
+  static void noMoveConfirmation(MainWindow& w) {
+    app_settings::Preferences preferences = w.preferences();
+    preferences.confirmMove = false;
+    w.setPreferences(preferences);
+  }
+
   static bool waitIndex(MainWindow& w) {
     return QTest::qWaitFor([&] { return w.wikiIndex()->ready() && !w.wikiIndex()->building(); }, 10000);
   }
@@ -1451,6 +1458,7 @@ class WikilinkRegressions : public QObject {
     write(root + QStringLiteral("/a.md"), "see [[target]]\n");
     MainWindow w;
     test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    noMoveConfirmation(w);
     QVERIFY(waitIndex(w));
     QTRY_COMPARE(toolbar(w)->backlinkCount(), 1);
     auto* tree = w.findChild<FileTreePanel*>();
@@ -1784,6 +1792,7 @@ class WikilinkRegressions : public QObject {
     const QString open = write(root + QStringLiteral("/open.md"), "o\n");
     MainWindow w;
     test_helpers::openWindowDoc(w, open);
+    noMoveConfirmation(w);
     QVERIFY(waitIndex(w));
     auto* tree = w.findChild<FileTreePanel*>();
     const QStringList dialogs = answering(w, {QStringLiteral("取消")}, [&] {
