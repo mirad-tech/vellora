@@ -2611,7 +2611,12 @@ class SettingsRegressions : public QObject {
         }
       }
       QTest::mouseClick(card->closeButton(), Qt::LeftButton);
-    }, [&] { whats_new::show(&host, whats_new::entryFor(notesVersion())); });
+    }, [&] {
+      // Release notes may leave out the small line; give the card one so it is checked.
+      whats_new::Entry entry = whats_new::entryFor(notesVersion());
+      if (entry.more.isEmpty()) entry.more = QStringLiteral("Also: a small closing line.");
+      whats_new::show(&host, entry);
+    });
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
   }
 

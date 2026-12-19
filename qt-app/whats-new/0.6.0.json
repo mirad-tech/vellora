@@ -1,0 +1,36 @@
+{
+  "zh": {
+    "title": "多标签页和多个文件夹来了",
+    "items": [
+      {
+        "title": "多标签页",
+        "description": "同时打开多篇文档，用标签页切换。"
+      },
+      {
+        "title": "侧边栏多个文件夹",
+        "description": "可以把几个文件夹一起放进侧边栏。"
+      },
+      {
+        "title": "更多阅读与编辑设置",
+        "description": "新增行距、段首缩进等选项。"
+      }
+    ]
+  },
+  "en": {
+    "title": "Tabs and multiple folders are here",
+    "items": [
+      {
+        "title": "Tabs",
+        "description": "Keep several documents open and switch between them with tabs."
+      },
+      {
+        "title": "Several folders in the sidebar",
+        "description": "Add more than one folder to the sidebar."
+      },
+      {
+        "title": "More reading and editing settings",
+        "description": "New options such as line spacing and paragraph indent."
+      }
+    ]
+  }
+}
