@@ -23,6 +23,12 @@
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+
+#include <string>
+#endif
+
 namespace {
 // Replaces only the part of `editor` that differs from `text`, as one undo
 // step, so the caret and the rest of the undo history stay where they were.
@@ -164,15 +170,96 @@ QString retargetLink(const WikiIndex& before, const WikiIndex& after, const QVec
   if (chosen == written) return {};
   return chosen;
 }
+
+QString canonicalExisting(const QString& normal) {
+  if (normal.isEmpty()) return {};
+#ifdef Q_OS_WIN
+  // QFileInfo::canonicalFilePath() does not always follow NTFS junctions on
+  // Windows; GetFinalPathNameByHandleW matches Rust's std::fs::canonicalize().
+  const std::wstring native = QDir::toNativeSeparators(normal).toStdWString();
+  const HANDLE handle = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (handle != INVALID_HANDLE_VALUE) {
+    QString resolved;
+    const DWORD needed = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed > 0) {
+      std::wstring buffer(needed, L'\0');
+      const DWORD written =
+          GetFinalPathNameByHandleW(handle, buffer.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+      if (written > 0 && written < needed) {
+        buffer.resize(written);
+        resolved = WikiIndex::normalizedPath(QString::fromStdWString(buffer));
+      }
+    }
+    CloseHandle(handle);
+    if (!resolved.isEmpty()) return resolved;
+  }
+#endif
+  return WikiIndex::normalizedPath(QFileInfo(normal).canonicalFilePath());
+}
+
+// Resolves symbolic links / junctions on `path`. When `path` no longer exists
+// (after a move or delete), resolves the nearest existing ancestor and puts
+// the remaining relative segments back.
+QString resolvedPath(const QString& path) {
+  const QString normal = WikiIndex::normalizedPath(path);
+  if (normal.isEmpty()) return {};
+  const QString direct = canonicalExisting(normal);
+  if (!direct.isEmpty()) return direct;
+  QString cursor = normal;
+  QStringList tail;
+  while (!cursor.isEmpty()) {
+    const QFileInfo info(cursor);
+    const QString parent = WikiIndex::normalizedPath(info.path());
+    if (parent.isEmpty() || parent == cursor) return {};
+    const QString name = info.fileName();
+    if (!name.isEmpty()) tail.prepend(name);
+    cursor = parent;
+    const QString canonical = canonicalExisting(cursor);
+    if (!canonical.isEmpty()) {
+      if (tail.isEmpty()) return canonical;
+      const QString joined = tail.join(QLatin1Char('/'));
+      return canonical.endsWith(QLatin1Char('/')) ? canonical + joined : canonical + QLatin1Char('/') + joined;
+    }
+  }
+  return {};
+}
 }  // namespace
 
 WikiIndex* MainWindow::wikiIndexFor(const QString& path) const {
-  WikiIndex* best = nullptr;
-  for (WikiIndex* index : wikiIndexes_) {
-    if (index->root().isEmpty() || !(index->isInside(path) || WikiIndex::samePath(index->root(), path))) continue;
-    if (!best || index->root().size() > best->root().size()) best = index;
+  const auto matchRoot = [this](const QString& candidate) -> WikiIndex* {
+    if (candidate.isEmpty()) return nullptr;
+    WikiIndex* best = nullptr;
+    for (WikiIndex* index : wikiIndexes_) {
+      if (index->root().isEmpty() || !(index->isInside(candidate) || WikiIndex::samePath(index->root(), candidate)))
+        continue;
+      if (!best || index->root().size() > best->root().size()) best = index;
+    }
+    return best;
+  };
+  if (WikiIndex* best = matchRoot(path)) return best;
+  // WikiIndex keeps the folder's canonical path while the file panel reports
+  // paths as opened (through a symbolic link, junction or /var -> /private/var).
+  if (WikiIndex* best = matchRoot(resolvedPath(path))) return best;
+  // Fall back to the un-resolved root keys in case the link itself is gone.
+  const QString targetKey = WikiIndex::pathKey(path);
+  if (!targetKey.isEmpty()) {
+    WikiIndex* best = nullptr;
+    qsizetype bestLength = -1;
+    for (auto it = wikiIndexes_.cbegin(); it != wikiIndexes_.cend(); ++it) {
+      WikiIndex* index = it.value();
+      const QString& key = it.key();
+      if (!index || index->root().isEmpty() || key.isEmpty()) continue;
+      const bool inside =
+          targetKey == key || targetKey.startsWith(key.endsWith(QLatin1Char('/')) ? key : key + QLatin1Char('/'));
+      if (inside && key.size() > bestLength) {
+        best = index;
+        bestLength = key.size();
+      }
+    }
+    if (best) return best;
   }
-  return best ? best : wikiIndex_;
+  return wikiIndex_;
 }
 
 WikiIndex* MainWindow::makeWikiIndex() {

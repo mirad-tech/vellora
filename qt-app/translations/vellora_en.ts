@@ -1759,5 +1759,9 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>“%1”包含侧边栏里已有的“%2”。请先把“%2”从侧边栏移除。</source>
         <translation>“%1” contains “%2”, which is already in the sidebar. Remove “%2” from the sidebar first.</translation>
     </message>
+    <message>
+        <source>全部展开</source>
+        <translation>Expand All</translation>
+    </message>
 </context>
 </TS>

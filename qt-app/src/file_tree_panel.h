@@ -7,6 +7,7 @@
 #include <functional>
 #include <QFrame>
 #include <QPersistentModelIndex>
+#include <QHash>
 #include <QIcon>
 #include <QLabel>
 #include <QSet>
@@ -54,6 +55,11 @@ class FileTreePanel : public QFrame {
 
   void setRootPath(const QString& path);
   QString rootPath() const { return rootPath_; }
+  // The folder with links / junctions resolved, read when the root was set;
+  // empty when it is the same as rootPath().
+  QString resolvedRootPath() const { return rootResolved_; }
+  // Forgets the row and header under the mouse (the list scrolled under it).
+  void clearHover();
   // Expands to the file and highlights it. A file outside the open folder,
   // or any file while no folder is open, switches the panel to the file's own
   // folder. It never shows the panel.
@@ -82,6 +88,12 @@ class FileTreePanel : public QFrame {
   bool isExpandedIndex(const QModelIndex& index) const;
   QStringList visibleChildNames(const QString& directory) const;
   const QIcon& glyph(int kind) const;
+  // The folder arrow, closed (pointing right) or open (pointing down).
+  const QIcon& chevron(bool open) const;
+  // A section folder's "new document" button, shown on the folder row under
+  // the mouse (viewport coordinates); empty for any other row.
+  QRect addButtonRect(const QModelIndex& index) const;
+  const QIcon& addIcon() const;
 
   // Data type of an entry dragged inside the panel. Only this is offered, never
   // file URLs, so a drag cannot let another program move or copy the entry.
@@ -188,8 +200,15 @@ class FileTreePanel : public QFrame {
   QPersistentModelIndex lastToggle_;
   QElapsedTimer lastToggleClock_;
   QIcon glyphs_[3];
+  QIcon chevrons_[2];
+  QIcon addIcon_;
+  // The row under the mouse, for its folder's "new document" button.
+  QPersistentModelIndex hoveredRow_;
+  // The mouse is over the section's header row (shows its "new" button).
+  bool headerHovered_ = false;
   QWidget* header_ = nullptr;
   QToolButton* caretButton_ = nullptr;
+  QLabel* folderIcon_ = nullptr;
   bool section_ = false;
   bool collapsed_ = false;
   bool temporary_ = false;
@@ -239,7 +258,10 @@ class RootsPanel : public QFrame {
   void beginRename(const QString& path);
   bool isRenameEditor(const QWidget* widget) const;
   void focusTree();
+  // Folds every folder, or, when all are folded, puts back the ones open
+  // before (the header button toggles between the two).
   void collapseAll();
+  bool allFolded() const;
   void applyTheme();
 
  signals:
@@ -255,6 +277,10 @@ class RootsPanel : public QFrame {
   void rememberedRootsChanged();
   void activeRootChanged(const QString& root);
 
+ protected:
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
+
  private:
   FileTreePanel* makePanel(const QString& root);
   void showSectionMenu(FileTreePanel* panel, const QPoint& global);
@@ -266,6 +292,9 @@ class RootsPanel : public QFrame {
   bool takeRoot(int index);
   // Lays the sections out again and announces what changed.
   void sectionsUpdated(bool rememberedChanged);
+  void rememberScroll();
+  void refreshCollapseButton();
+  void armScrollRestore();
   void restoreScroll();
 
   QLabel* titleLabel_ = nullptr;
@@ -283,9 +312,12 @@ class RootsPanel : public QFrame {
   bool currentDirty_ = false;
   QString activeRoot_;
   // The sidebar's scroll position while the folders' listings are released
-  // for a folder rename, restored once they are as tall again.
+  // (folder rename, hidden sidebar or outline tab), restored once they are as
+  // tall again.
   int pendingScroll_ = -1;
   int scrollGeneration_ = 0;
+  // Each folder's folded state before "fold all", by root path.
+  QHash<QString, bool> foldSnapshot_;
 };
 
 // The sidebar column: the file panel and the outline behind two tabs, opened by

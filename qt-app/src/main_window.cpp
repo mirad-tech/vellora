@@ -1534,7 +1534,7 @@ void MainWindow::restoreWorkspace() {
     folders << app_settings::loadFolder(*settings, QStringLiteral("path"));
   }
   settings->endArray();
-  // Before 0.6 the sidebar had one folder.
+  // Earlier versions saved one sidebar folder.
   if (count == 0) folders << app_settings::loadFolder(*settings, QStringLiteral("sidebar/root"));
   folders.removeIf([](const QString& folder) { return folder.isEmpty() || !QFileInfo(folder).isDir(); });
   if (!folders.isEmpty()) fileTree_->setRoots(folders);
@@ -1729,8 +1729,12 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
       keyPressEvent(key);return true;
     }
   }
+  // A press outside the floating sidebar closes it. Judged by where the press
+  // is, not by the widget that sees it: a press nothing inside the sidebar
+  // accepts (a folder's name, the gaps) travels on to the sidebar's parents.
   if(widget&&widget->window()==this&&event->type()==QEvent::MouseButtonPress&&sideFloating_&&side_->isVisible()&&!modalOpen_&&
-      !side_->isAncestorOf(widget)&&widget!=side_&&!toolbar_->isAncestorOf(widget)) {
+      !side_->isAncestorOf(widget)&&widget!=side_&&!toolbar_->isAncestorOf(widget)&&
+      !side_->rect().contains(side_->mapFromGlobal(static_cast<QMouseEvent*>(event)->globalPosition().toPoint()))) {
     setSidebarVisible(false,false);
   }
   return QMainWindow::eventFilter(watched,event);
