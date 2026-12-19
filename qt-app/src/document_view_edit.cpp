@@ -122,7 +122,7 @@ void normalizeBlockImage(QTextCursor& cursor, bool forceInline = false) {
   auto format=previous;
   format.setProperty(RoleProperty,RoleBody);
   format.clearProperty(ImagePathProperty);format.clearProperty(ImageWidthProperty);format.clearProperty(ImageHeightProperty);
-  format.setLineHeight(theme::scaled(28),hasImage ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
+  format.setLineHeight(theme::bodyLineHeight(),hasImage ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
   QTextCursor change(block);change.setBlockFormat(format);
 }
 
@@ -665,7 +665,7 @@ bool DocumentView::applyBlockStructureAction(int rawAction) {
       format.clearProperty(HeadingLevelProperty);
       format.setProperty(RoleProperty, RoleBody);
       format.setTextIndent(0);
-      format.setLineHeight(theme::scaled(28), QTextBlockFormat::FixedHeight);
+      format.setLineHeight(theme::bodyLineHeight(), QTextBlockFormat::FixedHeight);
       format.setTopMargin(16);
       format.setBottomMargin(0);
     } else {

@@ -503,10 +503,10 @@ struct CategoryMeta {
 CategoryMeta categoryMeta(SettingsPage::Category category) {
   switch (category) {
     case SettingsPage::Appearance:
-      return {ui::tr("外观"), ui::tr("主题、字号和阅读宽度。改动立即生效。"),
+      return {ui::tr("外观"), ui::tr("主题、字号、行距和阅读宽度。改动立即生效。"),
               QStringLiteral("<circle cx='10' cy='10' r='6.5'/><path d='M10 3.5a6.5 6.5 0 0 0 0 13Z' fill='%1'/>")};
     case SettingsPage::Editing:
-      return {ui::tr("编辑"), ui::tr("保存、打开方式、文件操作和导出。"),
+      return {ui::tr("编辑"), ui::tr("保存、打开方式、源码视图、文件操作和导出。"),
               QStringLiteral("<path d='M12.5 4.5 15.5 7.5 7.5 15.5H4.5v-3Z'/><path d='m11 6 3 3'/>")};
     case SettingsPage::Interface:
       return {ui::tr("界面"), ui::tr("阅读时的行为、启动方式和界面语言。"),
@@ -1082,9 +1082,11 @@ class ReadingPreview final : public QWidget {
     setAccessibleName(ui::tr("预览"));
     setAccessibleDescription(paragraphs_.join(QStringLiteral("\n\n")));
   }
-  void setLayoutParameters(int columnWidth, qreal textScale) {
+  void setLayoutParameters(int columnWidth, qreal textScale, qreal lineSpacing = 1.0, bool chineseIndent = true) {
     columnWidth_ = columnWidth;
     textScale_ = textScale;
+    lineSpacing_ = lineSpacing;
+    chineseIndent_ = chineseIndent;
     relayout();
   }
   // The canvas stands for a 1000 px wide page; before first layout, estimate
@@ -1142,11 +1144,11 @@ class ReadingPreview final : public QWidget {
     body.setPixelSize(qRound(16 * textScale_));
     return body;
   }
-  qreal lineHeight() const { return 28 * textScale_; }
+  qreal lineHeight() const { return 28 * textScale_ * lineSpacing_; }
   // Matches the document's chineseFirstLineIndent: two full-width spaces for
   // Chinese paragraphs, none for English or paragraphs with leading spaces.
   qreal firstLineIndent(const QString& text) const {
-    if (text.isEmpty() || text.front().isSpace()) return 0;
+    if (!chineseIndent_ || text.isEmpty() || text.front().isSpace()) return 0;
     for (const QChar ch : text)
       if (ch.script() == QChar::Script_Han)
         return QFontMetricsF(font()).horizontalAdvance(QString(2, QChar(0x3000)));
@@ -1197,6 +1199,8 @@ class ReadingPreview final : public QWidget {
   QStringList paragraphs_;
   int columnWidth_ = 800;
   qreal textScale_ = 1;
+  qreal lineSpacing_ = 1;
+  bool chineseIndent_ = true;
   QList<Line> lines_;
   int contentHeight_ = 2 * kPadding;
 };
@@ -1502,6 +1506,13 @@ void SettingsPage::buildAppearance() {
              {ui::tr("窄"), ui::tr("标准"), ui::tr("宽")},
              "readingWidthChoice", &app_settings::Preferences::readingWidth,
              [this] { refreshPreview(); });
+  addEnumRow(card, ui::tr("行距"), ui::tr("正文行与行之间的距离"),
+             {ui::tr("紧凑"), ui::tr("标准"), ui::tr("宽松")},
+             "lineSpacingChoice", &app_settings::Preferences::lineSpacing,
+             [this] { refreshPreview(); });
+  addToggleRow(card, ui::tr("中文段首缩进"), ui::tr("中文段落开头空两格，只影响显示，不改动文件。"),
+               "chineseIndentToggle", &app_settings::Preferences::chineseIndent,
+               [this] { refreshPreview(); });
   previewMeta_ = plainLabel(QString(), card);
   previewMeta_->setObjectName(QStringLiteral("previewMeta"));
   previewMeta_->setProperty("hint", true);
@@ -1561,6 +1572,13 @@ void SettingsPage::buildEditing() {
                "moveToTrashToggle", &app_settings::Preferences::moveToTrash,
                [this] { refreshEditingDescriptions(); }, &trashHint_);
 
+  card = section(body, layout, ui::tr("源码视图"));
+  addEnumRow(card, ui::tr("Tab 宽度"), ui::tr("一个制表符显示为几个空格的宽度"),
+             {ui::tr("%1 个空格").arg(2), ui::tr("%1 个空格").arg(4)},
+             "sourceTabWidthChoice", &app_settings::Preferences::sourceTabWidth);
+  addToggleRow(card, ui::tr("自动换行"), ui::tr("关闭时，长行可以横向滚动查看。"),
+               "sourceWrapToggle", &app_settings::Preferences::sourceWrap);
+
   card = section(body, layout, ui::tr("导出"));
   addEnumRow(card, ui::tr("PDF 纸张"), QString(), {QStringLiteral("A4"), QStringLiteral("Letter")},
                             "exportPaperChoice", &app_settings::Preferences::exportPaper);
@@ -1568,6 +1586,9 @@ void SettingsPage::buildEditing() {
                              {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")), ui::tr("标准（%1 毫米）").arg(20),
                               ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
                              "exportMarginChoice", &app_settings::Preferences::exportMargin);
+  addEnumRow(card, ui::tr("PNG 清晰度"), ui::tr("倍数越高图片越清晰，文件也越大。"),
+             {QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("3×")},
+             "pngScaleChoice", &app_settings::Preferences::pngScale);
   addToggleRow(card, ui::tr("HTML 内嵌本地图片"),
                                     ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
                                     "exportEmbedImagesToggle", &app_settings::Preferences::exportEmbedImages);
@@ -1903,7 +1924,8 @@ void SettingsPage::buildAbout() {
 void SettingsPage::refreshPreview() {
   const qreal scale = app_settings::textScale(preferences_.textSize);
   const int width = app_settings::readingWidthPixels(preferences_.readingWidth);
-  if (readingPreview_) readingPreview_->setLayoutParameters(width, scale);
+  const qreal spacing = app_settings::lineSpacingFactor(preferences_.lineSpacing);
+  if (readingPreview_) readingPreview_->setLayoutParameters(width, scale, spacing, preferences_.chineseIndent);
   if (previewMeta_)
     previewMeta_->setText(QStringLiteral("%1 px · %2 px").arg(qRound(16 * scale)).arg(width));
 }

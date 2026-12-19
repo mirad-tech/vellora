@@ -1236,6 +1236,7 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
   options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
   options.embedImages = preferences_.exportEmbedImages;
   options.printLight = preferences_.exportPrintLight;
+  options.pngScale = app_settings::pngScaleFactor(preferences_.pngScale);
   auto* job = new exporting::Job(kind, draftMarkdown_, documentPath_, target, options, this);
   exportJob_ = job;
   const auto progress = [this, kind](int percent) {

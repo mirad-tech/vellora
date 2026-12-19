@@ -411,6 +411,17 @@ inline QString verticalScrollBarCss(bool zeroBorder = false) {
       .arg(rgbaCss(scrollbarThumb()), rgbaCss(scrollbarThumbHover()), borderDecl);
 }
 
+// The horizontal counterpart, for the source view with line wrapping off.
+inline QString horizontalScrollBarCss() {
+  return QStringLiteral(
+             "QScrollBar:horizontal { height: 10px; background: transparent; margin: 0; border: 0; }"
+             "QScrollBar::handle:horizontal { background: %1; margin: 5px 0 1px 0; border-radius: 2px; min-width: 32px; }"
+             "QScrollBar::handle:horizontal:hover { background: %2; }"
+             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: 0; background: transparent; }"
+             "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; border: 0; }")
+      .arg(rgbaCss(scrollbarThumb()), rgbaCss(scrollbarThumbHover()));
+}
+
 template <typename Receiver, typename Slot>
 inline void onColorSchemeChanged(Receiver* receiver, Slot&& slot) {
   if (auto* hints = QGuiApplication::styleHints()) {
@@ -471,6 +482,20 @@ inline qreal textScale() {
 inline void setTextScale(qreal scale) { setAppProperty("velloraTextScale", scale); }
 // A document line box or text size at the chosen text size.
 inline qreal scaled(qreal designed) { return designed * textScale(); }
+// Settings > Line spacing: a multiple of the designed 28 px body line.
+inline qreal lineSpacing() {
+  const qreal factor = appProperty("velloraLineSpacing").toReal();
+  return factor > 0 ? factor : 1.0;
+}
+inline void setLineSpacing(qreal factor) { setAppProperty("velloraLineSpacing", factor); }
+// The body line box: 28 px at the standard text size and line spacing.
+inline qreal bodyLineHeight() { return scaled(28) * lineSpacing(); }
+// Settings > Chinese first-line indent. On unless turned off.
+inline bool chineseIndent() {
+  const QVariant value = appProperty("velloraChineseIndent");
+  return !value.isValid() || value.toBool();
+}
+inline void setChineseIndent(bool on) { setAppProperty("velloraChineseIndent", on); }
 inline int documentPaddingInline() { return 32; }
 
 struct ReadingColumn {

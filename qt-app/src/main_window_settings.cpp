@@ -295,13 +295,23 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
     documentView_->applyReadingWidth();
     sourceView_->applyReadingWidth();
   }
+  // Line spacing and the Chinese first-line indent are part of the layout,
+  // like the text size: set all three first so one layout pass covers them.
+  const qreal spacing = app_settings::lineSpacingFactor(preferences.lineSpacing);
+  if (!qFuzzyCompare(spacing, theme::lineSpacing()) || preferences.chineseIndent != theme::chineseIndent()) {
+    theme::setLineSpacing(spacing);
+    theme::setChineseIndent(preferences.chineseIndent);
+    textSizeStale_ = true;
+  }
   const qreal scale = app_settings::textScale(preferences.textSize);
   if (!qFuzzyCompare(scale, theme::textScale())) {
     theme::setTextScale(scale);
     sourceView_->applyTextSize();
     textSizeStale_ = true;
-    applyTextSize();
   }
+  applyTextSize();
+  sourceView_->setTabSpaces(app_settings::sourceTabSpaces(preferences.sourceTabWidth));
+  sourceView_->setWrapLines(preferences.sourceWrap);
   // Network images change how image runs are built: lay the document out
   // again (after a save when the reading view holds unsaved edits).
   if (preferences.showNetworkImages != remote_images::enabled()) {

@@ -34,6 +34,8 @@ struct Options {
   // HTML from a dark theme: printed (or saved as PDF by a browser) in the
   // light theme. Off: printed dark, backgrounds included.
   bool printLight = true;
+  // PNG: device pixels per CSS pixel.
+  qreal pngScale = 2.0;
 };
 
 // "notes.html" / "notes.pdf" beside "notes.md".

@@ -41,8 +41,8 @@ constexpr qint64 kStepMilliseconds = 12;
 // PDF and PNG: the reading view lays out one slice of the document at a time.
 constexpr qsizetype kChunkSourceChars = 24 * 1024;
 constexpr int kChunkBlocks = 160;
-// PNG: 2x retina rendering, capped at 32768 physical pixels tall (16384 logical px).
-constexpr qreal kPngScale = 2.0;
+// PNG: rendered at Options::pngScale (2x by default), capped at 32768 physical
+// pixels tall.
 constexpr int kMaxPngHeight = 32768;
 constexpr qreal kPngPadTop = 32.0;
 constexpr qreal kPngPadBottom = 40.0;
@@ -74,7 +74,7 @@ QString styleSheet(bool includePrintRule = true) {
            "body { margin: 0; background: %1; color: %2; font-family: %3, sans-serif; font-size: %4;"
            " line-height: %5; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: break-word; }\n")
            .arg(css(theme::surface()), css(theme::text()), theme::cssFamilies(theme::uiFamilies()), px(bodyPx),
-                px(theme::scaled(28)));
+                px(theme::bodyLineHeight()));
   s += QStringLiteral("main { box-sizing: border-box; max-width: %1px; margin: 0 auto; padding: 32px %2px 80px; }\n")
            .arg(column)
            .arg(pad);
@@ -1007,7 +1007,8 @@ bool Job::stepPng() {
 
   theme::ThemeScope themeSnapshot(p.dark);
   const QColor background = theme::surface();
-  const int physW = qCeil(p.pageWidth * kPngScale);
+  const qreal pngScale = qBound<qreal>(1.0, options_.pngScale, 3.0);
+  const int physW = qCeil(p.pageWidth * pngScale);
   QElapsedTimer clock;
   clock.start();
   while (p.nextChunk < p.chunks.size() && clock.elapsed() < kStepMilliseconds) {
@@ -1022,7 +1023,7 @@ bool Job::stepPng() {
     if (sliceHeight <= 0.5) continue;
     const qreal gap = p.totalHeight > 0 ? 16.0 : 0.0;
     const qreal nextTotal = p.totalHeight + gap + sliceHeight;
-    const int neededPhysH = qCeil((kPngPadTop + nextTotal + kPngPadBottom) * kPngScale);
+    const int neededPhysH = qCeil((kPngPadTop + nextTotal + kPngPadBottom) * pngScale);
     if (neededPhysH > kMaxPngHeight) {
       fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
       return false;
@@ -1033,7 +1034,7 @@ bool Job::stepPng() {
         fail(ui::tr("导出失败。"));
         return false;
       }
-      p.direct.setDevicePixelRatio(kPngScale);
+      p.direct.setDevicePixelRatio(pngScale);
       p.direct.fill(background);
       QPainter painter(&p.direct);
       painter.translate(p.padX, kPngPadTop);
@@ -1042,13 +1043,13 @@ bool Job::stepPng() {
     } else {
       // Transparent bands, so one slice's bleed never covers its neighbour;
       // the opaque background is the final image's.
-      const int bandPhysH = qCeil((sliceHeight + kPngBleedTop + kPngBleedBottom) * kPngScale);
+      const int bandPhysH = qCeil((sliceHeight + kPngBleedTop + kPngBleedBottom) * pngScale);
       QImage band(physW, bandPhysH, QImage::Format_ARGB32_Premultiplied);
       if (band.isNull()) {
         fail(ui::tr("导出失败。"));
         return false;
       }
-      band.setDevicePixelRatio(kPngScale);
+      band.setDevicePixelRatio(pngScale);
       band.fill(Qt::transparent);
       {
         QPainter painter(&band);
@@ -1065,7 +1066,7 @@ bool Job::stepPng() {
   QImage finalImage = std::move(p.direct);
   if (finalImage.isNull()) {
     const qreal logicalH = kPngPadTop + qMax<qreal>(40.0, p.totalHeight) + kPngPadBottom;
-    const int physH = qCeil(logicalH * kPngScale);
+    const int physH = qCeil(logicalH * pngScale);
     if (physH > kMaxPngHeight) {
       fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
       return false;
@@ -1075,7 +1076,7 @@ bool Job::stepPng() {
       fail(ui::tr("导出失败。"));
       return false;
     }
-    finalImage.setDevicePixelRatio(kPngScale);
+    finalImage.setDevicePixelRatio(pngScale);
     finalImage.fill(background);
     QPainter painter(&finalImage);
     for (const Png::Band& band : p.bands) {
