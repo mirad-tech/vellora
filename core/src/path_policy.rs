@@ -197,12 +197,13 @@ mod tests {
     fs::write(&doc, "# a").unwrap();
     let canonical = fs::canonicalize(&doc).unwrap();
     assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
-    let plain = PathBuf::from(doc.to_string_lossy().replace('\\', "/"));
+    // The same long path without the verbatim prefix: the temp folder may be
+    // an 8.3 short name (RUNNER~1 on CI), which only canonicalize expands.
+    let plain_of =
+      |path: &Path| PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/"));
+    let plain = plain_of(&canonical);
     assert!(paths_equal(&canonical, &plain));
-    assert!(is_path_inside_directory(
-      &canonical,
-      &PathBuf::from(dir.path().to_string_lossy().replace('\\', "/"))
-    ));
+    assert!(is_path_inside_directory(&canonical, &plain_of(&fs::canonicalize(dir.path()).unwrap())));
   }
 
   #[test]
