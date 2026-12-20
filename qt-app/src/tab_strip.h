@@ -2,11 +2,14 @@
 // the user does; MainWindow owns the tabs and decides what each action means.
 #pragma once
 
+#include <QHash>
 #include <QPoint>
 #include <QRect>
 #include <QString>
 #include <QVector>
 #include <QWidget>
+
+#include "spring.h"
 
 class QToolButton;
 
@@ -20,9 +23,12 @@ class TabStrip : public QWidget {
     QString tooltip;
     bool dirty = false;
     bool pinned = false;
+    // Which tab this is, kept while its file, title or place changes, so its
+    // motion follows it; 0 when the caller has none (told apart by name).
+    quint64 id = 0;
     bool operator==(const Item& other) const {
       return title == other.title && hint == other.hint && tooltip == other.tooltip && dirty == other.dirty &&
-             pinned == other.pinned;
+             pinned == other.pinned && id == other.id;
     }
   };
 
@@ -35,6 +41,9 @@ class TabStrip : public QWidget {
   // Where tab `index` is drawn (widget coordinates), for tests and menus.
   QRect tabRect(int index) const;
   QRect closeRect(int index) const;
+  // Where tab `index` is shown this frame, on its way to tabRect() while the
+  // row moves (widget coordinates), for tests.
+  QRect shownTabRect(int index) const;
   void applyTheme();
 
   QSize sizeHint() const override;
@@ -64,9 +73,32 @@ class TabStrip : public QWidget {
   int stripWidth() const;
   void layoutTabs();
   void keepCurrentVisible();
+  // Scrolls the row to offset_ on `spring`.
+  void scrollTo(const motion::Spring& spring);
   // Where a drag of the pressed tab would land: never across the line between
   // pinned and other tabs.
   int dropIndex(int x) const;
+  // Tells every tab's spring where it now belongs (its place in the row, or
+  // the place a drag would leave it), from where and how fast it is moving.
+  void retargetMotion(const motion::Spring& spring);
+  QString keyOf(int index) const;
+  // Where tab `index` is drawn this frame, strip coordinates before scrolling.
+  QRectF shownRect(int index, double now) const;
+  bool motionFrame(double now);
+
+  // One tab's place on screen, on springs: its left edge and its width.
+  struct TabMotion {
+    motion::Lane x;
+    motion::Lane width;
+  };
+  QHash<QString, TabMotion> motion_;
+  // The row's scroll and the current tab's highlight, which slides from the
+  // tab it was on (an offset from the current tab that springs to nothing).
+  motion::Lane scroll_;
+  motion::Lane highlightX_;
+  motion::Lane highlightWidth_;
+  QString highlightKey_;
+  motion::SpringClock* clock_ = nullptr;
 
   QVector<Item> items_;
   QVector<QRect> rects_;

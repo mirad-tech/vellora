@@ -500,6 +500,7 @@ void MainWindow::refreshTabStrip() {
     item.tooltip = path.isEmpty() ? QString() : QDir::toNativeSeparators(FileTreePanel::normalizedPath(path));
     item.dirty = active ? dirty_ : tabs_[i]->dirty;
     item.pinned = tabs_[i]->pinned;
+    item.id = tabs_[i]->id;
     items << item;
   }
   tabStrip_->setItems(items, activeTab_);

@@ -64,7 +64,7 @@ class ParityDocumentRegressions : public QObject {
     const QString source="# First\n\n"+QString("Paragraph content.\n\n").repeated(90)+"# Last\n\n"+QString("Tail.\n\n").repeated(15);
     DocumentView view; load(view,source); QSignalSpy values(view.verticalScrollBar(),&QScrollBar::valueChanged);
     QVERIFY(view.revealHeading(1));
-    auto* animation=view.findChild<QPropertyAnimation*>("headingScrollAnimation");
+    auto* animation=view.findChild<QVariantAnimation*>("headingScrollAnimation");
     if (!animation) { QVERIFY(view.scrollValue()>0); return; } // System reduced-motion preference.
     QCOMPARE(animation->state(),QAbstractAnimation::Running); QCOMPARE(view.scrollValue(),0);
     QTRY_VERIFY_WITH_TIMEOUT(view.scrollValue()>0,300);

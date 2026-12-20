@@ -2011,7 +2011,6 @@ void DocumentView::stopHeadingScroll() {
 }
 
 void DocumentView::scrollToHeadingPosition(int position) {
-  stopHeadingScroll();
   auto* scroll = verticalScrollBar();
   const int target = qBound(0, position, scroll->maximum());
   bool motion = true;
@@ -2021,18 +2020,25 @@ void DocumentView::scrollToHeadingPosition(int position) {
 #endif
   // Respect Windows' reduced-motion preference, as the original respects
   // prefers-reduced-motion. Preview children do not own the outer scroll.
-  if (!motion || previewMode_ || target == scroll->value()) { scroll->setValue(target); return; }
+  const bool moving = headingScroll_ && headingScroll_->state() == QAbstractAnimation::Running;
+  if (!motion || previewMode_ || (!moving && target == scroll->value())) {
+    stopHeadingScroll();
+    scroll->setValue(target);
+    return;
+  }
   if (!headingScroll_) {
-    headingScroll_ = new QPropertyAnimation(scroll, "value", this);
+    headingScroll_ = new motion::SpringAnimation(this, motion::kGlide, motion::kPixelEpsilon);
     headingScroll_->setObjectName("headingScrollAnimation");
-    headingScroll_->setEasingCurve(QEasingCurve::InOutCubic);
+    connect(headingScroll_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      verticalScrollBar()->setValue(qRound(value.toDouble()));
+    });
     connect(scroll, &QScrollBar::sliderPressed, this, &DocumentView::stopHeadingScroll);
     connect(scroll, &QScrollBar::actionTriggered, this, [this](int) { stopHeadingScroll(); });
   }
-  headingScroll_->setDuration(qBound(180, qAbs(target - scroll->value()) / 4, theme::kDurSlow));
-  headingScroll_->setStartValue(scroll->value());
-  headingScroll_->setEndValue(target);
-  headingScroll_->start();
+  // Another heading picked on the way: it turns from where it is, at the
+  // speed it has, instead of starting over.
+  if (!moving) headingScroll_->setValueNow(scroll->value());
+  headingScroll_->animateTo(target);
 }
 
 void DocumentView::setScrollValue(int value) { stopHeadingScroll(); verticalScrollBar()->setValue(value); }

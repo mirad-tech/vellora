@@ -37,6 +37,9 @@
 class QTextTable;
 class QPainter;
 class QPropertyAnimation;
+namespace motion {
+class SpringAnimation;
+}
 class QSyntaxHighlighter;
 class AccessibleDocumentView;
 
@@ -394,7 +397,7 @@ class DocumentView : public QAbstractScrollArea {
   void clearSearchHighlight();
   void stopHeadingScroll();
   void scrollToHeadingPosition(int position);
-  QPropertyAnimation* headingScroll_ = nullptr;
+  motion::SpringAnimation* headingScroll_ = nullptr;
   void applySearchHighlight(const QString& query);
   void paintDecorations(QPainter& painter, const QRectF& clip);
   // List bullets and task checkboxes are painted shapes; their marker glyphs are hidden.

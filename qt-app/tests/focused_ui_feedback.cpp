@@ -177,7 +177,7 @@ class FocusedUiFeedback : public QObject {
     SearchPanel panel(&host); panel.move(440, 8); panel.openWith(false);
     const QPoint origin = panel.pos();
     auto* entrance = panel.graphicsEffect()->findChild<QVariantAnimation*>("surfaceEnterAnimation");
-    QVERIFY(entrance); QCOMPARE(entrance->duration(), 200);
+    QVERIFY(entrance); QVERIFY(dynamic_cast<motion::SpringAnimation*>(entrance));
     auto* query = panel.findChild<QLineEdit*>(); QVERIFY(query);
     auto* row = panel.findChild<QWidget*>("navigationRow"); QVERIFY(row);
     QTRY_COMPARE_WITH_TIMEOUT(QApplication::focusWidget(), static_cast<QWidget*>(query), 1000);

@@ -23,6 +23,10 @@
 #include "app_settings.h"
 #include "shortcuts.h"
 
+namespace motion {
+class SpringAnimation;
+}
+
 class QAction;
 class QLabel;
 class QLineEdit;
@@ -57,6 +61,11 @@ class ToggleSwitch : public SettingsButton {
 
  protected:
   void paintEvent(QPaintEvent* event) override;
+
+ private:
+  // 0 off, 1 on: where the knob is, on its way across after a click.
+  qreal knob_ = 0;
+  motion::SpringAnimation* knobMotion_ = nullptr;
 };
 
 // A choice shown as a fixed-width button with the current option and a

@@ -695,7 +695,6 @@ void MainWindow::placeFloatingToolbar() {
 void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   if (hidden == toolbarHidden_ && (!toolbarFade_ || toolbarFade_->state() != QAbstractAnimation::Running)) return;
   toolbarHidden_ = hidden;
-  if (toolbarFade_) toolbarFade_->stop();
   // Hiding hands the bar's space to the document. Showing it again floats
   // the bar over the document (the text stays put) until something needs it
   // in its own place again (updateToolbarAutoHide).
@@ -703,6 +702,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   if (toolbarHotZone_) toolbarHotZone_->hide();
   if (!hidden) updateSidebarInset();
   const bool wasHidden = toolbar_->isHidden();
+  const bool moving = toolbarFade_ && toolbarFade_->state() == QAbstractAnimation::Running;
   toolbar_->show();
   if (toolbarFloating_) placeFloatingToolbar();
   if (!toolbarOpacity_) {
@@ -711,40 +711,39 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
     toolbarOpacity_->setOpacity(wasHidden ? 0.0 : 1.0);
     toolbar_->setGraphicsEffect(toolbarOpacity_);
   }
-  const qreal target = hidden ? 0.0 : 1.0;
-  auto finish = [this] {
-    if (toolbarHidden_) {
-      // Gone: nothing of it stays on screen, and the top edge listens.
-      toolbar_->hide();
-      updateSidebarInset();
-      if (toolbarHotZone_ && toolbarFloating_) {
-        placeFloatingToolbar();
-        toolbarHotZone_->show();
+  if (!toolbarFade_) {
+    // One spring for the bar's whole life: told the other way part way, it
+    // turns round from where it is, at the speed it has.
+    auto* fade = new motion::SpringAnimation(this, motion::kGlide);
+    fade->setObjectName(QStringLiteral("toolbarMotion"));
+    toolbarFade_ = fade;
+    // Over the document the bar comes down from the window's top edge and
+    // goes back up into it as it fades.
+    connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      const qreal shown = value.toReal();
+      if (toolbarOpacity_) toolbarOpacity_->setOpacity(qBound<qreal>(0, shown, 1));
+      if (!toolbarFloating_) return;
+      toolbar_->move(0, -qRound((1 - shown) * toolbar_->height()));
+      // The tab strip keeps to the bar's lower edge as it slides.
+      placeFloatingTabStrip();
+    });
+    connect(fade, &QVariantAnimation::finished, this, [this] {
+      if (toolbarHidden_) {
+        // Gone: nothing of it stays on screen, and the top edge listens.
+        toolbar_->hide();
+        updateSidebarInset();
+        if (toolbarHotZone_ && toolbarFloating_) {
+          placeFloatingToolbar();
+          toolbarHotZone_->show();
+        }
+      } else if (toolbarOpacity_) {
+        toolbar_->setGraphicsEffect(nullptr);
+        if (toolbarFloating_) placeFloatingToolbar();
       }
-    } else if (toolbarOpacity_) {
-      toolbar_->setGraphicsEffect(nullptr);
-      if (toolbarFloating_) placeFloatingToolbar();
-    }
-  };
-  if (!animate || !isVisible()) {
-    toolbarOpacity_->setOpacity(target);
-    finish();
-    return;
+    });
   }
-  auto* fade = new QPropertyAnimation(toolbarOpacity_, "opacity", toolbarOpacity_);
-  toolbarFade_ = fade;
-  fade->setDuration(kSurfaceMotionMs);
-  fade->setEasingCurve(surfaceEasing());
-  fade->setStartValue(toolbarOpacity_->opacity());
-  fade->setEndValue(target);
-  // Over the document the bar comes down from the window's top edge and goes
-  // back up into it as it fades.
-  connect(fade, &QPropertyAnimation::valueChanged, this, [this](const QVariant& value) {
-    if (!toolbarFloating_) return;
-    toolbar_->move(0, -qRound((1 - value.toReal()) * toolbar_->height()));
-    // The tab strip keeps to the bar's lower edge as it slides.
-    placeFloatingTabStrip();
-  });
-  connect(fade, &QPropertyAnimation::finished, this, finish);
-  fade->start(QAbstractAnimation::DeleteWhenStopped);
+  if (!moving) toolbarFade_->setValueNow(toolbarOpacity_->opacity());
+  const qreal target = hidden ? 0.0 : 1.0;
+  if (!animate || !isVisible()) toolbarFade_->jumpTo(target);
+  else toolbarFade_->animateTo(target, hidden ? motion::kGlideExit : motion::kGlide);
 }

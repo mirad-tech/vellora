@@ -20,24 +20,14 @@
 #include <qt_windows.h>
 #endif
 
+#include "spring.h"
 #include "theme.h"
 #include "ui_text.h"
 
-// Every surface comes and goes at --cds-dur-base with --cds-ease-out.
-constexpr int kSurfaceMotionMs = theme::kDurBase;
-
-// Off when the system asks for reduced motion.
-inline bool surfaceMotionEnabled() {
-#ifdef VELLORA_CHROME_UI_TEST_HOOKS
-  const QVariant override = qApp->property("velloraTestSurfaceMotion");
-  if (override.isValid()) return override.toBool();
-#endif
-#ifdef Q_OS_WIN
-  BOOL enabled = TRUE;
-  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return enabled;
-#endif
-  return true;
-}
+// Surfaces come and go on springs (spring.h): this is how long the slowest
+// of them (motion::kGlide, a drawer or the top bar) takes to come to rest,
+// rounded up, for whatever has to wait until a surface is in its place.
+constexpr int kSurfaceMotionMs = 480;
 
 inline QEasingCurve surfaceEasing() { return theme::easeOut(); }
 
@@ -262,15 +252,13 @@ class PopupDecor : public QObject {
 class MenuDecor final : public PopupDecor {
  public:
   // `masked`: the window cannot be see-through, so a mask cuts the corners.
-  MenuDecor(QMenu* menu, bool masked) : PopupDecor(menu, masked), menu_(menu), animation_(this) {
+  MenuDecor(QMenu* menu, bool masked)
+      : PopupDecor(menu, masked), menu_(menu), animation_(this, motion::kMorph) {
     animation_.setObjectName(QStringLiteral("menuEnterAnimation"));
-    animation_.setDuration(kSurfaceMotionMs);
-    animation_.setEasingCurve(surfaceEasing());
-    animation_.setStartValue(0.0);
-    animation_.setEndValue(1.0);
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+      // The spring may carry it a hair past its place and back.
       const qreal progress = value.toReal();
-      menu_->setWindowOpacity(progress);
+      menu_->setWindowOpacity(qBound<qreal>(0, progress, 1));
       menu_->move(home_ + QPoint(0, qRound(rise_ * (1 - progress))));
     });
   }
@@ -291,7 +279,7 @@ class MenuDecor final : public PopupDecor {
         rise_ = up ? 6 : -6;
         menu_->setWindowOpacity(0.0);
         menu_->move(home_ + QPoint(0, rise_));
-        animation_.start();
+        animation_.animate(0.0, 1.0);
       }
     } else if (event->type() == QEvent::Hide && animation_.state() == QAbstractAnimation::Running) {
       animation_.stop();
@@ -311,7 +299,7 @@ class MenuDecor final : public PopupDecor {
 
  private:
   QMenu* menu_;
-  QVariantAnimation animation_;
+  motion::SpringAnimation animation_;
   QPoint home_;
   int rise_ = 0;
 };

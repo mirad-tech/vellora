@@ -105,6 +105,40 @@ class TabRegressions : public QObject {
     answer_.clear();
   }
 
+  void tabMotionFollowsEachTabNotItsName() {
+    // With motion on, whatever the machine's setting (CI runners turn it off).
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QWidget host;
+    host.resize(900, 60);
+    TabStrip strip(&host);
+    strip.setGeometry(0, 0, 900, 40);
+    host.show();
+    QTest::qWait(20);
+    auto item = [](quint64 id, const QString& title, const QString& path = QString()) {
+      TabStrip::Item it;
+      it.id = id;
+      it.title = title;
+      it.tooltip = path;
+      return it;
+    };
+    const QString blank = QStringLiteral("blank");
+    strip.setItems({item(1, QStringLiteral("a.md"), QStringLiteral("/x/a.md"))}, 0);
+    // A new tab is there at full width at once; only the ones after it move.
+    strip.setItems({item(1, QStringLiteral("a.md"), QStringLiteral("/x/a.md")), item(2, blank)}, 1);
+    QCOMPARE(strip.shownTabRect(1).width(), strip.tabRect(1).width());
+    // Two blank tabs share a name but not a place.
+    strip.setItems({item(1, QStringLiteral("a.md"), QStringLiteral("/x/a.md")), item(2, blank), item(3, blank)}, 2);
+    QTRY_COMPARE_WITH_TIMEOUT(strip.shownTabRect(2), strip.tabRect(2), 1000);
+    QCOMPARE(strip.shownTabRect(1), strip.tabRect(1));
+    QVERIFY(strip.shownTabRect(1).right() < strip.shownTabRect(2).left());
+    // The blank tab gets its file: the same tab, so it does not open again
+    // from nothing.
+    strip.setItems({item(1, QStringLiteral("a.md"), QStringLiteral("/x/a.md")), item(2, blank),
+                    item(3, QStringLiteral("b.md"), QStringLiteral("/x/b.md"))}, 2);
+    QVERIFY(strip.shownTabRect(2).width() >= strip.tabRect(2).width() / 2);
+    QCOMPARE(strip.shownTabRect(2).left(), strip.tabRect(2).left());
+  }
   void aCleanDocumentIsReplacedInPlace() {
     const QString dir = folder();
     const QString a = write(dir + "/a.md", "# A\n\nalpha\n");

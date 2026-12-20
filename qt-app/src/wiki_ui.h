@@ -10,6 +10,10 @@
 
 #include "wiki_index.h"
 
+namespace motion {
+class SpringAnimation;
+}
+
 class DocumentView;
 class SourceView;
 class QEnterEvent;
@@ -211,7 +215,7 @@ class BacklinksPopup : public QWidget {
   bool syncHoverOnWheel_ = false;
   QPoint wheelHoverGlobal_;
   qint64 anchorPressAt_ = -1;
-  QVariantAnimation* entrance_ = nullptr;
+  motion::SpringAnimation* entrance_ = nullptr;
   // Where reposition() put the window, and how far above it the entrance
   // animation holds it for now.
   QPoint placed_;

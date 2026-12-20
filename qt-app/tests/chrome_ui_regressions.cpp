@@ -188,12 +188,67 @@ class ChromeUiRegressions : public QObject {
     QTest::keyClick(cancel,Qt::Key_Return);QCOMPARE(finished.count(),1);QVERIFY(!d.isVisible());
     d.show();cancel->setFocus();QTest::keyClick(cancel,Qt::Key_Escape);QCOMPARE(finished.count(),2);QVERIFY(!d.isVisible());
   }
+  void springsStartWhereToldAndComeToRest() {
+    using namespace motion;
+    // Under-, critically and over-damped: each leaves from exactly the offset
+    // and speed it was given and is exactly at rest once settled.
+    for (const Spring& spring : {kSnap, kSettle, kGlide, kMorph, kPop, Spring{0.3, -0.4}}) {
+      const Segment segment(spring, 1.0, 2.0, kFractionEpsilon);
+      const auto [x0, v0] = segment.sample(0);
+      QVERIFY(qAbs(x0 - 1.0) < 1e-9); QVERIFY(qAbs(v0 - 2.0) < 1e-9);
+      QVERIFY(segment.end() > 0 && segment.end() < 2);
+      const auto [xEnd, vEnd] = segment.sample(segment.end());
+      QCOMPARE(xEnd, 0.0); QCOMPARE(vEnd, 0.0);
+    }
+    // A new target part way keeps the place and the speed it had.
+    Lane lane(0.0);
+    lane.retarget(0, 100, kReflow, kPixelEpsilon);
+    const double x = lane.value(0.05), v = lane.velocity(0.05);
+    QVERIFY(x > 0 && v > 0);
+    lane.retarget(0.05, -50, kReflowExit, kPixelEpsilon);
+    QVERIFY(qAbs(lane.value(0.05) - x) < 1e-9); QVERIFY(qAbs(lane.velocity(0.05) - v) < 1e-9);
+    // What waits for a surface to be in place waits long enough for the
+    // slowest surface spring, whatever the presets are tuned to (rows
+    // reflowing inside a surface are not surfaces and are not waited for).
+    for (const Spring& spring : {kSettle, kGlide, kMorph})
+      QVERIFY2(Segment(spring, 1.0, 0.0, kFractionEpsilon).end() * 1000 <= kSurfaceMotionMs,
+               qPrintable(QStringLiteral("settles in %1 ms").arg(Segment(spring, 1.0, 0.0, kFractionEpsilon).end() * 1000)));
+    // Picked up part way: from the place and speed handed over.
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    SpringAnimation animation(nullptr, kGlide);
+    animation.animateFrom(0.4, 3.0, 1.0);
+    QCOMPARE(animation.state(), QAbstractAnimation::Running);
+    QVERIFY(qAbs(animation.value() - 0.4) < 1e-6); QVERIFY(qAbs(animation.velocity() - 3.0) < 1e-6);
+    animation.stop();
+    // Under reduced motion it is there at once, still saying so.
+    qApp->setProperty("velloraTestSurfaceMotion", false);
+    QSignalSpy finished(&animation, &QVariantAnimation::finished);
+    animation.animateTo(5.0);
+    QCOMPARE(finished.count(), 1); QCOMPARE(animation.value(), 5.0);
+  }
+  void segmentThumbKeepsSlidingThroughAResize() {
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    QWidget host; host.resize(300, 80); SegmentedControl modes(&host); host.show(); QTest::qWait(20);
+    auto* thumb = modes.findChild<QVariantAnimation*>("segmentThumbMotion"); QVERIFY(thumb);
+    modes.setCurrent(1);
+    QCOMPARE(thumb->state(), QAbstractAnimation::Running);
+    modes.resize(modes.width() + 10, modes.height());
+    QCOMPARE(thumb->state(), QAbstractAnimation::Running);
+    QVERIFY(modes.slider() < 1.0);
+    QTRY_COMPARE_WITH_TIMEOUT(thumb->state(), QAbstractAnimation::Stopped, 1000);
+    QCOMPARE(modes.slider(), 1.0);
+  }
   void replacementHeightAnimatesAndReverses() {
-    qApp->setProperty("velloraTestSurfaceMotion",true);QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(false,"a");QTest::qWait(230);
-    auto* row=panel.findChild<QWidget*>("replacementRow");auto* animation=panel.findChild<QVariantAnimation*>("searchReplacementAnimation");QVERIFY(row);QVERIFY(animation);QCOMPARE(animation->duration(),200);
+    qApp->setProperty("velloraTestSurfaceMotion",true);QWidget host;host.resize(820,600);host.show();SearchPanel panel(&host);panel.openWith(false,"a");
+    QTRY_COMPARE_WITH_TIMEOUT(panel.findChild<QVariantAnimation*>("searchNavigationAnimation")->state(),QAbstractAnimation::Stopped,1000);
+    auto* row=panel.findChild<QWidget*>("replacementRow");auto* animation=panel.findChild<QVariantAnimation*>("searchReplacementAnimation");QVERIFY(row);QVERIFY(animation);auto* spring=dynamic_cast<motion::SpringAnimation*>(animation);QVERIFY(spring);
     const int collapsed=panel.height();panel.setReplaceVisible(true);QCOMPARE(animation->state(),QAbstractAnimation::Running);
     animation->setCurrentTime(40);const int middle=row->height();QVERIFY(middle>0&&middle<40);QVERIFY(panel.height()>collapsed&&panel.height()<collapsed+40);
-    panel.setReplaceVisible(false);QCOMPARE(animation->startValue().toInt(),middle);animation->setCurrentTime(25);QVERIFY(row->height()<middle);
+    // Turned round part way, it carries on from the height and speed it had:
+    // still opening for a moment, then closing, never jumping.
+    const double opening=spring->velocity();QVERIFY(opening>0);
+    panel.setReplaceVisible(false);QCOMPARE(qRound(animation->startValue().toDouble()),middle);QCOMPARE(spring->target(),0.0);
+    QVERIFY(qAbs(spring->velocity()-opening)<1e-6);animation->setCurrentTime(25);QVERIFY(qAbs(row->height()-middle)<=8);
     panel.setReplaceVisible(true);QTRY_COMPARE_WITH_TIMEOUT(animation->state(),QAbstractAnimation::Stopped,1000);QCOMPARE(row->height(),40);QVERIFY(row->isVisible());
     panel.setReplaceVisible(false);QTRY_COMPARE_WITH_TIMEOUT(animation->state(),QAbstractAnimation::Stopped,1000);QVERIFY(row->isHidden());QCOMPARE(panel.height(),collapsed);
     QVERIFY(!row->graphicsEffect());

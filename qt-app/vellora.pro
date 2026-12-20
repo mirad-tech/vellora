@@ -36,6 +36,7 @@ HEADERS += \
     src/chrome.h \
     src/hairline.h \
     src/motion.h \
+    src/spring.h \
     src/document_view.h \
     src/document_view_internal.h \
     src/main_window.h \
