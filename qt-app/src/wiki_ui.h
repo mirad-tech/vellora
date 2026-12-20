@@ -128,6 +128,7 @@ class BacklinkButton : public QPushButton {
   int heightForWidth(int width) const override;
   const WikiBacklink& backlink() const { return backlink_; }
   void setCurrent(bool current);
+  bool clickNewTab() const { return clickNewTab_; }
 
  signals:
   void pointerMoved(const QPoint& globalPos);
@@ -138,6 +139,7 @@ class BacklinkButton : public QPushButton {
   void resizeEvent(QResizeEvent* event) override;
   void enterEvent(QEnterEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
   void leaveEvent(QEvent* event) override;
 
  private:
@@ -146,6 +148,7 @@ class BacklinkButton : public QPushButton {
   int contextLines(int width) const;
   WikiBacklink backlink_;
   bool current_ = false;
+  bool clickNewTab_ = false;
 };
 
 // The card under the top bar's "N links" count: who links to the open note.
@@ -177,7 +180,7 @@ class BacklinksPopup : public QWidget {
   void applyTheme();
 
  signals:
-  void backlinkActivated(const WikiBacklink& backlink);
+  void backlinkActivated(const WikiBacklink& backlink, bool newTab);
   void visibilityChanged(bool visible);
 
  protected:
@@ -192,7 +195,7 @@ class BacklinksPopup : public QWidget {
   void setCurrentRow(int index, bool ensureVisible, bool fromMouse);
   void updateHoverAt(const QPoint& globalPos);
   void updateMask();
-  void activate(int index);
+  void activate(int index, bool newTab = false);
   void watch(bool on);
   QPointer<QWidget> anchor_;
   QVector<QPointer<QWidget>> watched_;

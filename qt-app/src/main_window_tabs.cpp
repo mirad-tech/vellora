@@ -1,7 +1,7 @@
 // Document tabs: each tab keeps its own views and document state; the shown
 // tab's state lives in MainWindow's members (see DocumentTab in main_window.h).
 // Opening a document replaces the shown tab unless it has unsaved changes or is
-// pinned, or the user asked for a new tab (Ctrl+click in the file panel).
+// pinned, or the user asked for a new tab (Ctrl+click in the file panel or backlinks card).
 #include "main_window.h"
 
 #include <QAction>
@@ -299,7 +299,10 @@ void MainWindow::openInNewTab(const QString& path, bool sourceMode) {
 bool MainWindow::beginNewTabForOpen() {
   // Where to go once the document is shown survives the switch.
   const WikiReveal reveal = wikiReveal_;
-  if (!leaveTab()) return false;
+  if (!tabSwitchAllowed() || !leaveTab()) {
+    wikiReveal_ = WikiReveal();
+    return false;
+  }
   DocumentTab* tab = makeTab();
   enterTab(int(std::find_if(tabs_.begin(), tabs_.end(), [tab](const auto& t) { return t.get() == tab; }) - tabs_.begin()),
            false);
