@@ -220,7 +220,7 @@ class MainWindow : public QMainWindow {
   void focusActiveView();
   void restoreFocusAfterDialog();
   static void widenFileDialog(QFileDialog& dialog);
-  void afterConfirmedSwitch(std::function<void(quint64)> action);
+  void afterConfirmedSwitch(std::function<void(quint64)> action, bool newTab = false);
   bool confirmSaveOrDiscard(const QString& message, const QString& saveLabel, const QString& discardLabel);
   // Takes the payload by value so its plan can be handed to the view as the
   // only reference and freed as soon as the view is built (see setPlan).
@@ -333,7 +333,7 @@ class MainWindow : public QMainWindow {
   void applyWikiRename(const WikiRename& plan);
   int retargetOpenDocument(const WikiRename& plan);
   void openWikiLink(const QString& label);
-  void openBacklink(const WikiBacklink& backlink);
+  void openBacklink(const WikiBacklink& backlink, bool newTab = false);
   void revealPendingWikiTarget(int attempt = 0);
   void revealHeadingAt(int index, bool focus = false);
   bool revealHeadingNamed(const QString& heading);

@@ -651,7 +651,7 @@ void MainWindow::openWikiLink(const QString& label) {
   });
 }
 
-void MainWindow::openBacklink(const WikiBacklink& backlink) {
+void MainWindow::openBacklink(const WikiBacklink& backlink, bool newTab) {
   if (isAsyncBusy() || modalOpen_) return;
   const QString label = backlink.link.heading.isEmpty()
       ? backlink.link.note : backlink.link.note + QLatin1Char('#') + backlink.link.heading;
@@ -679,7 +679,7 @@ void MainWindow::openBacklink(const WikiBacklink& backlink) {
     wikiReveal_ = reveal;
     noteHistory(path);
     startOpenFile(path, sourceMode || openSourceByDefault());
-  });
+  }, newTab);
 }
 
 void MainWindow::revealPendingWikiTarget(int attempt) {

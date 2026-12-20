@@ -489,13 +489,13 @@ void MainWindow::restoreFocusAfterDialog() {
   }
 }
 
-void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action) {
+void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action, bool newTab) {
   if (isAsyncBusy()) return;
   const quint64 request = ++openRequestId_;
-  afterComposition([this, request, action = std::move(action)] {
+  afterComposition([this, request, action = std::move(action), newTab] {
     pendingOpenPath_.clear();
     pendingOpenTimer_.stop();
-    if (opensInNewTab()) {
+    if (opensInNewTab(newTab)) {
       // The open the action starts goes to a new tab (startOpen).
       newTabPending_ = true;
       action(request);

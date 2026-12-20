@@ -689,6 +689,13 @@ void BacklinkButton::mouseMoveEvent(QMouseEvent* event) {
   else emit pointerLeft();
 }
 
+void BacklinkButton::mouseReleaseEvent(QMouseEvent* event) {
+  const QPointer<BacklinkButton> self(this);
+  clickNewTab_ = event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ControlModifier);
+  QPushButton::mouseReleaseEvent(event);
+  if (self) clickNewTab_ = false;
+}
+
 void BacklinkButton::leaveEvent(QEvent* event) {
   QPushButton::leaveEvent(event);
   emit pointerLeft();
@@ -859,7 +866,10 @@ void BacklinksPopup::setBacklinks(const QVector<WikiBacklink>& backlinks, bool t
   setAccessibleDescription(ui::tr("%n 处引用", int(backlinks.size())));
   for (const WikiBacklink& backlink : backlinks) {
     auto* row = new BacklinkButton(backlink, list_->parentWidget());
-    connect(row, &QPushButton::clicked, this, [this, row] { activate(int(rows_.indexOf(row))); });
+    connect(row, &QPushButton::clicked, this, [this, row] {
+      const bool newTab = row->clickNewTab() || QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+      activate(int(rows_.indexOf(row)), newTab);
+    });
     connect(row, &QPushButton::pressed, this, [this, row] {
       const int index = int(rows_.indexOf(row));
       if (index >= 0) setCurrentRow(index, false, true);
@@ -987,12 +997,12 @@ bool BacklinksPopup::takeClosedByAnchorPress() {
   return recent;
 }
 
-void BacklinksPopup::activate(int index) {
+void BacklinksPopup::activate(int index, bool newTab) {
   BacklinkButton* row = rows_.value(index);
   if (!row) return;
   const WikiBacklink backlink = row->backlink();
   dismiss();
-  emit backlinkActivated(backlink);
+  emit backlinkActivated(backlink, newTab);
 }
 
 void BacklinksPopup::keyPressEvent(QKeyEvent* event) {
@@ -1029,7 +1039,11 @@ void BacklinksPopup::keyPressEvent(QKeyEvent* event) {
       return;
     case Qt::Key_Return:
     case Qt::Key_Enter:
-      if (current_ >= 0) activate(current_);
+      if (current_ >= 0) {
+        const bool newTab = event->modifiers().testFlag(Qt::ControlModifier) ||
+                            QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+        activate(current_, newTab);
+      }
       return;
     case Qt::Key_Escape:
       dismiss();

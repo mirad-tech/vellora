@@ -1687,6 +1687,129 @@ class WikilinkRegressions : public QObject {
     QVERIFY(same(w.tabPath(0), target));
   }
 
+  // Backlinks follow the shared OpenTarget setting and open in a new tab on
+  // Ctrl+click or Ctrl+Return, while existing tabs and self-links stay put.
+  void backlinksRespectOpenTargetAndCtrlClickOpensNewTab() {
+    const QString root = folder();
+    const QString target = write(root + QStringLiteral("/target.md"), "# T\n\nself [[target]] here\n");
+    const QString a = write(root + QStringLiteral("/a.md"), "alpha [[target]] one\n");
+    const QString b = write(root + QStringLiteral("/b.md"), "beta [[target]] two\n");
+    const QString c = write(root + QStringLiteral("/c.md"), "gamma [[target]] three\n");
+    const QString d = write(root + QStringLiteral("/d.md"), "delta [[target]] four\n");
+    const QString e = write(root + QStringLiteral("/e.md"), "epsilon [[target]] five\n");
+    auto rowIndexFor = [](BacklinksPopup* card, const QString& name) {
+      for (int i = 0; i < card->rowCount(); ++i)
+        if (card->row(i)->backlink().name == name) return i;
+      return -1;
+    };
+
+    MainWindow w;
+    test_helpers::openWindowDoc(w, target, QSize(1200, 800));
+    QVERIFY(waitIndex(w));
+    QTRY_VERIFY(countShown(w));
+    BacklinksPopup* card = w.backlinksPopup();
+    auto preferences = w.preferences();
+    preferences.openTarget = app_settings::OpenTarget::CurrentTab;
+    w.setPreferences(preferences);
+
+    // 1. Plain left-click with CurrentTab replaces the clean unpinned tab and keeps history.
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const int rowA = rowIndexFor(card, QStringLiteral("a"));
+    QVERIFY(rowA >= 0);
+    QTest::mouseClick(card->row(rowA), Qt::LeftButton);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 1);
+    QVERIFY2(same(w.documentPath(), a), qPrintable(w.documentPath()));
+    w.goBack();
+    waitIdle(w, 100);
+    QVERIFY2(same(w.documentPath(), target), qPrintable(w.documentPath()));
+
+    // 2. Ctrl+left-click opens in a new tab, keeps the original tab, and reveals the link.
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const int rowB = rowIndexFor(card, QStringLiteral("b"));
+    QVERIFY(rowB >= 0);
+    QTest::mouseClick(card->row(rowB), Qt::LeftButton, Qt::ControlModifier);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 2);
+    QVERIFY(same(w.tabPath(0), target));
+    QVERIFY2(same(w.documentPath(), b), qPrintable(w.documentPath()));
+    QTRY_COMPARE(w.currentDocumentView()->selectedText(), QStringLiteral("target"));
+
+    // 3. Ctrl+left-click on a note already open in another tab activates it without duplicating.
+    w.activateTab(0);
+    waitIdle(w, 100);
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const int rowBExisting = rowIndexFor(card, QStringLiteral("b"));
+    QVERIFY(rowBExisting >= 0);
+    QTest::mouseClick(card->row(rowBExisting), Qt::LeftButton, Qt::ControlModifier);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(w.currentTab(), 1);
+    QVERIFY2(same(w.documentPath(), b), qPrintable(w.documentPath()));
+    QTRY_COMPARE(w.currentDocumentView()->selectedText(), QStringLiteral("target"));
+
+    // 4. Self-backlinks are excluded from WikiIndex::backlinks; activating one
+    // directly with newTab=true still stays in the current tab and reveals it.
+    w.activateTab(0);
+    waitIdle(w, 100);
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    QCOMPARE(rowIndexFor(card, QStringLiteral("target")), -1);
+    card->dismiss();
+    const WikiNote* selfNote = w.wikiIndex()->note(target);
+    QVERIFY(selfNote && !selfNote->links.isEmpty());
+    emit card->backlinkActivated({target, QStringLiteral("target"), selfNote->links.first()}, true);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(w.currentTab(), 0);
+    QVERIFY2(same(w.documentPath(), target), qPrintable(w.documentPath()));
+    QTRY_COMPARE(w.currentDocumentView()->selectedText(), QStringLiteral("target"));
+
+    // 5. Keyboard Ctrl+Return opens in a new tab.
+    w.toggleBacklinks(true);
+    QTRY_VERIFY(card->isVisible());
+    const int rowC = rowIndexFor(card, QStringLiteral("c"));
+    QVERIFY(rowC >= 0);
+    card->setCurrent(rowC);
+    QTest::keyClick(card, Qt::Key_Return, Qt::ControlModifier);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 3);
+    QVERIFY2(same(w.documentPath(), c), qPrintable(w.documentPath()));
+
+    // 6. Source mode Ctrl+left-click opens in a new tab in source mode and selects [[target]].
+    w.activateTab(0);
+    waitIdle(w, 100);
+    w.showSourceMode();
+    waitIdle(w, 100);
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const int rowD = rowIndexFor(card, QStringLiteral("d"));
+    QVERIFY(rowD >= 0);
+    QTest::mouseClick(card->row(rowD), Qt::LeftButton, Qt::ControlModifier);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 4);
+    QVERIFY2(same(w.documentPath(), d), qPrintable(w.documentPath()));
+    QVERIFY(w.currentSourceView()->isVisible());
+    QTRY_COMPARE(w.currentSourceView()->textCursor().selectedText(), QStringLiteral("[[target]]"));
+
+    // 7. Plain left-click with OpenTarget::NewTab follows the shared setting and opens a new tab.
+    w.activateTab(0);
+    waitIdle(w, 100);
+    preferences.openTarget = app_settings::OpenTarget::NewTab;
+    w.setPreferences(preferences);
+    w.toggleBacklinks();
+    QTRY_VERIFY(card->isVisible());
+    const int rowE = rowIndexFor(card, QStringLiteral("e"));
+    QVERIFY(rowE >= 0);
+    QTest::mouseClick(card->row(rowE), Qt::LeftButton);
+    waitIdle(w, 100);
+    QCOMPARE(w.tabCount(), 5);
+    QVERIFY2(same(w.documentPath(), e), qPrintable(w.documentPath()));
+  }
+
   // Too narrow for the count: no count and no lone " ·" after the status,
   // which keeps the room the count would have taken. The status is never cut
   // short to make room for the count, whatever the fonts measure.
