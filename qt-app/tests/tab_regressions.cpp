@@ -106,6 +106,9 @@ class TabRegressions : public QObject {
   }
 
   void tabMotionFollowsEachTabNotItsName() {
+    // With motion on, whatever the machine's setting (CI runners turn it off).
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
     QWidget host;
     host.resize(900, 60);
     TabStrip strip(&host);

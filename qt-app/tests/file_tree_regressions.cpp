@@ -295,6 +295,9 @@ class FileTreeRegressions : public QObject {
   }
 
   void dockedSidebarTurnsRoundWhereItIs() {
+    // With motion on, whatever the machine's setting (CI runners turn it off).
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
     const QString dir = folder();
     const QString a = dir + "/a.md";
     write(a, "# A\n\nbody\n");
