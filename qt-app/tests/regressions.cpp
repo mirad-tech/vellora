@@ -264,12 +264,26 @@ class NativeRegressions : public QObject {
     QVERIFY(documentAppend(w, "Body", "X")); save(w); QCOMPARE(read(path), QByteArray("BodyX\n"));
     doc(w)->setFocus(); QTest::keyClick(doc(w), Qt::Key_Z, Qt::ControlModifier); save(w); QCOMPARE(read(path), original);
   }
+  void selectAllReplaceEndsWithTheFilesOwnLineBreak() {
+    // Ctrl+A then typing replaces the first block and removes the rest: the file
+    // ends the way it did, with no blank line left behind.
+    const QList<QPair<QByteArray, QByteArray>> cases{
+      {"# H\n\nBody\n", "X\n\nY\n"}, {"Body\n\n- a\n- b\n", "X\n\nY\n"}, {"---\ntitle: T\n---\n\nBody\n", "X\n\nY\n"},
+      {"Body\n\n$$\nx\n$$\n", "X\n\nY\n"}, {"Para one\n\nPara two\n", "X\n\nY\n"}, {"Body\n", "X\n\nY\n"},
+      {"a\r\n\r\nb\r\n", "X\r\n\r\nY\r\n"}, {"a\n\nb", "X\n\nY"}};
+    for (const auto& [original, expected] : cases) {
+      const auto path = fixture(original); MainWindow w; show(w, path); auto* view = doc(w); view->setFocus();
+      QTest::keyClick(view, Qt::Key_A, Qt::ControlModifier);
+      QTest::keyClicks(view, "X"); QTest::keyClick(view, Qt::Key_Return); QTest::keyClicks(view, "Y"); save(w);
+      QCOMPARE(read(path), expected);
+    }
+  }
   void selectionAcrossStructuresCannotCorrupt() {
     const QByteArray original("# Heading\n\nBody\n\n```txt\nprotected\n```\n");
     const auto path = fixture(original); MainWindow w; show(w, path); auto* view = doc(w); view->setFocus();
     QTest::keyClick(view, Qt::Key_A, Qt::ControlModifier); QTest::keyClicks(view, "X"); save(w);
     // Continuous editing must replace the full mixed-block selection, with undo restoring it.
-    QCOMPARE(read(path).trimmed(), QByteArray("X"));
+    QCOMPARE(read(path), QByteArray("X\n"));
     QTest::keyClick(view, Qt::Key_Z, Qt::ControlModifier); save(w); QCOMPARE(read(path), original);
   }
   void gifAdvancesVisiblePixelsWithoutEditing() {

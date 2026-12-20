@@ -106,6 +106,22 @@ pub fn splice_markdown(source: &str, edits: &[(usize, String)]) -> Result<String
     }
     pieces.push((piece, true));
   }
+  // When every block after the last one kept is removed (select all and type,
+  // or deleting the closing blocks), the kept block ends the file: it takes the
+  // file's own last line break instead of the blank line that separated it
+  // from the next block.
+  if let Some(last) = pieces.iter().rposition(|(piece, _)| !piece.is_empty()) {
+    if last + 1 < pieces.len() {
+      let final_original = &snapshot.source[snapshot.ranges[snapshot.ranges.len() - 1].clone()];
+      let trailing = &final_original[final_original.trim_end_matches([' ', '\t', '\r', '\n']).len()..];
+      let file_end = trailing.find(['\r', '\n']).map_or("", |newline| &trailing[newline..]);
+      let piece = &mut pieces[last];
+      let body = piece.0.trim_end_matches(['\r', '\n']).len();
+      piece.0.truncate(body);
+      piece.0.push_str(file_end);
+      piece.1 = true;
+    }
+  }
   keep_block_boundaries(&mut pieces, ending);
   let mut output = String::with_capacity(source.len());
   for (piece, _) in &pieces {
