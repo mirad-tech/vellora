@@ -114,3 +114,23 @@ fn first_line_break_decides_the_line_ending() {
   assert_eq!(vellora_md::document_line_ending("a\nb\r\nc"), "\n");
   assert_eq!(vellora_md::document_line_ending("a\r\nb\nc"), "\r\n");
 }
+
+#[test]
+fn removing_every_later_block_ends_the_file_with_its_own_line_break() {
+  // Select all and type: the first block is replaced and the rest removed.
+  let cases = [
+    ("# H\n\nBody\n", vec![(0, "X".to_string()), (1, String::new())], "X\n"),
+    ("# H\n\nBody\n", vec![(0, "X\n\nY".to_string()), (1, String::new())], "X\n\nY\n"),
+    ("---\ntitle: T\n---\n\nBody\n", vec![(0, "X".to_string()), (1, String::new())], "X\n"),
+    ("a\r\n\r\nb\r\n\r\nc\r\n", vec![(0, "X".to_string()), (1, String::new()), (2, String::new())], "X\r\n"),
+    ("a\n\nb", vec![(0, "X".to_string()), (1, String::new())], "X"),
+    // Deleting the closing blocks of an untouched document.
+    ("Para one\n\nPara two\n", vec![(1, String::new())], "Para one\n"),
+    ("one\n\ntwo\n\nthree\n\n\n", vec![(1, String::new()), (2, String::new())], "one\n\n\n"),
+  ];
+  for (source, edits, expected) in cases {
+    assert_eq!(splice_markdown(source, &edits).unwrap(), expected, "{source:?}");
+  }
+  // A removal in the middle keeps the separator between the blocks either side.
+  assert_eq!(splice_markdown("a\n\nb\n\nc\n", &[(1, String::new())]).unwrap(), "a\n\nc\n");
+}
