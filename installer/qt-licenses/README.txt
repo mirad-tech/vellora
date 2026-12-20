@@ -31,3 +31,8 @@ MicroTeX-fonts-Knuth.txt  Computer Modern fonts bundled with MicroTeX, Knuth lic
 MicroTeX-fonts-OFL.txt    AMS Euler (eufb10, eufm10) bundled with MicroTeX, SIL OFL 1.1
 MicroTeX-fonts-dsrom.txt  dsrom10 bundled with MicroTeX
 See third_party/microtex/README.md in the Vellora source for local changes.
+
+Motion (compiled in, not Qt)
+
+Rune-MIT.txt              Spring maths and motion presets ported from Rune
+                          (https://github.com/anomalyco/rune, crates/rune-motion), MIT

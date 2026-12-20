@@ -141,6 +141,9 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
     return;
   }
   if (!visible && side_->isAncestorOf(QApplication::focusWidget())) focusActiveView();
+  // Docked and still on its way: the way back starts where it is, not at
+  // the end it was heading for.
+  const SidebarCarry carry = sideFloating_ ? SidebarCarry(-1, 0) : takeSidebarCarry();
   finishSidebarMotion();
   const bool motion = isVisible() && surfaceMotionEnabled();
   // Away to the left edge, where it came from. Floating, it fades as it goes;
@@ -164,7 +167,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
     leaving->raise();
     runSidebarMotion(from.width(), 0, [leaving, from](qreal, int slot) {
       if (leaving) leaving->move(slot - from.width(), from.y());
-    }, [leaving] { if (leaving) leaving->deleteLater(); });
+    }, [leaving] { if (leaving) leaving->deleteLater(); }, true, carry);
   }
   if (visible) {
     layoutSidebar();
@@ -178,7 +181,7 @@ void MainWindow::setSidebarVisible(bool visible, bool remember) {
       const int width = side_->width();
       runSidebarMotion(0, width, [this, width](qreal, int slot) {
         side_->setGeometry(slot - width, 0, width, body_->height());
-      }, [this] { dockSidebar(); });
+      }, [this] { dockSidebar(); }, true, carry);
     }
     sidebarShown();
   }
@@ -191,8 +194,15 @@ QRect MainWindow::floatingSidebarRect() const {
   return QRect(12, 8 + inset, qMin(248, qMax(0, body_->width() - 24)), qMax(0, body_->height() - 16 - inset));
 }
 
+MainWindow::SidebarCarry MainWindow::takeSidebarCarry() const {
+  auto* spring = dynamic_cast<motion::SpringAnimation*>(sideMotion_.data());
+  if (!sideMotionDocked_ || !spring || spring->state() != QAbstractAnimation::Running || !sideSlot_)
+    return SidebarCarry(-1, 0);
+  return SidebarCarry(sideSlot_->width(), spring->velocity() * (sideSlotTo_ - sideSlotFrom_));
+}
+
 void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
-                                  std::function<void()> done) {
+                                  std::function<void()> done, bool docked, SidebarCarry carry) {
   finishSidebarMotion();
   if (!surfaceMotionEnabled() || !isVisible() || !body_->isVisible()) {
     if (done) done();
@@ -203,16 +213,20 @@ void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(q
     sideSlot_->setObjectName(QStringLiteral("sidebarSlot"));
     sideSlot_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
   }
-  sideSlot_->setFixedWidth(slotFrom);
+  // Picking up a motion turned round part way: from its slot, at its speed.
+  const int span = slotTo - slotFrom;
+  const double startAt = carry.slot >= 0 && span ? qBound(0.0, double(carry.slot - slotFrom) / span, 1.0) : 0.0;
+  const double startSpeed = carry.slot >= 0 && span ? carry.speed / span : 0.0;
+  sideSlotFrom_ = slotFrom;
+  sideSlotTo_ = slotTo;
+  sideMotionDocked_ = docked;
+  sideSlot_->setFixedWidth(qRound(slotFrom + span * startAt));
   bodyLayout_->insertWidget(0, sideSlot_);
   sideSlot_->show();
   sideMotionDone_ = std::move(done);
-  auto* motion = new QVariantAnimation(this);
+  // Opening glides in; closing takes the shorter exit spring.
+  auto* motion = new motion::SpringAnimation(this, slotTo < slotFrom ? motion::kGlideExit : motion::kGlide);
   motion->setObjectName(QStringLiteral("sidebarMotion"));
-  motion->setDuration(kSurfaceMotionMs);
-  motion->setEasingCurve(surfaceEasing());
-  motion->setStartValue(0.0);
-  motion->setEndValue(1.0);
   auto step = [this, slotFrom, slotTo, frame](qreal t) {
     const int slot = qRound(slotFrom + (slotTo - slotFrom) * t);
     if (sideSlot_) sideSlot_->setFixedWidth(slot);
@@ -221,15 +235,17 @@ void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(q
   };
   connect(motion, &QVariantAnimation::valueChanged, this, [step](const QVariant& value) { step(value.toReal()); });
   connect(motion, &QVariantAnimation::finished, this, [this] { finishSidebarMotion(); });
+  connect(motion, &QVariantAnimation::finished, motion, &QObject::deleteLater);
   sideMotion_ = motion;
-  step(0);
-  motion->start(QAbstractAnimation::DeleteWhenStopped);
+  step(startAt);
+  motion->animateFrom(startAt, startSpeed, 1.0);
 }
 
 void MainWindow::finishSidebarMotion() {
   if (QVariantAnimation* motion = sideMotion_) {
     sideMotion_.clear();
     motion->stop();
+    motion->deleteLater();
   }
   if (sideSlot_ && bodyLayout_->indexOf(sideSlot_) >= 0) {
     bodyLayout_->removeWidget(sideSlot_);

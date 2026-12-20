@@ -590,7 +590,6 @@ constexpr int kShadowX = 28;
 constexpr int kShadowTop = 18;
 constexpr int kShadowBottom = 42;
 constexpr int kWindowEdge = 8;  // the card keeps this far inside the window
-constexpr int kEntranceMs = 120;
 
 // The interface family at pixel sizes, so the card measures the same at any
 // screen DPI; row heights follow from the fonts' own metrics.
@@ -806,17 +805,13 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   layout->addWidget(note_);
 
   // In: a fade while settling 4 px down from just above its place.
-  entrance_ = new QVariantAnimation(this);
-  entrance_->setDuration(kEntranceMs);
-  entrance_->setStartValue(0.0);
-  entrance_->setEndValue(1.0);
-  entrance_->setEasingCurve(QEasingCurve::OutCubic);
+  entrance_ = new motion::SpringAnimation(this, motion::kMorph);
   // The whole window moves, not the card inside it: a card moved inside the
   // translucent window (under its shadow effect) left a stale strip of the
   // first row's highlight along its top edge.
   connect(entrance_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
     const qreal t = value.toReal();
-    setWindowOpacity(t);
+    setWindowOpacity(qBound<qreal>(0, t, 1));
     entranceLift_ = qRound(4 * (1 - t));
     move(placed_.x(), placed_.y() - entranceLift_);
   });
@@ -952,7 +947,7 @@ void BacklinksPopup::open(QWidget* anchor, bool selectFirst) {
   if (motion) {
     entranceLift_ = 4;
     move(placed_.x(), placed_.y() - entranceLift_);
-    entrance_->start();
+    entrance_->animate(0.0, 1.0);
   }
 }
 

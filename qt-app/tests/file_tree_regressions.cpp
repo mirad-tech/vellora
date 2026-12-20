@@ -294,6 +294,40 @@ class FileTreeRegressions : public QObject {
     QVERIFY(!panel(w)->findChild<QFileSystemModel*>());
   }
 
+  void dockedSidebarTurnsRoundWhereItIs() {
+    const QString dir = folder();
+    const QString a = dir + "/a.md";
+    write(a, "# A\n\nbody\n");
+    MainWindow w; w.resize(1200, 700); w.show(); w.activateWindow(); QTest::qWait(20);
+    w.openPath(a); waitIdle(w);
+    if (!side(w)->isVisible()) w.toggleSidebar();
+    auto running = [&w]() -> QVariantAnimation* {
+      for (auto* motion : w.findChildren<QVariantAnimation*>(QStringLiteral("sidebarMotion")))
+        if (motion->state() == QAbstractAnimation::Running) return motion;
+      return nullptr;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!running(), 1000);
+    QVERIFY(!side(w)->isFloating());
+    const int open = side(w)->width();
+    // Closing, then told to open again part way: it opens from where it got
+    // to, never from shut or from fully open.
+    w.toggleSidebar();
+    QVariantAnimation* closing = running();
+    QVERIFY(closing);
+    closing->setCurrentTime(60);
+    auto* slot = w.findChild<QWidget*>(QStringLiteral("sidebarSlot"));
+    QVERIFY(slot);
+    const int reached = slot->width();
+    QVERIFY2(reached > 0 && reached < open, qPrintable(QString::number(reached)));
+    w.toggleSidebar();
+    QVERIFY(running());
+    QVERIFY(qAbs(slot->width() - reached) <= 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!running(), 1000);
+    QVERIFY(side(w)->isVisible());
+    QCOMPARE(side(w)->width(), open);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!w.findChild<QLabel*>(QStringLiteral("sidebarGhost")));
+  }
   void floatingSidebarClosesWithEscapeOrAnOutsideClick() {
     const QString dir = folder();
     const QString a = dir + "/a.md";

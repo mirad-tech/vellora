@@ -37,6 +37,11 @@ QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level,
 // fades while travelling to `to` (and shrinking to `toScale`). Call it just
 // before hiding or deleting the widget, whose own state changes at once.
 void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale = 1.0);
+// Brings content that has just taken another's place (a settings category, a
+// sidebar tab) in from `from`, fading up as it settles; the effect goes once
+// it is there. Nothing happens under reduced motion, while hidden, or inside
+// a widget that already has an effect (nested effects can leave rows blank).
+void enterSurface(QWidget* widget, QPointF from);
 
 inline void repolish(QWidget* widget) {
   widget->style()->unpolish(widget);
@@ -102,7 +107,7 @@ class SegmentedControl : public QWidget {
   int current_ = 0;
   qreal slider_ = 0.0;
   int hovered_ = -1;
-  QPropertyAnimation* animation_ = nullptr;
+  motion::SpringAnimation* animation_ = nullptr;
 };
 
 class SearchPanel : public QFrame {
@@ -136,7 +141,7 @@ class SearchPanel : public QFrame {
   bool hasNavigation() const;
   void syncActionButtons();
   void updateReplaceToggleIcon();
-  void animateRow(QWidget* row, QVariantAnimation* animation, bool visible, int openHeight);
+  void animateRow(QWidget* row, motion::SpringAnimation* animation, bool visible, int openHeight);
   void setNavigationVisible(bool visible);
   bool eventFilter(QObject* watched, QEvent* event) override;
   QToolButton* previous_ = nullptr;
@@ -159,8 +164,8 @@ class SearchPanel : public QFrame {
   QToolButton* replaceOne_ = nullptr;
   QToolButton* replaceAll_ = nullptr;
   bool replaceMode_ = false;
-  QVariantAnimation* navigationAnimation_ = nullptr;
-  QVariantAnimation* replacementAnimation_ = nullptr;
+  motion::SpringAnimation* navigationAnimation_ = nullptr;
+  motion::SpringAnimation* replacementAnimation_ = nullptr;
 };
 
 class OutlinePanel : public QFrame {

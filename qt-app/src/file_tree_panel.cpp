@@ -1252,6 +1252,8 @@ void SidePanel::showTab(Tab tab) {
   const Tab shown = tab == Outline && outlineAvailable_ ? Outline : Files;
   const bool changed = currentTab() != shown;
   stack_->setCurrentWidget(shown == Outline ? static_cast<QWidget*>(outline_) : roots_);
+  // In from the side of its tab: the outline from the right, files from the left.
+  if (changed) enterSurface(stack_->currentWidget(), QPointF(shown == Outline ? 8 : -8, 0));
   refreshTabs();
   if (changed) emit currentTabChanged(shown);
 }

@@ -19,6 +19,10 @@
 #include "app_settings.h"
 #include "update_check.h"
 
+namespace motion {
+class SpringAnimation;
+}
+
 class DocumentView;
 class QFileDialog;
 class QFileSystemWatcher;
@@ -241,8 +245,16 @@ class MainWindow : public QMainWindow {
   // The sidebar on its way between its places (docked, floating, away): a
   // slot in the row holds the room the document gives or takes back while
   // `frame` moves the sidebar (or its picture) for each step.
+  // A docked open or close told the other way part way hands its slot and
+  // speed to the next one (`carry`), which turns round from there.
+  struct SidebarCarry {
+    SidebarCarry(int s, double v) : slot(s), speed(v) {}
+    int slot;
+    double speed;  // slot pixels per second
+  };
   void runSidebarMotion(int slotFrom, int slotTo, std::function<void(qreal, int)> frame,
-                        std::function<void()> done);
+                        std::function<void()> done, bool docked = false, SidebarCarry carry = SidebarCarry(-1, 0));
+  SidebarCarry takeSidebarCarry() const;
   void finishSidebarMotion();
   void dockSidebar();
   int floatingToolbarInset() const;
@@ -368,6 +380,9 @@ class MainWindow : public QMainWindow {
   QPointer<QWidget> sideSlot_;
   QPointer<QVariantAnimation> sideMotion_;
   std::function<void()> sideMotionDone_;
+  int sideSlotFrom_ = 0;
+  int sideSlotTo_ = 0;
+  bool sideMotionDocked_ = false;
   bool sidePreferred_ = false;
   bool settingsEnabled_ = false;
   // restoreWorkspace() is reading the saved workspace: saveWorkspace() waits.
@@ -437,7 +452,7 @@ class MainWindow : public QMainWindow {
   QWidget* toolbarHotZone_ = nullptr;
   int lastDocumentScroll_ = 0;
   QPointer<QGraphicsOpacityEffect> toolbarOpacity_;
-  QPointer<QPropertyAnimation> toolbarFade_;
+  QPointer<motion::SpringAnimation> toolbarFade_;
   bool textSizeStale_ = false;
   QString lastFile_;
 
@@ -529,11 +544,18 @@ class MainWindow : public QMainWindow {
   X(sourceSearchIndex) X(outlineMarkdown) X(outlineSynced) X(sourceMatches)                          \
   X(sourceHeadingPositions) X(headings) X(declinedDiskContent) X(autoSavePausedPath)                \
   X(autoSavePausedSession) X(lastDocumentScroll) X(textSizeStale) X(backlinkCount) X(backlinkCountPath)
+  static quint64 nextTabId() {
+    static quint64 last = 0;
+    return ++last;
+  }
   struct DocumentTab {
 #define VELLORA_TAB_FIELD(name) decltype(name##_) name{};
     VELLORA_TAB_FIELDS(VELLORA_TAB_FIELD)
 #undef VELLORA_TAB_FIELD
     bool pinned = false;
+    // Which tab this is for as long as it is open, whatever it shows: the tab
+    // strip follows it by this through opens, renames and moves.
+    quint64 id = nextTabId();
     // Its file was rewritten by a link update while it was hidden.
     bool reloadPending = false;
     // Documents this tab showed before (back) and after (forward) this one.

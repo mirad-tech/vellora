@@ -145,6 +145,24 @@ ToggleSwitch::ToggleSwitch(QWidget* parent) : SettingsButton(parent) {
   setCheckable(true);
   setFixedSize(sizeHint());
   theme::onWindowActivityChanged(this, [this] { update(); });
+  // The knob crosses on a spring with a little life in it; flicked back
+  // before it lands, it turns round where it is.
+  knobMotion_ = new motion::SpringAnimation(this, motion::kPop);
+  knobMotion_->setObjectName(QStringLiteral("toggleKnobMotion"));
+  connect(knobMotion_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+    knob_ = value.toReal();
+    update();
+  });
+  connect(this, &QAbstractButton::toggled, this, [this](bool on) {
+    // Set while hidden (the preferences loading): already in place.
+    if (isVisible()) {
+      if (knobMotion_->state() != QAbstractAnimation::Running) knobMotion_->setValueNow(knob_);
+      knobMotion_->animateTo(on ? 1.0 : 0.0, on ? motion::kPop : motion::kPopExit);
+    } else {
+      knobMotion_->setValueNow(on ? 1.0 : 0.0);
+      knob_ = on ? 1.0 : 0.0;
+    }
+  });
 }
 
 QSize ToggleSwitch::sizeHint() const { return QSize(40, 24); }
@@ -156,17 +174,27 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
   // 36 x 20 track centred in the 40 x 24 box, with a 2px margin.
   const QRectF track(2, 2, 36, 20);
   const bool on = isChecked();
+  // Where the knob is: on the way across while it moves, else its side.
+  const qreal at = knobMotion_ && knobMotion_->state() == QAbstractAnimation::Running ? knob_ : (on ? 1.0 : 0.0);
+  const qreal mix = qBound<qreal>(0, at, 1);
+  auto blend = [mix](const QColor& from, const QColor& to) {
+    return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * mix,
+                            from.greenF() + (to.greenF() - from.greenF()) * mix,
+                            from.blueF() + (to.blueF() - from.blueF()) * mix,
+                            from.alphaF() + (to.alphaF() - from.alphaF()) * mix);
+  };
   painter.setPen(Qt::NoPen);
   // Off: a solid mid-grey track (theme::faint(), over 3:1 against the
   // card in both themes, where a faint fill and hairline were about 1.1:1)
   // with the same knob as on, so the switch reads at a glance either way.
   QColor offTrack = theme::faint();
   if (underMouse()) offTrack = theme::isDark() ? offTrack.lighter(115) : offTrack.darker(115);
-  painter.setBrush(on ? (underMouse() ? theme::primaryFillHover() : theme::primaryFill()) : offTrack);
+  painter.setBrush(blend(offTrack, underMouse() ? theme::primaryFillHover() : theme::primaryFill()));
   painter.drawRoundedRect(track, 10, 10);
-  const QRectF knob(on ? track.right() - 18 : track.left() + 2, track.top() + 2, 16, 16);
+  const qreal left = track.left() + 2, right = track.right() - 18;
+  const QRectF knob(left + (right - left) * at, track.top() + 2, 16, 16);
   painter.setPen(Qt::NoPen);
-  painter.setBrush(on ? theme::surface() : (theme::isDark() ? theme::text() : theme::raised()));
+  painter.setBrush(blend(theme::isDark() ? theme::text() : theme::raised(), theme::surface()));
   painter.drawEllipse(knob);
 }
 
@@ -198,8 +226,6 @@ class SelectPopup final : public QWidget {
     menuSize_ = QSize(width, 2 * kPad + kRow * owner->count() + (owner->count() - 1));
     resize(menuSize_);
     // In from the button: down from under it, or up when it opens above.
-    enter_.setDuration(kSurfaceMotionMs); enter_.setEasingCurve(surfaceEasing());
-    enter_.setStartValue(0.0); enter_.setEndValue(1.0);
     connect(&enter_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       shown_ = value.toReal(); update();
     });
@@ -232,13 +258,13 @@ class SelectPopup final : public QWidget {
   void showEvent(QShowEvent* event) override {
     QWidget::showEvent(event);
     shown_ = 1;
-    if (surfaceMotionEnabled()) { shown_ = 0; enter_.start(); }
+    if (surfaceMotionEnabled()) { shown_ = 0; enter_.animate(0.0, 1.0); }
   }
   void paintEvent(QPaintEvent*) override {
     if (!owner_) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setOpacity(shown_);
+    painter.setOpacity(qBound<qreal>(0, shown_, 1));
     painter.translate(0, (opensUp_ ? 6 : -6) * (1 - shown_));
     // The popover surface with its hairline, no shadow. Its edges and each
     // row's highlight sit on whole device pixels: a 33px row step is half a
@@ -380,7 +406,7 @@ class SelectPopup final : public QWidget {
   bool hoveredByMouse_ = false;
   int pressedRow_ = -1;
   bool opensUp_ = false;
-  QVariantAnimation enter_{this};
+  motion::SpringAnimation enter_{this, motion::kMorph};
   qreal shown_ = 1;
 };
 
@@ -2150,12 +2176,15 @@ void SettingsPage::updateLayoutMode(bool force) {
 }
 
 void SettingsPage::showCategory(Category category) {
+  const bool changed = current_ != category;
   current_ = category;
   if (list_->currentRow() != category) {
     const QSignalBlocker blocker(list_);
     list_->setCurrentRow(category);
   }
   pages_->setCurrentIndex(category);
+  // Another category's settings rise a little into place.
+  if (changed) enterSurface(pages_->currentWidget(), QPointF(0, 6));
   categoryTitle_->setText(categoryMeta(category).name);
   const bool showContent = wide_ || narrowShowsCategory_;
   nav_->setVisible(wide_ || !narrowShowsCategory_);

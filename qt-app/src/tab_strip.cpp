@@ -5,6 +5,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSet>
 #include <QToolButton>
 #include <QWheelEvent>
 #include <algorithm>
@@ -38,6 +39,7 @@ TabStrip::TabStrip(QWidget* parent) : QWidget(parent) {
   connect(listButton_, &QToolButton::clicked, this, [this] {
     emit listRequested(listButton_->mapToGlobal(QPoint(listButton_->width(), listButton_->height())));
   });
+  clock_ = new motion::SpringClock(this, [this](double now) { return motionFrame(now); });
   applyTheme();
   theme::onColorSchemeChanged(this, &TabStrip::applyTheme);
 }
@@ -64,13 +66,120 @@ void TabStrip::setItems(const QVector<Item>& items, int current) {
     pressed_ = -1;
     dragging_ = false;
   }
+  // Where the highlight is drawn now, before the current tab changes.
+  const double now = motion::now();
+  const bool hadHighlight = !highlightKey_.isEmpty() && motion_.contains(highlightKey_);
+  const double highlightLeft =
+      hadHighlight ? motion_.value(highlightKey_).x.value(now) + highlightX_.value(now) : 0;
+  const double highlightWidth =
+      hadHighlight ? motion_.value(highlightKey_).width.value(now) + highlightWidth_.value(now) : 0;
   items_ = items;
   current_ = nextCurrent;
   if (hover_ >= items_.size()) hover_ = -1;
   layoutTabs();
   keepCurrentVisible();
+  // A tab that is new is simply there, at full width, and the ones after it
+  // make room; one gone is dropped and the others close the gap.
+  QSet<QString> present;
+  for (int i = 0; i < items_.size(); ++i) {
+    const QString key = keyOf(i);
+    present.insert(key);
+    if (!motion_.contains(key)) {
+      TabMotion fresh;
+      fresh.x.jump(rects_.at(i).left());
+      fresh.width.jump(rects_.at(i).width());
+      motion_.insert(key, fresh);
+    }
+  }
+  for (auto it = motion_.begin(); it != motion_.end();) {
+    if (present.contains(it.key())) ++it;
+    else it = motion_.erase(it);
+  }
+  retargetMotion(motion::kReflow);
+  // The highlight slides from where it was to the current tab.
+  const QString key = current_ >= 0 ? keyOf(current_) : QString();
+  if (key != highlightKey_) {
+    highlightKey_ = key;
+    if (hadHighlight && !key.isEmpty() && isVisible() && surfaceMotionEnabled()) {
+      const TabMotion& to = motion_[key];
+      highlightX_.settleFrom(now, 0, highlightLeft - to.x.value(now), highlightX_.velocity(now), motion::kSnap,
+                             motion::kPixelEpsilon);
+      highlightWidth_.settleFrom(now, 0, highlightWidth - to.width.value(now), highlightWidth_.velocity(now),
+                                 motion::kSnap, motion::kPixelEpsilon);
+    } else {
+      highlightX_.jump(0);
+      highlightWidth_.jump(0);
+    }
+  }
   setAccessibleDescription(current_ >= 0 ? items_.at(current_).title : QString());
+  clock_->wake();
   update();
+}
+
+QString TabStrip::keyOf(int index) const {
+  const Item& item = items_.at(index);
+  if (item.id) return QLatin1Char('#') + QString::number(item.id);
+  return item.tooltip.isEmpty() ? item.title + QLatin1Char('\n') + item.hint : item.tooltip;
+}
+
+void TabStrip::retargetMotion(const motion::Spring& spring) {
+  const double now = motion::now();
+  const bool moves = isVisible() && surfaceMotionEnabled();
+  // While a tab is dragged the others make room where it would land: laid
+  // out as if it were already there, the dragged one left out.
+  QVector<int> order;
+  for (int i = 0; i < items_.size(); ++i) order.append(i);
+  if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) {
+    int target = dropIndex(dragX_);
+    if (target > pressed_) --target;
+    order.removeAt(pressed_);
+    order.insert(qBound(0, target, int(order.size())), pressed_);
+  }
+  int x = kLeft;
+  for (int i : order) {
+    const int w = rects_.at(i).width();
+    auto it = motion_.find(keyOf(i));
+    if (it != motion_.end()) {
+      const bool dragged = dragging_ && i == pressed_;
+      if (dragged) {
+        // The hand moves it; where it lets go is where it starts from.
+      } else if (!moves) {
+        it->x.jump(x);
+        it->width.jump(w);
+      } else {
+        if (it->x.target() != x || it->x.moving(now)) it->x.retarget(now, x, spring, motion::kPixelEpsilon);
+        if (it->width.target() != w || it->width.moving(now))
+          it->width.retarget(now, w, spring, motion::kPixelEpsilon);
+      }
+    }
+    x += w + kGap;
+  }
+  if (!moves) {
+    scroll_.jump(offset_);
+    highlightX_.jump(0);
+    highlightWidth_.jump(0);
+  }
+  clock_->wake();
+}
+
+QRectF TabStrip::shownRect(int index, double now) const {
+  const QRect target = rects_.at(index);
+  const auto it = motion_.constFind(keyOf(index));
+  if (it == motion_.constEnd()) return QRectF(target).translated(-scroll_.value(now), 0);
+  return QRectF(it->x.value(now) - scroll_.value(now), target.top(), qMax(0.0, it->width.value(now)), target.height());
+}
+
+QRect TabStrip::shownTabRect(int index) const {
+  if (index < 0 || index >= items_.size()) return QRect();
+  const QRectF r = shownRect(index, motion::now());
+  return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
+}
+
+bool TabStrip::motionFrame(double now) {
+  bool moving = scroll_.moving(now) || highlightX_.moving(now) || highlightWidth_.moving(now);
+  for (const TabMotion& tab : std::as_const(motion_)) moving = moving || tab.x.moving(now) || tab.width.moving(now);
+  update();
+  return moving;
 }
 
 int TabStrip::stripWidth() const { return qMax(0, width() - kListWidth - kLeft); }
@@ -108,6 +217,14 @@ void TabStrip::keepCurrentVisible() {
   if (r.left() - offset_ < kLeft) offset_ = r.left() - kLeft;
   else if (r.right() - offset_ > kLeft + stripWidth()) offset_ = r.right() - kLeft - stripWidth() + 1;
   layoutTabs();
+  scrollTo(motion::kSettle);
+}
+
+void TabStrip::scrollTo(const motion::Spring& spring) {
+  const double now = motion::now();
+  if (!isVisible() || !surfaceMotionEnabled()) scroll_.jump(offset_);
+  else if (scroll_.target() != offset_) scroll_.retarget(now, offset_, spring, motion::kPixelEpsilon);
+  clock_->wake();
 }
 
 QRect TabStrip::tabRect(int index) const {
@@ -150,21 +267,45 @@ void TabStrip::paintEvent(QPaintEvent*) {
   painter.setClipRect(QRect(0, 0, width() - kListWidth, height()));
   const QIcon close = chromeStrokeIcon(QStringLiteral("<path d='M6 6l8 8M14 6l-8 8'/>"), theme::muted());
   const QIcon pin = chromeStrokeIcon(QString::fromLatin1(kPinSvg), theme::muted());
-  for (int i = 0; i < items_.size(); ++i) {
+  const double now = motion::now();
+  // Where each tab is this frame: on its springs, the dragged one under the hand.
+  auto shown = [&](int i) {
+    if (dragging_ && i == pressed_) return QRect(rects_.at(i).translated(dragX_ - pressPos_.x() - offset_, 0));
+    const QRectF r = shownRect(i, now);
+    return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
+  };
+  // The current tab's raised fill, sliding over from the tab it was on.
+  if (current_ >= 0 && current_ < items_.size()) {
+    QRect r = shown(current_);
+    if (!(dragging_ && current_ == pressed_)) {
+      r = QRect(qRound(r.left() + highlightX_.value(now)), r.top(), qRound(r.width() + highlightWidth_.value(now)),
+                r.height());
+    }
+    QPainterPath path;
+    path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.fillPath(path, theme::raised());
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(theme::border(), 1));
+    painter.drawPath(path);
+  }
+  // The dragged tab is drawn last, over the ones making room for it.
+  QVector<int> order;
+  for (int i = 0; i < items_.size(); ++i)
+    if (!(dragging_ && i == pressed_)) order.append(i);
+  if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) order.append(pressed_);
+  for (int i : std::as_const(order)) {
     const Item& item = items_.at(i);
-    QRect r = tabRect(i);
-    if (dragging_ && i == pressed_) r.moveLeft(r.left() + dragX_ - pressPos_.x());
+    const QRect r = shown(i);
+    if (r.width() < 4) continue;
+    painter.save();
+    // A tab changing width shows only as much of itself as it has room for.
+    painter.setClipRect(QRect(r.left(), 0, r.width(), height()).intersected(QRect(0, 0, width() - kListWidth, height())));
     const bool on = i == current_;
     const bool hover = i == hover_;
-    if (on || hover) {
+    if (hover && !on) {
       QPainterPath path;
       path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
-      painter.fillPath(path, on ? theme::raised() : theme::hover());
-      if (on) {
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(theme::border(), 1));
-        painter.drawPath(path);
-      }
+      painter.fillPath(path, theme::hover());
     }
     int x = r.left() + 10;
     if (item.pinned) {
@@ -190,7 +331,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
       painter.drawText(QRect(hx, r.top(), qMax(0, textRight - hx), r.height()), Qt::AlignVCenter | Qt::AlignLeft,
                        smallMetrics.elidedText(item.hint, Qt::ElideRight, qMax(0, textRight - hx)));
     }
-    const QRect end = closeRect(i).translated(r.left() - tabRect(i).left(), 0);
+    const QRect end(r.right() - kEnd - 2, r.top() + (r.height() - 18) / 2, 18, 18);
     const bool showClose = !item.pinned && (hover || on) && !(item.dirty && !hover);
     if (showClose) {
       if (hover && hoverClose_) {
@@ -204,11 +345,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
       painter.setBrush(on ? theme::text() : theme::muted());
       painter.drawEllipse(QPointF(end.center()) + QPointF(0.5, 0.5), 3.5, 3.5);
     }
-  }
-  if (dragging_ && pressed_ >= 0) {
-    const int target = dropIndex(dragX_);
-    const int x = target < rects_.size() ? tabRect(target).left() - 2 : tabRect(int(rects_.size()) - 1).right() + 1;
-    painter.fillRect(QRect(x, (kHeight - kTabHeight) / 2 + 2, 2, kTabHeight - 4), theme::focusRing());
+    painter.restore();
   }
 }
 
@@ -235,7 +372,10 @@ void TabStrip::mouseMoveEvent(QMouseEvent* event) {
   if (pressed_ >= 0 && (event->buttons() & Qt::LeftButton)) {
     if (!dragging_ && (position - pressPos_).manhattanLength() > 6) dragging_ = true;
     if (dragging_) {
+      const int before = dropIndex(dragX_);
       dragX_ = position.x();
+      // The others slide aside where it would land.
+      if (dropIndex(dragX_) != before) retargetMotion(motion::kReflow);
       update();
       return;
     }
@@ -251,10 +391,17 @@ void TabStrip::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void TabStrip::mouseReleaseEvent(QMouseEvent* event) {
-  if (dragging_ && pressed_ >= 0) {
+  if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) {
     int target = dropIndex(event->position().toPoint().x());
     if (target > pressed_) --target;
-    if (target != pressed_) emit moved(pressed_, target);
+    const int from = pressed_;
+    // It settles into its place from where it was let go.
+    const QRect let = rects_.at(from).translated(event->position().toPoint().x() - pressPos_.x(), 0);
+    if (auto it = motion_.find(keyOf(from)); it != motion_.end()) it->x.jump(let.left());
+    dragging_ = false;
+    pressed_ = -1;
+    if (target != from) emit moved(from, target);
+    retargetMotion(motion::kSettle);
   }
   dragging_ = false;
   pressed_ = -1;
@@ -272,6 +419,8 @@ void TabStrip::wheelEvent(QWheelEvent* event) {
   const int delta = event->angleDelta().x() ? event->angleDelta().x() : event->angleDelta().y();
   offset_ -= delta / 2;
   layoutTabs();
+  // Wheel notches come in bursts: each one carries on from the last.
+  scrollTo(motion::kInstant);
   update();
 }
 
@@ -279,6 +428,7 @@ void TabStrip::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   layoutTabs();
   keepCurrentVisible();
+  scroll_.jump(offset_);
 }
 
 void TabStrip::contextMenuEvent(QContextMenuEvent* event) {

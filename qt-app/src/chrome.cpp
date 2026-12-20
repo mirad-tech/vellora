@@ -96,9 +96,8 @@ class SurfaceEffect final : public QGraphicsEffect {
   SurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale, bool enterOnShow = true,
                 qreal radius = -1)
       : QGraphicsEffect(owner), level_(level), from_(from), fromScale_(fromScale),
-        radius_(radius >= 0 ? radius : cardRadius(owner)), animation_(this) {
+        radius_(radius >= 0 ? radius : cardRadius(owner)), animation_(this, motion::kSettle) {
     animation_.setObjectName("surfaceEnterAnimation");
-    animation_.setDuration(kSurfaceMotionMs); animation_.setEasingCurve(surfaceEasing());
     connect(&animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       progress_ = value.toReal(); update();
     });
@@ -106,17 +105,18 @@ class SurfaceEffect final : public QGraphicsEffect {
     if (enterOnShow) owner->installEventFilter(this);
   }
   // Runs the motion between two points: 0 is away (`from`, faded out), 1 is
-  // in place.
+  // in place. Leaving takes the shorter exit spring.
   void play(qreal start, qreal end) {
-    animation_.stop(); progress_ = start; update();
-    animation_.setStartValue(start); animation_.setEndValue(end); animation_.start();
+    progress_ = start; update();
+    animation_.setValueNow(start);
+    animation_.animateTo(end, end < start ? motion::kSettleExit : motion::kSettle);
   }
   QVariantAnimation* animation() { return &animation_; }
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Show) {
       animation_.stop(); progress_ = surfaceMotionEnabled() ? 0 : 1;
-      if (progress_ == 0) { animation_.setStartValue(0.0); animation_.setEndValue(1.0); animation_.start(); }
+      if (progress_ == 0) animation_.animate(0.0, 1.0);
       update();
     } else if (event->type() == QEvent::Hide) {
       animation_.stop(); progress_ = 1; update();
@@ -171,7 +171,7 @@ class SurfaceEffect final : public QGraphicsEffect {
   QPointF from_;
   qreal fromScale_ = 1.0;
   qreal radius_;
-  QVariantAnimation animation_;
+  motion::SpringAnimation animation_;
   qreal progress_ = 1;
 };
 
@@ -394,14 +394,12 @@ class ElidedOutlineButton final : public QPushButton {
 /// rather than opening a separate OS window.
 class Scrim : public QWidget {
  public:
-  explicit Scrim(QWidget* parent) : QWidget(parent), fade_(this) {
+  explicit Scrim(QWidget* parent) : QWidget(parent), fade_(this, motion::kSettle) {
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::ArrowCursor);
     if (parent) parent->installEventFilter(this);
     theme::onColorSchemeChanged(this, [this] { update(); });
     // The dimming comes up with the dialog.
-    fade_.setDuration(kSurfaceMotionMs); fade_.setEasingCurve(surfaceEasing());
-    fade_.setStartValue(0.0); fade_.setEndValue(1.0);
     connect(&fade_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { dim_ = value.toReal(); update(); });
   }
 
@@ -423,10 +421,10 @@ class Scrim : public QWidget {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setFocusPolicy(Qt::NoFocus);
     if (hasFocus()) clearFocus();
-    fade_.stop();
-    fade_.setStartValue(dim_); fade_.setEndValue(0.0);
     connect(&fade_, &QVariantAnimation::finished, this, &QObject::deleteLater);
-    fade_.start();
+    // From how dim it is now, still coming up or not.
+    if (fade_.state() != QAbstractAnimation::Running) fade_.setValueNow(dim_);
+    fade_.animateTo(0.0, motion::kSettleExit);
   }
 
   // While leaving: stays as dim as it is now for `graceMs` (a dialog that
@@ -440,8 +438,8 @@ class Scrim : public QWidget {
     QTimer::singleShot(qMax(0, graceMs), this, [this] {
       if (!holding_) return;
       holding_ = false;
-      fade_.setStartValue(dim_); fade_.setEndValue(0.0);
-      fade_.start();
+      fade_.setValueNow(dim_);
+      fade_.animateTo(0.0, motion::kSettleExit);
     });
   }
 
@@ -460,8 +458,7 @@ class Scrim : public QWidget {
     dim_ = 1;
     if (surfaceMotionEnabled() && startDim_ < 1) {
       dim_ = startDim_;
-      fade_.setStartValue(startDim_);
-      fade_.start();
+      fade_.animate(startDim_, 1.0);
     }
   }
   void paintEvent(QPaintEvent*) override {
@@ -487,7 +484,7 @@ class Scrim : public QWidget {
   }
 
  private:
-  QVariantAnimation fade_;
+  motion::SpringAnimation fade_;
   qreal dim_ = 1;
   qreal startDim_ = 0;
   bool leaving_ = false;
@@ -538,9 +535,11 @@ SegmentedControl::SegmentedControl(QWidget* parent) : QWidget(parent) {
     connect(button, &QPushButton::clicked, this, [this, index] { setCurrent(index); });
   }
   setFocusProxy(segments_[current_]);
-  animation_ = new QPropertyAnimation(this, "slider", this);
-  animation_->setDuration(theme::kDurSnap);
-  animation_->setEasingCurve(theme::easeSnap());
+  // The thumb slides on a spring: a second switch before it lands turns it
+  // round from where it is, at the speed it has.
+  animation_ = new motion::SpringAnimation(this, motion::kSnap);
+  animation_->setObjectName(QStringLiteral("segmentThumbMotion"));
+  connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { setSlider(value.toReal()); });
   theme::onColorSchemeChanged(this, [this] { update(); });
 }
 
@@ -563,12 +562,10 @@ void SegmentedControl::setCurrent(int index, bool animate) {
   setFocusProxy(segments_[index]);
   if (hadFocus) segments_[index]->setFocus();
   if (animate) {
-    animation_->stop();
-    animation_->setStartValue(slider_);
-    animation_->setEndValue(static_cast<qreal>(index));
-    animation_->start();
+    if (animation_->state() != QAbstractAnimation::Running) animation_->setValueNow(slider_);
+    animation_->animateTo(index);
   } else {
-    animation_->stop();
+    animation_->setValueNow(index);
     slider_ = index;
     update();
   }
@@ -578,7 +575,11 @@ void SegmentedControl::setCurrent(int index, bool animate) {
 void SegmentedControl::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   for (int i = 0; i < segments_.size(); ++i) segments_[i]->setGeometry(segmentRect(i));
-  slider_ = current_;
+  // The thumb is placed by segment, so a resize part way leaves it sliding.
+  if (animation_->state() != QAbstractAnimation::Running) {
+    animation_->setValueNow(current_);
+    slider_ = current_;
+  }
   update();
 }
 
@@ -779,10 +780,8 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   // Keep a single graphics effect on the panel. Nested effects can leave child
   // rows permanently blank in the Windows backing-store composition path.
   auto makeRowAnimation = [this](const char* name, QWidget* row, auto onFinish) {
-    auto* anim = new QVariantAnimation(this);
+    auto* anim = new motion::SpringAnimation(this, motion::kReflow, motion::kPixelEpsilon);
     anim->setObjectName(QString::fromLatin1(name));
-    anim->setDuration(theme::kDurBase);
-    anim->setEasingCurve(surfaceEasing());
     connect(anim, &QVariantAnimation::valueChanged, this, [this, row](const QVariant& value) {
       row->setFixedHeight(qRound(value.toReal()));
       adjustSize();
@@ -905,22 +904,22 @@ void SearchPanel::updateReplaceToggleIcon() {
       replaceMode_ ? "<path d='m4 6 4 4 4-4'/>" : "<path d='M6 4l4 4-4 4'/>", QColor(), 16));
 }
 
-void SearchPanel::animateRow(QWidget* row, QVariantAnimation* animation, bool visible, int openHeight) {
+void SearchPanel::animateRow(QWidget* row, motion::SpringAnimation* animation, bool visible, int openHeight) {
   const int target = visible ? openHeight : 0;
   if (isVisible() && animation->state() == QAbstractAnimation::Running && animation->endValue().toInt() == target) return;
+  const bool running = animation->state() == QAbstractAnimation::Running;
   const int start = row->isHidden() ? 0 : row->height();
-  animation->stop();
-  if (!isVisible() || !surfaceMotionEnabled() || start == target) {
+  if (!isVisible() || !surfaceMotionEnabled() || (!running && start == target)) {
+    animation->setValueNow(target);
     row->setFixedHeight(target);
     row->setVisible(visible);
     adjustSize();
     return;
   }
-  row->setFixedHeight(start);
+  // Turned round part way: on from the height and speed it has.
+  if (!running) animation->setValueNow(start);
   row->show();
-  animation->setStartValue(qreal(start));
-  animation->setEndValue(qreal(target));
-  animation->start();
+  animation->animateTo(target, visible ? motion::kReflow : motion::kReflowExit);
 }
 
 void SearchPanel::setNavigationVisible(bool visible) {
@@ -1918,6 +1917,19 @@ void ModalDialog::holdDimmingForNext(QWidget* parent, int graceMs) {
 
 QGraphicsEffect* createSurfaceEffect(QWidget* owner, theme::Elevation level, QPointF from, qreal fromScale) {
   return new SurfaceEffect(owner, level, from, fromScale);
+}
+
+void enterSurface(QWidget* widget, QPointF from) {
+  if (!widget || !widget->isVisible() || !surfaceMotionEnabled()) return;
+  for (QWidget* up = widget; up; up = up->parentWidget())
+    if (up->graphicsEffect()) return;
+  auto* effect = new SurfaceEffect(widget, theme::Elevation::None, from, 1.0, false);
+  widget->setGraphicsEffect(effect);
+  QPointer<QWidget> owner(widget);
+  QObject::connect(effect->animation(), &QVariantAnimation::finished, widget, [owner, effect] {
+    if (owner && owner->graphicsEffect() == effect) owner->setGraphicsEffect(nullptr);
+  }, Qt::QueuedConnection);
+  effect->play(0.0, 1.0);
 }
 
 void leaveSurface(QWidget* widget, QPointF to, theme::Elevation level, qreal toScale) {
