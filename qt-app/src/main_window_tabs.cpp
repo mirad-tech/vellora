@@ -514,7 +514,7 @@ void MainWindow::showTabMenu(int index, const QPoint& global) {
   styleMenu(&menu);
   QAction* pin = menu.addAction(tabs_[index]->pinned ? ui::tr("取消固定") : ui::tr("固定标签"));
   menu.addSeparator();
-  QAction* close = menu.addAction(ui::tr("关闭"));
+  QAction* close = menu.addAction(ui::trWith("关闭", "tab-menu"));
   close->setEnabled(!tabs_[index]->pinned);
   QAction* others = menu.addAction(ui::tr("关闭其他标签"));
   QAction* right = menu.addAction(ui::tr("关闭右侧标签"));

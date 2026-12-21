@@ -34,4 +34,10 @@ inline QString trShort(const char* source) {
   return QCoreApplication::translate(kContext, source, "short");
 }
 
+// Same Chinese source text translated differently by UI context (e.g.
+// "关闭" is "Off" in settings and "Close" in the tab menu).
+inline QString trWith(const char* source, const char* disambiguation) {
+  return QCoreApplication::translate(kContext, source, disambiguation);
+}
+
 }  // namespace ui

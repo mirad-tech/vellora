@@ -903,6 +903,11 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Off</translation>
     </message>
     <message>
+        <source>关闭</source>
+        <comment>tab-menu</comment>
+        <translation>Close</translation>
+    </message>
+    <message>
         <source>关闭面板或取消</source>
         <translation>Close panel or cancel</translation>
     </message>

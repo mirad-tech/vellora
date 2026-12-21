@@ -276,6 +276,8 @@ class I18nRegressions : public QObject {
   void chineseIsTheSourceText() {
     prepare(Language::Chinese);
     QCOMPARE(ui::tr("全部替换"), QStringLiteral("全部替换"));
+    QCOMPARE(ui::tr("关闭"), QStringLiteral("关闭"));
+    QCOMPARE(ui::trWith("关闭", "tab-menu"), QStringLiteral("关闭"));
     QCOMPARE(ui::tr("已替换 %n 处", 3), QStringLiteral("已替换 3 处"));
     QCOMPARE(ui::trTrash("无法移到回收站"), QStringLiteral("无法移到回收站"));
     QCOMPARE(
@@ -290,6 +292,8 @@ class I18nRegressions : public QObject {
   void englishTranslationAndCoreMessages() {
     prepare(Language::English);
     QCOMPARE(ui::tr("全部替换"), QStringLiteral("Replace All"));
+    QCOMPARE(ui::tr("关闭"), QStringLiteral("Off"));
+    QCOMPARE(ui::trWith("关闭", "tab-menu"), QStringLiteral("Close"));
     QCOMPARE(ui::tr("未保存更改"), QStringLiteral("Unsaved Changes"));
     QCOMPARE(ui::tr("继续编辑"), QStringLiteral("Keep Editing"));
     QCOMPARE(ui::tr("知道了"), QStringLiteral("OK"));
@@ -325,6 +329,8 @@ class I18nRegressions : public QObject {
     QVERIFY(QFile::remove(created.value("path").toString()));
     ui_language::apply(*qApp, Language::Chinese);
     QCOMPARE(ui::tr("全部替换"), QStringLiteral("全部替换"));
+    QCOMPARE(ui::tr("关闭"), QStringLiteral("关闭"));
+    QCOMPARE(ui::trWith("关闭", "tab-menu"), QStringLiteral("关闭"));
     QCOMPARE(
         bridge::createMarkdown(QStringLiteral("relative"), QString()).value("message").toString(),
         QStringLiteral("路径无效。"));
