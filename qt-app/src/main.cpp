@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("Vellora"));
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
-  app.setApplicationVersion(QStringLiteral("0.6.0"));
+  app.setApplicationVersion(QStringLiteral("0.6.1"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
   display_animation_driver::install();
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
