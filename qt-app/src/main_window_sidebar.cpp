@@ -208,6 +208,9 @@ void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(q
     if (done) done();
     return;
   }
+  // The document only moves aside while the slot opens or closes: draw it
+  // from one picture instead of painting it every frame.
+  if (docked && documentView_) documentView_->beginMotionSnapshot();
   if (!sideSlot_) {
     sideSlot_ = new QWidget(body_);
     sideSlot_->setObjectName(QStringLiteral("sidebarSlot"));
@@ -253,6 +256,7 @@ void MainWindow::finishSidebarMotion() {
   }
   if (auto done = std::exchange(sideMotionDone_, {})) done();
   if (bodyLayout_) bodyLayout_->activate();
+  if (documentView_) documentView_->endMotionSnapshot();
 }
 
 void MainWindow::sidebarShown() {

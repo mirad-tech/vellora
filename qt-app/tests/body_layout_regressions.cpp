@@ -285,6 +285,37 @@ class BodyLayoutRegressions : public QObject {
     // Surface heights are diagnostic until matched baseline geometry is confirmed.
     QCOMPARE(draft(view, source), source); QVERIFY(view.pendingEdits().isEmpty()); QVERIFY(!view.document()->isUndoAvailable());
   }
+  // While the sidebar slides, the column is drawn from one picture taken at
+  // the start: it must look exactly like painting it at the new place, and
+  // anything that changes what the column shows must paint it again.
+  void motionSnapshotMatchesPaintingAndStepsAsideOnChange() {
+    QString source;
+    for (int i = 0; i < 40; ++i) source += QStringLiteral("## 第 %1 节\n\n一段用于对照快照的正文，足够长，会折行。Some English too.\n\n").arg(i);
+    DocumentView view; load(view, source, 1200);
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto shot = [&] { return view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32); };
+    const int column = view.contentWidth();
+    view.beginMotionSnapshot();
+    QVERIFY(view.motionSnapshot_.has_value());
+    view.resize(1000, 900);
+    QCoreApplication::processEvents();
+    QCOMPARE(view.contentWidth(), column);
+    const QImage moved = shot();
+    QVERIFY(view.motionSnapshot_.has_value());
+    view.endMotionSnapshot();
+    QVERIFY(!view.motionSnapshot_.has_value());
+    QCOMPARE(moved, shot());
+
+    view.beginMotionSnapshot();
+    view.setScrollValue(view.scrollValue() + 120);
+    const QImage scrolled = shot();
+    QVERIFY(!view.motionSnapshot_.has_value());
+    QCOMPARE(scrolled, shot());
+
+    view.beginMotionSnapshot();
+    view.hide();
+    QVERIFY(!view.motionSnapshot_.has_value());
+  }
 };
 QTEST_MAIN(BodyLayoutRegressions)
 #include "body_layout_regressions.moc"

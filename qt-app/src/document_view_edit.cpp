@@ -1883,6 +1883,8 @@ void DocumentView::clearPreeditLayout() {
 }
 
 void DocumentView::inputMethodEvent(QInputMethodEvent* event) {
+  // Preedit text changes the picture without touching the document.
+  endMotionSnapshot();
   if (empty_ || readOnly_ || (!blockEditable(cursor_.block()) && !cursor_.hasSelection())) { event->ignore(); return; }
   if (!event->commitString().isEmpty() || event->replacementLength() > 0) {
     if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) { event->ignore(); return; }
