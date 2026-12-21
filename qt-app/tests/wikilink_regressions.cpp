@@ -2202,6 +2202,45 @@ class WikilinkRegressions : public QObject {
     linked = false;
     QCOMPARE(w.wikiIndexFor(linkB + QStringLiteral("/sub/renamed.md")), indexB);
   }
+
+  void newWikiNoteDuringExportLeavesNoFileBehind() {
+    const QString root = folder();
+    QByteArray content("# Doc\n\nSee [[missing]].\n\n");
+    for (int i = 0; i < 80; ++i) content += QByteArray("Line ") + QByteArray::number(i) + "\n\n";
+    const QString doc = write(root + QStringLiteral("/doc.md"), content);
+    MainWindow w;
+    test_helpers::openWindowDoc(w, doc, QSize(1100, 760));
+    QVERIFY(waitIndex(w));
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(view);
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_End);
+    QTest::keyClicks(view, " edit");
+    QTRY_VERIFY(w.tabDirty(0));
+
+    const QString missing = root + QStringLiteral("/missing.md");
+    QVERIFY(w.exportTo(0, root + QStringLiteral("/out.html")) != nullptr);
+    QVERIFY(w.exportJob() != nullptr);
+    const QStringList blocked = answering(w, {QStringLiteral("新建")}, [&] {
+      emit view->linkActivated(QStringLiteral("vellora-wikilink:missing"));
+    });
+    QCOMPARE(blocked, QStringList());
+    QVERIFY(!QFileInfo::exists(missing));
+    QVERIFY(!w.wikiIndex()->contains(missing));
+    QVERIFY(same(w.documentPath(), doc));
+    QCOMPARE(w.tabCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(w.exportJob() == nullptr, 10000);
+
+    // After export finishes, confirming the wiki link creates and opens the note normally.
+    const QStringList created = answering(w, {QStringLiteral("新建")}, [&] {
+      emit view->linkActivated(QStringLiteral("vellora-wikilink:missing"));
+    });
+    QCOMPARE(created.size(), 1);
+    waitIdle(w, 50);
+    QVERIFY(QFileInfo::exists(missing));
+    QVERIFY(same(w.documentPath(), missing));
+    QCOMPARE(w.tabCount(), 2);
+  }
 };
 
 QTEST_MAIN(WikilinkRegressions)

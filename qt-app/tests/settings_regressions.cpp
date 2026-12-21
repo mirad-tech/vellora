@@ -2877,6 +2877,394 @@ class SettingsRegressions : public QObject {
     QVERIFY(!shortcuts::recording());
   }
 
+  void outlineJumpWorksBothWaysWithAutoHideToolbar() {
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QString markdown = QStringLiteral("# Top\n\n");
+    for (int i = 0; i < 40; ++i)
+      markdown += QStringLiteral("Paragraph %1 with enough text to keep the document scrollable.\n\n").arg(i);
+    markdown += QStringLiteral("# Middle\n\n");
+    for (int i = 40; i < 80; ++i)
+      markdown += QStringLiteral("Paragraph %1 with enough text to keep the document scrollable.\n\n").arg(i);
+    markdown += QStringLiteral("# Bottom\n\nClosing line.\n");
+    const QString path = files_.filePath(QStringLiteral("outline-autohide.md"));
+    write(path, markdown.toUtf8());
+
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, path, QSize(1200, 760), false, 50, true));
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    auto* strip = w.findChild<TabStrip*>();
+    QVERIFY(view && toolbar && side);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
+      const auto anims = root->findChildren<QVariantAnimation*>(name);
+      for (const auto* item : anims) {
+        if (item && item->state() != QAbstractAnimation::Stopped) return false;
+      }
+      return true;
+    };
+    auto waitToolbarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
+    };
+    auto waitSidebarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("sidebarMotion")), 2500);
+    };
+    // Warm up the outline buttons, then close and reopen so the jump fires
+    // while sidebarMotion is actively running.
+    if (side->isHidden()) w.toggleSidebar();
+    side->setCurrentTab(SidePanel::Outline);
+    QTRY_VERIFY_WITH_TIMEOUT(side->outline()->findChildren<QPushButton*>().size() == 3, 5000);
+    waitSidebarMotion();
+    w.toggleSidebar();
+    waitSidebarMotion();
+    QScrollBar* bar = view->verticalScrollBar();
+    QVERIFY(bar->maximum() > 4 * toolbar->height());
+    pointAtDocument(w);
+    auto headingWindowRect = [&](const QString& text) -> QRect {
+      for (QTextBlock block = view->document()->begin(); block.isValid(); block = block.next()) {
+        if (block.text().trimmed() != text) continue;
+        const QRectF docRect = view->document()->documentLayout()->blockBoundingRect(block);
+        const int topPx = qRound(docRect.top() + 32 - bar->value());
+        const int bottomPx = qRound(docRect.bottom() + 32 - bar->value());
+        const QPoint topPt = view->viewport()->mapTo(&w, QPoint(0, topPx));
+        const QPoint bottomPt = view->viewport()->mapTo(&w, QPoint(0, bottomPx));
+        return QRect(topPt.x(), topPt.y(), qMax(1, qRound(docRect.width())), qMax(1, bottomPt.y() - topPt.y()));
+      }
+      return {};
+    };
+    auto topChromeBottom = [&]() -> int {
+      int edge = 0;
+      if (toolbar->isVisibleTo(&w))
+        edge = qMax(edge, toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+      if (strip && strip->isVisibleTo(&w))
+        edge = qMax(edge, strip->mapTo(&w, QPoint(0, strip->height())).y());
+      return edge;
+    };
+    auto verifyHeadingVisible = [&](const QString& text, bool expectFloatingMargin) {
+      const QRect rect = headingWindowRect(text);
+      const int chromeEdge = topChromeBottom();
+      const int viewBottom = view->viewport()->mapTo(&w, QPoint(0, view->viewport()->height())).y();
+      QVERIFY2(!rect.isEmpty(), qPrintable(text));
+      QVERIFY2(rect.top() >= chromeEdge,
+               qPrintable(QStringLiteral("%1 top=%2 chromeEdge=%3").arg(text).arg(rect.top()).arg(chromeEdge)));
+      QVERIFY2(rect.bottom() <= viewBottom,
+               qPrintable(QStringLiteral("%1 bottom=%2 viewBottom=%3").arg(text).arg(rect.bottom()).arg(viewBottom)));
+      if (expectFloatingMargin) {
+        QVERIFY2(rect.top() - chromeEdge <= 40,
+                 qPrintable(QStringLiteral("%1 gap=%2").arg(text).arg(rect.top() - chromeEdge)));
+      }
+    };
+
+    QVector<int> seen;
+    connect(bar, &QScrollBar::valueChanged, &w, [&seen](int value) { seen.append(value); });
+
+    // Jump down while the docked sidebar expand animation is actively running:
+    // sidebar layout passes must not stop headingScrollAnimation, and there
+    // must be no initial jump to target and back.
+    const int initialMax = bar->maximum();
+    w.toggleSidebar();
+    const QPointer<QVariantAnimation> sideAnim = w.findChild<QVariantAnimation*>(QStringLiteral("sidebarMotion"));
+    QVERIFY(sideAnim && sideAnim->state() == QAbstractAnimation::Running);
+    QVERIFY(side->isVisible() && !side->isFloating());
+    QList<QPushButton*> buttons = side->outline()->findChildren<QPushButton*>();
+    QCOMPARE(buttons.size(), 3);
+    buttons.last()->click();
+    const QPointer<QVariantAnimation> anim = view->findChild<QVariantAnimation*>(QStringLiteral("headingScrollAnimation"));
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QVERIFY(bar->value() < initialMax / 2);
+    for (int value : seen) QVERIFY2(value < initialMax - 4, qPrintable(QString::number(value)));
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    QTRY_VERIFY_WITH_TIMEOUT(!sideAnim || sideAnim->state() == QAbstractAnimation::Stopped, 2500);
+    waitSidebarMotion();
+    waitToolbarMotion();
+    QVERIFY(w.toolbarHidden());
+    QVERIFY2(bar->value() > bar->maximum() - 120, qPrintable(QString::number(bar->value())));
+    verifyHeadingVisible(QStringLiteral("Bottom"), false);
+
+    // After sidebar motion settles: jump up to Middle and verify the revealed
+    // floating toolbar (and tab strip, if visible) does not cover the heading.
+    buttons = side->outline()->findChildren<QPushButton*>();
+    buttons.at(1)->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY(toolbar->isVisibleTo(&w));
+    verifyHeadingVisible(QStringLiteral("Middle"), true);
+
+    // Jump down again to Bottom, then back up to Top (toolbar docks back).
+    buttons.last()->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY(w.toolbarHidden());
+    verifyHeadingVisible(QStringLiteral("Bottom"), false);
+
+    buttons.first()->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden());
+    QVERIFY2(bar->value() <= 40, qPrintable(QString::number(bar->value())));
+    QVERIFY(view->viewport()->mapTo(&w, QPoint(0, 0)).y() >= toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+    verifyHeadingVisible(QStringLiteral("Top"), false);
+
+    // Redirect mid-flight toward Middle, then verify explicit interruption stops the scroll.
+    buttons.last()->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTest::qWait(30);
+    buttons.at(1)->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY2(bar->value() > 200 && bar->value() < bar->maximum() - 200, qPrintable(QString::number(bar->value())));
+    verifyHeadingVisible(QStringLiteral("Middle"), true);
+
+    buttons.first()->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTest::qWait(20);
+    const int interrupted = qMax(100, bar->value());
+    view->setScrollValue(interrupted);
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Stopped);
+    QTest::qWait(100);
+    QCOMPARE(bar->value(), interrupted);
+  }
+
+  void outlineJumpReflowsDuringNarrowSidebarMotion() {
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QString markdown = QStringLiteral("# Top\n\n");
+    for (int i = 0; i < 36; ++i)
+      markdown += QStringLiteral(
+                      "Paragraph %1 with long wrapping text so narrowing the reading column reflows the document "
+                      "height during sidebar expansion.\n\n")
+                      .arg(i);
+    markdown += QStringLiteral("# Middle\n\n");
+    for (int i = 36; i < 72; ++i)
+      markdown += QStringLiteral(
+                      "Paragraph %1 with long wrapping text so narrowing the reading column reflows the document "
+                      "height during sidebar expansion.\n\n")
+                      .arg(i);
+    markdown += QStringLiteral("# Bottom\n\nClosing line.\n");
+    const QString path = files_.filePath(QStringLiteral("outline-reflow.md"));
+    write(path, markdown.toUtf8());
+
+    // Just wide enough to keep the sidebar docked (>= 1024px) while expanding
+    // the 232px sidebar narrows the reading column below the 800px cap.
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, path, QSize(1028, 760), false, 50, true));
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* side = w.findChild<SidePanel*>();
+    auto* strip = w.findChild<TabStrip*>();
+    QVERIFY(view && toolbar && side);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
+      const auto anims = root->findChildren<QVariantAnimation*>(name);
+      for (const auto* item : anims) {
+        if (item && item->state() != QAbstractAnimation::Stopped) return false;
+      }
+      return true;
+    };
+    auto waitSidebarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("sidebarMotion")), 2500);
+    };
+    auto waitToolbarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
+    };
+    if (side->isHidden()) w.toggleSidebar();
+    side->setCurrentTab(SidePanel::Outline);
+    QTRY_VERIFY_WITH_TIMEOUT(side->outline()->findChildren<QPushButton*>().size() == 3, 5000);
+    waitSidebarMotion();
+    w.toggleSidebar();
+    waitSidebarMotion();
+    pointAtDocument(w);
+
+    const qreal widthBefore = view->document()->textWidth();
+    w.toggleSidebar();
+    const QPointer<QVariantAnimation> sideAnim = w.findChild<QVariantAnimation*>(QStringLiteral("sidebarMotion"));
+    QVERIFY(sideAnim && sideAnim->state() == QAbstractAnimation::Running);
+    QVERIFY(side->isVisible() && !side->isFloating());
+    QList<QPushButton*> buttons = side->outline()->findChildren<QPushButton*>();
+    QCOMPARE(buttons.size(), 3);
+    buttons.last()->click();
+    const QPointer<QVariantAnimation> anim = view->findChild<QVariantAnimation*>(QStringLiteral("headingScrollAnimation"));
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!sideAnim || sideAnim->state() == QAbstractAnimation::Stopped, 2500);
+    waitSidebarMotion();
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY2(view->document()->textWidth() < widthBefore,
+             qPrintable(QStringLiteral("before=%1 after=%2").arg(widthBefore).arg(view->document()->textWidth())));
+
+    QScrollBar* bar = view->verticalScrollBar();
+    auto verifyHeadingVisible = [&](const QString& text, bool expectFloatingMargin) {
+      QRect rect;
+      for (QTextBlock block = view->document()->begin(); block.isValid(); block = block.next()) {
+        if (block.text().trimmed() != text) continue;
+        const QRectF docRect = view->document()->documentLayout()->blockBoundingRect(block);
+        const QPoint topPt = view->viewport()->mapTo(&w, QPoint(0, qRound(docRect.top() + 32 - bar->value())));
+        const QPoint bottomPt = view->viewport()->mapTo(&w, QPoint(0, qRound(docRect.bottom() + 32 - bar->value())));
+        rect = QRect(topPt.x(), topPt.y(), qMax(1, qRound(docRect.width())), qMax(1, bottomPt.y() - topPt.y()));
+        break;
+      }
+      int chromeEdge = 0;
+      if (toolbar->isVisibleTo(&w))
+        chromeEdge = qMax(chromeEdge, toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+      if (strip && strip->isVisibleTo(&w))
+        chromeEdge = qMax(chromeEdge, strip->mapTo(&w, QPoint(0, strip->height())).y());
+      const int viewBottom = view->viewport()->mapTo(&w, QPoint(0, view->viewport()->height())).y();
+      QVERIFY2(!rect.isEmpty(), qPrintable(text));
+      QVERIFY2(rect.top() >= chromeEdge,
+               qPrintable(QStringLiteral("%1 top=%2 chromeEdge=%3").arg(text).arg(rect.top()).arg(chromeEdge)));
+      QVERIFY2(rect.bottom() <= viewBottom,
+               qPrintable(QStringLiteral("%1 bottom=%2 viewBottom=%3").arg(text).arg(rect.bottom()).arg(viewBottom)));
+      if (expectFloatingMargin) {
+        QVERIFY2(rect.top() - chromeEdge <= 40,
+                 qPrintable(QStringLiteral("%1 gap=%2").arg(text).arg(rect.top() - chromeEdge)));
+      }
+    };
+    QVERIFY(w.toolbarHidden());
+    verifyHeadingVisible(QStringLiteral("Bottom"), false);
+
+    buttons = side->outline()->findChildren<QPushButton*>();
+    buttons.at(1)->click();
+    QVERIFY(anim && anim->state() == QAbstractAnimation::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(!anim || anim->state() == QAbstractAnimation::Stopped, 2500);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden());
+    verifyHeadingVisible(QStringLiteral("Middle"), true);
+  }
+
+  void ctrlHomeDocksToolbarAndShowsFirstLine_data() {
+    QTest::addColumn<bool>("motion");
+    QTest::newRow("motion") << true;
+    QTest::newRow("reduced-motion") << false;
+  }
+
+  void ctrlHomeDocksToolbarAndShowsFirstLine() {
+    QFETCH(bool, motion);
+    qApp->setProperty("velloraTestSurfaceMotion", motion);
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QString markdown = QStringLiteral("# Top\n\n");
+    for (int i = 0; i < 80; ++i)
+      markdown += QStringLiteral("Paragraph %1 with enough text to keep the document scrollable.\n\n").arg(i);
+    markdown += QStringLiteral("# Bottom\n\nClosing line.\n");
+    const QString path = files_.filePath(QStringLiteral("ctrl-home-autohide.md"));
+    write(path, markdown.toUtf8());
+
+    MainWindow w;
+    VELLORA_TEST_STEP(test_helpers::openWindowDoc(w, path, QSize(1200, 760), false, 50, true));
+    auto* view = w.findChild<DocumentView*>();
+    auto* toolbar = w.findChild<Toolbar*>();
+    auto* strip = w.findChild<TabStrip*>();
+    QVERIFY(view && toolbar);
+    Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    view->setFocus();
+    pointAtDocument(w);
+
+    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
+      const auto anims = root->findChildren<QVariantAnimation*>(name);
+      for (const auto* item : anims) {
+        if (item && item->state() != QAbstractAnimation::Stopped) return false;
+      }
+      return true;
+    };
+    auto waitToolbarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
+    };
+    auto topChromeBottom = [&]() -> int {
+      int edge = 0;
+      if (toolbar->isVisibleTo(&w))
+        edge = qMax(edge, toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+      if (strip && strip->isVisibleTo(&w))
+        edge = qMax(edge, strip->mapTo(&w, QPoint(0, strip->height())).y());
+      return edge;
+    };
+    auto verifyTopUnobstructed = [&] {
+      const int chromeEdge = topChromeBottom();
+      const int viewTop = view->viewport()->mapTo(&w, QPoint(0, 0)).y();
+      const int viewBottom = view->viewport()->mapTo(&w, QPoint(0, view->viewport()->height())).y();
+      QVERIFY2(viewTop >= chromeEdge,
+               qPrintable(QStringLiteral("viewTop=%1 chromeEdge=%2").arg(viewTop).arg(chromeEdge)));
+      const QTextBlock first = view->document()->begin();
+      QVERIFY(first.isValid());
+      const QRectF docRect = view->document()->documentLayout()->blockBoundingRect(first);
+      const QPoint firstTop = view->viewport()->mapTo(&w, QPoint(0, qRound(docRect.top() + 32 - view->scrollValue())));
+      const QPoint firstBottom =
+          view->viewport()->mapTo(&w, QPoint(0, qRound(docRect.bottom() + 32 - view->scrollValue())));
+      QVERIFY2(firstTop.y() >= chromeEdge,
+               qPrintable(QStringLiteral("firstTop=%1 chromeEdge=%2").arg(firstTop.y()).arg(chromeEdge)));
+      QVERIFY2(firstBottom.y() <= viewBottom,
+               qPrintable(QStringLiteral("firstBottom=%1 viewBottom=%2").arg(firstBottom.y()).arg(viewBottom)));
+      const QRect caretLocal = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+      const int caretTop = view->mapTo(&w, caretLocal.topLeft()).y();
+      const int caretBottom = view->mapTo(&w, caretLocal.bottomLeft()).y();
+      QVERIFY2(caretTop >= chromeEdge && caretBottom <= viewBottom,
+               qPrintable(QStringLiteral("caret=[%1,%2] chrome=%3 viewBottom=%4")
+                              .arg(caretTop)
+                              .arg(caretBottom)
+                              .arg(chromeEdge)
+                              .arg(viewBottom)));
+      QCOMPARE(view->selectionState(), (QPair<int, int>{0, 0}));
+    };
+
+    QScrollBar* bar = view->verticalScrollBar();
+    QVERIFY(bar->maximum() > 4 * toolbar->height());
+    auto textTop = [&] { return view->viewport()->mapTo(&w, QPoint(0, 0)).y() - bar->value(); };
+
+    // Normal scroll hide and near-top re-dock keep the visual text position steady.
+    const int expectedAfterHide = textTop() - 120;
+    bar->setValue(bar->value() + 120);
+    waitToolbarMotion();
+    QVERIFY(w.toolbarHidden() && !toolbar->isVisibleTo(&w));
+    QCOMPARE(textTop(), expectedAfterHide);
+    const int expectedAfterDock = view->viewport()->mapTo(&w, QPoint(0, 0)).y() - 10;
+    bar->setValue(10);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(textTop(), expectedAfterDock);
+
+    // Hide again, then press Ctrl+Home once: must land at 0 with the bar docked.
+    bar->setValue(bar->value() + qMax(200, toolbar->height() * 4));
+    waitToolbarMotion();
+    QVERIFY(w.toolbarHidden() && !toolbar->isVisibleTo(&w));
+    QTest::keyClick(view, Qt::Key_Home, Qt::ControlModifier);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(bar->value(), 0);
+    verifyTopUnobstructed();
+
+    // Ctrl+End hides the toolbar; a single Ctrl+Home brings the document top back.
+    QTest::keyClick(view, Qt::Key_End, Qt::ControlModifier);
+    waitToolbarMotion();
+    QVERIFY(w.toolbarHidden() && !toolbar->isVisibleTo(&w));
+    QVERIFY(bar->value() > toolbar->height());
+    QTest::keyClick(view, Qt::Key_Home, Qt::ControlModifier);
+    waitToolbarMotion();
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(bar->value(), 0);
+    verifyTopUnobstructed();
+
+    // With auto-hide turned off, Ctrl+End -> Ctrl+Home keeps the bar docked at 0.
+    Preferences off;
+    w.setPreferences(off);
+    waitToolbarMotion();
+    QTest::keyClick(view, Qt::Key_End, Qt::ControlModifier);
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QTest::keyClick(view, Qt::Key_Home, Qt::ControlModifier);
+    QCOMPARE(bar->value(), 0);
+    verifyTopUnobstructed();
+  }
+
 };
 
 QTEST_MAIN(SettingsRegressions)

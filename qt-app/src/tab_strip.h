@@ -44,6 +44,8 @@ class TabStrip : public QWidget {
   // Where tab `index` is shown this frame, on its way to tabRect() while the
   // row moves (widget coordinates), for tests.
   QRect shownTabRect(int index) const;
+  // Where tab `index` was last actually painted (widget coordinates), for tests.
+  QRect paintedTabRect(int index) const;
   void applyTheme();
 
   QSize sizeHint() const override;
@@ -68,8 +70,17 @@ class TabStrip : public QWidget {
   void contextMenuEvent(QContextMenuEvent* event) override;
 
  private:
+  struct DrawnTab {
+    QString key;
+    QRect rect;
+  };
+  struct HitTab {
+    int index = -1;
+    QRect rect;
+  };
   int tabWidth(int index) const;
-  int indexAt(const QPoint& position) const;
+  int indexForKey(const QString& key) const;
+  HitTab hitTabAt(const QPoint& position) const;
   int stripWidth() const;
   void layoutTabs();
   void keepCurrentVisible();
@@ -82,8 +93,12 @@ class TabStrip : public QWidget {
   // the place a drag would leave it), from where and how fast it is moving.
   void retargetMotion(const motion::Spring& spring);
   QString keyOf(int index) const;
-  // Where tab `index` is drawn this frame, strip coordinates before scrolling.
+  // Where tab `index` is drawn this frame, widget coordinates.
   QRectF shownRect(int index, double now) const;
+  QRect shownTabRectAt(int index, double now) const;
+  static QRect closeRectForTab(const QRect& tab);
+  void updateHover(const QPoint& position);
+  void syncToolTip(const QString& tip);
   bool motionFrame(double now);
 
   // One tab's place on screen, on springs: its left edge and its width.
@@ -102,11 +117,18 @@ class TabStrip : public QWidget {
 
   QVector<Item> items_;
   QVector<QRect> rects_;
+  // Tab rects cached from the last paintEvent in paint order (dragged tab last).
+  QVector<DrawnTab> drawnTabs_;
+  double drawnScroll_ = 0.0;
   int current_ = -1;
   int hover_ = -1;
   bool hoverClose_ = false;
+  QPoint hoverPos_;
+  bool hasHoverPos_ = false;
+  QString lastTip_;
   int pressed_ = -1;
   QPoint pressPos_;
+  double dragStartX_ = 0;
   bool dragging_ = false;
   int dragX_ = 0;
   int offset_ = 0;

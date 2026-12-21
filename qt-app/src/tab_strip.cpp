@@ -2,6 +2,7 @@
 
 #include <QContextMenuEvent>
 #include <QFontMetrics>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -111,6 +112,7 @@ void TabStrip::setItems(const QVector<Item>& items, int current) {
       highlightWidth_.jump(0);
     }
   }
+  if (hasHoverPos_ && !dragging_) updateHover(hoverPos_);
   setAccessibleDescription(current_ >= 0 ? items_.at(current_).title : QString());
   clock_->wake();
   update();
@@ -164,15 +166,63 @@ void TabStrip::retargetMotion(const motion::Spring& spring) {
 
 QRectF TabStrip::shownRect(int index, double now) const {
   const QRect target = rects_.at(index);
+  if (dragging_ && index == pressed_) {
+    return QRectF(dragStartX_ + (dragX_ - pressPos_.x()) - scroll_.value(now), target.top(), target.width(),
+                  target.height());
+  }
   const auto it = motion_.constFind(keyOf(index));
   if (it == motion_.constEnd()) return QRectF(target).translated(-scroll_.value(now), 0);
   return QRectF(it->x.value(now) - scroll_.value(now), target.top(), qMax(0.0, it->width.value(now)), target.height());
 }
 
+QRect TabStrip::shownTabRectAt(int index, double now) const {
+  const QRectF r = shownRect(index, now);
+  return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
+}
+
 QRect TabStrip::shownTabRect(int index) const {
   if (index < 0 || index >= items_.size()) return QRect();
-  const QRectF r = shownRect(index, motion::now());
-  return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
+  return shownTabRectAt(index, motion::now());
+}
+
+QRect TabStrip::paintedTabRect(int index) const {
+  if (index < 0 || index >= items_.size()) return {};
+  const QString key = keyOf(index);
+  for (int i = int(drawnTabs_.size()) - 1; i >= 0; --i) {
+    if (drawnTabs_.at(i).key == key) return drawnTabs_.at(i).rect;
+  }
+  return {};
+}
+
+int TabStrip::indexForKey(const QString& key) const {
+  for (int i = 0; i < items_.size(); ++i) {
+    if (keyOf(i) == key) return i;
+  }
+  return -1;
+}
+
+QRect TabStrip::closeRectForTab(const QRect& tab) {
+  if (tab.isEmpty()) return {};
+  return QRect(tab.right() - kEnd - 2, tab.top() + (tab.height() - 18) / 2, 18, 18);
+}
+
+void TabStrip::syncToolTip(const QString& tip) {
+  if (tip == lastTip_) return;
+  lastTip_ = tip;
+  setToolTip(tip);
+}
+
+void TabStrip::updateHover(const QPoint& position) {
+  const HitTab hit = hitTabAt(position);
+  const int index = hit.index;
+  const bool overClose =
+      index >= 0 && !items_.at(index).pinned && closeRectForTab(hit.rect).contains(position);
+  if (index != hover_ || overClose != hoverClose_) {
+    hover_ = index;
+    hoverClose_ = overClose;
+    syncToolTip(index >= 0 ? items_.at(index).tooltip : QString());
+    update();
+  }
 }
 
 bool TabStrip::motionFrame(double now) {
@@ -233,16 +283,38 @@ QRect TabStrip::tabRect(int index) const {
 }
 
 QRect TabStrip::closeRect(int index) const {
-  const QRect tab = tabRect(index);
-  if (tab.isEmpty()) return {};
-  return QRect(tab.right() - kEnd - 2, tab.top() + (tab.height() - 18) / 2, 18, 18);
+  return closeRectForTab(tabRect(index));
 }
 
-int TabStrip::indexAt(const QPoint& position) const {
-  if (position.x() > width() - kListWidth) return -1;
-  for (int i = 0; i < rects_.size(); ++i)
-    if (tabRect(i).contains(position)) return i;
-  return -1;
+TabStrip::HitTab TabStrip::hitTabAt(const QPoint& position) const {
+  const QRect visible(0, 0, qMax(0, width() - kListWidth), height());
+  if (!visible.contains(position)) return {};
+  if (!drawnTabs_.isEmpty()) {
+    // Match the last actually painted frame in reverse paint order so clicks
+    // never lead ahead of what is on screen. If the hit tab was just removed,
+    // return a miss instead of falling through to a tab behind it.
+    for (int i = int(drawnTabs_.size()) - 1; i >= 0; --i) {
+      const DrawnTab& entry = drawnTabs_.at(i);
+      if (entry.rect.width() >= 4 && entry.rect.contains(position)) {
+        const int index = indexForKey(entry.key);
+        return index >= 0 ? HitTab{index, entry.rect} : HitTab{};
+      }
+    }
+    return {};
+  }
+  const double now = motion::now();
+  auto hit = [&](int i) -> HitTab {
+    const QRect r = shownTabRectAt(i, now);
+    return r.width() >= 4 && r.contains(position) ? HitTab{i, r} : HitTab{};
+  };
+  if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) {
+    if (const HitTab found = hit(pressed_); found.index >= 0) return found;
+  }
+  for (int i = int(items_.size()) - 1; i >= 0; --i) {
+    if (dragging_ && i == pressed_) continue;
+    if (const HitTab found = hit(i); found.index >= 0) return found;
+  }
+  return {};
 }
 
 int TabStrip::dropIndex(int x) const {
@@ -269,11 +341,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
   const QIcon pin = chromeStrokeIcon(QString::fromLatin1(kPinSvg), theme::muted());
   const double now = motion::now();
   // Where each tab is this frame: on its springs, the dragged one under the hand.
-  auto shown = [&](int i) {
-    if (dragging_ && i == pressed_) return QRect(rects_.at(i).translated(dragX_ - pressPos_.x() - offset_, 0));
-    const QRectF r = shownRect(i, now);
-    return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
-  };
+  auto shown = [&](int i) { return shownTabRectAt(i, now); };
   auto paintRaisedCard = [&](const QRect& r) {
     QPainterPath path;
     path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
@@ -291,13 +359,40 @@ void TabStrip::paintEvent(QPaintEvent*) {
   }
   // The dragged tab is drawn last, over the ones making room for it.
   QVector<int> order;
+  order.reserve(items_.size());
   for (int i = 0; i < items_.size(); ++i)
     if (!(dragging_ && i == pressed_)) order.append(i);
   if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) order.append(pressed_);
+  drawnTabs_.clear();
+  drawnTabs_.reserve(order.size());
+  QVector<int> drawnIndexes;
+  drawnIndexes.reserve(order.size());
+  drawnScroll_ = scroll_.value(now);
   for (int i : std::as_const(order)) {
-    const Item& item = items_.at(i);
     const QRect r = shown(i);
-    if (r.width() < 4) continue;
+    if (r.width() >= 4) {
+      drawnTabs_.append({keyOf(i), r});
+      drawnIndexes.append(i);
+    }
+  }
+  if (hasHoverPos_ && !dragging_) {
+    const HitTab hit = hitTabAt(hoverPos_);
+    const int nextHover = hit.index;
+    const bool nextHoverClose =
+        nextHover >= 0 && !items_.at(nextHover).pinned && closeRectForTab(hit.rect).contains(hoverPos_);
+    const QString nextTip = nextHover >= 0 ? items_.at(nextHover).tooltip : QString();
+    hover_ = nextHover;
+    hoverClose_ = nextHoverClose;
+    if (nextTip != lastTip_) {
+      QMetaObject::invokeMethod(this, [this] {
+        syncToolTip(hover_ >= 0 && hover_ < items_.size() ? items_.at(hover_).tooltip : QString());
+      }, Qt::QueuedConnection);
+    }
+  }
+  for (int k = 0; k < drawnTabs_.size(); ++k) {
+    const int i = drawnIndexes.at(k);
+    const Item& item = items_.at(i);
+    const QRect r = drawnTabs_.at(k).rect;
     painter.save();
     // A tab changing width shows only as much of itself as it has room for.
     painter.setClipRect(QRect(r.left(), 0, r.width(), height()).intersected(QRect(0, 0, width() - kListWidth, height())));
@@ -345,7 +440,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
       painter.drawText(QRect(hx, r.top(), qMax(0, textRight - hx), r.height()), Qt::AlignVCenter | Qt::AlignLeft,
                        smallMetrics.elidedText(item.hint, Qt::ElideRight, qMax(0, textRight - hx)));
     }
-    const QRect end(r.right() - kEnd - 2, r.top() + (r.height() - 18) / 2, 18, 18);
+    const QRect end = closeRectForTab(r);
     const bool showClose = !item.pinned && (hover || on) && !(item.dirty && !hover);
     if (showClose) {
       if (hover && hoverClose_) {
@@ -364,25 +459,29 @@ void TabStrip::paintEvent(QPaintEvent*) {
 }
 
 void TabStrip::mousePressEvent(QMouseEvent* event) {
-  const int index = indexAt(event->position().toPoint());
-  if (index < 0) { QWidget::mousePressEvent(event); return; }
+  const QPoint position = event->position().toPoint();
+  const HitTab hit = hitTabAt(position);
+  if (hit.index < 0) { QWidget::mousePressEvent(event); return; }
   if (event->button() == Qt::MiddleButton) {
-    if (!items_.at(index).pinned) emit closeRequested(index);
+    if (!items_.at(hit.index).pinned) emit closeRequested(hit.index);
     return;
   }
   if (event->button() != Qt::LeftButton) return;
-  if (!items_.at(index).pinned && closeRect(index).contains(event->position().toPoint())) {
-    emit closeRequested(index);
+  if (!items_.at(hit.index).pinned && closeRectForTab(hit.rect).contains(position)) {
+    emit closeRequested(hit.index);
     return;
   }
-  pressed_ = index;
-  pressPos_ = event->position().toPoint();
-  dragX_ = pressPos_.x();
-  if (index != current_) emit activated(index);
+  pressed_ = hit.index;
+  pressPos_ = position;
+  dragX_ = position.x();
+  dragStartX_ = hit.rect.left() + (drawnTabs_.isEmpty() ? scroll_.value(motion::now()) : drawnScroll_);
+  if (hit.index != current_) emit activated(hit.index);
 }
 
 void TabStrip::mouseMoveEvent(QMouseEvent* event) {
   const QPoint position = event->position().toPoint();
+  hoverPos_ = position;
+  hasHoverPos_ = true;
   if (pressed_ >= 0 && (event->buttons() & Qt::LeftButton)) {
     if (!dragging_ && (position - pressPos_).manhattanLength() > 6) dragging_ = true;
     if (dragging_) {
@@ -394,24 +493,18 @@ void TabStrip::mouseMoveEvent(QMouseEvent* event) {
       return;
     }
   }
-  const int index = indexAt(position);
-  const bool overClose = index >= 0 && closeRect(index).contains(position);
-  if (index != hover_ || overClose != hoverClose_) {
-    hover_ = index;
-    hoverClose_ = overClose;
-    setToolTip(index >= 0 ? items_.at(index).tooltip : QString());
-    update();
-  }
+  updateHover(position);
 }
 
 void TabStrip::mouseReleaseEvent(QMouseEvent* event) {
+  const QPoint position = event->position().toPoint();
   if (dragging_ && pressed_ >= 0 && pressed_ < items_.size()) {
-    int target = dropIndex(event->position().toPoint().x());
+    int target = dropIndex(position.x());
     if (target > pressed_) --target;
     const int from = pressed_;
     // It settles into its place from where it was let go.
-    const QRect let = rects_.at(from).translated(event->position().toPoint().x() - pressPos_.x(), 0);
-    if (auto it = motion_.find(keyOf(from)); it != motion_.end()) it->x.jump(let.left());
+    const double releasedLeft = dragStartX_ + (position.x() - pressPos_.x());
+    if (auto it = motion_.find(keyOf(from)); it != motion_.end()) it->x.jump(releasedLeft);
     dragging_ = false;
     pressed_ = -1;
     if (target != from) emit moved(from, target);
@@ -419,12 +512,18 @@ void TabStrip::mouseReleaseEvent(QMouseEvent* event) {
   }
   dragging_ = false;
   pressed_ = -1;
+  if (hasHoverPos_) {
+    hoverPos_ = position;
+    updateHover(hoverPos_);
+  }
   update();
 }
 
 void TabStrip::leaveEvent(QEvent* event) {
+  hasHoverPos_ = false;
   hover_ = -1;
   hoverClose_ = false;
+  syncToolTip(QString());
   update();
   QWidget::leaveEvent(event);
 }
@@ -446,6 +545,6 @@ void TabStrip::resizeEvent(QResizeEvent* event) {
 }
 
 void TabStrip::contextMenuEvent(QContextMenuEvent* event) {
-  const int index = indexAt(event->pos());
-  if (index >= 0) emit menuRequested(index, event->globalPos());
+  const HitTab hit = hitTabAt(event->pos());
+  if (hit.index >= 0) emit menuRequested(hit.index, event->globalPos());
 }

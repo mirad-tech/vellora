@@ -131,6 +131,18 @@ fn removing_every_later_block_ends_the_file_with_its_own_line_break() {
     ("a\n\nb\n   ", vec![(0, "X".to_string()), (1, String::new())], "X"),
     ("Para one\n\nPara two\n  \n", vec![(1, String::new())], "Para one\n"),
     ("a\n\nb\n\t\r\n", vec![(1, String::new())], "a\r\n"),
+    // Whitespace-only separator lines between blocks are removed, while the
+    // file's own line ending style, BOM, and body trailing spaces are preserved.
+    ("a\n  \nb\n\n", vec![(0, "X".to_string()), (1, String::new())], "X\n\n"),
+    ("a\n\t\nb\n\n", vec![(0, "X".to_string()), (1, String::new())], "X\n\n"),
+    ("a\n \t \n\nb\n\n", vec![(0, "X".to_string()), (1, String::new())], "X\n\n"),
+    ("a\r\n  \r\nb\r\n\r\n", vec![(0, "X".to_string()), (1, String::new())], "X\r\n\r\n"),
+    ("\u{feff}a\n  \nb\n\n", vec![(0, "X".to_string()), (1, String::new())], "\u{feff}X\n\n"),
+    ("\u{feff}a  \r\n\t \r\nb\r\n\r\n", vec![(1, String::new())], "\u{feff}a  \r\n\r\n"),
+    ("a  \n  \nb\n\n", vec![(0, "X  ".to_string()), (1, String::new())], "X  \n\n"),
+    ("a  \n  \nb\n\n", vec![(1, String::new())], "a  \n\n"),
+    ("a\n  \nb", vec![(0, "X".to_string()), (1, String::new())], "X"),
+    ("a\n  \nb\n\n", vec![(0, "X\n  \nY  ".to_string()), (1, String::new())], "X\n  \nY  \n\n"),
   ];
   for (source, edits, expected) in cases {
     assert_eq!(splice_markdown(source, &edits).unwrap(), expected, "{source:?}");

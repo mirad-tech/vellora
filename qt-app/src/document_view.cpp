@@ -20,6 +20,7 @@
 #include <QPropertyAnimation>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSvgRenderer>
 #include <QTextBlock>
@@ -1807,19 +1808,26 @@ void DocumentView::paintEvent(QPaintEvent*) {
 }
 
 void DocumentView::resizeEvent(QResizeEvent* event) {
-  // Reflow invalidates an animation's pixel destination. Let the user's resize
-  // take over rather than continuing towards an obsolete heading position.
-  stopHeadingScroll();
+  // Reflow from a user-initiated window resize invalidates an animation's pixel
+  // destination. Internal layout transitions (sidebar motion, toolbar docking)
+  // keep the scroll alive and retarget it when the reading column reflows.
+  const bool internalLayout = internalLayoutDepth_ > 0 || preservingHeadingScroll_;
+  const bool keepHeading =
+      internalLayout && headingScroll_ && headingScroll_->state() == QAbstractAnimation::Running;
+  if (!internalLayout) stopHeadingScroll();
+  const qreal oldTextWidth = document_ ? document_->textWidth() : 0.0;
   QAbstractScrollArea::resizeEvent(event);
   if (empty_) {
     updateScrollRange();
     viewport()->update();
     return;
   }
+  const bool widthChanged = !qFuzzyCompare(oldTextWidth, qreal(contentWidth()));
   // A scrollbar can resize the viewport without changing the capped text column.
-  if (qFuzzyCompare(document_->textWidth(), qreal(contentWidth()))) {
+  if (!widthChanged) {
     updateScrollRange(); layoutRawSurfaces(); placeMathEditor(); viewport()->update();
   } else relayout();
+  if (keepHeading && !preservingHeadingScroll_) retargetActiveHeadingScroll(widthChanged);
 }
 
 
@@ -2070,19 +2078,74 @@ void DocumentView::focusSearchResult(int index) {
 }
 
 void DocumentView::stopHeadingScroll() {
+  activeHeadingTarget_.reset();
   if (headingScroll_) headingScroll_->stop();
+}
+
+void DocumentView::beginInternalLayout() { ++internalLayoutDepth_; }
+
+void DocumentView::endInternalLayout() {
+  if (internalLayoutDepth_ > 0) --internalLayoutDepth_;
+}
+
+void DocumentView::setHeadingTopInset(int pixels) {
+  const int clamped = qMax(0, pixels);
+  if (clamped == headingTopInset_) return;
+  headingTopInset_ = clamped;
+  if (!preservingHeadingScroll_) retargetActiveHeadingScroll(false);
+}
+
+void DocumentView::retargetActiveHeadingScroll(bool reflowed) {
+  if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running || !activeHeadingTarget_) return;
+  auto* scroll = verticalScrollBar();
+  int desired = activeHeadingTarget_->position;
+  if (headingTargetPosition(activeHeadingTarget_->index, &desired)) {
+    activeHeadingTarget_->position = desired;
+  } else if (reflowed) {
+    stopHeadingScroll();
+    return;
+  }
+  const int clamped = qBound(0, desired, scroll->maximum());
+  if (clamped == qRound(headingScroll_->target())) return;
+  if (clamped == scroll->value() && qAbs(headingScroll_->velocity()) < motion::kPixelEpsilon * 10.0) {
+    stopHeadingScroll();
+    return;
+  }
+  headingScroll_->animateTo(clamped);
+}
+
+void DocumentView::preserveHeadingScroll(const std::function<void()>& layoutChange) {
+  const bool preserve = headingScroll_ && headingScroll_->state() == QAbstractAnimation::Running;
+  const double speed = preserve ? headingScroll_->velocity() : 0.0;
+  const double target = preserve ? headingScroll_->target() : 0.0;
+  const int oldWidth = contentWidth();
+  {
+    const QScopedValueRollback<bool> guard(preservingHeadingScroll_, true);
+    layoutChange();
+  }
+  if (!preserve || !headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running) return;
+  if (contentWidth() != oldWidth) {
+    retargetActiveHeadingScroll(true);
+    return;
+  }
+  auto* scroll = verticalScrollBar();
+  const int current = scroll->value();
+  int desired = qRound(target);
+  if (activeHeadingTarget_ && headingTargetPosition(activeHeadingTarget_->index, &desired))
+    activeHeadingTarget_->position = desired;
+  const int clampedTarget = qBound(0, desired, scroll->maximum());
+  if (clampedTarget == current && qAbs(speed) < motion::kPixelEpsilon * 10.0) {
+    stopHeadingScroll();
+    return;
+  }
+  headingScroll_->animateFrom(current, speed, clampedTarget);
 }
 
 void DocumentView::scrollToHeadingPosition(int position) {
   auto* scroll = verticalScrollBar();
   const int target = qBound(0, position, scroll->maximum());
-  bool motion = true;
-#ifdef Q_OS_WIN
-  BOOL enabled = TRUE;
-  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) motion = enabled;
-#endif
-  // Respect Windows' reduced-motion preference, as the original respects
-  // prefers-reduced-motion. Preview children do not own the outer scroll.
+  const bool motion = surfaceMotionEnabled();
+  // Respect the reduced-motion preference. Preview children do not own the outer scroll.
   const bool moving = headingScroll_ && headingScroll_->state() == QAbstractAnimation::Running;
   if (!motion || previewMode_ || (!moving && target == scroll->value())) {
     stopHeadingScroll();
@@ -2095,6 +2158,7 @@ void DocumentView::scrollToHeadingPosition(int position) {
     connect(headingScroll_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
       verticalScrollBar()->setValue(qRound(value.toDouble()));
     });
+    connect(headingScroll_, &QAbstractAnimation::finished, this, [this] { activeHeadingTarget_.reset(); });
     connect(scroll, &QScrollBar::sliderPressed, this, &DocumentView::stopHeadingScroll);
     connect(scroll, &QScrollBar::actionTriggered, this, [this](int) { stopHeadingScroll(); });
   }
@@ -2168,6 +2232,26 @@ int DocumentView::forEachHeadingEntry(Fn&& visit) const {
   return total;
 }
 
+bool DocumentView::headingTargetPosition(int index, int* outPosition) const {
+  bool found = false;
+  forEachHeadingEntry([&](const QTextBlock&, const QRectF& rect, int rawNode,
+                          DocumentView*, int first, int count) {
+    if (rawNode >= 0) {
+      if (index < first || index >= first + count) return true;
+      if (outPosition) *outPosition = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
+      found = true;
+      return false;
+    }
+    if (first != index) return true;
+    // Match .document-editor heading scroll-margin-block-start:24px plus any
+    // floating top chrome currently overlapping the viewport.
+    if (outPosition) *outPosition = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
+    found = true;
+    return false;
+  });
+  return found;
+}
+
 bool DocumentView::revealHeading(int index) {
   bool found = false;
   forEachHeadingEntry([&](const QTextBlock& block, const QRectF& rect, int rawNode,
@@ -2175,15 +2259,24 @@ bool DocumentView::revealHeading(int index) {
     if (rawNode >= 0) {
       if (index < first || index >= first + count) return true;
       setRawSourceVisible(rawNode, false);
-      scrollToHeadingPosition(qRound(rect.top() + topPadding()) - 24);
+      const int target = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
+      activeHeadingTarget_ = ActiveHeadingTarget{index, target};
+      scrollToHeadingPosition(target);
+      if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running)
+        activeHeadingTarget_.reset();
       preview->revealHeading(index - first);
       found = true;
       return false;
     }
     if (first != index) return true;
     cursor_ = QTextCursor(block);
-    // Match .document-editor heading scroll-margin-block-start:24px.
-    scrollToHeadingPosition(qRound(rect.top() + topPadding()) - 24);
+    // Match .document-editor heading scroll-margin-block-start:24px plus any
+    // floating top chrome currently overlapping the viewport.
+    const int target = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
+    activeHeadingTarget_ = ActiveHeadingTarget{index, target};
+    scrollToHeadingPosition(target);
+    if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running)
+      activeHeadingTarget_.reset();
     viewport()->update();
     found = true;
     return false;
@@ -2196,7 +2289,7 @@ int DocumentView::currentHeadingIndex() const {
   const int top = verticalScrollBar()->value();
   const int total = forEachHeadingEntry([&](const QTextBlock&, const QRectF& rect, int rawNode,
                                             DocumentView* preview, int first, int count) {
-    if (count > 0 && rect.top() + topPadding() <= top + 100)
+    if (count > 0 && rect.top() + topPadding() <= top + headingTopInset_ + 100)
       active = rawNode >= 0 ? first + qMax(0, preview->currentHeadingIndex()) : first;
     return true;
   });
@@ -2329,7 +2422,10 @@ QImage DocumentView::decodedImage(const QString& path) {
     animation->movie.setScaledSize(scaled);
     const int cost=qMax(1,int((owned.size()+qint64(scaled.width())*scaled.height()*4)/1024));
     if (cost <= animationCache_.maxCost()) {
-      connect(&animation->movie,&QMovie::frameChanged,this,[this](int){ viewport()->update(); });
+      connect(&animation->movie, &QMovie::frameChanged, this, [this, key](int) {
+        if (motionSnapshot_ && paintedImages_.contains(key)) motionSnapshot_.reset();
+        viewport()->update();
+      });
       animation->movie.start();
       const QImage frame=animation->movie.currentImage();
       if (!frame.isNull()) { animationCache_.insert(key,animation,cost); return frame; }

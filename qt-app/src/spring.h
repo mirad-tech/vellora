@@ -29,6 +29,8 @@
 #include <QAbstractAnimation>
 #include <QElapsedTimer>
 #include <QPointer>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
 #include <QVariantAnimation>
 #include <QtMath>
 #include <algorithm>
@@ -348,7 +350,7 @@ class SpringAnimation : public QVariantAnimation {
 
  protected:
   QVariant interpolated(const QVariant&, const QVariant&, qreal) const override {
-    return lane_.value(elapsed());
+    return lane_.value(configuring_ ? 0.0 : elapsed());
   }
 
  private:
@@ -364,15 +366,20 @@ class SpringAnimation : public QVariantAnimation {
     const bool moves = motion && surfaceMotionEnabled() && lane_.moving(0);
     if (!moves) lane_.jump(target);
     const QPointer<SpringAnimation> self(this);
-    const bool alreadyAtTarget = currentValue().isValid() && currentValue() == QVariant(target);
-    setStartValue(x);
-    if (!self || runGeneration_ != generation) return;
-    setEndValue(target);
-    if (!self || runGeneration_ != generation) return;
-    // One millisecond past the settling time, so the last frame lands on
-    // the target exactly.
-    setDuration(moves ? int(std::ceil(lane_.settlesAt() * 1000.0)) + 1 : 0);
-    if (!moves && alreadyAtTarget) {
+    {
+      // Configuring start/end/duration on a stopped QVariantAnimation can
+      // sample interpolated() with a stale time (or Stopped -> 1e9) and emit
+      // valueChanged(target) before start() resets to the start value.
+      const QScopedValueRollback<bool> configuring(configuring_, true);
+      const QSignalBlocker blocker(this);
+      setStartValue(x);
+      setEndValue(target);
+      // One millisecond past the settling time, so the last frame lands on
+      // the target exactly.
+      setDuration(moves ? int(std::ceil(lane_.settlesAt() * 1000.0)) + 1 : 0);
+      setCurrentTime(0);
+    }
+    if (!moves && currentValue().isValid() && currentValue() == QVariant(target)) {
       emit valueChanged(QVariant(target));
       if (!self || runGeneration_ != generation) return;
     }
@@ -383,6 +390,7 @@ class SpringAnimation : public QVariantAnimation {
   double eps_;
   Lane lane_;
   quint64 runGeneration_ = 0;
+  bool configuring_ = false;
 };
 
 // Drives a set of lanes owned by a widget: each frame of Qt's animation timer

@@ -490,9 +490,10 @@ void MainWindow::restoreFocusAfterDialog() {
 }
 
 void MainWindow::afterConfirmedSwitch(std::function<void(quint64)> action, bool newTab) {
-  if (isAsyncBusy()) return;
+  if (isAsyncBusy() || isOperationBusy() || exportJob_ || !pendingRenames_.isEmpty() || externalPromptOpen_) return;
   const quint64 request = ++openRequestId_;
   afterComposition([this, request, action = std::move(action), newTab] {
+    if (!tabSwitchAllowed()) return;
     pendingOpenPath_.clear();
     pendingOpenTimer_.stop();
     if (opensInNewTab(newTab)) {
@@ -1324,7 +1325,11 @@ void MainWindow::openLink(const QString& href) {
       refreshOutlineForDraft(true);
       const QString target = QUrl::fromPercentEncoding(href.mid(1).toUtf8());
       for (int i=0;i<headings_.size();++i) {
-        if (headings_[i].toObject().value("id").toString() == target) { documentView_->revealHeading(i); return; }
+        if (headings_[i].toObject().value("id").toString() == target) {
+          syncHeadingTopInset();
+          documentView_->revealHeading(i);
+          return;
+        }
       }
       return;
     }

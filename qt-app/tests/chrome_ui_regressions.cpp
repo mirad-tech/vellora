@@ -1,6 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
 #include "chrome.h"
+#include "display_animation_driver.h"
 #include "shortcuts.h"
 #include "test_helpers.h"
 
@@ -87,7 +88,11 @@ class ChromeUiRegressions : public QObject {
     QTest::mouseClick(scroll->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(2,2));
   }
  private slots:
-  void cleanup() { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); }
+  void cleanup() {
+    display_animation_driver::uninstall();
+    qApp->setProperty("velloraTestSurfaceMotion", QVariant());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
   void normalCardClicksStayOpenBackdropCancels() {
     QWidget host;host.resize(820,900);host.show();bool checked=false;bool remained=false;
     QTimer* watchdog=startWatchdog(host);
@@ -244,6 +249,90 @@ class ChromeUiRegressions : public QObject {
     QCOMPARE(modes.slider(), 0.0);
     modes.setCurrent(1, true);
     QCOMPARE(modes.slider(), 1.0);
+  }
+  void springAnimationNeverEmitsTargetBeforeStartAndPreservesReversal() {
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    motion::SpringAnimation animation(nullptr, motion::kGlide, motion::kPixelEpsilon);
+    QVector<double> seen;
+    connect(&animation, &QVariantAnimation::valueChanged, this,
+            [&seen](const QVariant& value) { seen.append(value.toDouble()); });
+
+    animation.setValueNow(0.0);
+    animation.animateTo(1000.0);
+    QCOMPARE(animation.state(), QAbstractAnimation::Running);
+    for (double value : seen) QVERIFY2(value < 1000.0, qPrintable(QString::number(value)));
+    animation.setCurrentTime(50);
+    const double mid = animation.value();
+    const double forwardSpeed = animation.velocity();
+    QVERIFY(mid > 0.0 && mid < 1000.0 && forwardSpeed > 0.0);
+
+    // Turning round mid-flight keeps position and velocity without flashing the target.
+    seen.clear();
+    animation.animateTo(100.0);
+    QCOMPARE(animation.state(), QAbstractAnimation::Running);
+    QVERIFY(qAbs(animation.value() - mid) < 1e-6);
+    QVERIFY(qAbs(animation.velocity() - forwardSpeed) < 1e-6);
+    QVERIFY(qAbs(animation.startValue().toDouble() - mid) < 1e-6);
+    QCOMPARE(animation.target(), 100.0);
+    for (double value : seen) QVERIFY2(value > 100.0, qPrintable(QString::number(value)));
+
+    // After finishing (leaving a stale end currentTime), restarting never flashes target first.
+    QTRY_COMPARE_WITH_TIMEOUT(animation.state(), QAbstractAnimation::Stopped, 1500);
+    QCOMPARE(animation.value(), 100.0);
+    animation.setValueNow(0.0);
+    seen.clear();
+    animation.animateTo(2000.0);
+    QCOMPARE(animation.currentTime(), 0);
+    for (double value : seen) QVERIFY2(value < 2000.0, qPrintable(QString::number(value)));
+
+    // Stopping mid-flight and restarting starts cleanly from t=0 at the new origin.
+    animation.setCurrentTime(40);
+    animation.stop();
+    animation.setValueNow(50.0);
+    seen.clear();
+    animation.animateTo(800.0);
+    QCOMPARE(animation.currentTime(), 0);
+    QVERIFY(qAbs(animation.value() - 50.0) < 1e-6);
+    for (double value : seen) QVERIFY2(value < 800.0 && value >= 50.0, qPrintable(QString::number(value)));
+    animation.stop();
+  }
+  void displayAnimationDriverUninstallsCleanlyWhileAnimating() {
+    static QStringList* captured = nullptr;
+    QStringList warnings;
+    captured = &warnings;
+    QtMessageHandler previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& message) {
+      if (captured && (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg)) captured->append(message);
+    });
+    const auto restore = qScopeGuard([&] {
+      display_animation_driver::uninstall();
+      qInstallMessageHandler(previous);
+      captured = nullptr;
+      qApp->setProperty("velloraTestSurfaceMotion", QVariant());
+    });
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    QWidget host;
+    host.resize(300, 120);
+    host.show();
+    display_animation_driver::install();
+    motion::SpringAnimation animation(&host, motion::kGlide, motion::kPixelEpsilon);
+    animation.animate(0.0, 100.0);
+    QCOMPARE(animation.state(), QAbstractAnimation::Running);
+    QTest::qWait(40);
+    // Uninstall while animating, verify idempotence, and ensure the stock driver finishes cleanly.
+    display_animation_driver::uninstall();
+    display_animation_driver::uninstall();
+    QTRY_COMPARE_WITH_TIMEOUT(animation.state(), QAbstractAnimation::Stopped, 1500);
+    QCOMPARE(animation.value(), 100.0);
+    // Reinstall, animate, and uninstall again to verify timer/thread lifecycle reuse.
+    display_animation_driver::install();
+    animation.animate(100.0, 0.0);
+    QCOMPARE(animation.state(), QAbstractAnimation::Running);
+    QTest::qWait(30);
+    display_animation_driver::uninstall();
+    QTRY_COMPARE_WITH_TIMEOUT(animation.state(), QAbstractAnimation::Stopped, 1500);
+    QCOMPARE(animation.value(), 0.0);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
   }
   void segmentThumbKeepsSlidingThroughAResize() {
     qApp->setProperty("velloraTestSurfaceMotion", true);

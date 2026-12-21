@@ -75,10 +75,13 @@ void MainWindow::updateActiveHeading() {
 
 void MainWindow::dockSidebar() {
   if (sideFloating_) return;
+  const QPointer<DocumentView> view(documentView_);
+  if (view) view->beginInternalLayout();
   side_->setFloating(false);
   side_->setFixedWidth(232);
   if (bodyLayout_->indexOf(side_) < 0) bodyLayout_->insertWidget(0, side_);
   bodyLayout_->activate();
+  if (view) view->endInternalLayout();
 }
 
 int MainWindow::floatingToolbarInset() const {
@@ -111,10 +114,13 @@ void MainWindow::layoutSidebar() {
       }, std::move(done));
     };
     if (floating) {
+      const QPointer<DocumentView> view(documentView_);
+      if (view) view->beginInternalLayout();
       bodyLayout_->removeWidget(side_);
       side_->setFloating(true);
       side_->setVisible(wasVisible);
       bodyLayout_->activate();
+      if (view) view->endInternalLayout();
       if (animate) {
         animateTransition(from.width(), 0, [this] { return floatingSidebarRect(); },
                           [this] { if (sideFloating_) side_->setFixedWidth(248); });
@@ -211,6 +217,10 @@ void MainWindow::runSidebarMotion(int slotFrom, int slotTo, std::function<void(q
   // The document only moves aside while the slot opens or closes: draw it
   // from one picture instead of painting it every frame.
   if (docked && documentView_) documentView_->beginMotionSnapshot();
+  if (documentView_) {
+    sidebarLayoutView_ = documentView_;
+    sidebarLayoutView_->beginInternalLayout();
+  }
   if (!sideSlot_) {
     sideSlot_ = new QWidget(body_);
     sideSlot_->setObjectName(QStringLiteral("sidebarSlot"));
@@ -257,6 +267,7 @@ void MainWindow::finishSidebarMotion() {
   if (auto done = std::exchange(sideMotionDone_, {})) done();
   if (bodyLayout_) bodyLayout_->activate();
   if (documentView_) documentView_->endMotionSnapshot();
+  if (QPointer<DocumentView> view = std::exchange(sidebarLayoutView_, {})) view->endInternalLayout();
 }
 
 void MainWindow::sidebarShown() {
@@ -609,7 +620,9 @@ void MainWindow::closeDeletedDocument() {
 
 void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& fileName,
                                        bool trackFresh, bool sourceMode) {
+  if (isAsyncBusy() || isOperationBusy() || exportJob_ || !pendingRenames_.isEmpty() || externalPromptOpen_) return;
   afterConfirmedSwitch([this, directory, fileName, trackFresh, sourceMode](quint64) {
+    if (!tabSwitchAllowed()) return;
     const QJsonObject result = bridge::createMarkdown(directory, fileName);
     if (!result.value("ok").toBool()) {
       showError(result.value("message").toString());
@@ -628,6 +641,15 @@ void MainWindow::createAndOpenMarkdown(const QString& directory, const QString& 
     // Replacing the shown document, it goes into the tab's history.
     noteHistory(path);
     startOpenFile(path, sourceMode);
+    if (!opening_ && !FileTreePanel::samePath(documentPath_, path) && tabIndexOf(path) < 0) {
+      if (pendingTreeRename_ == path && pendingTreeRenameReal_ == real) {
+        pendingTreeRename_.clear();
+        pendingTreeRenameReal_.clear();
+      }
+      freshFiles_.removeAll(real);
+      bridge::removeEmptyMarkdown(real);
+      if (!QFileInfo::exists(real)) wikiIndexFor(real)->removePath(real);
+    }
   });
 }
 

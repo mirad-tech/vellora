@@ -2,15 +2,18 @@
 
 #include <QAbstractAnimation>
 #include <QChronoTimer>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QPointer>
 #include <QScreen>
 #include <QTimer>
+#include <QVector>
 #include <QWindow>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <QDeadlineTimer>
@@ -62,6 +65,7 @@ class VBlankWaiter final : public QThread {
     {
       QMutexLocker lock(&mutex_);
       quitting_ = true;
+      active_ = false;
       wake_.wakeOne();
     }
     return wait(QDeadlineTimer(250));
@@ -69,6 +73,7 @@ class VBlankWaiter final : public QThread {
 
   void resume(HMONITOR monitor) {
     QMutexLocker lock(&mutex_);
+    if (quitting_) return;
     monitor_ = monitor;
     active_ = true;
     wake_.wakeOne();
@@ -178,25 +183,31 @@ class DisplayAnimationDriver final : public QAnimationDriver {
  public:
   DisplayAnimationDriver() {
     timer_.setTimerType(Qt::PreciseTimer);
-    QObject::connect(&timer_, &QChronoTimer::timeout, this, [this] { advance(); });
+    trackConnection(QObject::connect(&timer_, &QChronoTimer::timeout, this, [this] {
+      if (shuttingDown_) return;
+      advance();
+    }));
 #ifdef Q_OS_WIN
     patience_.setSingleShot(true);
     patience_.setTimerType(Qt::PreciseTimer);
     patience_.setInterval(kVBlankPatience);
     // No vertical blank came: this motion finishes on the timer.
-    QObject::connect(&patience_, &QTimer::timeout, this, [this] {
+    trackConnection(QObject::connect(&patience_, &QTimer::timeout, this, [this] {
+      if (shuttingDown_) return;
       vblankThisRun_ = false;
       if (isRunning()) begin();
-    });
+    }));
     waiter_ = new VBlankWaiter(
         this,
         [this] {
+          if (shuttingDown_ || !waiter_) return;
           waiter_->delivered();
           if (!isRunning() || !vblankThisRun_) return;
           patience_.start();
           advance();
         },
         [this] {
+          if (shuttingDown_) return;
           // Nothing to wait for (a remote session, a driver without vertical
           // blanks): the timer takes over for good.
           vblankAvailable_ = false;
@@ -204,13 +215,20 @@ class DisplayAnimationDriver final : public QAnimationDriver {
         });
 #endif
     for (QScreen* screen : QGuiApplication::screens()) watch(screen);
-    QObject::connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen* screen) {
+    trackConnection(QObject::connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen* screen) {
+      if (shuttingDown_) return;
       watch(screen);
       restartIfRunning();
-    });
-    QObject::connect(qApp, &QGuiApplication::screenRemoved, this, [this] { restartIfRunning(); },
-                     Qt::QueuedConnection);
-    QObject::connect(qApp, &QGuiApplication::focusWindowChanged, this, [this] {
+    }));
+    trackConnection(QObject::connect(
+        qApp, &QGuiApplication::screenRemoved, this,
+        [this] {
+          if (shuttingDown_) return;
+          restartIfRunning();
+        },
+        Qt::QueuedConnection));
+    trackConnection(QObject::connect(qApp, &QGuiApplication::focusWindowChanged, this, [this] {
+      if (shuttingDown_) return;
       watchActiveWindow();
       if (!isRunning()) return;
       QWindow* window = activeWindow();
@@ -225,19 +243,52 @@ class DisplayAnimationDriver final : public QAnimationDriver {
 #endif
         begin();
       }
-    });
+    }));
     watchActiveWindow();
   }
 
-  ~DisplayAnimationDriver() override {
+  ~DisplayAnimationDriver() override { shutdown(true); }
+
+  void trackConnection(const QMetaObject::Connection& connection) {
+    if (connection) connections_.append(connection);
+  }
+
+  void installDriver() {
+    if (installed_ || shuttingDown_) return;
+    installed_ = true;
+    install();
+  }
+
+  // Stops timers, disconnects signals, stops the vblank thread, and uninstalls
+  // the driver. Idempotent, and safe from aboutToQuit, qAddPostRoutine, or the
+  // destructor (where Qt must not dispatch back into derived virtuals).
+  void shutdown(bool fromDestructor) {
+    if (shuttingDown_) return;
+    shuttingDown_ = true;
+    for (const auto& connection : std::as_const(connections_)) QObject::disconnect(connection);
+    connections_.clear();
+    QObject::disconnect(windowScreenConnection_);
+    if (!fromDestructor && installed_) {
+      installed_ = false;
+      uninstall();
+    }
+    end();
 #ifdef Q_OS_WIN
-    // A thread still parked in a wait is left for the process to end.
-    if (waiter_->shutDown()) delete waiter_;
+    if (waiter_) {
+      VBlankWaiter* waiter = std::exchange(waiter_, nullptr);
+      // A thread still parked in a driver wait is left for process exit.
+      if (waiter->shutDown()) delete waiter;
+    }
 #endif
+    if (fromDestructor && installed_) {
+      installed_ = false;
+      uninstall();
+    }
   }
 
  protected:
   void start() override {
+    if (shuttingDown_) return;
     QAnimationDriver::start();
 #ifdef Q_OS_WIN
     vblankThisRun_ = true;
@@ -252,16 +303,22 @@ class DisplayAnimationDriver final : public QAnimationDriver {
 
  private:
   void watch(QScreen* screen) {
-    QObject::connect(screen, &QScreen::refreshRateChanged, this, [this] { restartIfRunning(); });
+    if (shuttingDown_) return;
+    trackConnection(QObject::connect(screen, &QScreen::refreshRateChanged, this, [this] {
+      if (shuttingDown_) return;
+      restartIfRunning();
+    }));
   }
 
   void watchActiveWindow() {
+    if (shuttingDown_) return;
     QWindow* window = activeWindow();
     if (window == watchedWindow_) return;
     QObject::disconnect(windowScreenConnection_);
     watchedWindow_ = window;
     if (!window) return;
     windowScreenConnection_ = QObject::connect(window, &QWindow::screenChanged, this, [this](QScreen*) {
+      if (shuttingDown_) return;
 #ifdef Q_OS_WIN
       vblankThisRun_ = true;
 #endif
@@ -270,12 +327,13 @@ class DisplayAnimationDriver final : public QAnimationDriver {
   }
 
   void restartIfRunning() {
-    if (isRunning()) begin();
+    if (!shuttingDown_ && isRunning()) begin();
   }
 
   // Paces the motion that is starting by the screen it will be seen on.
   void begin() {
     end();
+    if (shuttingDown_) return;
     watchActiveWindow();
     QWindow* window = activeWindow();
     pacedScreen_ = window ? window->screen() : nullptr;
@@ -285,7 +343,7 @@ class DisplayAnimationDriver final : public QAnimationDriver {
     const double rate = activeRefreshRate();
     const bool fast = rate > kStockRefreshRate;
 #ifdef Q_OS_WIN
-    if (fast && vblankAvailable_ && vblankThisRun_) {
+    if (fast && vblankAvailable_ && vblankThisRun_ && waiter_) {
       waiter_->resume(pacedMonitor_);
       patience_.start();
       return;
@@ -300,7 +358,7 @@ class DisplayAnimationDriver final : public QAnimationDriver {
     timer_.stop();
 #ifdef Q_OS_WIN
     patience_.stop();
-    waiter_->pause();
+    if (waiter_) waiter_->pause();
 #endif
   }
 
@@ -308,6 +366,9 @@ class DisplayAnimationDriver final : public QAnimationDriver {
   QPointer<QWindow> watchedWindow_;
   QPointer<QScreen> pacedScreen_;
   QMetaObject::Connection windowScreenConnection_;
+  QVector<QMetaObject::Connection> connections_;
+  bool installed_ = false;
+  bool shuttingDown_ = false;
 #ifdef Q_OS_WIN
   QTimer patience_;
   VBlankWaiter* waiter_ = nullptr;
@@ -317,18 +378,37 @@ class DisplayAnimationDriver final : public QAnimationDriver {
 #endif
 };
 
+QPointer<DisplayAnimationDriver> gDriver;
+bool gPostRoutineRegistered = false;
+
+void uninstallFromPostRoutine() {
+  gPostRoutineRegistered = false;
+  display_animation_driver::uninstall();
+}
+
 }  // namespace
 
 namespace display_animation_driver {
 
 void install() {
-  static DisplayAnimationDriver* driver = [] {
-    auto* created = new DisplayAnimationDriver;
-    created->setParent(qApp);
-    created->install();
-    return created;
-  }();
-  Q_UNUSED(driver);
+  if (!qApp || QCoreApplication::closingDown() || gDriver) return;
+  auto* created = new DisplayAnimationDriver;
+  created->setParent(qApp);
+  gDriver = created;
+  created->trackConnection(QObject::connect(qApp, &QCoreApplication::aboutToQuit, created, [] { uninstall(); }));
+  if (!gPostRoutineRegistered) {
+    gPostRoutineRegistered = true;
+    qAddPostRoutine(&uninstallFromPostRoutine);
+  }
+  created->installDriver();
+}
+
+void uninstall() {
+  DisplayAnimationDriver* driver = gDriver.data();
+  if (!driver) return;
+  gDriver.clear();
+  driver->shutdown(false);
+  if (!QCoreApplication::closingDown()) driver->deleteLater();
 }
 
 }  // namespace display_animation_driver

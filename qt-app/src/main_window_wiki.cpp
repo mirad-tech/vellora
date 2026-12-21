@@ -629,6 +629,7 @@ void MainWindow::openWikiLink(const QString& label) {
       where = QFileInfo(canonicalRoot).fileName();
       if (where.isEmpty()) where = canonicalRoot;
     }
+    if (isAsyncBusy() || isOperationBusy() || exportJob_ || !pendingRenames_.isEmpty() || externalPromptOpen_) return;
     if (ask(ui::tr("新建笔记"), ui::tr("“%1”还不存在。要在“%2”里新建这篇笔记吗？").arg(name, where),
             ui::tr("新建"), ui::tr("取消")) != 2)
       return;
@@ -716,6 +717,7 @@ void MainWindow::revealPendingWikiTarget(int attempt) {
 void MainWindow::revealHeadingAt(int index, bool focus) {
   if (index < 0 || index >= headings_.size()) return;
   if (documentMode_) {
+    syncHeadingTopInset();
     documentView_->revealHeading(index);
     if (focus) documentView_->setFocus();
   } else if (index < sourceHeadingPositions_.size()) {
