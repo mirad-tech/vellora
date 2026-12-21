@@ -3205,7 +3205,7 @@ class SettingsRegressions : public QObject {
                qPrintable(QStringLiteral("firstTop=%1 chromeEdge=%2").arg(firstTop.y()).arg(chromeEdge)));
       QVERIFY2(firstBottom.y() <= viewBottom,
                qPrintable(QStringLiteral("firstBottom=%1 viewBottom=%2").arg(firstBottom.y()).arg(viewBottom)));
-      const QRect caretLocal = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+      const QRect caretLocal = static_cast<const QWidget*>(view)->inputMethodQuery(Qt::ImCursorRectangle).toRect();
       const int caretTop = view->mapTo(&w, caretLocal.topLeft()).y();
       const int caretBottom = view->mapTo(&w, caretLocal.bottomLeft()).y();
       QVERIFY2(caretTop >= chromeEdge && caretBottom <= viewBottom,
