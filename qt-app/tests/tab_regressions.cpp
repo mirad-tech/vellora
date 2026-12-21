@@ -8,6 +8,7 @@
 #include "source_view.h"
 #include "tab_strip.h"
 #include "test_helpers.h"
+#include "theme.h"
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
@@ -138,6 +139,54 @@ class TabRegressions : public QObject {
                     item(3, QStringLiteral("b.md"), QStringLiteral("/x/b.md"))}, 2);
     QVERIFY(strip.shownTabRect(2).width() >= strip.tabRect(2).width() / 2);
     QCOMPARE(strip.shownTabRect(2).left(), strip.tabRect(2).left());
+  }
+
+  void draggedTabCardPaintsAboveOtherTabs() {
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QWidget host;
+    host.resize(600, 60);
+    TabStrip strip(&host);
+    strip.setGeometry(0, 0, 600, 40);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    auto item = [](quint64 id, const QString& title) {
+      TabStrip::Item it;
+      it.id = id;
+      it.title = title;
+      return it;
+    };
+    strip.setItems({item(1, QString()), item(2, QStringLiteral("WWWWWWWWWW"))}, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(strip.shownTabRect(1), strip.tabRect(1), 1000);
+    const QRect tab0 = strip.tabRect(0);
+    const QRect tab1 = strip.tabRect(1);
+    const qreal dpr = strip.devicePixelRatioF();
+    // Sample inside tab 1's label area where the dragged blank part of tab 0
+    // will cover it (left of tab 0's close button, right of tab 0's left edge).
+    const QRect sample(tab1.left() + 12, tab1.top() + 8, 26, tab1.height() - 16);
+    const QImage before = strip.grab().toImage();
+    int glyphPixels = 0;
+    for (int y = qCeil(sample.top() * dpr); y < qFloor(sample.bottom() * dpr); ++y) {
+      for (int x = qCeil(sample.left() * dpr); x < qFloor(sample.right() * dpr); ++x) {
+        if (before.pixelColor(x, y) != theme::bg() && before.pixelColor(x, y) != theme::raised()) ++glyphPixels;
+      }
+    }
+    QVERIFY2(glyphPixels > 0, "Expected tab 1 label pixels in sample region before drag");
+    const QPoint press(tab0.left() + 16, tab0.center().y());
+    const QPoint move(press.x() + 70, press.y());
+    QTest::mousePress(&strip, Qt::LeftButton, Qt::NoModifier, press);
+    QMouseEvent dragMove(QEvent::MouseMove, move, strip.mapToGlobal(move), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&strip, &dragMove);
+    const QImage after = strip.grab().toImage();
+    const QColor expected = theme::raised();
+    for (int y = qCeil(sample.top() * dpr); y < qFloor(sample.bottom() * dpr); ++y) {
+      for (int x = qCeil(sample.left() * dpr); x < qFloor(sample.right() * dpr); ++x) {
+        QVERIFY2(after.pixelColor(x, y) == expected,
+                 qPrintable(QStringLiteral("pixel (%1,%2) was %3 expected %4")
+                                .arg(x).arg(y).arg(after.pixelColor(x, y).name(), expected.name())));
+      }
+    }
+    QTest::mouseRelease(&strip, Qt::LeftButton, Qt::NoModifier, move);
   }
   void aCleanDocumentIsReplacedInPlace() {
     const QString dir = folder();

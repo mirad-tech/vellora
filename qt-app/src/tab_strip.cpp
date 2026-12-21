@@ -274,19 +274,20 @@ void TabStrip::paintEvent(QPaintEvent*) {
     const QRectF r = shownRect(i, now);
     return QRect(qRound(r.left()), int(r.top()), qRound(r.width()), int(r.height()));
   };
-  // The current tab's raised fill, sliding over from the tab it was on.
-  if (current_ >= 0 && current_ < items_.size()) {
-    QRect r = shown(current_);
-    if (!(dragging_ && current_ == pressed_)) {
-      r = QRect(qRound(r.left() + highlightX_.value(now)), r.top(), qRound(r.width() + highlightWidth_.value(now)),
-                r.height());
-    }
+  auto paintRaisedCard = [&](const QRect& r) {
     QPainterPath path;
     path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
     painter.fillPath(path, theme::raised());
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(theme::border(), 1));
     painter.drawPath(path);
+  };
+  // The current tab's raised fill, sliding over from the tab it was on.
+  if (current_ >= 0 && current_ < items_.size() && !(dragging_ && current_ == pressed_)) {
+    QRect r = shown(current_);
+    r = QRect(qRound(r.left() + highlightX_.value(now)), r.top(), qRound(r.width() + highlightWidth_.value(now)),
+              r.height());
+    paintRaisedCard(r);
   }
   // The dragged tab is drawn last, over the ones making room for it.
   QVector<int> order;
@@ -302,7 +303,20 @@ void TabStrip::paintEvent(QPaintEvent*) {
     painter.setClipRect(QRect(r.left(), 0, r.width(), height()).intersected(QRect(0, 0, width() - kListWidth, height())));
     const bool on = i == current_;
     const bool hover = i == hover_;
-    if (hover && !on) {
+    const bool dragged = dragging_ && i == pressed_;
+    if (dragged) {
+      if (on) {
+        paintRaisedCard(r);
+      } else {
+        QPainterPath path;
+        path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        painter.fillPath(path, theme::bg());
+        painter.fillPath(path, theme::hover());
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(theme::border(), 1));
+        painter.drawPath(path);
+      }
+    } else if (hover && !on) {
       QPainterPath path;
       path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
       painter.fillPath(path, theme::hover());

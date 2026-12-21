@@ -28,6 +28,7 @@
 
 #include <QAbstractAnimation>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QVariantAnimation>
 #include <QtMath>
 #include <algorithm>
@@ -322,6 +323,7 @@ class SpringAnimation : public QVariantAnimation {
 
   // Rests at `value` without a signal (its starting point before a motion).
   void setValueNow(double value) {
+    ++runGeneration_;
     stop();
     lane_.jump(value);
   }
@@ -353,6 +355,7 @@ class SpringAnimation : public QVariantAnimation {
   double elapsed() const { return state() == QAbstractAnimation::Stopped ? 1e9 : currentTime() / 1000.0; }
 
   void run(double target, const Spring& spring, bool motion, double carried = 0) {
+    const quint64 generation = ++runGeneration_;
     const double t = elapsed();
     const double x = lane_.value(t);
     const double v = lane_.velocity(t) + carried;
@@ -360,17 +363,26 @@ class SpringAnimation : public QVariantAnimation {
     lane_.settleFrom(0, target, x - target, v, spring, eps_);
     const bool moves = motion && surfaceMotionEnabled() && lane_.moving(0);
     if (!moves) lane_.jump(target);
+    const QPointer<SpringAnimation> self(this);
+    const bool alreadyAtTarget = currentValue().isValid() && currentValue() == QVariant(target);
     setStartValue(x);
+    if (!self || runGeneration_ != generation) return;
     setEndValue(target);
+    if (!self || runGeneration_ != generation) return;
     // One millisecond past the settling time, so the last frame lands on
     // the target exactly.
     setDuration(moves ? int(std::ceil(lane_.settlesAt() * 1000.0)) + 1 : 0);
+    if (!moves && alreadyAtTarget) {
+      emit valueChanged(QVariant(target));
+      if (!self || runGeneration_ != generation) return;
+    }
     start();
   }
 
   Spring spring_;
   double eps_;
   Lane lane_;
+  quint64 runGeneration_ = 0;
 };
 
 // Drives a set of lanes owned by a widget: each frame of Qt's animation timer

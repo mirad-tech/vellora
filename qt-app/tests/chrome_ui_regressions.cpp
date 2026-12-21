@@ -214,17 +214,36 @@ class ChromeUiRegressions : public QObject {
       QVERIFY2(Segment(spring, 1.0, 0.0, kFractionEpsilon).end() * 1000 <= kSurfaceMotionMs,
                qPrintable(QStringLiteral("settles in %1 ms").arg(Segment(spring, 1.0, 0.0, kFractionEpsilon).end() * 1000)));
     // Picked up part way: from the place and speed handed over.
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
     qApp->setProperty("velloraTestSurfaceMotion", true);
     SpringAnimation animation(nullptr, kGlide);
     animation.animateFrom(0.4, 3.0, 1.0);
     QCOMPARE(animation.state(), QAbstractAnimation::Running);
     QVERIFY(qAbs(animation.value() - 0.4) < 1e-6); QVERIFY(qAbs(animation.velocity() - 3.0) < 1e-6);
     animation.stop();
-    // Under reduced motion it is there at once, still saying so.
+    // Under reduced motion it is there at once, still emitting both signals
+    // even when setValueNow() moved the lane away from the cached value.
     qApp->setProperty("velloraTestSurfaceMotion", false);
+    QSignalSpy changed(&animation, &QVariantAnimation::valueChanged);
     QSignalSpy finished(&animation, &QVariantAnimation::finished);
     animation.animateTo(5.0);
+    QCOMPARE(changed.count(), 1); QCOMPARE(changed.last().first().toDouble(), 5.0);
     QCOMPARE(finished.count(), 1); QCOMPARE(animation.value(), 5.0);
+    animation.setValueNow(0.0);
+    animation.animateTo(5.0);
+    QCOMPARE(changed.count(), 2); QCOMPARE(changed.last().first().toDouble(), 5.0);
+    QCOMPARE(finished.count(), 2); QCOMPARE(animation.value(), 5.0);
+    animation.setValueNow(1.0);
+    animation.jumpTo(5.0);
+    QCOMPARE(changed.count(), 3); QCOMPARE(changed.last().first().toDouble(), 5.0);
+    QCOMPARE(finished.count(), 3); QCOMPARE(animation.value(), 5.0);
+    QWidget host; host.resize(300, 80); SegmentedControl modes(&host); host.show(); QTest::qWait(20);
+    modes.setCurrent(1, true);
+    QCOMPARE(modes.slider(), 1.0);
+    modes.setCurrent(0, false);
+    QCOMPARE(modes.slider(), 0.0);
+    modes.setCurrent(1, true);
+    QCOMPARE(modes.slider(), 1.0);
   }
   void segmentThumbKeepsSlidingThroughAResize() {
     qApp->setProperty("velloraTestSurfaceMotion", true);
