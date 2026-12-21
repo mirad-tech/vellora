@@ -19,6 +19,7 @@
 #include "app_settings.h"
 #include "app_style.h"
 #include "chrome.h"
+#include "display_animation_driver.h"
 #include "document_view.h"
 #include "heap_trim.h"
 #include "main_window.h"
@@ -78,6 +79,7 @@ int main(int argc, char** argv) {
   app.setApplicationDisplayName(QStringLiteral("Vellora"));
   app.setApplicationVersion(QStringLiteral("0.6.0"));
   app.setOrganizationName(QStringLiteral("Vellora Contributors"));
+  display_animation_driver::install();
   // portable.txt beside vellora.exe keeps settings in Vellora.ini there.
   app_settings::configure(QCoreApplication::applicationDirPath());
 #ifdef VELLORA_ENABLE_TEST_HOOKS

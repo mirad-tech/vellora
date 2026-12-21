@@ -21,9 +21,11 @@
 #include <QImage>
 #include <QBuffer>
 #include <QMovie>
+#include <QPixmap>
 #include <QElapsedTimer>
 #include <QTextObjectInterface>
 #include <functional>
+#include <optional>
 #include <QSet>
 #include <QTextCursor>
 #include <QTextBlock>
@@ -168,6 +170,14 @@ class DocumentView : public QAbstractScrollArea {
   QVector<QPair<int, QString>> pendingEdits() const;
   int scrollValue() const;
 
+  // While the docked sidebar slides, the reading column keeps its width and
+  // only moves: frames draw one picture of it taken at the start instead of
+  // painting the document again. Anything that changes what it shows (a
+  // scroll, an edit, the caret, a search, another width or height) goes back
+  // to painting it, as does endMotionSnapshot().
+  void beginMotionSnapshot();
+  void endMotionSnapshot();
+
   QTextDocument* document() const { return document_; }
 
   // Math (`$...$`, `$$...$$`). insertMath() is the Ctrl+Shift+M command: it
@@ -277,6 +287,20 @@ class DocumentView : public QAbstractScrollArea {
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
+  struct MotionSnapshot {
+    QPixmap pixmap;
+    int offset = 0;  // its left edge, from the reading column's
+    int width = 0;
+    int height = 0;
+    int scroll = 0;
+    int revision = 0;
+    int position = 0;
+    int anchor = 0;
+    int matches = 0;
+    int activeMatch = -1;
+  };
+  bool motionSnapshotCurrent() const;
+  std::optional<MotionSnapshot> motionSnapshot_;
   struct CodeBox {
     QRectF rect;
   };

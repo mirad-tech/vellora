@@ -1034,6 +1034,8 @@ bool DocumentView::refreshParagraphIndents(const QTextBlock& only) {
 
 void DocumentView::relayout() {
   if (document_ == nullptr) return;
+  // Something arrived that changes the picture (an image, a new width).
+  motionSnapshot_.reset();
 
   const qreal width = contentWidth();
   for (auto& surface : rawSurfaces_) {
@@ -1611,7 +1613,64 @@ void DocumentView::paintEmptyState(QPainter& painter) {
   painter.restore();
 }
 
+void DocumentView::beginMotionSnapshot() {
+  motionSnapshot_.reset();
+  if (empty_ || previewMode_ || document_ == nullptr || !isVisible()) return;
+  // The column and a little either side of it, for what hangs into the margin.
+  constexpr int kGutter = 64;
+  const int left = contentLeft();
+  const QRect area =
+      QRect(left - kGutter, 0, contentWidth() + 2 * kGutter, viewport()->height()).intersected(viewport()->rect());
+  if (area.isEmpty()) return;
+  MotionSnapshot shot;
+  // Opaque, so each frame copies it rather than blending it.
+  QImage image = viewport()->grab(area).toImage();
+  const qreal ratio = image.devicePixelRatio();
+  image = image.convertToFormat(QImage::Format_RGB32);
+  image.setDevicePixelRatio(ratio);
+  shot.pixmap = QPixmap::fromImage(std::move(image));
+  shot.offset = area.left() - left;
+  shot.width = contentWidth();
+  shot.height = viewport()->height();
+  shot.scroll = scrollValue();
+  shot.revision = document_->revision();
+  shot.position = cursor_.position();
+  shot.anchor = cursor_.anchor();
+  shot.matches = int(matches_.size());
+  shot.activeMatch = activeMatch_;
+  motionSnapshot_ = std::move(shot);
+}
+
+void DocumentView::endMotionSnapshot() {
+  if (!motionSnapshot_) return;
+  motionSnapshot_.reset();
+  viewport()->update();
+}
+
+bool DocumentView::motionSnapshotCurrent() const {
+  const MotionSnapshot& shot = *motionSnapshot_;
+  return !empty_ && document_ != nullptr && shot.width == contentWidth() && shot.height == viewport()->height() &&
+         shot.scroll == scrollValue() && shot.revision == document_->revision() &&
+         shot.position == cursor_.position() && shot.anchor == cursor_.anchor() &&
+         shot.matches == int(matches_.size()) && shot.activeMatch == activeMatch_;
+}
+
 void DocumentView::paintEvent(QPaintEvent*) {
+  if (motionSnapshot_) {
+    if (motionSnapshotCurrent()) {
+      const QPixmap& pixmap = motionSnapshot_->pixmap;
+      const QRect target(QPoint(contentLeft() + motionSnapshot_->offset, 0),
+                         pixmap.deviceIndependentSize().toSize());
+      QPainter painter(viewport());
+      painter.setClipRegion(QRegion(viewport()->rect()) - target);
+      painter.fillRect(viewport()->rect(), theme::surface());
+      painter.setClipping(false);
+      painter.setCompositionMode(QPainter::CompositionMode_Source);
+      painter.drawPixmap(target.topLeft(), pixmap);
+      return;
+    }
+    motionSnapshot_.reset();
+  }
   paintedImages_.clear();
   // The caret moved onto or off a callout's first line by a path that did not
   // sync it (a click, an edit): fix it up after this paint.
@@ -1834,6 +1893,7 @@ void DocumentView::ensureCaretVisible() {
 
 void DocumentView::hideEvent(QHideEvent* event) {
   stopHeadingScroll();
+  motionSnapshot_.reset();
   QAbstractScrollArea::hideEvent(event);
   clearDecodedImageCaches();
   for (auto& surface : rawSurfaces_) surface.preview->clearDecodedImageCaches();
@@ -1914,6 +1974,8 @@ void DocumentView::focusOutEvent(QFocusEvent* event) {
 
 void DocumentView::wheelEvent(QWheelEvent* event) {
   stopHeadingScroll();
+  // A sideways scroll of a code block or formula moves no caret or page.
+  endMotionSnapshot();
   const QPoint angle = event->angleDelta();
   const QPoint pixel = event->pixelDelta();
   if (angle.x() != 0 || pixel.x() != 0 || (event->modifiers() & Qt::ShiftModifier)) {
