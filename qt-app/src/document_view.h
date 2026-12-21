@@ -177,6 +177,18 @@ class DocumentView : public QAbstractScrollArea {
   // to painting it, as does endMotionSnapshot().
   void beginMotionSnapshot();
   void endMotionSnapshot();
+  // Keeps an active heading scroll running from the shifted scrollbar value
+  // when the viewport height changes without reflowing the column (for
+  // example, while the auto-hiding top bar docks or floats).
+  void preserveHeadingScroll(const std::function<void()>& layoutChange);
+  // Marks an internal layout transition (such as sidebar slide/dock changes)
+  // so resizeEvent preserves an active heading scroll and retargets on reflow.
+  void beginInternalLayout();
+  void endInternalLayout();
+  // Extra top pixels of this viewport currently occluded by floating chrome
+  // (for example, the auto-hiding toolbar sliding back over the document).
+  void setHeadingTopInset(int pixels);
+  int headingTopInset() const { return headingTopInset_; }
 
   QTextDocument* document() const { return document_; }
 
@@ -421,7 +433,17 @@ class DocumentView : public QAbstractScrollArea {
   void clearSearchHighlight();
   void stopHeadingScroll();
   void scrollToHeadingPosition(int position);
+  bool headingTargetPosition(int index, int* outPosition) const;
+  void retargetActiveHeadingScroll(bool reflowed);
+  struct ActiveHeadingTarget {
+    int index = -1;
+    int position = 0;
+  };
   motion::SpringAnimation* headingScroll_ = nullptr;
+  std::optional<ActiveHeadingTarget> activeHeadingTarget_;
+  bool preservingHeadingScroll_ = false;
+  int internalLayoutDepth_ = 0;
+  int headingTopInset_ = 0;
   void applySearchHighlight(const QString& query);
   void paintDecorations(QPainter& painter, const QRectF& clip);
   // List bullets and task checkboxes are painted shapes; their marker glyphs are hidden.

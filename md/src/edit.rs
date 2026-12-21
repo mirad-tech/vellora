@@ -115,7 +115,11 @@ pub fn splice_markdown(source: &str, edits: &[(usize, String)]) -> Result<String
       let final_original = &snapshot.source[snapshot.ranges[snapshot.ranges.len() - 1].clone()];
       let file_end = &final_original[final_original.trim_end_matches(['\r', '\n']).len()..];
       let piece = &mut pieces[last];
-      let body = piece.0.trim_end_matches(['\r', '\n']).len();
+      // Strip trailing line breaks and whitespace-only separator lines while
+      // keeping trailing spaces that belong to the last content line.
+      let tail_start = piece.0.trim_end_matches([' ', '\t', '\r', '\n']).len();
+      let body =
+        piece.0[tail_start..].find(['\r', '\n']).map_or(piece.0.len(), |newline| tail_start + newline);
       piece.0.truncate(body);
       piece.0.push_str(file_end);
       piece.1 = true;

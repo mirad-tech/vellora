@@ -238,6 +238,20 @@ void MainWindow::afterTabSwitch() {
   if (!documentPath_.isEmpty()) fileTree_->revealFile(documentPath_);
   refreshBacklinks();
   refreshTabStrip();
+  if (preferences_.autoHideToolbar && toolbar_ && search_) {
+    const int barHeight = toolbar_->height() > 0 ? toolbar_->height() : toolbar_->sizeHint().height();
+    const bool atTop = documentMode_ && documentView_->verticalScrollBar()->value() < barHeight;
+    if (!toolbarAutoHideAllowed() || atTop) {
+      setToolbarHidden(false);
+      // Returning to a tab keeps its own saved scroll position instead of
+      // compensating for a toolbar state inherited from the previous tab.
+      setToolbarFloating(false, false);
+    } else if (toolbarHidden_ && !toolbarMayHide()) {
+      setToolbarHidden(false);
+    }
+    lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
+  }
+  syncHeadingTopInset();
   rememberLastFile();
   focusActiveView();
   // Changed on disk while the tab waited: asked about now it is shown.

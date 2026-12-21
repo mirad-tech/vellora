@@ -1877,6 +1877,54 @@ class FileTreeRegressions : public QObject {
     QCOMPARE(dialogs_.size(), 3);
     QVERIFY(!dialogs_.at(2).contains(QStringLiteral("仍然移动")));
   }
+
+  void newFileDuringExportLeavesNoEmptyFileOrPendingRename() {
+    const QString dir = folder();
+    const QString a = dir + "/a.md";
+    QString body = QStringLiteral("# A\n\nInitial body.\n\n");
+    for (int i = 0; i < 120; ++i) body += QStringLiteral("Paragraph %1 with content.\n\n").arg(i);
+    write(a, body.toUtf8());
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    QTRY_VERIFY_WITH_TIMEOUT(listed(w, a), 5000);
+    const auto untitled = [dir] { return QDir(dir).entryList({QStringLiteral("未命名*.md")}, QDir::Files); };
+
+    // Clean document (current-tab path) while exporting: blocked before creating a file.
+    QVERIFY(w.exportTo(0, dir + "/clean-out.html") != nullptr);
+    QVERIFY(w.exportJob() != nullptr);
+    emit panel(w)->newFileRequested(dir);
+    QCOMPARE(untitled(), QStringList());
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QCOMPARE(w.tabCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(w.exportJob() == nullptr, 10000);
+    waitIdle(w);
+    QCOMPARE(untitled(), QStringList());
+
+    // Dirty document (opensInNewTab() path) while exporting: blocked before creating a file.
+    editBody(w);
+    QVERIFY(w.tabDirty(0));
+    QVERIFY(w.exportTo(0, dir + "/dirty-out.html") != nullptr);
+    QVERIFY(w.exportJob() != nullptr);
+    emit panel(w)->newFileRequested(dir);
+    QCOMPARE(untitled(), QStringList());
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QCOMPARE(w.tabCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(w.exportJob() == nullptr, 10000);
+    waitIdle(w);
+    QCOMPARE(untitled(), QStringList());
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QCOMPARE(w.tabCount(), 1);
+
+    // Once export finishes, creating a file works cleanly with no stale pending rename.
+    emit panel(w)->newFileRequested(dir);
+    waitIdle(w);
+    const QString created = dir + QStringLiteral("/未命名.md");
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), created));
+    QCOMPARE(w.tabCount(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(panel(w)->renameEditor(), 5000);
+    QTest::keyClick(panel(w)->renameEditor(), Qt::Key_Escape);
+    answer_ = QStringLiteral("不保存");
+  }
 };
 QTEST_MAIN(FileTreeRegressions)
 #include "file_tree_regressions.moc"

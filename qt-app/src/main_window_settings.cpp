@@ -562,7 +562,7 @@ void MainWindow::updateToolbarAutoHide() {
   }
 }
 
-void MainWindow::keepDocumentStill(int documentTopShift) {
+void MainWindow::keepDocumentStill(int documentTopShift, bool preserveScroll) {
   // The document area's top edge moved by this much (up is negative): scroll
   // by the same amount so the text stays exactly where it was on screen.
   // Hold `keepingDocumentStill_` across `activate()` and snapshot the scroll
@@ -570,22 +570,29 @@ void MainWindow::keepDocumentStill(int documentTopShift) {
   // which can clamp `value()` and emit `valueChanged` (bouncing the bar back
   // or double-shifting the scroll position).
   QScrollBar* bar = documentView_->verticalScrollBar();
-  const bool keep = documentMode_ && documentView_->isVisible() && documentTopShift != 0;
+  const bool keep = preserveScroll && documentMode_ && documentView_->isVisible() && documentTopShift != 0;
   const int before = keep ? bar->value() : 0;
+  // Already at the very top while docking the bar back: shifting down by the
+  // bar height would hide the first line (e.g., after a single Ctrl+Home).
+  const bool shiftScroll = keep && !(documentTopShift > 0 && before == 0);
   const QScopedValueRollback<bool> still(keepingDocumentStill_, true);
-  QWidget* central = centralWidget();
-  if (central && central->layout()) central->layout()->activate();
-  // The document column too: the tab strip may just have traded places with
-  // its slot there (setToolbarFloating), and a later layout pass would move
-  // the text outside this guard.
-  if (body_ && body_->layout()) body_->layout()->activate();
-  if (tabStrip_ && tabStrip_->parentWidget()->layout()) tabStrip_->parentWidget()->layout()->activate();
-  if (!keep) return;
-  bar->setValue(before + documentTopShift);
-  lastDocumentScroll_ = bar->value();
+  auto apply = [&] {
+    QWidget* central = centralWidget();
+    if (central && central->layout()) central->layout()->activate();
+    // The document column too: the tab strip may just have traded places with
+    // its slot there (setToolbarFloating), and a later layout pass would move
+    // the text outside this guard.
+    if (body_ && body_->layout()) body_->layout()->activate();
+    if (tabStrip_ && tabStrip_->parentWidget()->layout()) tabStrip_->parentWidget()->layout()->activate();
+    if (documentView_) documentView_->setHeadingTopInset(headingTopOcclusion());
+    if (shiftScroll) bar->setValue(before + documentTopShift);
+    lastDocumentScroll_ = bar->value();
+  };
+  if (keep) documentView_->preserveHeadingScroll(apply);
+  else apply();
 }
 
-void MainWindow::setToolbarFloating(bool floating) {
+void MainWindow::setToolbarFloating(bool floating, bool keepScroll) {
   if (floating == toolbarFloating_ || !toolbar_) return;
   QWidget* central = centralWidget();
   auto* layout = central ? static_cast<QBoxLayout*>(central->layout()) : nullptr;
@@ -624,7 +631,7 @@ void MainWindow::setToolbarFloating(bool floating) {
       toolbarHotZone_->hide();
     }
     placeFloatingToolbar();
-    keepDocumentStill(-height);
+    keepDocumentStill(-height, keepScroll);
   } else {
     if (toolbarHotZone_) toolbarHotZone_->hide();
     toolbar_->show();
@@ -635,9 +642,10 @@ void MainWindow::setToolbarFloating(bool floating) {
       tabStripSlot_->hide();
       columnLayout->insertWidget(qMax(0, index), tabStrip_);
     }
-    keepDocumentStill(height);
+    keepDocumentStill(height, keepScroll);
   }
   updateSidebarInset();
+  syncHeadingTopInset();
 }
 
 void MainWindow::syncTabStripVisibility() {
@@ -648,6 +656,7 @@ void MainWindow::syncTabStripVisibility() {
   if (wanted == tabStrip_->isVisibleTo(tabStrip_->parentWidget())) return;
   tabStrip_->setVisible(wanted);
   if (toolbarFloating_) placeFloatingToolbar();
+  syncHeadingTopInset();
 }
 
 void MainWindow::placeFloatingTabStrip() {
@@ -661,6 +670,24 @@ void MainWindow::placeFloatingTabStrip() {
   tabStrip_->setGeometry(0, y, column->width(),
                          tabStripSlot_ ? tabStripSlot_->height() : tabStrip_->sizeHint().height());
   tabStrip_->raise();
+}
+
+int MainWindow::headingTopOcclusion() const {
+  if (!toolbarFloating_ || toolbarHidden_ || !toolbar_ || !documentView_) return 0;
+  QWidget* central = centralWidget();
+  if (!central) return 0;
+  const int barHeight = toolbar_->height() > 0 ? toolbar_->height() : toolbar_->sizeHint().height();
+  const bool stripVisible = tabStrip_ && tabStrip_->isVisibleTo(central);
+  const int stripHeight =
+      stripVisible ? (tabStrip_->height() > 0 ? tabStrip_->height() : tabStrip_->sizeHint().height()) : 0;
+  // Measure the docked extent of the floating toolbar and tab strip against
+  // the viewport top, so a reveal animation still in flight aims below them.
+  const int viewTop = documentView_->viewport()->mapTo(central, QPoint(0, 0)).y();
+  return qMax(0, barHeight + stripHeight - viewTop);
+}
+
+void MainWindow::syncHeadingTopInset() {
+  if (documentView_) documentView_->setHeadingTopInset(headingTopOcclusion());
 }
 
 void MainWindow::updateSidebarInset() {
@@ -705,6 +732,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
   const bool moving = toolbarFade_ && toolbarFade_->state() == QAbstractAnimation::Running;
   toolbar_->show();
   if (toolbarFloating_) placeFloatingToolbar();
+  syncHeadingTopInset();
   if (!toolbarOpacity_) {
     if (!hidden && !wasHidden) return;
     toolbarOpacity_ = new QGraphicsOpacityEffect(toolbar_);
@@ -740,6 +768,7 @@ void MainWindow::setToolbarHidden(bool hidden, bool animate) {
         toolbar_->setGraphicsEffect(nullptr);
         if (toolbarFloating_) placeFloatingToolbar();
       }
+      syncHeadingTopInset();
     });
   }
   if (!moving) toolbarFade_->setValueNow(toolbarOpacity_->opacity());

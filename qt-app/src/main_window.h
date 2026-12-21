@@ -182,10 +182,12 @@ class MainWindow : public QMainWindow {
   void rememberLastFile();
   bool toolbarMayHide() const;
   bool toolbarAutoHideAllowed() const;
-  void setToolbarFloating(bool floating);
+  void setToolbarFloating(bool floating, bool keepScroll = true);
   void placeFloatingToolbar();
   void updateSidebarInset();
-  void keepDocumentStill(int documentTopShift);
+  int headingTopOcclusion() const;
+  void syncHeadingTopInset();
+  void keepDocumentStill(int documentTopShift, bool preserveScroll = true);
   bool pointerAtTop() const;
   void setToolbarHidden(bool hidden, bool animate = true);
   void updateToolbarAutoHide();
@@ -379,6 +381,7 @@ class MainWindow : public QMainWindow {
   bool sideFloating_ = false;
   QPointer<QWidget> sideSlot_;
   QPointer<QVariantAnimation> sideMotion_;
+  QPointer<DocumentView> sidebarLayoutView_;
   std::function<void()> sideMotionDone_;
   int sideSlotFrom_ = 0;
   int sideSlotTo_ = 0;

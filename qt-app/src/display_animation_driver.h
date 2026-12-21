@@ -16,5 +16,8 @@ namespace display_animation_driver {
 
 // Once, after the QApplication exists.
 void install();
+// Safe to call more than once; also runs automatically before event
+// dispatcher teardown (aboutToQuit and qAddPostRoutine).
+void uninstall();
 
 }  // namespace display_animation_driver

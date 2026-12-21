@@ -141,6 +141,144 @@ class TabRegressions : public QObject {
     QCOMPARE(strip.shownTabRect(2).left(), strip.tabRect(2).left());
   }
 
+  void reflowHitTestingMatchesShownTabsAndCloseMenuHoverAndDrag_data() {
+    QTest::addColumn<qreal>("dpr");
+    QTest::newRow("100%") << 1.0;
+    QTest::newRow("150%") << 1.5;
+  }
+
+  void reflowHitTestingMatchesShownTabsAndCloseMenuHoverAndDrag() {
+    QFETCH(qreal, dpr);
+    qApp->setProperty("velloraTestSurfaceMotion", true);
+    const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    QWidget host;
+    host.resize(900, 60);
+    TabStrip strip(&host);
+    strip.setGeometry(0, 0, 900, 40);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    auto renderFrame = [&] {
+      const QSize px(qRound(strip.width() * dpr), qRound(strip.height() * dpr));
+      QImage image(px, QImage::Format_ARGB32_Premultiplied);
+      image.setDevicePixelRatio(dpr);
+      image.fill(Qt::transparent);
+      strip.render(&image);
+    };
+    auto item = [](quint64 id, const QString& title, const QString& path) {
+      TabStrip::Item it;
+      it.id = id;
+      it.title = title;
+      it.tooltip = path;
+      return it;
+    };
+    const QVector<TabStrip::Item> three{
+        item(1, QStringLiteral("Alpha"), QStringLiteral("/x/a.md")),
+        item(2, QStringLiteral("Beta"), QStringLiteral("/x/b.md")),
+        item(3, QStringLiteral("Gamma"), QStringLiteral("/x/c.md")),
+    };
+    const QVector<TabStrip::Item> two{three.at(1), three.at(2)};
+    auto startReflow = [&] {
+      strip.setUpdatesEnabled(true);
+      strip.setItems(three, 2);
+      QTRY_COMPARE_WITH_TIMEOUT(strip.shownTabRect(2), strip.tabRect(2), 1000);
+      renderFrame();
+      strip.setItems(two, 1);  // Keep Gamma active while Beta slides left.
+      QVERIFY(strip.shownTabRect(0).left() > strip.tabRect(0).left() + 20);
+    };
+    QSignalSpy activated(&strip, &TabStrip::activated);
+    QSignalSpy closed(&strip, &TabStrip::closeRequested);
+    QSignalSpy menu(&strip, &TabStrip::menuRequested);
+    QSignalSpy moved(&strip, &TabStrip::moved);
+
+    // Before the next repaint after removing Alpha: clicking Alpha's cached
+    // frame rect must miss rather than fall through; Beta's cached rect maps
+    // by stable id to its new index 0.
+    strip.setItems(three, 2);
+    QTRY_COMPARE_WITH_TIMEOUT(strip.shownTabRect(2), strip.tabRect(2), 1000);
+    renderFrame();
+    const QRect staleAlpha = strip.paintedTabRect(0);
+    const QRect staleBeta = strip.paintedTabRect(1);
+    QVERIFY(!staleAlpha.isEmpty() && !staleBeta.isEmpty());
+    strip.setUpdatesEnabled(false);
+    strip.setItems(two, 1);
+    QTest::mouseClick(&strip, Qt::MiddleButton, Qt::NoModifier, staleAlpha.center());
+    QCOMPARE(closed.count(), 0);
+    QTest::mouseClick(&strip, Qt::LeftButton, Qt::NoModifier, QPoint(staleBeta.left() + 18, staleBeta.center().y()));
+    QCOMPARE(activated.count(), 1);
+    QCOMPARE(activated.last().at(0).toInt(), 0);
+    strip.setUpdatesEnabled(true);
+    activated.clear();
+
+    // Freeze on one rendered mid-flight frame, let motion::now() advance, and
+    // verify click, close button, middle-click, context menu, and hover all
+    // hit the last actually painted Beta rectangle rather than live Gamma.
+    startReflow();
+    renderFrame();
+    const QRect paintedB = strip.paintedTabRect(0);
+    const QRect targetC = strip.tabRect(1);
+    QVERIFY(!paintedB.isEmpty());
+    QVERIFY(paintedB.left() > strip.tabRect(0).left() + 20);
+    strip.setUpdatesEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(paintedB.left() - strip.shownTabRect(0).left() >= 10, 500);
+    const QPoint paintedBody(paintedB.left() + 18, paintedB.center().y());
+    const QRect paintedCloseB(paintedB.right() - 24, paintedB.top() + (paintedB.height() - 18) / 2, 18, 18);
+    const QPoint staleRight(paintedB.right() - 6, paintedB.center().y());
+    QVERIFY(targetC.contains(paintedBody));
+    QVERIFY(targetC.contains(paintedCloseB.center()));
+    QVERIFY(paintedB.contains(staleRight));
+    QVERIFY(!strip.shownTabRect(0).contains(staleRight));
+    QVERIFY(strip.shownTabRect(1).contains(staleRight));
+
+    QTest::mouseClick(&strip, Qt::LeftButton, Qt::NoModifier, paintedBody);
+    QCOMPARE(activated.count(), 1);
+    QCOMPARE(activated.last().at(0).toInt(), 0);
+
+    QTest::mouseClick(&strip, Qt::LeftButton, Qt::NoModifier, paintedCloseB.center());
+    QCOMPARE(closed.count(), 1);
+    QCOMPARE(closed.last().at(0).toInt(), 0);
+
+    // Middle-click inside the last painted Beta rect where live Gamma has
+    // already moved underneath must still close Beta (0), never Gamma (1).
+    QTest::mouseClick(&strip, Qt::MiddleButton, Qt::NoModifier, staleRight);
+    QCOMPARE(closed.count(), 2);
+    QCOMPARE(closed.last().at(0).toInt(), 0);
+
+    QContextMenuEvent ctx(QContextMenuEvent::Mouse, staleRight, strip.mapToGlobal(staleRight));
+    QApplication::sendEvent(&strip, &ctx);
+    QCOMPARE(menu.count(), 1);
+    QCOMPARE(menu.last().at(0).toInt(), 0);
+
+    // Hover tracks the painted tab under a stationary pointer until the next
+    // frame redraws with Gamma underneath.
+    QMouseEvent hover(QEvent::MouseMove, staleRight, strip.mapToGlobal(staleRight), Qt::NoButton, Qt::NoButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(&strip, &hover);
+    QCOMPARE(strip.toolTip(), QStringLiteral("/x/b.md"));
+    strip.setUpdatesEnabled(true);
+    QTRY_COMPARE_WITH_TIMEOUT(strip.shownTabRect(0), strip.tabRect(0), 1000);
+    renderFrame();
+    QTRY_COMPARE_WITH_TIMEOUT(strip.toolTip(), QStringLiteral("/x/c.md"), 1000);
+
+    // Starting a drag from the last painted mid-flight rect grabs Beta and
+    // reorders properly.
+    startReflow();
+    renderFrame();
+    const QRect dragPaintedB = strip.paintedTabRect(0);
+    const QPoint dragStart(dragPaintedB.left() + 18, dragPaintedB.center().y());
+    const QPoint dragEnd(strip.tabRect(1).right() - 8, dragStart.y());
+    QTest::mousePress(&strip, Qt::LeftButton, Qt::NoModifier, dragStart);
+    for (int step = 1; step <= 4; ++step) {
+      const QPoint at = dragStart + (dragEnd - dragStart) * step / 4;
+      QMouseEvent dragMove(QEvent::MouseMove, at, strip.mapToGlobal(at), Qt::NoButton, Qt::LeftButton,
+                           Qt::NoModifier);
+      QApplication::sendEvent(&strip, &dragMove);
+    }
+    QTest::mouseRelease(&strip, Qt::LeftButton, Qt::NoModifier, dragEnd);
+    QCOMPARE(moved.count(), 1);
+    QCOMPARE(moved.at(0).at(0).toInt(), 0);
+    QCOMPARE(moved.at(0).at(1).toInt(), 1);
+  }
+
   void draggedTabCardPaintsAboveOtherTabs() {
     qApp->setProperty("velloraTestSurfaceMotion", true);
     const auto restore = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
@@ -586,7 +724,12 @@ class TabRegressions : public QObject {
     w.pinTab(0, true);
     QApplication::processEvents();
     TabStrip* tabs = strip(w);
+    auto settleTabs = [&] {
+      for (int i = 0; i < tabs->count(); ++i)
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->paintedTabRect(i), tabs->tabRect(i), 1000);
+    };
     auto drag = [&](int from, const QPoint& to) {
+      settleTabs();
       const QPoint start = tabs->tabRect(from).center();
       QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, start);
       for (int step = 1; step <= 4; ++step) {
@@ -780,6 +923,186 @@ class TabRegressions : public QObject {
     QVERIFY(strip(w)->items().at(0).dirty);
     test_helpers::saveEnvScreenshot("VELLORA_TABS_SHOT", &w, QStringLiteral("tabs.png"));
     answer_ = QStringLiteral("不保存");
+  }
+
+  void autoHideToolbarDocksWhenSwitchingToTopTabAndKeepsMiddleScroll_data() {
+    QTest::addColumn<bool>("motion");
+    QTest::newRow("motion") << true;
+    QTest::newRow("reduced-motion") << false;
+  }
+
+  void autoHideToolbarDocksWhenSwitchingToTopTabAndKeepsMiddleScroll() {
+    QFETCH(bool, motion);
+    qApp->setProperty("velloraTestSurfaceMotion", motion);
+    const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
+    const QString dir = folder();
+    auto longDoc = [](const QString& title) {
+      QString text = QStringLiteral("# %1\n\n").arg(title);
+      for (int i = 0; i < 100; ++i)
+        text += QStringLiteral("Paragraph %1 with enough text to scroll past the auto-hiding toolbar.\n\n").arg(i);
+      return text.toUtf8();
+    };
+    const QString a = write(dir + "/a.md", longDoc(QStringLiteral("Doc A")));
+    const QString b = write(dir + "/b.md", longDoc(QStringLiteral("Doc B")));
+    const QString mid = write(dir + "/mid.md", longDoc(QStringLiteral("Doc M")));
+    const QString shortDoc = write(dir + "/short.md", "# Short\n\nOne paragraph.\n");
+
+    MainWindow w;
+    start(w);
+    auto* toolbar = w.findChild<Toolbar*>();
+    QVERIFY(toolbar);
+    app_settings::Preferences prefs;
+    prefs.autoHideToolbar = true;
+    w.setPreferences(prefs);
+    w.openPath(a);
+    waitIdle(w);
+    w.openPathInNewTab(b);
+    waitIdle(w);
+
+    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
+      const auto anims = root->findChildren<QVariantAnimation*>(name);
+      for (const auto* item : anims) {
+        if (item && item->state() != QAbstractAnimation::Stopped) return false;
+      }
+      return true;
+    };
+    auto waitToolbarMotion = [&] {
+      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
+    };
+    auto pointAtDocument = [&] {
+      DocumentView* v = view(w);
+      QVERIFY(v);
+      const QPoint centre = v->viewport()->rect().center();
+      if (toolbar->isVisibleTo(&w)) QTest::mouseMove(toolbar, toolbar->rect().center());
+      QTest::mouseMove(v->viewport(), centre - QPoint(7, 7));
+      QTest::mouseMove(v->viewport(), centre);
+      QTRY_VERIFY(!toolbar->underMouse());
+      if (TabStrip* s = strip(w); s && s->isVisibleTo(&w)) QTRY_VERIFY(!s->underMouse());
+    };
+    auto topChromeBottom = [&]() -> int {
+      int edge = 0;
+      if (toolbar->isVisibleTo(&w))
+        edge = qMax(edge, toolbar->mapTo(&w, QPoint(0, toolbar->height())).y());
+      if (TabStrip* s = strip(w); s && s->isVisibleTo(&w))
+        edge = qMax(edge, s->mapTo(&w, QPoint(0, s->height())).y());
+      return edge;
+    };
+    auto verifyTopUnobstructed = [&](DocumentView* v) {
+      QVERIFY(v);
+      const int chromeEdge = topChromeBottom();
+      const int viewTop = v->viewport()->mapTo(&w, QPoint(0, 0)).y();
+      const int viewBottom = v->viewport()->mapTo(&w, QPoint(0, v->viewport()->height())).y();
+      QVERIFY2(viewTop >= chromeEdge,
+               qPrintable(QStringLiteral("viewTop=%1 chromeEdge=%2").arg(viewTop).arg(chromeEdge)));
+      QTextBlock first = v->document()->begin();
+      while (first.isValid() && first.text().trimmed().isEmpty()) first = first.next();
+      QVERIFY(first.isValid());
+      const QRectF docRect = v->document()->documentLayout()->blockBoundingRect(first);
+      const QPoint firstTop = v->viewport()->mapTo(&w, QPoint(0, qRound(docRect.top() + 32 - v->scrollValue())));
+      const QPoint firstBottom =
+          v->viewport()->mapTo(&w, QPoint(0, qRound(docRect.bottom() + 32 - v->scrollValue())));
+      QVERIFY2(firstTop.y() >= chromeEdge,
+               qPrintable(QStringLiteral("firstTop=%1 chromeEdge=%2").arg(firstTop.y()).arg(chromeEdge)));
+      QVERIFY2(firstBottom.y() <= viewBottom,
+               qPrintable(QStringLiteral("firstBottom=%1 viewBottom=%2").arg(firstBottom.y()).arg(viewBottom)));
+    };
+    auto hideToolbarByScrolling = [&] {
+      pointAtDocument();
+      QScrollBar* bar = view(w)->verticalScrollBar();
+      const int base = qMax(toolbar->height() * 2, bar->value());
+      if (base > bar->maximum() - 200) bar->setValue(toolbar->height() * 2);
+      bar->setValue(bar->value() + qMax(200, toolbar->height() * 4));
+      waitToolbarMotion();
+      QVERIFY(w.toolbarHidden() && !toolbar->isVisibleTo(&w));
+    };
+
+    // Clicking back to tab A (at scroll 0) docks the hidden toolbar above A.
+    QCOMPARE(w.currentTab(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(strip(w)->shownTabRect(0), strip(w)->tabRect(0), 1000);
+    hideToolbarByScrolling();
+    QTest::mouseClick(strip(w), Qt::LeftButton, {}, strip(w)->tabRect(0).center());
+    waitToolbarMotion();
+    QCOMPARE(w.currentTab(), 0);
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), 0);
+    verifyTopUnobstructed(view(w));
+
+    // Ctrl+Tab back to tab A (at scroll 0) docks the hidden toolbar above A.
+    w.activateTab(1);
+    hideToolbarByScrolling();
+    key(w, Qt::Key_Tab, Qt::ControlModifier);
+    waitToolbarMotion();
+    QCOMPARE(w.currentTab(), 0);
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), 0);
+    verifyTopUnobstructed(view(w));
+
+    // Switching back to a tab with a shallow scroll (< toolbar height) docks
+    // the toolbar without shifting the tab's saved scroll position.
+    const int shallow = qBound(1, 20, toolbar->height() - 1);
+    view(w)->verticalScrollBar()->setValue(shallow);
+    QCOMPARE(view(w)->verticalScrollBar()->value(), shallow);
+    w.activateTab(1);
+    hideToolbarByScrolling();
+    w.activateTab(0);
+    waitToolbarMotion();
+    QCOMPARE(w.currentTab(), 0);
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), shallow);
+    QVERIFY(view(w)->viewport()->mapTo(&w, QPoint(0, 0)).y() >= topChromeBottom());
+    view(w)->verticalScrollBar()->setValue(0);
+
+    auto tabIndex = [&](const QString& targetPath) {
+      for (int i = 0; i < w.tabCount(); ++i)
+        if (FileTreePanel::samePath(w.tabPath(i), targetPath)) return i;
+      return -1;
+    };
+
+    // Switching back to a tab parked mid-document preserves its exact scroll position.
+    w.openPathInNewTab(mid);
+    waitIdle(w);
+    QVERIFY(tabIndex(mid) >= 0 && tabIndex(b) >= 0);
+    QScrollBar* midBar = view(w)->verticalScrollBar();
+    const int targetMiddle = qMax(toolbar->height() * 4, midBar->maximum() / 2);
+    midBar->setValue(targetMiddle);
+    waitToolbarMotion();
+    const int savedMiddleScroll = midBar->value();
+    QVERIFY(savedMiddleScroll > toolbar->height());
+    w.activateTab(tabIndex(b));
+    hideToolbarByScrolling();
+    w.activateTab(tabIndex(mid));
+    waitToolbarMotion();
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), mid));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), savedMiddleScroll);
+
+    // Closing a scrolled tab returns to an unscrollable short tab with the bar docked.
+    w.closeTab(tabIndex(mid));
+    w.activateTab(tabIndex(b));
+    w.openPathInNewTab(shortDoc);
+    waitIdle(w);
+    QCOMPARE(view(w)->verticalScrollBar()->maximum(), 0);
+    w.activateTab(tabIndex(b));
+    hideToolbarByScrolling();
+    w.closeTab(tabIndex(b));
+    waitToolbarMotion();
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), shortDoc));
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), 0);
+    verifyTopUnobstructed(view(w));
+
+    // Closing a scrolled tab returns to a long tab at 0 with its first line visible.
+    w.openPathInNewTab(b);
+    waitIdle(w);
+    w.closeTab(tabIndex(shortDoc));  // Remove shortDoc so closing B returns directly to A.
+    QCOMPARE(w.tabCount(), 2);
+    w.activateTab(tabIndex(b));
+    hideToolbarByScrolling();
+    w.closeTab(tabIndex(b));
+    waitToolbarMotion();
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+    QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
+    QCOMPARE(view(w)->verticalScrollBar()->value(), 0);
+    verifyTopUnobstructed(view(w));
   }
 };
 

@@ -334,6 +334,70 @@ class BodyLayoutRegressions : public QObject {
     QCOMPARE(editorLeftBefore - mathView.mathEditor_->x(), oldLeft - mathView.contentLeft());
     mathView.commitMathEditor(false);
   }
+
+  void motionSnapshotInvalidatesWhenVisibleGifChangesFrame() {
+    static const unsigned char kTwoFrameGif[] = {
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0x00, 0x10, 0x00, 0x81, 0x00, 0x00, 0xFF, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xFF, 0x0B, 0x4E, 0x45, 0x54, 0x53,
+        0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x08, 0x1D,
+        0x00, 0x01, 0x08, 0x1C, 0x48, 0xB0, 0xA0, 0xC1, 0x83, 0x08, 0x13, 0x2A, 0x5C, 0xC8, 0xB0, 0xA1,
+        0xC3, 0x87, 0x10, 0x23, 0x4A, 0x9C, 0x48, 0xB1, 0xA2, 0xC5, 0x81, 0x01, 0x01, 0x00, 0x21, 0xF9,
+        0x04, 0x01, 0x04, 0x00, 0x01, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x81,
+        0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x1D, 0x00, 0x01,
+        0x08, 0x1C, 0x48, 0xB0, 0xA0, 0xC1, 0x83, 0x08, 0x13, 0x2A, 0x5C, 0xC8, 0xB0, 0xA1, 0xC3, 0x87,
+        0x10, 0x23, 0x4A, 0x9C, 0x48, 0xB1, 0xA2, 0xC5, 0x81, 0x01, 0x01, 0x00, 0x3B,
+    };
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString gifPath = dir.filePath(QStringLiteral("anim.gif"));
+    const QString mdPath = dir.filePath(QStringLiteral("doc.md"));
+    const QByteArray gifBytes(reinterpret_cast<const char*>(kTwoFrameGif), sizeof(kTwoFrameGif));
+    QVERIFY(test_helpers::writeBytes(gifPath, gifBytes));
+    const QString source = QStringLiteral("![a](anim.gif)\n");
+    QVERIFY(test_helpers::writeBytes(mdPath, source.toUtf8()));
+
+    DocumentView view;
+    test_helpers::loadDocument(view, source, mdPath, QSize(1200, 900), true, false);
+    view.relayout();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QVERIFY(!view.imageBoxes_.isEmpty());
+    const QRect imageRect = view.imageBoxes_.first().rect
+                                .translated(view.contentLeft(), view.topPadding() - view.scrollValue())
+                                .toAlignedRect()
+                                .intersected(view.viewport()->rect());
+    QVERIFY(!imageRect.isEmpty());
+    auto grabBox = [&] {
+      const QImage img = view.viewport()->grab(imageRect).toImage().convertToFormat(QImage::Format_RGB32);
+      return img;
+    };
+    const QImage initial = grabBox();
+    const bool startedRed = test_helpers::countNearColor(initial, QColor(255, 0, 0), 60) > 0;
+    const bool startedBlue = test_helpers::countNearColor(initial, QColor(0, 0, 255), 60) > 0;
+    QVERIFY(startedRed || startedBlue);
+
+    view.beginMotionSnapshot();
+    QVERIFY(view.motionSnapshot_.has_value());
+    // When the visible GIF advances frames, the snapshot must invalidate and repaint the new frame.
+    QTRY_VERIFY_WITH_TIMEOUT(!view.motionSnapshot_.has_value(), 2000);
+    const QColor nextColor = startedRed ? QColor(0, 0, 255) : QColor(255, 0, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(test_helpers::countNearColor(grabBox(), nextColor, 60) > 0, 2000);
+
+    // Static documents with ordinary PNG images keep their motion snapshot active.
+    const QString pngPath = dir.filePath(QStringLiteral("solid.png"));
+    const QString staticMdPath = dir.filePath(QStringLiteral("static.md"));
+    QVERIFY(test_helpers::writeSolidPng(pngPath, 16, 16, QColor(0, 180, 0)));
+    const QString staticSource = QStringLiteral("![s](solid.png)\n");
+    QVERIFY(test_helpers::writeBytes(staticMdPath, staticSource.toUtf8()));
+    DocumentView staticView;
+    test_helpers::loadDocument(staticView, staticSource, staticMdPath, QSize(1200, 900), true, false);
+    staticView.relayout();
+    QVERIFY(QTest::qWaitForWindowExposed(&staticView));
+    staticView.beginMotionSnapshot();
+    QVERIFY(staticView.motionSnapshot_.has_value());
+    QTest::qWait(120);
+    QVERIFY(staticView.motionSnapshot_.has_value());
+  }
 };
 QTEST_MAIN(BodyLayoutRegressions)
 #include "body_layout_regressions.moc"
