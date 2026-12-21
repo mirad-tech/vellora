@@ -16,6 +16,7 @@ SOURCES += \
     src/bridge.cpp \
     src/code_highlight.cpp \
     src/chrome.cpp \
+    src/display_animation_driver.cpp \
     src/document_view.cpp \
     src/document_view_build.cpp \
     src/document_view_edit.cpp \
@@ -34,6 +35,7 @@ HEADERS += \
     src/bridge.h \
     src/code_highlight.h \
     src/chrome.h \
+    src/display_animation_driver.h \
     src/hairline.h \
     src/motion.h \
     src/spring.h \
@@ -66,6 +68,9 @@ RESOURCES += $$PWD/resources.qrc
 
 SOURCES += $$PWD/src/document_accessibility.cpp
 HEADERS += $$PWD/src/document_accessibility.h
+
+# display_animation_driver.cpp waits for the vertical blank.
+win32: LIBS += -ldxgi -ldwmapi
 
 win32-msvc* {
     QMAKE_LFLAGS += /MANIFESTINPUT:$$shell_quote($$shell_path($$PWD/windows.manifest))
