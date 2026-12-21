@@ -724,7 +724,12 @@ class TabRegressions : public QObject {
     w.pinTab(0, true);
     QApplication::processEvents();
     TabStrip* tabs = strip(w);
+    auto settleTabs = [&] {
+      for (int i = 0; i < tabs->count(); ++i)
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->paintedTabRect(i), tabs->tabRect(i), 1000);
+    };
     auto drag = [&](int from, const QPoint& to) {
+      settleTabs();
       const QPoint start = tabs->tabRect(from).center();
       QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, start);
       for (int step = 1; step <= 4; ++step) {
@@ -989,7 +994,8 @@ class TabRegressions : public QObject {
       const int viewBottom = v->viewport()->mapTo(&w, QPoint(0, v->viewport()->height())).y();
       QVERIFY2(viewTop >= chromeEdge,
                qPrintable(QStringLiteral("viewTop=%1 chromeEdge=%2").arg(viewTop).arg(chromeEdge)));
-      const QTextBlock first = v->document()->begin();
+      QTextBlock first = v->document()->begin();
+      while (first.isValid() && first.text().trimmed().isEmpty()) first = first.next();
       QVERIFY(first.isValid());
       const QRectF docRect = v->document()->documentLayout()->blockBoundingRect(first);
       const QPoint firstTop = v->viewport()->mapTo(&w, QPoint(0, qRound(docRect.top() + 32 - v->scrollValue())));
@@ -1046,30 +1052,38 @@ class TabRegressions : public QObject {
     QVERIFY(view(w)->viewport()->mapTo(&w, QPoint(0, 0)).y() >= topChromeBottom());
     view(w)->verticalScrollBar()->setValue(0);
 
+    auto tabIndex = [&](const QString& targetPath) {
+      for (int i = 0; i < w.tabCount(); ++i)
+        if (FileTreePanel::samePath(w.tabPath(i), targetPath)) return i;
+      return -1;
+    };
+
     // Switching back to a tab parked mid-document preserves its exact scroll position.
     w.openPathInNewTab(mid);
     waitIdle(w);
+    QVERIFY(tabIndex(mid) >= 0 && tabIndex(b) >= 0);
     QScrollBar* midBar = view(w)->verticalScrollBar();
     const int targetMiddle = qMax(toolbar->height() * 4, midBar->maximum() / 2);
     midBar->setValue(targetMiddle);
     waitToolbarMotion();
     const int savedMiddleScroll = midBar->value();
     QVERIFY(savedMiddleScroll > toolbar->height());
-    w.activateTab(1);
+    w.activateTab(tabIndex(b));
     hideToolbarByScrolling();
-    w.activateTab(2);
+    w.activateTab(tabIndex(mid));
     waitToolbarMotion();
     QVERIFY(FileTreePanel::samePath(w.documentPath(), mid));
     QCOMPARE(view(w)->verticalScrollBar()->value(), savedMiddleScroll);
 
     // Closing a scrolled tab returns to an unscrollable short tab with the bar docked.
-    w.closeTab(2);
+    w.closeTab(tabIndex(mid));
+    w.activateTab(tabIndex(b));
     w.openPathInNewTab(shortDoc);
     waitIdle(w);
     QCOMPARE(view(w)->verticalScrollBar()->maximum(), 0);
-    w.activateTab(1);
+    w.activateTab(tabIndex(b));
     hideToolbarByScrolling();
-    w.closeTab(1);
+    w.closeTab(tabIndex(b));
     waitToolbarMotion();
     QVERIFY(FileTreePanel::samePath(w.documentPath(), shortDoc));
     QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));
@@ -1079,11 +1093,11 @@ class TabRegressions : public QObject {
     // Closing a scrolled tab returns to a long tab at 0 with its first line visible.
     w.openPathInNewTab(b);
     waitIdle(w);
-    w.closeTab(1);  // Remove shortDoc so closing B returns directly to A.
+    w.closeTab(tabIndex(shortDoc));  // Remove shortDoc so closing B returns directly to A.
     QCOMPARE(w.tabCount(), 2);
-    w.activateTab(1);
+    w.activateTab(tabIndex(b));
     hideToolbarByScrolling();
-    w.closeTab(1);
+    w.closeTab(tabIndex(b));
     waitToolbarMotion();
     QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
     QVERIFY(!w.toolbarHidden() && toolbar->isVisibleTo(&w));

@@ -3165,6 +3165,7 @@ class SettingsRegressions : public QObject {
     auto* toolbar = w.findChild<Toolbar*>();
     auto* strip = w.findChild<TabStrip*>();
     QVERIFY(view && toolbar);
+    const QPair<int, int> topSelection = view->selectionState();
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
@@ -3195,7 +3196,8 @@ class SettingsRegressions : public QObject {
       const int viewBottom = view->viewport()->mapTo(&w, QPoint(0, view->viewport()->height())).y();
       QVERIFY2(viewTop >= chromeEdge,
                qPrintable(QStringLiteral("viewTop=%1 chromeEdge=%2").arg(viewTop).arg(chromeEdge)));
-      const QTextBlock first = view->document()->begin();
+      QTextBlock first = view->document()->begin();
+      while (first.isValid() && first.text().trimmed().isEmpty()) first = first.next();
       QVERIFY(first.isValid());
       const QRectF docRect = view->document()->documentLayout()->blockBoundingRect(first);
       const QPoint firstTop = view->viewport()->mapTo(&w, QPoint(0, qRound(docRect.top() + 32 - view->scrollValue())));
@@ -3214,7 +3216,8 @@ class SettingsRegressions : public QObject {
                               .arg(caretBottom)
                               .arg(chromeEdge)
                               .arg(viewBottom)));
-      QCOMPARE(view->selectionState(), (QPair<int, int>{0, 0}));
+      QCOMPARE(view->selectionState(), topSelection);
+      QCOMPARE(view->document()->findBlock(view->selectionState().second).text().trimmed(), QStringLiteral("Top"));
     };
 
     QScrollBar* bar = view->verticalScrollBar();
