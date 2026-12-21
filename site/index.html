@@ -23,11 +23,18 @@
 (function(){
   var r=document.documentElement, mq=matchMedia('(prefers-color-scheme: dark)'), saved=null;
   try{saved=localStorage.getItem('theme')}catch(e){}
-  function set(t,remember){ r.dataset.theme=t; if(remember){ try{localStorage.setItem('theme',t)}catch(e){} }
-    document.dispatchEvent(new CustomEvent('vellora:theme',{detail:t})); }
-  window.velloraSetTheme=set;
-  r.dataset.theme=saved||(mq.matches?'dark':'light');
-  if(mq.addEventListener) mq.addEventListener('change',function(e){ var s=null; try{s=localStorage.getItem('theme')}catch(x){} if(!s) set(e.matches?'dark':'light',false); });
+  if(saved!=='light'&&saved!=='dark') saved=null;
+  function sys(){ return mq.matches?'dark':'light'; }
+  function set(t){ if(r.dataset.theme===t) return; r.dataset.theme=t; document.dispatchEvent(new CustomEvent('vellora:theme',{detail:t})); }
+  /* 模式：system（跟随系统，不存）/ light / dark（存在 localStorage 的 theme） */
+  function setMode(m){ r.dataset.mode=m; try{ if(m==='system') localStorage.removeItem('theme'); else localStorage.setItem('theme',m); }catch(e){}
+    set(m==='system'?sys():m); document.dispatchEvent(new CustomEvent('vellora:themeMode',{detail:m})); }
+  window.velloraSetTheme=function(t,remember){ if(remember) setMode(t); else set(t); };
+  window.velloraSetMode=setMode;
+  window.velloraThemeFor=function(m){ return m==='system'?sys():m; };
+  r.dataset.mode=saved||'system';
+  r.dataset.theme=saved||sys();
+  if(mq.addEventListener) mq.addEventListener('change',function(){ if(r.dataset.mode==='system') set(sys()); });
 })();
 </script>
 
@@ -271,9 +278,10 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
 ::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
 ::view-transition-new(root){z-index:2}
 .theme-btn{width:32px;padding:0;justify-content:center}
-.theme-btn .moon{display:none}
-[data-theme="dark"] .theme-btn .sun{display:none}
-[data-theme="dark"] .theme-btn .moon{display:block}
+.theme-btn .sun,.theme-btn .moon,.theme-btn .sys{display:none}
+:root:not([data-mode]) .theme-btn .sun,[data-mode="light"] .theme-btn .sun{display:block}
+[data-mode="dark"] .theme-btn .moon{display:block}
+[data-mode="system"] .theme-btn .sys{display:block}
 
 /* 首屏滚动镜头 */
 .cam{position:relative;height:170vh;margin-top:24px}
@@ -397,9 +405,10 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
   <a class="ghost" href="https://github.com/mirad-tech/vellora" aria-label="GitHub">
     <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
   </a>
-  <button type="button" class="ghost theme-btn" id="theme-btn" aria-label="切换深浅色 / Toggle theme">
+  <button type="button" class="ghost theme-btn" id="theme-btn" aria-label="主题 / Theme">
     <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg>
     <svg class="moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z"/></svg>
+    <svg class="sys" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
   </button>
   <div class="seg sm" id="langseg" role="group" aria-label="语言 / Language" style="margin-left:4px">
     <span class="thumb"></span>
@@ -828,11 +837,21 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     } else press(keyBtns[0]);
   }
 
+/* 主题按钮：跟随系统 → 浅色 → 深色 循环，提示文字跟随当前模式和语言 */
+(function(){
+  var b=document.getElementById('theme-btn'), r=document.documentElement;
+  var N={system:['跟随系统','System'],light:['浅色','Light'],dark:['深色','Dark']};
+  function upd(){ var en=r.lang==='en', m=N[r.dataset.mode]||N.system, s=en?'Theme: '+m[1]+' (click to change)':'主题：'+m[0]+'（点击切换）'; b.title=s; b.setAttribute('aria-label',s); }
+  upd(); document.addEventListener('vellora:themeMode',upd);
+  if(window.MutationObserver) new MutationObserver(upd).observe(r,{attributes:true,attributeFilter:['lang']});
+})();
   /* ---------- 4. 深浅切换：从按钮处圆形扩散（View Transitions，不用库） ---------- */
   var tbtn=document.getElementById('theme-btn');
   if(tbtn) tbtn.addEventListener('click',function(e){
-    var next=theme()==='dark'?'light':'dark';
-    function apply(){ window.velloraSetTheme(next,true); }
+    var mode=root.dataset.mode||'system', nextMode=mode==='system'?'light':mode==='light'?'dark':'system';
+    var next=window.velloraThemeFor(nextMode);
+    function apply(){ window.velloraSetMode(nextMode); }
+    if(next===root.dataset.theme){ apply(); return; }
     if(!document.startViewTransition||still){ apply(); return; }
     var r=tbtn.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
     var R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
