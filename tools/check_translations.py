@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Checks the English UI translation against the Qt sources.
 
-Every ui::tr("...") / ui::trTrash("...") string in qt-app/src must have a
-finished English translation in qt-app/translations/vellora_en.ts, with plural
-forms for counted strings, one entry per trash variant ("recycle-bin" for
-Windows, "trash" elsewhere) and a "short" entry for ui::trShort. The .ts must not keep translations nothing uses,
+Every ui::tr("...") / ui::trTrash("...") / ui::trShort("...") /
+ui::trWith("...", "comment") string in qt-app/src must have a finished English
+translation in qt-app/translations/vellora_en.ts, with plural forms for counted
+strings, one entry per trash variant ("recycle-bin" for Windows, "trash"
+elsewhere), a "short" entry for ui::trShort, and the matching <comment> entry
+for ui::trWith. The .ts must not keep translations nothing uses,
 and no Chinese text may reach the UI without going through ui::tr. Run it from
 anywhere; it reads files only. Exit status 1 lists every problem.
 """
@@ -30,7 +32,7 @@ HAN = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 ALLOWED_CHINESE = ("Vellora 用于阅读、直接编辑与源码编辑。", '"撤消"')
 
 STRING = r'"(?:[^"\\\n]|\\.)*"'
-CALL = re.compile(r"ui::(tr|trTrash|trShort)\(\s*((?:" + STRING + r"\s*)+)(,\s*[^)]+)?\)")
+CALL = re.compile(r"ui::(tr|trTrash|trShort|trWith)\(\s*((?:" + STRING + r"\s*)+)(,\s*[^)]+)?\)")
 ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "'": "'"}
 
 
@@ -54,7 +56,16 @@ def used_strings() -> tuple[dict[tuple[str, str], bool], list[str]]:
       kind, literals, extra = match.groups()
       source = unescape(literals)
       numerus = bool(extra) and kind == "tr"
-      comments = TRASH_VARIANTS if kind == "trTrash" else ("short",) if kind == "trShort" else ("",)
+      if kind == "trWith":
+        arg = extra[1:].strip() if extra else ""
+        comment_match = re.fullmatch(STRING, arg)
+        comment = unescape(arg) if comment_match else ""
+        if not comment:
+          problems.append(f"{path.relative_to(ROOT)}: ui::trWith requires a non-empty string literal disambiguation for {source!r}")
+          continue
+        comments = (comment,)
+      else:
+        comments = TRASH_VARIANTS if kind == "trTrash" else ("short",) if kind == "trShort" else ("",)
       for comment in comments:
         used[(source, comment)] = used.get((source, comment), False) or numerus
     # Chinese outside ui::tr reaches the UI untranslated.
