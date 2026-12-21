@@ -94,7 +94,7 @@ header nav.top .sep{width:1px;height:20px;background:var(--border);margin:0 8px}
 .tlink:hover{background:var(--hover)}
 .tlink.on{color:var(--ink)}
 .ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;
-  color:var(--text);font:400 14px/1 var(--sans);cursor:pointer;transition:background .15s var(--ease)}
+  color:var(--text);font:400 14px/1 var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
 .ghost:hover{background:var(--hover)}
 .ghost svg{width:18px;height:18px}
 .theme-btn{width:34px;padding:0;justify-content:center}
@@ -115,7 +115,7 @@ aside.nav{position:sticky;top:64px;height:calc(100vh - 64px);overflow:auto;paddi
 aside.nav .g{margin-bottom:2px}
 aside.nav .gh{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:40px;padding:8px 8px 8px 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:15px/1.45 var(--sans);text-align:left;cursor:pointer}
 aside.nav .gh:hover{background:var(--hover)}
-aside.nav .gh svg{width:16px;height:16px;flex:none;color:var(--muted);transition:transform .2s var(--ease)}
+aside.nav .gh svg{width:16px;height:16px;flex:none;color:var(--muted);transition:transform var(--d-base) var(--e-out)}
 aside.nav .g.open .gh svg{transform:rotate(90deg)}
 aside.nav .gl{display:none;margin:2px 0 6px 10px;padding-left:0;box-shadow:inset 1px 0 0 var(--border)}
 aside.nav .g.open .gl{display:block}
@@ -201,7 +201,7 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
   .sbtn-open{margin-left:8px;width:auto}.sbtn-open .lbl,.sbtn-open .k{display:none}
   header nav.top{padding-right:10px}
   .layout{grid-template-columns:1fr}
-  aside.nav{position:fixed;z-index:25;left:0;top:64px;width:300px;max-width:86vw;background:var(--bg);transform:translateX(-102%);transition:transform .3s var(--ease);box-shadow:var(--shadow-xl)}
+  aside.nav{position:fixed;z-index:25;left:0;top:64px;width:300px;max-width:86vw;background:var(--bg);transform:translateX(-102%);transition:transform var(--d-sheet) var(--e-out);box-shadow:var(--shadow-xl)}
   body.nav-open aside.nav{transform:none}
   .menu-btn{display:inline-flex}
   main.docs{padding:32px 16px 80px}
@@ -442,10 +442,8 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 @media (max-width:480px){.app .tb .ttl{display:none}}
 
 /* ===== 动效层：时长与缓动取自 openclaudeui（cds-theme.css，MIT）的 5 档时长 + 主曲线 ===== */
-:root{--d-fast:60ms;--d-snap:120ms;--d-base:200ms;--d-sheet:300ms;--d-slow:450ms;
-  --e-out:cubic-bezier(.165,.84,.44,1);--e-snap:cubic-bezier(.32,.72,0,1);--e-enter:cubic-bezier(.22,1,.36,1);--e-pop:cubic-bezier(.34,1.56,.64,1);--e-overshoot:cubic-bezier(.34,1.3,.64,1);--fade:28px}
+/* 时长与缓动变量见文末「共用动效」 */
 /* 入场：导航与正文交错浮现 */
-@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 body.boot aside.nav .g,body.boot #content>.hi{animation:rise var(--d-sheet) var(--e-enter) both;animation-delay:calc(var(--i,0)*28ms)}
 /* 小节滚入视口时浮现一次 */
 .feat.pre{opacity:0;transform:translateY(10px)}
@@ -477,9 +475,6 @@ aside.nav .g:not(.open) .gl{margin-bottom:0;margin-top:0}
 @keyframes skpop{from{opacity:0;transform:translateY(-6px) scale(.97)}}
 .sk .r{animation:rise var(--d-base) var(--e-enter) both;animation-delay:calc(var(--i,0)*18ms)}
 .sk .r{transition:background var(--d-snap) var(--e-out)}
-/* 按钮按压 */
-.ghost,.chip,.btn{transition:background var(--d-snap) var(--e-out),transform var(--d-slow) var(--e-overshoot)}
-.ghost:active,.chip:active,.btn:active{transform:scale(.96);transition-duration:var(--d-fast)}
 /* 复制链接后的对勾 */
 @keyframes ok{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.12);opacity:1}100%{transform:none}}
 #copy-link.ok svg{animation:ok var(--d-slow) var(--e-pop);color:var(--ink)}
@@ -522,6 +517,22 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .demo .stage,[data-theme="dark"] .demo .stage{background:transparent;padding:24px}
 .demo .spec{box-shadow:0 -1px 0 var(--border)}
 [data-theme="dark"] .demo{background:#1a1a19}
+/* ===== 共用动效：index.html 与 docs.html 两页保持完全一致，改一处要同步另一处 =====
+   时长 5 档 + 缓动曲线取自 openclaudeui（cds-theme.css，MIT） */
+:root{--d-fast:60ms;--d-snap:120ms;--d-base:200ms;--d-sheet:300ms;--d-slow:450ms;
+  --e-out:cubic-bezier(.165,.84,.44,1);--e-snap:cubic-bezier(.32,.72,0,1);--e-enter:cubic-bezier(.22,1,.36,1);--e-pop:cubic-bezier(.34,1.56,.64,1);--e-overshoot:cubic-bezier(.34,1.3,.64,1);--fade:28px}
+/* 按钮：悬停变色 120ms，按下缩到 .96 再轻微回弹 */
+.ghost,.chip,.btn{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out),box-shadow var(--d-base) var(--e-out),transform var(--d-slow) var(--e-overshoot)}
+.ghost:active,.chip:active,.btn:active{transform:scale(.96);transition-duration:var(--d-fast)}
+/* 分段控件滑块 */
+.seg .thumb{transition:transform var(--d-base) var(--e-overshoot),width var(--d-base) var(--e-overshoot)}
+.seg button{transition:color var(--d-base) var(--e-out)}
+/* 浮现：opacity + 上移 10px，450ms */
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+/* 深浅切换：新主题从按钮处圆形展开（JS 里 600ms、--e-enter），旧画面不淡出 */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){z-index:2}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -1794,7 +1805,7 @@ document.getElementById('theme-btn').onclick=function(e){
   if(next===root.dataset.theme){ apply(); return; }
   if(!document.startViewTransition||still){ apply(); return; }
   var r=b.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2, R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
-  document.startViewTransition(apply).ready.then(function(){ root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},{duration:600,easing:'cubic-bezier(.16,1,.3,1)',pseudoElement:'::view-transition-new(root)'}); });
+  document.startViewTransition(apply).ready.then(function(){ root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},{duration:600,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'}); });
 };
 document.getElementById('menu-btn').onclick=function(){ document.body.classList.toggle('nav-open'); };
 document.getElementById('copy-link').onclick=function(e){ var b=e.currentTarget, s=b.querySelector('span'); try{ navigator.clipboard.writeText(location.href); }catch(x){} var o=s.textContent; s.textContent=L()==='en'?'Copied':'已复制'; b.classList.add('ok'); setTimeout(function(){ s.textContent=o; b.classList.remove('ok'); },1400); };
