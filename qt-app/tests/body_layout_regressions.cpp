@@ -315,6 +315,24 @@ class BodyLayoutRegressions : public QObject {
     view.beginMotionSnapshot();
     view.hide();
     QVERIFY(!view.motionSnapshot_.has_value());
+
+    DocumentView mathView;
+    load(mathView, QStringLiteral("Inline $x+y$ math.\n"), 1200);
+    QVERIFY(QTest::qWaitForWindowExposed(&mathView));
+    const int mathPos = mathView.document()->toPlainText().indexOf(QChar::ObjectReplacementCharacter);
+    QVERIFY(mathPos >= 0);
+    QVERIFY(mathView.editMathAt(mathPos));
+    QVERIFY(mathView.mathEditorOpen());
+    mathView.beginMotionSnapshot();
+    QVERIFY(!mathView.motionSnapshot_.has_value());
+    const int oldLeft = mathView.contentLeft();
+    const int editorLeftBefore = mathView.mathEditor_->x();
+    const int mathColumn = mathView.contentWidth();
+    mathView.resize(1000, 900);
+    QCoreApplication::processEvents();
+    QCOMPARE(mathView.contentWidth(), mathColumn);
+    QCOMPARE(editorLeftBefore - mathView.mathEditor_->x(), oldLeft - mathView.contentLeft());
+    mathView.commitMathEditor(false);
   }
 };
 QTEST_MAIN(BodyLayoutRegressions)

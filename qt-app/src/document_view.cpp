@@ -1068,6 +1068,7 @@ void DocumentView::relayout() {
   updateScrollRange();
   rebuildDecorations();
   layoutRawSurfaces();
+  placeMathEditor();
   viewport()->update();
 }
 
@@ -1615,7 +1616,7 @@ void DocumentView::paintEmptyState(QPainter& painter) {
 
 void DocumentView::beginMotionSnapshot() {
   motionSnapshot_.reset();
-  if (empty_ || previewMode_ || document_ == nullptr || !isVisible()) return;
+  if (empty_ || previewMode_ || document_ == nullptr || !isVisible() || mathEditor_) return;
   // The column and a little either side of it, for what hangs into the margin.
   constexpr int kGutter = 64;
   const int left = contentLeft();
@@ -1649,10 +1650,10 @@ void DocumentView::endMotionSnapshot() {
 
 bool DocumentView::motionSnapshotCurrent() const {
   const MotionSnapshot& shot = *motionSnapshot_;
-  return !empty_ && document_ != nullptr && shot.width == contentWidth() && shot.height == viewport()->height() &&
-         shot.scroll == scrollValue() && shot.revision == document_->revision() &&
-         shot.position == cursor_.position() && shot.anchor == cursor_.anchor() &&
-         shot.matches == int(matches_.size()) && shot.activeMatch == activeMatch_;
+  return !empty_ && document_ != nullptr && !mathEditor_ && shot.width == contentWidth() &&
+         shot.height == viewport()->height() && shot.scroll == scrollValue() &&
+         shot.revision == document_->revision() && shot.position == cursor_.position() &&
+         shot.anchor == cursor_.anchor() && shot.matches == int(matches_.size()) && shot.activeMatch == activeMatch_;
 }
 
 void DocumentView::paintEvent(QPaintEvent*) {
@@ -1817,7 +1818,7 @@ void DocumentView::resizeEvent(QResizeEvent* event) {
   }
   // A scrollbar can resize the viewport without changing the capped text column.
   if (qFuzzyCompare(document_->textWidth(), qreal(contentWidth()))) {
-    updateScrollRange(); layoutRawSurfaces(); viewport()->update();
+    updateScrollRange(); layoutRawSurfaces(); placeMathEditor(); viewport()->update();
   } else relayout();
 }
 

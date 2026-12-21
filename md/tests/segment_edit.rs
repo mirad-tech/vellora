@@ -127,6 +127,10 @@ fn removing_every_later_block_ends_the_file_with_its_own_line_break() {
     // Deleting the closing blocks of an untouched document.
     ("Para one\n\nPara two\n", vec![(1, String::new())], "Para one\n"),
     ("one\n\ntwo\n\nthree\n\n\n", vec![(1, String::new()), (2, String::new())], "one\n\n\n"),
+    // Trailing spaces or tabs after the removed closing block are not kept.
+    ("a\n\nb\n   ", vec![(0, "X".to_string()), (1, String::new())], "X"),
+    ("Para one\n\nPara two\n  \n", vec![(1, String::new())], "Para one\n"),
+    ("a\n\nb\n\t\r\n", vec![(1, String::new())], "a\r\n"),
   ];
   for (source, edits, expected) in cases {
     assert_eq!(splice_markdown(source, &edits).unwrap(), expected, "{source:?}");

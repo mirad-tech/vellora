@@ -3,6 +3,7 @@
 #include <QAbstractAnimation>
 #include <QChronoTimer>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QWindow>
@@ -87,6 +88,7 @@ class VBlankWaiter final : public QThread {
     IDXGIFactory1* factory = nullptr;
     IDXGIOutput* output = nullptr;
     HMONITOR current = nullptr;
+    bool resolved = false;
     for (;;) {
       HMONITOR wanted = nullptr;
       {
@@ -95,10 +97,11 @@ class VBlankWaiter final : public QThread {
         if (quitting_) break;
         wanted = monitor_;
       }
-      if (wanted != current || !output) {
+      if (wanted != current || (!output && (!resolved || (factory && !factory->IsCurrent())))) {
         if (output) output->Release();
         output = outputFor(factory, wanted);
         current = wanted;
+        resolved = true;
       }
       bool waited = output && SUCCEEDED(output->WaitForVBlank());
       if (!waited && output) {
@@ -106,6 +109,7 @@ class VBlankWaiter final : public QThread {
         // next frame, and let the compositor pace this one.
         output->Release();
         output = nullptr;
+        resolved = false;
       }
       if (!waited) waited = SUCCEEDED(DwmFlush());
       // Reports go out under the lock, so none can follow shutDown().
@@ -131,10 +135,12 @@ class VBlankWaiter final : public QThread {
     }
     if (!factory && FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
       return nullptr;
-    IDXGIAdapter1* adapter = nullptr;
-    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
-      IDXGIOutput* output = nullptr;
-      for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+    for (UINT a = 0;; ++a) {
+      IDXGIAdapter1* adapter = nullptr;
+      if (FAILED(factory->EnumAdapters1(a, &adapter)) || !adapter) break;
+      for (UINT o = 0;; ++o) {
+        IDXGIOutput* output = nullptr;
+        if (FAILED(adapter->EnumOutputs(o, &output)) || !output) break;
         DXGI_OUTPUT_DESC desc{};
         if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor) {
           adapter->Release();
@@ -204,6 +210,23 @@ class DisplayAnimationDriver final : public QAnimationDriver {
     });
     QObject::connect(qApp, &QGuiApplication::screenRemoved, this, [this] { restartIfRunning(); },
                      Qt::QueuedConnection);
+    QObject::connect(qApp, &QGuiApplication::focusWindowChanged, this, [this] {
+      watchActiveWindow();
+      if (!isRunning()) return;
+      QWindow* window = activeWindow();
+      QScreen* screen = window ? window->screen() : nullptr;
+      bool changed = screen != pacedScreen_;
+#ifdef Q_OS_WIN
+      changed = changed || activeMonitor() != pacedMonitor_;
+#endif
+      if (changed) {
+#ifdef Q_OS_WIN
+        vblankThisRun_ = true;
+#endif
+        begin();
+      }
+    });
+    watchActiveWindow();
   }
 
   ~DisplayAnimationDriver() override {
@@ -232,6 +255,20 @@ class DisplayAnimationDriver final : public QAnimationDriver {
     QObject::connect(screen, &QScreen::refreshRateChanged, this, [this] { restartIfRunning(); });
   }
 
+  void watchActiveWindow() {
+    QWindow* window = activeWindow();
+    if (window == watchedWindow_) return;
+    QObject::disconnect(windowScreenConnection_);
+    watchedWindow_ = window;
+    if (!window) return;
+    windowScreenConnection_ = QObject::connect(window, &QWindow::screenChanged, this, [this](QScreen*) {
+#ifdef Q_OS_WIN
+      vblankThisRun_ = true;
+#endif
+      restartIfRunning();
+    });
+  }
+
   void restartIfRunning() {
     if (isRunning()) begin();
   }
@@ -239,11 +276,17 @@ class DisplayAnimationDriver final : public QAnimationDriver {
   // Paces the motion that is starting by the screen it will be seen on.
   void begin() {
     end();
+    watchActiveWindow();
+    QWindow* window = activeWindow();
+    pacedScreen_ = window ? window->screen() : nullptr;
+#ifdef Q_OS_WIN
+    pacedMonitor_ = activeMonitor();
+#endif
     const double rate = activeRefreshRate();
     const bool fast = rate > kStockRefreshRate;
 #ifdef Q_OS_WIN
     if (fast && vblankAvailable_ && vblankThisRun_) {
-      waiter_->resume(activeMonitor());
+      waiter_->resume(pacedMonitor_);
       patience_.start();
       return;
     }
@@ -262,9 +305,13 @@ class DisplayAnimationDriver final : public QAnimationDriver {
   }
 
   QChronoTimer timer_;
+  QPointer<QWindow> watchedWindow_;
+  QPointer<QScreen> pacedScreen_;
+  QMetaObject::Connection windowScreenConnection_;
 #ifdef Q_OS_WIN
   QTimer patience_;
   VBlankWaiter* waiter_ = nullptr;
+  HMONITOR pacedMonitor_ = nullptr;
   bool vblankAvailable_ = true;
   bool vblankThisRun_ = true;
 #endif
