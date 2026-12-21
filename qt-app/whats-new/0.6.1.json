@@ -1,0 +1,36 @@
+{
+  "zh": {
+    "title": "动效更顺滑，标签页更稳",
+    "items": [
+      {
+        "title": "更顺滑的动效",
+        "description": "界面改用弹簧动效，高刷新率屏幕上更流畅。"
+      },
+      {
+        "title": "反向链接在新标签页打开",
+        "description": "Ctrl+点击反向链接，在新标签页打开。"
+      },
+      {
+        "title": "标签页与大纲修复",
+        "description": "修复点击标签误关、跳转后标题被顶部栏遮挡等问题。"
+      }
+    ]
+  },
+  "en": {
+    "title": "Smoother motion, steadier tabs",
+    "items": [
+      {
+        "title": "Smoother motion",
+        "description": "The interface now moves on springs and runs smoother on high-refresh screens."
+      },
+      {
+        "title": "Open backlinks in a new tab",
+        "description": "Ctrl+click a backlink to open it in a new tab."
+      },
+      {
+        "title": "Tab and outline fixes",
+        "description": "Fixes tabs closing by mistake and headings hidden under the top bar after a jump."
+      }
+    ]
+  }
+}
