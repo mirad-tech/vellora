@@ -363,14 +363,16 @@ class SpringAnimation : public QVariantAnimation {
     lane_.settleFrom(0, target, x - target, v, spring, eps_);
     const bool moves = motion && surfaceMotionEnabled() && lane_.moving(0);
     if (!moves) lane_.jump(target);
+    const QPointer<SpringAnimation> self(this);
+    const bool alreadyAtTarget = currentValue().isValid() && currentValue() == QVariant(target);
     setStartValue(x);
+    if (!self || runGeneration_ != generation) return;
     setEndValue(target);
+    if (!self || runGeneration_ != generation) return;
     // One millisecond past the settling time, so the last frame lands on
     // the target exactly.
     setDuration(moves ? int(std::ceil(lane_.settlesAt() * 1000.0)) + 1 : 0);
-    const bool duplicateJump = !moves && currentValue().isValid() && currentValue() == QVariant(target);
-    if (duplicateJump) {
-      const QPointer<SpringAnimation> self(this);
+    if (!moves && alreadyAtTarget) {
       emit valueChanged(QVariant(target));
       if (!self || runGeneration_ != generation) return;
     }
