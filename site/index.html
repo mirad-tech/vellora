@@ -142,6 +142,48 @@ header .wrap{display:flex;align-items:center;height:56px;gap:4px}
 .hero .lead{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:600px;margin:0 auto;line-height:1.55}
 .cta{display:flex;gap:10px;justify-content:center;margin:32px 0 14px;flex-wrap:wrap}
 
+/* ===== Hero：Markdown 源码 ↔ 排版 变形（FLIP，只动 transform / opacity） ===== */
+.morph-card{display:none}
+.js .morph-card{display:block;max-width:640px;margin:44px auto 0;text-align:left;border-radius:16px;background:var(--surface);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg)}
+.morph-card .mbar{display:flex;align-items:center;gap:10px;height:44px;padding:0 10px 0 16px;box-shadow:inset 0 -1px 0 var(--border);font-size:13px;color:var(--muted)}
+.morph-card .mbar .fn{margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.morph-card .f6{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 6px 0 4px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:13px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
+.morph-card .f6:hover{background:var(--hover)}
+.morph-card .f6 kbd{font:12px var(--mono);min-width:28px;height:22px;display:inline-grid;place-items:center;border-radius:6px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),0 1px 0 var(--border-strong);color:var(--text)}
+.morph-card .f6:active kbd{transform:translateY(1px);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.morph-card .f6 .m{position:relative;display:inline-grid;grid-auto-flow:column;border-radius:7px;background:var(--hover);padding:2px}
+.morph-card .f6 .m i{position:absolute;top:2px;bottom:2px;left:2px;border-radius:5px;background:var(--raised);box-shadow:0 0 0 1px var(--border),var(--shadow-sm);transition:transform var(--d-base) var(--e-out),width var(--d-base) var(--e-out)}
+.morph-card .f6 .m b{position:relative;font-weight:400;padding:2px 9px;transition:color var(--d-base) var(--e-out)}
+.morph-card .f6[aria-pressed="false"] .m b.d,.morph-card .f6[aria-pressed="true"] .m b.s{color:var(--text)}
+.morph{position:relative;padding:22px 28px 26px;overflow:hidden;color:var(--text);font:16px/1.75 var(--sans)}
+.morph .b{position:relative;margin:10px 0 0}
+.morph .b:first-child{margin-top:0}
+.morph .tk{display:inline-block;transform-origin:0 0;white-space:pre}
+.morph .mk{font-family:var(--mono);font-size:13.5px;color:var(--faint)}
+.morph .h .tk:not(.mk){font-size:26px;font-weight:600;line-height:1.3;letter-spacing:-.01em}
+.morph .wl{color:var(--accent);text-decoration:underline;text-decoration-color:var(--link-line);text-underline-offset:3px;transition:color var(--d-base) var(--e-out),text-decoration-color var(--d-base) var(--e-out)}
+.morph .cb{width:14px;height:14px;margin:0 9px 0 0;vertical-align:-2px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--border-strong);background:var(--raised);cursor:pointer;position:relative;white-space:normal}
+.morph .cb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.morph .cb.on{background:color-mix(in srgb,var(--text) 62%,var(--surface));box-shadow:none}
+.morph .cb.on::after{content:"";position:absolute;left:4.6px;top:1.8px;width:3.2px;height:7px;border:solid var(--surface);border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
+.morph .t.done .tk:not(.mk):not(.cb){color:var(--muted)}
+.morph .q{padding-left:16px}
+.morph .q::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;border-radius:1px;background:var(--border-strong);transition:opacity var(--d-base) var(--e-out)}
+.morph .q .tk:not(.mk){color:var(--muted)}
+.morph math{font-size:1.05em}
+/* 源码形态：等宽、紧凑、没有装饰 */
+.morph.src{font:13.5px/1.7 var(--mono)}
+.morph.src .b{margin-top:2px}
+.morph.src .b.gap{margin-top:12px}
+.morph.src .h .tk:not(.mk){font-size:13.5px;font-weight:400;line-height:1.7;letter-spacing:0}
+.morph.src .wl{color:inherit;text-decoration-color:transparent}
+.morph.src .q{padding-left:0}
+.morph.src .q::before{opacity:0}
+.morph.src .q .tk:not(.mk),.morph.src .t.done .tk:not(.mk){color:inherit}
+/* 只属于一种形态的片段：不占位，淡出时停在原处 */
+.morph:not(.src) .mk,.morph.src .dx{position:absolute;opacity:0;pointer-events:none}
+@media (max-width:640px){.js .morph-card{margin-top:36px}.morph{padding:18px 18px 22px}.morph-card .f6 .lb{display:none}}
+
 /* 应用窗口：透视倾斜，滚动时摆正 */
 .stage{position:relative;margin:64px auto 0;max-width:1000px;perspective:1800px}
 .stage::before{content:"";position:absolute;inset:8% 6% -4%;border-radius:40px;background:radial-gradient(ellipse at 50% 40%,var(--glow-a),transparent 60%),radial-gradient(ellipse at 70% 70%,var(--glow-b),transparent 60%);filter:blur(40px);z-index:-1}
@@ -467,6 +509,11 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
     <a class="btn soft" href="https://github.com/mirad-tech/vellora"><span data-zh="查看源码" data-en="View source">查看源码</span><svg class="arr" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>
   </div>
   <div class="meta" data-reveal style="--d:.22s"><span data-zh="Windows、Linux · macOS 预览版 · MIT 开源" data-en="Windows, Linux · macOS preview · MIT licensed">Windows、Linux · macOS 预览版 · MIT 开源</span></div>
+  <div class="morph-card" data-reveal style="--d:.28s">
+    <div class="mbar"><span class="fn" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span>
+      <button type="button" class="f6" id="morph-f6" aria-pressed="true" aria-controls="morph" data-zh-label="切换文档 / 源码" data-en-label="Switch document / source"><kbd>F6</kbd><span class="m" aria-hidden="true"><i></i><b class="d" data-zh="文档" data-en="Doc">文档</b><b class="s" data-zh="源码" data-en="Source">源码</b></span></button></div>
+    <div class="morph src" id="morph" aria-live="off"></div>
+  </div>
 </div>
 
 <div class="cam" id="cam">
@@ -949,6 +996,94 @@ Search for Markdown to highlight every match, and replace in one step.</div>
         if(hit) a.href=hit.browser_download_url;
       });
     }).catch(function(){});
+})();
+</script>
+<script>
+/* Hero：同一份笔记在 Markdown 源码与排版之间变形。每个字和符号从自己的源码位置移到排版位置（FLIP），
+   只动 transform / opacity；中途再点会从当前画面反向。自动演示只播一次，停在排版形态。 */
+(function(){
+  var root=document.documentElement, box=document.getElementById('morph'), btn=document.getElementById('morph-f6');
+  if(!box||!btn||!box.animate) { if(box) box.classList.remove('src'); return; }
+  var still=matchMedia('(prefers-reduced-motion: reduce)').matches, src=true, auto=true, built=false;
+  var DUR=260, EASE='cubic-bezier(.22,1,.36,1)', STAG=16;
+  var NOTE={
+    zh:{h:'安静地读',p:['打开就是排好版的文档，按 F6 看源码。参考 ',['wl','写作手册'],'，公式 ',['math'],' 也直接显示。'],t:[[true,'整理读书笔记'],[false,'写完这一章']],q:'好文章是改出来的。'},
+    en:{h:'Read quietly',p:['Open a file and it is already formatted; press F6 for the source. See ',['wl','Writing handbook'],', and formulas like ',['math'],' render in place.'],t:[[true,'Tidy the reading notes'],[false,'Finish this chapter']],q:'Good writing is rewritten.'}
+  };
+  var MML='<math><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math>';
+  function esc(x){ return String(x).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  /* 中文逐字、英文逐词成为可移动的小块；空格留在块之间，换行照常 */
+  function toks(text,cls){
+    var out='', re=/[\u2e80-\u9fff\uff00-\uffef\u3000-\u303f\u201c\u2018][，。、；：！？）」』】》\u201d\u2019]?|[^\s\u2e80-\u9fff\uff00-\uffef\u3000-\u303f]+|\s+/g, m;
+    while((m=re.exec(text))){ out+=/^\s+$/.test(m[0])?m[0]:'<span class="tk'+(cls?' '+cls:'')+'">'+esc(m[0])+'</span>'; }
+    return out;
+  }
+  function mk(t){ return '<span class="tk mk">'+esc(t)+'</span>'; }
+  function build(){
+    var n=NOTE[root.lang==='en'?'en':'zh'], h='';
+    h+='<div class="b h">'+mk('# ')+toks(n.h)+'</div>';
+    h+='<div class="b p gap">'+n.p.map(function(x){ if(typeof x==='string') return toks(x);
+      if(x[0]==='wl') return mk('[[')+toks(x[1],'wl')+mk(']]');
+      return mk('$E=mc^2$')+'<span class="tk dx">'+MML+'</span>'; }).join('')+'</div>';
+    n.t.forEach(function(t,i){ h+='<div class="b t'+(t[0]?' done':'')+(i===0?' gap':'')+'">'+mk(t[0]?'- [x] ':'- [ ] ')+'<span class="tk dx cb'+(t[0]?' on':'')+'" role="checkbox" aria-checked="'+t[0]+'" tabindex="-1"></span>'+toks(t[1])+'</div>'; });
+    h+='<div class="b q gap">'+mk('> ')+toks(n.q)+'</div>';
+    box.innerHTML=h; built=true; fit();
+  }
+  /* 两种形态里较高的那个定下卡片高度，切换时页面不跳 */
+  function fit(){
+    box.getAnimations({subtree:true}).forEach(function(a){ a.cancel(); });
+    box.style.height=''; var keep=box.classList.contains('src');
+    box.classList.add('src'); var a=box.offsetHeight; box.classList.remove('src'); var b=box.offsetHeight;
+    box.classList.toggle('src',keep); box.style.height=Math.max(a,b)+'px';
+  }
+  function hiddenIn(el,toSrc){ return toSrc?el.classList.contains('dx'):el.classList.contains('mk'); }
+  function set(toSrc,animate){
+    if(toSrc===src&&animate) return;
+    src=toSrc; btn.setAttribute('aria-pressed',toSrc?'true':'false'); slide();
+    var els=[].slice.call(box.querySelectorAll('.tk')), first=new Map();
+    if(animate&&!still) els.forEach(function(e){ first.set(e,{r:e.getBoundingClientRect(),o:+getComputedStyle(e).opacity}); });
+    box.getAnimations({subtree:true}).forEach(function(a){ a.cancel(); });
+    box.classList.toggle('src',toSrc); tabs();
+    /* 刚被收起的片段停在它原来的位置淡出 */
+    els.forEach(function(e){ if(!hiddenIn(e,toSrc)) { e.style.left=e.style.top=''; return; } var f=first.get(e); if(f){ var pr=(e.offsetParent||box).getBoundingClientRect(); e.style.left=(f.r.left-pr.left)+'px'; e.style.top=(f.r.top-pr.top)+'px'; } });
+    if(!(animate&&!still)) return;
+    var blocks=[].slice.call(box.children);
+    els.forEach(function(e){
+      var f=first.get(e), l=e.getBoundingClientRect(), d=blocks.indexOf(e.closest('.b'))*STAG, o={duration:DUR,easing:EASE,delay:d,fill:'backwards'};
+      if(hiddenIn(e,toSrc)){ if(f.o>.01) e.animate([{opacity:f.o},{opacity:0}],{duration:DUR*.6,easing:'ease-out',fill:'backwards'}); return; }
+      var tr='translate('+(f.r.left-l.left)+'px,'+(f.r.top-l.top)+'px) scale('+(l.width?f.r.width/l.width:1)+','+(l.height?f.r.height/l.height:1)+')';
+      if(f.o<.01) e.animate([{opacity:0,transform:'translateY(3px) scale(.92)'},{opacity:1,transform:'none'}],{duration:DUR,easing:EASE,delay:d+DUR*.25,fill:'backwards'});
+      else e.animate([{opacity:f.o,transform:tr},{opacity:1,transform:'none'}],o);
+    });
+  }
+  /* F6 按钮里的「文档 / 源码」底块 */
+  function slide(){ btn.setAttribute('aria-label',btn.getAttribute('data-'+(root.lang==='en'?'en':'zh')+'-label')); var m=btn.querySelector('.m'), b=btn.querySelector(src?'.s':'.d'), i=m.querySelector('i'); i.style.width=b.offsetWidth+'px'; i.style.transform='translateX('+(b.offsetLeft-2)+'px)'; }
+  function tabs(){ box.querySelectorAll('.cb').forEach(function(c){ c.tabIndex=src?-1:0; }); }
+  box.addEventListener('keydown',function(e){ if((e.key===' '||e.key==='Enter')&&e.target.classList.contains('cb')){ e.preventDefault(); e.target.click(); } });
+  function stopAuto(){ auto=false; clearTimeout(autoT); }
+  btn.addEventListener('click',function(){ stopAuto(); set(!src,true); });
+  box.addEventListener('click',function(e){ var cb=e.target.closest('.cb'); if(!cb||src) return; stopAuto();
+    var row=cb.closest('.t'), on=!cb.classList.contains('on'); cb.classList.toggle('on',on); cb.setAttribute('aria-checked',on); row.classList.toggle('done',on); row.querySelector('.mk').textContent=on?'- [x] ':'- [ ] ';
+    if(on&&cb.animate&&!still) cb.animate([{transform:'scale(.8)'},{transform:'none'}],{duration:200,easing:EASE}); });
+  /* 自动演示：进入视口后停一下再变成排版形态；点过、滚走或减少动态效果时直接停在排版形态 */
+  var autoT=0;
+  if(still){ auto=false; src=false; }
+  function startAuto(){ if(!auto) return; autoT=setTimeout(function(){ if(auto){ auto=false; set(false,true); } },1100); }
+  function onLang(){ var keep=src; build(); box.classList.toggle('src',keep); fit(); tabs(); slide(); }
+  function init(){
+    build(); box.classList.toggle('src',src); fit(); tabs(); btn.setAttribute('aria-pressed',src?'true':'false'); slide();
+    if(!auto) return;
+    var io=new IntersectionObserver(function(es){ es.forEach(function(e){
+      if(e.isIntersecting&&e.intersectionRatio>=.5){ if(auto&&!autoT) startAuto(); }
+      else if(!e.isIntersecting&&auto&&autoT){ stopAuto(); set(false,false); }
+    }); },{threshold:[0,.5]});
+    io.observe(box);
+    addEventListener('scroll',function onS(){ if(scrollY>innerHeight*.6&&auto){ stopAuto(); set(false,false); } if(!auto) removeEventListener('scroll',onS); },{passive:true});
+  }
+  document.addEventListener('vellora:lang',function(){ if(built) onLang(); });
+  addEventListener('resize',function(){ if(built){ fit(); slide(); } });
+  if(document.fonts) document.fonts.ready.then(function(){ if(built){ fit(); slide(); } });
+  init();
 })();
 </script>
 </body>
