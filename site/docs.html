@@ -44,7 +44,6 @@
   --shadow-sm:0 1px 2px 0 rgba(0,0,0,.05),0 2px 8px 0 rgba(0,0,0,.08);
   --shadow-lg:0 4px 8px 0 rgba(0,0,0,.06),0 12px 28px -2px rgba(0,0,0,.08);
   --shadow-xl:0 2px 4px rgba(0,0,0,.04),0 24px 64px -12px rgba(0,0,0,.18);
-  --ease:cubic-bezier(.16,1,.3,1); --ease-pill:cubic-bezier(.34,1.3,.64,1);
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
   --serif:ui-serif,Georgia,"Times New Roman","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",serif;
   --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
@@ -84,7 +83,7 @@ header .bar{display:grid;grid-template-columns:268px minmax(0,1fr) auto;align-it
 .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:16px;letter-spacing:-.01em;padding-left:30px;height:64px;box-shadow:1px 0 0 var(--border)}
 .brand img{width:24px;height:24px;border-radius:6px}
 .brand .crumb{color:var(--faint);font-weight:400;font-size:14px}
-.sbtn-open{justify-self:start;margin-left:32px;display:flex;align-items:center;gap:10px;height:40px;width:min(320px,100%);padding:0 8px 0 12px;border:0;border-radius:10px;background:var(--hover);color:var(--faint);font:14px var(--sans);cursor:pointer;transition:background .15s}
+.sbtn-open{justify-self:start;margin-left:32px;display:flex;align-items:center;gap:10px;height:40px;width:min(320px,100%);padding:0 8px 0 12px;border:0;border-radius:10px;background:var(--hover);color:var(--faint);font:14px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
 .sbtn-open:hover{background:var(--pressed)}
 .sbtn-open svg{width:16px;height:16px}
 .sbtn-open .k{margin-left:auto;display:flex;gap:4px}
@@ -94,7 +93,7 @@ header nav.top .sep{width:1px;height:20px;background:var(--border);margin:0 8px}
 .tlink:hover{background:var(--hover)}
 .tlink.on{color:var(--ink)}
 .ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;
-  color:var(--text);font:400 14px/1 var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
+  color:var(--text);font:400 14px/1 var(--sans);cursor:pointer}
 .ghost:hover{background:var(--hover)}
 .ghost svg{width:18px;height:18px}
 .theme-btn{width:34px;padding:0;justify-content:center}
@@ -148,7 +147,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .content .gtitle small{display:block;font-size:14px;font-weight:400;color:var(--faint);margin-top:6px;letter-spacing:0}
 .feat{margin-top:44px}
 .feat h3{font-size:22px;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
-.feat h3 a.anchor{opacity:0;color:var(--faint);font-weight:400;font-size:18px;transition:opacity .15s}
+.feat h3 a.anchor{opacity:0;color:var(--faint);font-weight:400;font-size:18px;transition:opacity var(--d-snap) var(--e-out)}
 .feat:hover h3 a.anchor{opacity:1}
 .feat > p{font-size:16px;line-height:1.75;margin:14px 0 0}
 .feat > ul{font-size:15px;line-height:1.75;margin:10px 0 0;padding-left:1.3em;color:var(--muted)}
@@ -169,7 +168,7 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 
 /* 搜索弹窗（Ctrl K） */
 .sk{position:fixed;inset:0;z-index:50;display:none;align-items:flex-start;justify-content:center;padding-top:22vh;background:color-mix(in srgb,var(--bg) 40%,transparent);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
-.sk.on{display:flex;animation:fadein .15s}
+.sk.on{display:flex;animation:fadein var(--d-snap) var(--e-out)}
 @keyframes fadein{from{opacity:0}}
 .sk .box{width:min(640px,calc(100vw - 32px));max-height:min(560px,70vh);display:flex;flex-direction:column;background:var(--raised);border-radius:14px;box-shadow:0 0 0 1px var(--border-strong),var(--shadow-xl);overflow:hidden}
 .sk .in{flex:none;display:flex;align-items:center;gap:12px;height:60px;padding:0 14px 0 18px;box-shadow:0 1px 0 var(--border)}
@@ -526,7 +525,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .ltoast .x{width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
 .ltoast .x:hover{background:var(--hover)}
 .ltoast .x svg{width:14px;height:14px}
-.ltoast.out{animation:toastout .22s var(--e-out) forwards}
+.ltoast.out{animation:toastout var(--d-base) var(--e-out) forwards}
 @keyframes toastin{from{opacity:0;transform:translateY(10px) scale(.98)}}
 @keyframes toastout{to{opacity:0;transform:translateY(8px)}}
 @media (max-width:760px){.ltoast{left:12px;right:12px;bottom:12px}}
@@ -534,6 +533,8 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .demo .stage,[data-theme="dark"] .demo .stage{background:transparent;padding:24px}
 .demo .spec{box-shadow:0 -1px 0 var(--border)}
 [data-theme="dark"] .demo{background:#1a1a19}
+/* 本页其余可悬停的按钮与链接：悬停变色与共用按钮一致（120ms） */
+.tlink,aside.nav .gh,.ltoast .go,.ltoast .x,.sk .none .ask{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out)}
 /* ===== 共用动效：index.html 与 docs.html 两页保持完全一致，改一处要同步另一处 =====
    时长 5 档 + 缓动曲线取自 openclaudeui（cds-theme.css，MIT） */
 :root{--d-fast:60ms;--d-snap:120ms;--d-base:200ms;--d-sheet:300ms;--d-slow:450ms;
@@ -544,7 +545,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 /* 分段控件滑块 */
 .seg .thumb{transition:transform var(--d-base) var(--e-overshoot),width var(--d-base) var(--e-overshoot)}
 .seg button{transition:color var(--d-base) var(--e-out)}
-/* 浮现：opacity + 上移 10px，450ms */
+/* 小块内容浮现：opacity + 上移 6px（滚动浮现见各页 [data-reveal] / .feat.pre：上移 10px，450ms） */
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 /* 深浅切换：新主题从按钮处圆形展开（JS 里 600ms、--e-enter），旧画面不淡出 */
 ::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
@@ -1845,7 +1846,7 @@ function go(id){
   skClose(); var t=document.getElementById(id); if(!t) return;
   var g=t.closest('.grp').dataset.g; var gn=navEl.querySelector('.g[data-g="'+g+'"]'); if(gn) gn.classList.add('open');
   t.scrollIntoView({behavior:'smooth',block:'start'}); try{ history.replaceState(null,'','#'+id); }catch(x){}
-  t.animate&&t.animate([{background:'var(--ink-bg)'},{background:'transparent'}],{duration:1600,easing:'ease-out'});
+  t.animate&&t.animate([{background:'var(--ink-bg)'},{background:'transparent'}],{duration:1600,easing:'cubic-bezier(.165,.84,.44,1)'});
 }
 document.getElementById('sk-open').onclick=skOpen;
 skq.addEventListener('input',function(){ skSel=0; skRender(); });
