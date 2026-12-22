@@ -17,7 +17,7 @@ trim_trailing_whitespace = false
 [Makefile*]
 indent_style = tab
 
-[tests/{fixtures,golden}/**]
+[tests/fixtures/**]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset

@@ -1,10 +1,6 @@
 # Build output
 target/
 
-# Installer output
-installer/out/
-/releases/
-
 # Local logs
 *.log
 
@@ -26,27 +22,7 @@ qt-app/dist/
 qt-app/release/
 qt-app/debug/
 
-# Local Python tooling (aqtinstall)
-tools/py/
-
 # Local agent config and manual verification artifacts
 .codex/
-tests/manual-ui/
 tests/fixtures/performance/picture-*.png
 tests/fixtures/performance/large-image-*.png
-
-# Historical implementations and tools retained locally
-/app/
-/spikes/
-/installer/README-qt-preview.md
-/installer/build-installer.ps1
-/installer/build-qt-installer.ps1
-/installer/vellora-native.nsi
-/installer/vellora-qt.nsi
-/installer/assets/README.txt
-/installer/assets/README-QT.txt
-/tools/goldens/
-/tools/capture-window.ps1
-/tools/measure-process.ps1
-/tests/golden/legacy-rust-cases.txt
-/tests/golden/legacy-vitest-cases.txt

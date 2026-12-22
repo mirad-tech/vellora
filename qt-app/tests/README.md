@@ -85,8 +85,8 @@ instrumented sequence and production subset are described below.
 Markdown fixtures are copied and their SHA256s are recorded. The script invokes
 `tools/make-perf-images.ps1 -ImageSet All` to generate PNGs directly in the fresh
 `OutputDir/fixtures`, without reading ignored repository PNGs. The 81-picture
-variant uses 128x128 ARGB PNGs with seeds 2001..2081; it differs from historical
-local images. References, decoding, dimensions and encoded sizes are checked
+variant uses 128x128 ARGB PNGs with seeds 2001..2081. References, decoding,
+dimensions and encoded sizes are checked
 before sampling. `prepare-visible-production.ps1` generates and validates the
 same 81-picture variant in its own output directory. Metadata records this
 variant and actual file hashes.
@@ -101,10 +101,7 @@ Production runs verify owned window identity only. Reports retain Qt/OS/DPI,
 binary SHA256 and every raw sample. A failed start/forward is an error, not a memory result.
 
 For self-contained distribution build instructions, see
-[installer/README.md](../../installer/README.md). The old Rust RichEdit installer and its
-performance reports must not be described as Qt artifacts/results.
-
-
+[installer/README.md](../../installer/README.md).
 
 Further public-API assertions cover source outline UTF-16 offsets (duplicate body
 text, formatted/HTML/nested headings, emoji and CRLF), modal launch queue ordering,
