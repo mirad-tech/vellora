@@ -70,7 +70,3 @@ python installer/tests/test_release_policy.py
 ```
 
 该脚本拒绝连接已有生产实例，使用仅含系统目录的 PATH 检查应用本地 DLL 和平台插件，并检查生产版未启用测试钩子。它不运行安装器；真实安装、升级、卸载、文件关联和 Windows 输入法体验需分别验收。
-
-## 历史入口
-
-旧 Win32/Rich Edit 实现、实验目录和预览版安装流程仅保留在本地，由 `.gitignore` 排除，不参与当前 `package-qt.ps1` 发行流程。当前便携版的 `README.txt` 由打包脚本从 `assets/README-dist.txt` 生成。
