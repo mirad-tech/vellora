@@ -476,13 +476,13 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 .os-card .btn{height:38px;padding:0 16px;font-size:13px}
 .os-card .mine-tag{position:absolute;top:-11px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;font:500 11px/1 var(--sans);background:var(--primary);color:var(--primary-fg);white-space:nowrap}
 .dl.picked .os-card:not(.mine) .btn.primary{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
-.os-card.mine{transform:scale(1.03);z-index:1;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),var(--shadow-lg)}
+.os-card.mine{scale:1.03;z-index:1;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),var(--shadow-lg)}
 .os-card.mine .mine-tag{display:inline-flex}
 
 @media (max-width:860px){
   .kb{grid-template-columns:1fr}
   .dl{grid-template-columns:1fr;max-width:460px;margin-left:auto;margin-right:auto}
-  .os-card.mine{order:-1;transform:none}
+  .os-card.mine{order:-1;scale:none}
 }
 @media (max-width:760px){
   .cam{height:140vh}
@@ -493,8 +493,26 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
   .cam .window{transform:none!important}
     .cam .demo-hint{opacity:1}
   .js .bento .card.pre{opacity:1;transform:none}
-  .os-card.mine{transform:none}
+  .os-card.mine{scale:none}
 }
+
+/* 截图 / 下载：选一项显示一张（滑动底块 + 交叉淡入；无 JS 时仍是并排） */
+.pickbar{display:none;justify-content:center;margin-top:40px}
+.js .pickbar{display:flex}
+.seg button:focus-visible{box-shadow:0 0 0 1.5px var(--accent)}
+.js .shots{display:grid;grid-template-columns:1fr;max-width:880px;margin:28px auto 0}
+.js .shots figure,.js .dl .os-card{grid-area:1/1;opacity:0;visibility:hidden;
+  transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out),visibility 0s linear var(--d-sheet)}
+.js .shots figure.on,.js .dl .os-card.on{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+.js .shots figure{transform:scale(.985)}
+.js .shots figcaption{display:none}
+.js .dl{grid-template-columns:1fr;max-width:460px;margin:28px auto 0}
+.js .dl .os-card{transform:translateX(calc(var(--dir,1) * 24px))}
+.js .dl .os-card.out{transform:translateX(calc(var(--dir,1) * -24px))}
+.js .dl .os-card.mine{scale:none;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),var(--shadow-lg)}
+.js .dl.picked .os-card:not(.mine) .btn.primary{background:var(--primary);color:var(--primary-fg);box-shadow:none}
+.seg .dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--accent);margin-left:6px;vertical-align:2px}
+@media (prefers-reduced-motion:reduce){.js .shots figure,.js .dl .os-card{transform:none!important}}
 
 /* 所见即所得卡片：左边逐字打出，右边同步排版 */
 .duo .src .cur{display:inline-block;width:1.5px;height:1.1em;vertical-align:-2px;background:var(--accent);margin-left:1px;animation:blink 1.1s steps(1) infinite}
@@ -677,9 +695,10 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     <h2 data-reveal style="--d:.05s" data-zh="界面一览" data-en="Screenshots">界面一览</h2>
     <p class="sub" data-reveal style="--d:.1s" data-zh="跟随系统切换，也可以在设置里固定。" data-en="Follows your system, or pick one in Settings.">跟随系统切换，也可以在设置里固定。</p>
   </div>
-  <div class="shots">
-    <figure data-reveal><div class="window"><img class="zh" src="assets/shot-light-zh.jpg" alt="浅色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-light-en.jpg" alt="Light" width="1120" height="720" loading="lazy"></div><figcaption data-zh="浅色" data-en="Light">浅色</figcaption></figure>
-    <figure data-reveal style="--d:.08s"><div class="window"><img class="zh" src="assets/shot-dark-zh.jpg" alt="深色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-dark-en.jpg" alt="Dark" width="1120" height="720" loading="lazy"></div><figcaption data-zh="深色" data-en="Dark">深色</figcaption></figure>
+  <div class="pickbar" data-reveal><div class="seg" id="shotseg" role="tablist" aria-label="主题" data-zh-label="主题" data-en-label="Theme"><span class="thumb"></span><button type="button" role="tab" id="shot-t-light" aria-controls="shot-light" data-k="light" data-zh="浅色" data-en="Light">浅色</button><button type="button" role="tab" id="shot-t-dark" aria-controls="shot-dark" data-k="dark" data-zh="深色" data-en="Dark">深色</button></div></div>
+  <div class="shots" data-reveal>
+    <figure id="shot-light" role="tabpanel" aria-labelledby="shot-t-light" data-k="light"><div class="window"><img class="zh" src="assets/shot-light-zh.jpg" alt="浅色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-light-en.jpg" alt="Light" width="1120" height="720" loading="lazy"></div><figcaption data-zh="浅色" data-en="Light">浅色</figcaption></figure>
+    <figure id="shot-dark" role="tabpanel" aria-labelledby="shot-t-dark" data-k="dark"><div class="window"><img class="zh" src="assets/shot-dark-zh.jpg" alt="深色" width="1120" height="720" loading="lazy"><img class="en" src="assets/shot-dark-en.jpg" alt="Dark" width="1120" height="720" loading="lazy"></div><figcaption data-zh="深色" data-en="Dark">深色</figcaption></figure>
   </div>
 </div></section>
 
@@ -687,8 +706,9 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   <div class="head"><div class="eyebrow" data-reveal data-zh="下载" data-en="DOWNLOAD">下载</div>
   <h2 data-reveal data-zh="下载 Vellora" data-en="Download Vellora">下载 Vellora</h2>
   <p class="sub" data-reveal data-zh="免费、开源。请只从官方发布页下载。" data-en="Free and open source. Download only from the official releases page.">免费、开源。请只从官方发布页下载。</p></div>
+  <div class="pickbar" data-reveal><div class="seg" id="osseg" role="tablist" aria-label="系统" data-zh-label="系统" data-en-label="Platform"><span class="thumb"></span><button type="button" role="tab" id="os-t-win" aria-controls="os-win" data-k="win">Windows</button><button type="button" role="tab" id="os-t-mac" aria-controls="os-mac" data-k="mac">macOS</button><button type="button" role="tab" id="os-t-linux" aria-controls="os-linux" data-k="linux">Linux</button></div></div>
   <div class="dl" id="dl">
-    <div class="os-card" data-os="win"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 3.2 6.8 2.5v5H1.5zM7.6 2.4 14.5 1.5v6H7.6zM1.5 8.5h5.3v5L1.5 12.8zM7.6 8.5h6.9v6l-6.9-.9z"/></svg></div>
+    <div class="os-card" data-os="win" id="os-win" role="tabpanel" aria-labelledby="os-t-win"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 3.2 6.8 2.5v5H1.5zM7.6 2.4 14.5 1.5v6H7.6zM1.5 8.5h5.3v5L1.5 12.8zM7.6 8.5h6.9v6l-6.9-.9z"/></svg></div>
 
       <h3>Windows <span class="meta ver">0.6.1</span></h3>
       <ul>
@@ -701,7 +721,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
         <a class="btn soft" data-asset="-portable-x64\.zip$" href="https://github.com/mirad-tech/vellora/releases/download/v0.6.1/Vellora-0.6.1-portable-x64.zip" data-zh="便携版" data-en="Portable">便携版</a>
       </div>
     </div>
-    <div class="os-card" data-os="mac"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.2 8.5c0-1.6 1.3-2.4 1.4-2.5-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6s-1.3-.6-2.2-.6C4.4 4.7 3.3 5.4 2.7 6.5c-1.2 2.1-.3 5.2.9 6.9.6.8 1.2 1.7 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.9 2-1.7.6-.9.9-1.8.9-1.9 0 0-1.8-.7-1.8-3zM9.6 3.6c.5-.6.8-1.4.7-2.1-.7 0-1.5.5-2 1.1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-1.1z"/></svg></div>
+    <div class="os-card" data-os="mac" id="os-mac" role="tabpanel" aria-labelledby="os-t-mac"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.2 8.5c0-1.6 1.3-2.4 1.4-2.5-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6s-1.3-.6-2.2-.6C4.4 4.7 3.3 5.4 2.7 6.5c-1.2 2.1-.3 5.2.9 6.9.6.8 1.2 1.7 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.9 2-1.7.6-.9.9-1.8.9-1.9 0 0-1.8-.7-1.8-3zM9.6 3.6c.5-.6.8-1.4.7-2.1-.7 0-1.5.5-2 1.1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-1.1z"/></svg></div>
 
       <h3>macOS <span class="badge" data-zh="预览版" data-en="Preview">预览版</span> <span class="meta ver">0.6.1</span></h3>
       <ul>
@@ -713,7 +733,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
         <a class="btn primary" data-asset="-macos\.dmg$" href="https://github.com/mirad-tech/vellora/releases/download/v0.6.1/Vellora-0.6.1-macos.dmg" data-zh="下载 .dmg" data-en="Download .dmg">下载 .dmg</a>
       </div>
     </div>
-    <div class="os-card" data-os="linux"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8c-1.6 0-2.4 1.4-2.4 3.2 0 1.3-.6 2.1-1.4 3.4-.8 1.2-1.4 2.6-.9 3.9M8 1.8c1.6 0 2.4 1.4 2.4 3.2 0 1.3.6 2.1 1.4 3.4.8 1.2 1.4 2.6.9 3.9"/><path d="M3.3 12.3c.6 1.4 2.4 1.9 4.7 1.9s4.1-.5 4.7-1.9"/><circle cx="6.9" cy="5" r=".5" fill="currentColor"/><circle cx="9.1" cy="5" r=".5" fill="currentColor"/></svg></div>
+    <div class="os-card" data-os="linux" id="os-linux" role="tabpanel" aria-labelledby="os-t-linux"><span class="mine-tag" data-zh="你的系统" data-en="Your system">你的系统</span><div class="osico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8c-1.6 0-2.4 1.4-2.4 3.2 0 1.3-.6 2.1-1.4 3.4-.8 1.2-1.4 2.6-.9 3.9M8 1.8c1.6 0 2.4 1.4 2.4 3.2 0 1.3.6 2.1 1.4 3.4.8 1.2 1.4 2.6.9 3.9"/><path d="M3.3 12.3c.6 1.4 2.4 1.9 4.7 1.9s4.1-.5 4.7-1.9"/><circle cx="6.9" cy="5" r=".5" fill="currentColor"/><circle cx="9.1" cy="5" r=".5" fill="currentColor"/></svg></div>
 
       <h3>Linux <span class="meta ver">0.6.1</span></h3>
       <ul>
@@ -777,6 +797,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     return {select:select, btns:btns, relayout:function(){ var b=seg.querySelector('[aria-selected="true"],[aria-pressed="true"]'); if(b) select(b,false); }};
   }
 
+  window.vSegInit=segInit;
   // 语言
   var langSeg=segInit(document.getElementById('langseg'), function(b){ applyLang(b.dataset.lang); });
   function applyLang(l){
@@ -1017,15 +1038,48 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     io.observe(bento);
   }
 
-  /* ---------- 6. 下载：识别系统，对应卡片放大高亮 ---------- */
+  /* ---------- 6. 截图 / 下载：选一项显示一张 ---------- */
+  var segInit=window.vSegInit;
+  function picker(segId, panels, first){
+    var seg=document.getElementById(segId); if(!seg) return null;
+    var cur=null, order=[].map.call(seg.querySelectorAll('button'),function(b){return b.dataset.k;});
+    function show(k){
+      if(k===cur) return;
+      var dir = cur===null ? 1 : (order.indexOf(k) > order.indexOf(cur) ? 1 : -1);
+      panels.forEach(function(p){
+        var on=p.dataset.k===k;
+        p.style.setProperty('--dir', dir);
+        if(p.classList.contains('on') && !on) p.classList.add('out');
+        if(on){ p.classList.remove('out'); }
+        p.classList.toggle('on', on); p.inert=!on; p.setAttribute('aria-hidden', on?'false':'true');
+      });
+      cur=k;
+    }
+    var api=segInit(seg, function(b){ show(b.dataset.k); });
+    seg.setAttribute('aria-label', seg.getAttribute('data-'+(document.documentElement.lang==='en'?'en':'zh')+'-label'));
+    var b0=api.btns.filter(function(b){return b.dataset.k===first;})[0]||api.btns[0];
+    panels.forEach(function(p){ p.style.transition='none'; });
+    api.select(b0,false); show(b0.dataset.k);
+    requestAnimationFrame(function(){ requestAnimationFrame(function(){ panels.forEach(function(p){ p.style.transition=''; }); }); });
+    document.addEventListener('vellora:lang', function(e){ seg.setAttribute('aria-label', seg.getAttribute('data-'+e.detail+'-label')); requestAnimationFrame(api.relayout); });
+    window.addEventListener('resize', api.relayout);
+    return api;
+  }
+  var shotPanels=[].slice.call(document.querySelectorAll('.shots figure[data-k]'));
+  picker('shotseg', shotPanels, document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light');
+
   var dl=document.getElementById('dl');
   if(dl){
     var q=new URLSearchParams(location.search), ua=navigator.userAgent;
     var os=q.get('os')||(/Mac/.test(ua)&&!/iPhone|iPad/.test(ua)?'mac':(/Linux|X11/.test(ua)&&!/Android/.test(ua))?'linux':/Win/.test(ua)?'win':'');
-    if(os){
-      var mine=dl.querySelector('.os-card[data-os="'+os+'"]');
-      if(mine){ dl.classList.add('picked'); mine.classList.add('mine'); }
+    var cards=[].slice.call(dl.querySelectorAll('.os-card'));
+    cards.forEach(function(c){ c.dataset.k=c.dataset.os; });
+    var mine=os && dl.querySelector('.os-card[data-os="'+os+'"]');
+    if(mine){
+      dl.classList.add('picked'); mine.classList.add('mine');
+      var mb=document.getElementById('os-t-'+os); if(mb){ var d=document.createElement('span'); d.className='dot'; d.setAttribute('aria-hidden','true'); mb.appendChild(d); }
     }
+    picker('osseg', cards, mine?os:'win');
   }
 })();
 </script>
