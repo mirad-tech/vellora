@@ -302,18 +302,31 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
 .kb .key.on{color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong)}
 kbd{transition:transform var(--d-snap) var(--e-out),box-shadow var(--d-snap) var(--e-out),background .12s}
 kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-strong),inset 0 0 0 var(--border);background:var(--hover)}
-.mini{position:relative;border-radius:14px;overflow:hidden;background:var(--surface);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);height:300px;display:flex;flex-direction:column}
+.mini{position:relative;border-radius:14px;overflow:hidden;background:var(--surface);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);height:320px;display:flex;flex-direction:column}
 .mini .tb{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;box-shadow:0 1px 0 var(--border);font-size:12px;color:var(--faint);flex:none}
 .mini .tb .dots{display:flex;gap:6px}
 .mini .tb .dots i{width:9px;height:9px;border-radius:50%;background:var(--border-strong)}
 .mini .tb .mode{margin-left:auto;display:flex;padding:2px;border-radius:7px;background:var(--hover)}
 .mini .tb .mode span{padding:3px 8px;border-radius:5px;font-size:11px}
 .mini .tb .mode span.a{background:var(--raised);color:var(--text);box-shadow:0 0 0 .5px var(--border)}
+.mini .tb .fn{position:relative;display:inline-grid}
+.mini .tb .fn>span{grid-area:1/1;transition:opacity .25s var(--ease)}
+.mini .tb .fn .t2,.mini.s-tab .tb .fn .t1{opacity:0}
+.mini.s-tab .tb .fn .t2{opacity:1}
+.mini .col{flex:1;min-width:0;display:flex;flex-direction:column}
+.mini .col .page{flex:1}
+.mini .tabs{display:flex;gap:2px;height:30px;padding:0 8px;align-items:flex-end;box-shadow:0 1px 0 var(--border);flex:none;font-size:11.5px;color:var(--faint);overflow:hidden}
+.mini .tabs .tab{padding:5px 12px;border-radius:7px 7px 0 0;white-space:nowrap;transition:background .25s var(--ease),color .25s var(--ease)}
+.mini .tabs .t1,.mini.s-tab .tabs .t2{background:var(--raised);color:var(--text);box-shadow:0 0 0 1px var(--border)}
+.mini.s-tab .tabs .t1{background:transparent;color:var(--faint);box-shadow:none}
 .mini .body{position:relative;flex:1;display:flex;min-height:0}
 .mini .side{width:0;overflow:hidden;flex:none;transition:width var(--d-sheet) var(--e-out);box-shadow:1px 0 0 var(--border);background:color-mix(in srgb,var(--code) 40%,transparent)}
 .mini .side ul{list-style:none;margin:0;padding:12px 10px;width:150px;font-size:12px;color:var(--muted)}
-.mini .side li{padding:4px 8px;border-radius:6px;white-space:nowrap}
-.mini .side li.a{background:var(--hover);color:var(--text)}
+.mini .side li{padding:4px 8px 4px 22px;border-radius:6px;white-space:nowrap;transition:background .25s var(--ease),color .25s var(--ease)}
+.mini .side li.dir{padding-left:8px;color:var(--text);font-weight:600;margin-top:4px}
+.mini .side li.dir:first-child{margin-top:0}
+.mini .side li.t1,.mini.s-tab .side li.t2{background:var(--hover);color:var(--text)}
+.mini.s-tab .side li.t1{background:transparent;color:var(--muted)}
 .mini.s-side .side{width:150px}
 .mini .page{position:relative;flex:1;min-width:0}
 .mini .doc,.mini .src{position:absolute;inset:0;padding:22px 26px;transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
@@ -321,13 +334,17 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 .mini .doc p{margin:0 0 10px;font-size:14px;line-height:1.75;color:var(--text)}
 .mini .src{font:12.5px/1.9 var(--mono);color:var(--muted);white-space:pre-wrap;opacity:0;transform:translateY(4px);pointer-events:none}
 .mini .src .mk{color:var(--warm)}
+.mini .doc2{position:absolute;inset:0;padding:22px 26px;opacity:0;transform:translateX(8px);pointer-events:none;transition:opacity .3s var(--ease),transform .3s var(--ease)}
+.mini .doc2 h4{font-family:var(--serif);font-weight:400;font-size:22px;margin:0 0 10px}
+.mini .doc2 p{margin:0 0 10px;font-size:14px;line-height:1.75;color:var(--text)}
+.mini.s-tab .doc{opacity:0;transform:translateX(-8px)}
+.mini.s-tab .doc2{opacity:1;transform:none}
 .mini.s-source .doc{opacity:0;transform:translateY(-4px)}
 .mini.s-source .src{opacity:1;transform:none}
 .mini .w{border-radius:3px;transition:background .25s,font-weight .1s,box-shadow .25s}
-.mini.s-bold .w.sel,.mini.s-italic .w.sel,.mini.s-code .w.sel{background:var(--pressed)}
+.mini.s-bold .w.sel,.mini.s-italic .w.sel{background:var(--pressed)}
 .mini.s-bold .w.sel.fx{font-weight:700;background:transparent}
 .mini.s-italic .w.sel.fx{font-style:italic;font-family:var(--serif);background:transparent}
-.mini.s-code .w.sel.fx{font:12.5px var(--mono);background:var(--code);padding:1px 5px}
 .mini .w.hit{transition:background .2s}
 .mini.s-find .w.hit,.mini.s-replace .w.hit{background:var(--pressed)}
 .mini.s-find .w.hit.cur,.mini.s-replace .w.hit.cur{background:var(--primary);color:var(--primary-fg)}
@@ -462,7 +479,7 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
         <video class="layer" id="hero-video" muted loop playsinline preload="metadata" width="1120" height="720" aria-label="Vellora"></video>
       </div>
     </div>
-    <p class="demo-hint" data-zh="实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。" data-en="Vellora in action: add a task, switch to source, jump with the outline, search.">实拍 Vellora：添加待办、切换源码、用大纲跳转、搜索。</p>
+    <p class="demo-hint" data-zh="实拍 Vellora：从两个文件夹打开标签页、添加待办、切换源码、搜索。" data-en="Vellora in action: open tabs from two folders, add a task, switch to source, search.">实拍 Vellora：从两个文件夹打开标签页、添加待办、切换源码、搜索。</p>
   </div>
 </div>
 
@@ -510,18 +527,20 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
     <div class="keys" id="kb-keys">
       <button type="button" class="key" data-act="source"><span data-zh="切换文档 / 源码" data-en="Document / source">切换文档 / 源码</span><span><kbd>F6</kbd></span></button>
       <button type="button" class="key" data-act="find"><span data-zh="查找" data-en="Find">查找</span><span><kbd class="mod">Ctrl</kbd><kbd>F</kbd></span></button>
-      <button type="button" class="key" data-act="bold"><span data-zh="粗体" data-en="Bold">粗体</span><span><kbd class="mod">Ctrl</kbd><kbd>B</kbd></span></button>
+      <button type="button" class="key" data-act="tab"><span data-zh="下一个标签" data-en="Next tab">下一个标签</span><span><kbd class="mod">Ctrl</kbd><kbd>Tab</kbd></span></button>
       <button type="button" class="key" data-act="side"><span data-zh="侧边栏" data-en="Sidebar">侧边栏</span><span><kbd class="mod">Ctrl</kbd><kbd>\</kbd></span></button>
+      <button type="button" class="key" data-act="bold"><span data-zh="粗体" data-en="Bold">粗体</span><span><kbd class="mod">Ctrl</kbd><kbd>B</kbd></span></button>
       <button type="button" class="key" data-act="italic"><span data-zh="斜体" data-en="Italic">斜体</span><span><kbd class="mod">Ctrl</kbd><kbd>I</kbd></span></button>
-      <button type="button" class="key" data-act="code"><span data-zh="行内代码" data-en="Inline code">行内代码</span><span><kbd class="mod">Ctrl</kbd><kbd>E</kbd></span></button>
       <button type="button" class="key" data-act="replace"><span data-zh="替换" data-en="Replace">替换</span><span><kbd class="mod">Ctrl</kbd><kbd>H</kbd></span></button>
       <button type="button" class="key" data-act="settings"><span data-zh="设置" data-en="Settings">设置</span><span><kbd class="mod">Ctrl</kbd><kbd>,</kbd></span></button>
     </div>
     <div class="mini" id="kb-mini" aria-hidden="true">
-      <div class="tb"><span class="dots"><i></i><i></i><i></i></span><span data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span>
+      <div class="tb"><span class="dots"><i></i><i></i><i></i></span><span class="fn"><span class="t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span><span class="t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</span></span>
         <span class="mode"><span class="m-doc a" data-zh="文档" data-en="Doc">文档</span><span class="m-src" data-zh="源码" data-en="Source">源码</span></span></div>
       <div class="body">
-        <div class="side"><ul><li class="a" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</li><li data-zh="第三章.md" data-en="chapter-3.md">第三章.md</li><li data-zh="时间线.md" data-en="timeline.md">时间线.md</li><li data-zh="参考资料.md" data-en="sources.md">参考资料.md</li></ul></div>
+        <div class="side"><ul><li class="dir" data-zh="文稿" data-en="Writing">文稿</li><li class="t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</li><li class="t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</li><li class="dir" data-zh="博客" data-en="Blog">博客</li><li data-zh="年终总结.md" data-en="year-in-review.md">年终总结.md</li><li data-zh="草稿箱.md" data-en="drafts.md">草稿箱.md</li></ul></div>
+        <div class="col">
+        <div class="tabs"><span class="tab t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span><span class="tab t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</span><span class="tab" data-zh="年终总结.md" data-en="year-in-review.md">年终总结.md</span></div>
         <div class="page">
           <div class="doc zh-only"><h4>读书笔记</h4>
             <p>Vellora 把 <span class="w hit cur">Markdown</span> 排成<span class="w sel">干净的文档</span>，源码随时可以切换。</p>
@@ -529,6 +548,12 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
           <div class="doc en-only"><h4>Reading notes</h4>
             <p>Vellora turns <span class="w hit cur">Markdown</span> into a <span class="w sel">clean document</span>, with source one key away.</p>
             <p>Search for <span class="w hit">Markdown</span> to highlight every match, and replace in one step.</p></div>
+          <div class="doc2 zh-only"><h4>第三章 · 回到海边</h4>
+            <p>那年夏天，我们沿着海岸线走了三天。</p>
+            <p>傍晚的风把潮水推上来，又慢慢退回去。</p></div>
+          <div class="doc2 en-only"><h4>Chapter three · Back to the coast</h4>
+            <p>That summer we walked the coastline for three days.</p>
+            <p>In the evening the wind pushed the tide in, then let it slowly fall back.</p></div>
           <div class="src zh-only"><span class="mk">#</span> 读书笔记
 
 Vellora 把 Markdown 排成<span class="mk">**</span>干净的文档<span class="mk">**</span>，源码随时可以切换。
@@ -540,6 +565,7 @@ Vellora turns Markdown into a <span class="mk">**</span>clean document<span clas
 
 Search for Markdown to highlight every match, and replace in one step.</div>
           <div class="findbar"><div class="f"><span>Markdown</span><em>1 / 2</em></div><div class="f r"><span data-zh="Markdown 文档" data-en="Markdown docs">Markdown 文档</span><em data-zh="全部替换" data-en="Replace all">全部替换</em></div></div>
+        </div>
         </div>
         <div class="sheet"><div class="in"><b data-zh="设置" data-en="Settings">设置</b>
           <div class="row"><span data-zh="主题" data-en="Theme">主题</span><span data-zh="跟随系统" data-en="System">跟随系统</span></div>
@@ -821,7 +847,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
 
   /* ---------- 3. 快捷键：键帽依次按下，小窗口即时演示 ---------- */
   var mini=document.getElementById('kb-mini'), keyBtns=[].slice.call(document.querySelectorAll('#kb-keys .key'));
-  var STATES=['s-source','s-find','s-bold','s-side','s-italic','s-code','s-replace','s-settings'];
+  var STATES=['s-source','s-find','s-tab','s-side','s-bold','s-italic','s-replace','s-settings'];
   var kbTimers=[], kbIdx=0, kbAuto=true, kbVisible=false, kbCycle=null;
   function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; }
   function later(f,ms){ kbTimers.push(setTimeout(f,ms)); }
@@ -840,7 +866,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     later(function(){
       mini.classList.add('s-'+act);
       if(act==='source'){ mini.querySelector('.m-doc').classList.remove('a'); mini.querySelector('.m-src').classList.add('a'); }
-      if(act==='bold'||act==='italic'||act==='code') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
+      if(act==='bold'||act==='italic') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
     },at);
   }
   function kbNext(){ if(!kbAuto||!kbVisible) return; press(keyBtns[kbIdx%4]); kbIdx++; }
