@@ -160,6 +160,11 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .demo .spec .keys{display:inline-flex;flex-wrap:wrap;gap:4px 12px}
 .demo .spec .keys span{display:inline-flex;gap:3px;align-items:center}
 .demo .spec .try{color:var(--text)}
+.demo .spec .sim{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0 8px}
+.demo .spec .sim b{font-weight:500;color:var(--muted);margin-right:2px}
+.demo .spec .sim button{height:28px;padding:0 10px;border:0;border-radius:8px;background:var(--hover);color:var(--text);font:12.5px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out)}
+.demo .spec .sim button:hover{background:var(--pressed)}
+.demo .spec .sim button.on{background:var(--text);color:var(--bg)}
 .tag{display:inline-block;font:500 11.5px/1 var(--sans);padding:4px 8px;border-radius:999px;background:var(--ink-bg);color:var(--ink)}
 mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;border-radius:3px;padding:0 1px}
 .hidden-by-q{display:none!important}
@@ -308,10 +313,11 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .app .outline .row.cur{color:var(--a-text)}
 /* 文档区 */
 .app .page{position:relative;flex:1;min-width:0;overflow:auto;background:var(--a-surface);scrollbar-width:thin;scrollbar-color:var(--a-bs) transparent;user-select:text;-webkit-user-select:text}
-.app .md{max-width:var(--a-width);margin:0 auto;padding:28px 32px 48px;font-size:calc(16px*var(--a-scale));line-height:calc(28px*var(--a-scale));outline:none;caret-color:var(--a-text);transition:max-width .3s}
+.app .md{max-width:var(--a-width);margin:0 auto;padding:28px 32px 48px;font-size:calc(16px*var(--a-scale));line-height:calc(28px*var(--a-scale)*var(--a-lh,1));outline:none;caret-color:var(--a-text);transition:max-width .3s}
 .app .md > :first-child{margin-top:0}
 .app .md p,.app .md ul,.app .md ol,.app .md blockquote,.app .md .callout,.app .md .tbl,.app .md pre,.app .md .task{margin:16px 0 0}
-.app .md.indent p.b{text-indent:2em}
+.app .md.indent p.b.cjk{text-indent:2em}
+.app.noindent .md.indent p.b.cjk{text-indent:0}
 .app .md h1,.app .md h2,.app .md h3,.app .md h4{font-weight:600;margin:32px 0 0}
 .app .md h1{font-size:calc(30px*var(--a-scale));line-height:1.3}
 .app .md h2{font-size:calc(24px*var(--a-scale));line-height:1.3}
@@ -362,8 +368,42 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .app .md .img-off{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--a-muted);background:var(--a-code);border-radius:6px;padding:2px 8px;vertical-align:middle;line-height:22px}
 .app .md mark.hit{background:var(--a-hit);color:inherit;border-radius:2px}
 .app .md mark.hit.cur{background:var(--a-cur);color:#fff}
-.app .src{font:calc(14px*var(--a-scale))/calc(25.6px*var(--a-scale)) var(--a-mono);white-space:pre-wrap;max-width:var(--a-width);margin:0 auto;padding:28px 32px 48px;outline:none;color:var(--a-text)}
+.app .src{font:calc(14px*var(--a-scale))/calc(25.6px*var(--a-scale)) var(--a-mono);white-space:pre-wrap;tab-size:var(--a-tab,2);max-width:var(--a-width);margin:0 auto;padding:28px 32px 48px;outline:none;color:var(--a-text)}
 .app .src .m{color:var(--a-faint)}
+/* 源码视图：不换行时长行横向滚动 */
+.app.nowrap .src{white-space:pre;max-width:none;width:max-content;min-width:100%}
+/* 标签页：固定、全部标签、拖动 */
+.app .tab .pin{width:12px;height:12px;color:var(--a-muted);flex:none}
+.app .tab.pinned{padding-right:10px}
+.app .tab .pdot{width:7px;height:7px;border-radius:50%;background:var(--a-muted);flex:none}
+.app .tab.dragging{opacity:.45}
+.app .tab.dropl{box-shadow:inset 2px 0 0 var(--a-focus)}
+.app .tab.dropr{box-shadow:inset -2px 0 0 var(--a-focus)}
+.app .tabsbar .tlist{position:sticky;right:0;margin-left:auto;flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:var(--a-bg);color:var(--a-muted);cursor:pointer;box-shadow:-8px 0 8px var(--a-bg)}
+.app .tabsbar .tlist:hover{background:var(--a-hover);color:var(--a-text)}
+.app .tabsbar .tlist svg.i{width:14px;height:14px}
+.app .row.root.temp span{font-style:italic;font-weight:600}
+.app .pop .it.off{opacity:.4;pointer-events:none}
+.app .pop .sep{height:1px;background:var(--a-border);margin:4px 8px}
+.app .pop .it .ck{width:14px;flex:none;text-align:center}
+/* 公式编辑框 */
+.app .pop.mathed{padding:6px;border-radius:8px}
+.app .mathed textarea{display:block;width:100%;resize:none;border:0;outline:none;background:transparent;color:var(--a-text);font:13px/20px var(--a-mono);padding:4px 6px;overflow:auto}
+.app .mathed textarea:focus,.app .mathed textarea:focus-visible{box-shadow:none;outline:none}
+.app .mathed .pv{min-height:34px;margin-top:4px;padding:8px;font-size:16px;overflow:hidden;color:var(--a-text);border-radius:6px;background:var(--a-code)}
+.app .mathed .pv.err{color:var(--a-danger-text);font-size:13px}
+.app .mathed .pv.ph{color:var(--a-muted);font-size:13px}
+.app .md math{cursor:pointer}
+/* front matter 与原样保留的 HTML */
+.app .md table.fm{display:table;width:100%;table-layout:fixed}
+.app .md table.fm td.k{width:120px;font-weight:600}
+.app .md pre.fmraw{white-space:pre-wrap}
+.app .md .rawh{margin:16px 0 0;border-radius:8px;cursor:text}
+.app .md .rawh:hover{box-shadow:0 0 0 1px var(--a-border)}
+.app .md .rawh .rv > :first-child{margin-top:0}
+.app .md .rawh .rv{padding:4px 0}
+.app .md .rawh pre.rs{margin:0;white-space:pre-wrap;outline:none}
+.app .md .rawh .rv.muted{color:var(--a-muted)}
 /* 浮层：卡片 12px、对话框 16px */
 .app .pop{position:absolute;z-index:10;background:var(--a-popover);border-radius:12px;box-shadow:0 0 0 1px var(--a-border),var(--a-shadow),0 12px 32px -8px rgba(0,0,0,.18);padding:4px;font-size:13px;animation:apop .18s cubic-bezier(.165,.84,.44,1)}
 @keyframes apop{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
@@ -583,7 +623,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
   <main class="docs"><div class="content" id="content">
     <div class="crumbs" data-zh="Vellora 文档" data-en="Vellora docs">Vellora 文档</div>
     <h1 data-zh="功能文档" data-en="Features">功能文档</h1>
-    <p class="lead" data-zh="Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.5.1 真实界面复刻，配色和尺寸取自源码里的主题。" data-en="Every Vellora feature is here, and each section comes with a live demo you can use: rebuilt from the real 0.5.1 interface, with colours and sizes taken from the theme in the source.">Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.5.1 真实界面复刻，配色和尺寸取自源码里的主题。</p>
+    <p class="lead" data-zh="Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.6.1 真实界面复刻，配色和尺寸取自源码里的主题。" data-en="Every Vellora feature is here, and each section comes with a live demo you can use: rebuilt from the real 0.6.1 interface, with colours and sizes taken from the theme in the source.">Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.6.1 真实界面复刻，配色和尺寸取自源码里的主题。</p>
     <div class="metabar">
       <button type="button" class="chip" id="copy-link"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.6.6M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.6-.6"/></svg><span data-zh="复制链接" data-en="Copy link">复制链接</span></button>
       <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.5.1 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-18</span>
@@ -652,7 +692,8 @@ var I={
   keyboard:ic('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 16h8M10 13h4"/>'),
   refresh:ic('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>'),
   info:ic('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>'),
-  ext:ic('<path d="M7 17 17 7M7 7h10v10"/>')
+  ext:ic('<path d="M7 17 17 7M7 7h10v10"/>'),
+  pin:ic('<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>')
 };
 /* Callout 图标：Lucide info / lightbulb / message-square-warning / triangle-alert / octagon-alert（与 md/src/html.rs 相同） */
 var CALLOUT={
@@ -674,7 +715,7 @@ function tex2mml(tex){
       if(n==='sum') return '<mo>∑</mo>'; if(n==='int') return '<mo>∫</mo>'; if(n==='infty') return '<mi>∞</mi>';
       if(n==='frac'){ var a=atom(), b=atom(); return '<mfrac>'+a+b+'</mfrac>'; }
       if(n==='sqrt'){ return '<msqrt>'+atom()+'</msqrt>'; }
-      if(n==='cdot') return '<mo>⋅</mo>'; if(n==='pm') return '<mo>±</mo>'; if(n==='mp') return '<mo>∓</mo>'; if(n==='times') return '<mo>×</mo>'; if(n==='pi') return '<mi>π</mi>'; if(n==='alpha') return '<mi>α</mi>'; if(n==='leq') return '<mo>≤</mo>';
+      if(n==='cdot') return '<mo>⋅</mo>'; if(n==='pm') return '<mo>±</mo>'; if(n==='mp') return '<mo>∓</mo>'; if(n==='times') return '<mo>×</mo>'; if(n==='pi') return '<mi>π</mi>'; if(n==='alpha') return '<mi>α</mi>'; if(n==='leq'||n==='le') return '<mo>≤</mo>'; if(n==='geq'||n==='ge') return '<mo>≥</mo>'; if(n==='neq'||n==='ne') return '<mo>≠</mo>'; if(n==='approx') return '<mo>≈</mo>'; if(n==='beta') return '<mi>β</mi>'; if(n==='theta') return '<mi>θ</mi>'; if(n==='lambda') return '<mi>λ</mi>'; if(n==='to'||n==='rightarrow') return '<mo>→</mo>'; if(n==='cdots'||n==='ldots') return '<mo>…</mo>';
       return '<mi>'+esc(n)+'</mi>'; }
     i++;
     if(/[a-zA-Z]/.test(c)) return '<mi>'+c+'</mi>';
@@ -750,8 +791,34 @@ function inline(s,ctx){
   }
   return out;
 }
+function listHtml(items,ctx){
+  var p=0;
+  function list(d){ var tag=items[p].o?'ol':'ul', h='<'+tag+'>';
+    while(p<items.length&&items[p].d===d){ var it=items[p++]; h+='<li>'+inline(it.t,ctx); if(p<items.length&&items[p].d>d) h+=list(items[p].d); h+='</li>'; }
+    return h+'</'+tag+'>'; }
+  var out=''; while(p<items.length) out+=list(items[p].d); return out;
+}
+/* 原样保留的 HTML 块：只预览安全的部分 */
+function safeHtml(src){
+  var doc=new DOMParser().parseFromString('<body>'+src+'</body>','text/html'), b=doc.body;
+  b.querySelectorAll('script,style,iframe,object,embed,link,meta,form,input,button,textarea').forEach(function(x){ x.remove(); });
+  b.querySelectorAll('*').forEach(function(x){ [].slice.call(x.attributes).forEach(function(a){ if(/^on/i.test(a.name)||/^(src|srcset|href|style)$/i.test(a.name)) x.removeAttribute(a.name); }); });
+  b.querySelectorAll('img').forEach(function(x){ x.replaceWith(doc.createTextNode(x.getAttribute('alt')||'')); });
+  var empty=!b.textContent.trim();
+  return {html:empty?esc(siteLang()==='en'?'This content can’t be previewed. Switch to Source to view it.':'此内容无法预览，请切换源码查看。'):b.innerHTML,empty:empty};
+}
+/* 文件开头的 front matter：简单的「键: 值」排成表格，其他写法按原文显示 */
+function frontMatter(L){
+  if(L[0]!=='---') return null; var end=-1; for(var k=1;k<L.length;k++) if(L[k]==='---'){ end=k; break; } if(end<0) return null;
+  var lines=L.slice(1,end), rows=[], simple=lines.length>0;
+  lines.forEach(function(x){ var m=/^([A-Za-z_][\w-]*):[ ]+([^\[{|>&*!#].*)$/.exec(x); if(m) rows.push([m[1],m[2]]); else simple=false; });
+  var html=simple?'<table class="tbl fm"><tbody>'+rows.map(function(r){ return '<tr><td class="k">'+esc(r[0])+'</td><td>'+esc(r[1])+'</td></tr>'; }).join('')+'</tbody></table>'
+    :'<pre class="fmraw"><code>'+esc(L.slice(0,end+1).join('\n'))+'</code></pre>';
+  return {html:html,next:end+1};
+}
 function render(md,ctx){
-  var L=md.replace(/\r/g,'').split('\n'), html='', i=0;
+  var L=md.replace(/\r/g,'').split('\n'), html='', i=0, fm=frontMatter(L);
+  if(fm){ html+=fm.html; i=fm.next; }
   while(i<L.length){
     var l=L[i], m;
     if(!l.trim()){ i++; continue; }
@@ -767,8 +834,9 @@ function render(md,ctx){
         body.filter(function(x){return x.trim();}).map(function(x){return '<p>'+inline(x,ctx)+'</p>';}).join('')+'</div>'; continue; }
     if(/^>/.test(l)){ var q=[]; while(i<L.length&&/^>/.test(L[i])){ q.push(L[i].replace(/^> ?/,'')); i++; } html+='<blockquote><p>'+inline(q.join(' '),ctx)+'</p></blockquote>'; continue; }
     if(/^- \[[ xX]\] /.test(l)){ html+='<ul class="task">'; while(i<L.length&&(m=/^- \[([ xX])\] (.*)$/.exec(L[i]))){ html+='<li><span class="cb'+(m[1]===' '?'':' on')+'" contenteditable="false"></span><span>'+inline(m[2],ctx)+'</span></li>'; i++; } html+='</ul>'; continue; }
-    if(/^[-*] /.test(l)){ html+='<ul>'; while(i<L.length&&/^[-*] /.test(L[i])){ html+='<li>'+inline(L[i].slice(2),ctx)+'</li>'; i++; } html+='</ul>'; continue; }
-    if(/^\d+\. /.test(l)){ html+='<ol>'; while(i<L.length&&/^\d+\. /.test(L[i])){ html+='<li>'+inline(L[i].replace(/^\d+\. /,''),ctx)+'</li>'; i++; } html+='</ol>'; continue; }
+    if(/^([-*]|\d+\.) /.test(l)){ var items=[]; while(i<L.length&&(m=/^(\s*)([-*]|\d+\.) (.*)$/.exec(L[i]))&&!/^\s*- \[[ xX]\] /.test(L[i])){ items.push({d:m[1].length,o:/\d/.test(m[2]),t:m[3]}); i++; } html+=listHtml(items,ctx); continue; }
+    if(/^<(div|p|details|center|table|section|figure|h[1-6])\b/i.test(l)){ var hb=[]; while(i<L.length&&L[i].trim()){ hb.push(L[i]); i++; } var hs=hb.join('\n'), pv=safeHtml(hs);
+      html+='<div class="rawh" contenteditable="false" data-src="'+esc(hs)+'"><div class="rv'+(pv.empty?' muted':'')+'">'+pv.html+'</div></div>'; continue; }
     if(/^\|/.test(l)){ var rows=[]; while(i<L.length&&/^\|/.test(L[i])){ rows.push(L[i]); i++; }
       var cells=function(r){ return r.replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(function(c){return c.trim().replace(/\\\|/g,'|');}); };
       html+='<table class="tbl"><thead><tr>'+cells(rows[0]).map(function(c){return '<th>'+inline(c,ctx)+'</th>';}).join('')+'</tr></thead><tbody>'+
@@ -799,6 +867,17 @@ function inl(node){
   });
   return s.replace(/\u00a0/g,' ');
 }
+function listMd(n,ind){
+  var ord=n.tagName==='OL', k=0, out=[], last='  ';
+  [].forEach.call(n.children,function(c){
+    if(c.tagName==='UL'||c.tagName==='OL'){ out.push(listMd(c,ind+last)); return; }
+    var mark=ord?(++k)+'. ':'- '; last=' '.repeat(mark.length);
+    var cl=c.cloneNode(true); [].slice.call(cl.children).forEach(function(x){ if(x.tagName==='UL'||x.tagName==='OL') x.remove(); });
+    out.push(ind+mark+inl(cl).trim());
+    [].forEach.call(c.children,function(x){ if(x.tagName==='UL'||x.tagName==='OL') out.push(listMd(x,ind+last)); });
+  });
+  return out.join('\n');
+}
 function serialize(md){
   var out=[];
   md.childNodes.forEach(function(n){
@@ -807,8 +886,10 @@ function serialize(md){
     var t=n.tagName.toLowerCase();
     if(/^h[1-6]$/.test(t)) out.push('#'.repeat(+t[1])+' '+inl(n));
     else if(t==='ul'&&n.classList.contains('task')) out.push([].map.call(n.children,function(li){ var cb=li.querySelector('.cb'); var sp=li.querySelector('span:not(.cb)')||li; return '- ['+(cb&&cb.classList.contains('on')?'x':' ')+'] '+inl(sp); }).join('\n'));
-    else if(t==='ul') out.push([].map.call(n.children,function(li){return '- '+inl(li);}).join('\n'));
-    else if(t==='ol') out.push([].map.call(n.children,function(li,k){return (k+1)+'. '+inl(li);}).join('\n'));
+    else if(t==='ul'||t==='ol') out.push(listMd(n,''));
+    else if(t==='table'&&n.classList.contains('fm')) out.push('---\n'+[].map.call(n.querySelectorAll('tr'),function(tr){ return tr.children[0].textContent.trim()+': '+tr.children[1].textContent.trim(); }).join('\n')+'\n---');
+    else if(n.classList.contains('fmraw')) out.push(n.textContent);
+    else if(n.classList.contains('rawh')) out.push(n.dataset.src);
     else if(t==='blockquote') out.push('> '+inl(n));
     else if(n.classList.contains('callout')){ var k=n.dataset.k, ti=n.dataset.title; out.push(['> [!'+k+']'+(ti?' '+ti:'')].concat([].filter.call(n.children,function(c){return !c.classList.contains('ct');}).map(function(c){return '> '+inl(c);})).join('\n')); }
     else if(t==='table'){ var rows=[].map.call(n.querySelectorAll('tr'),function(tr){ return '| '+[].map.call(tr.children,function(c){return inl(c).replace(/\|/g,'\\|');}).join(' | ')+' |'; }); rows.splice(1,0,'|'+rows[0].split(' | ').map(function(){return '---';}).join('|')+'|'); out.push(rows.join('\n')); }
@@ -884,7 +965,7 @@ var GROUPS={FileAndWindow:['文件与窗口','Files and window'],Find:['查找',
 var SYSTEM=[['撤销','Undo','Ctrl+Z'],['重做','Redo','Ctrl+Y'],['复制 / 剪切 / 粘贴','Copy / cut / paste','Ctrl+C'],['全选','Select all','Ctrl+A'],['关闭面板或取消','Close panel or cancel','Esc'],['显示顶部栏','Show top bar','Alt']];
 function comboOf(e){
   var k=e.key; if(['Control','Shift','Alt','Meta'].indexOf(k)>=0) return null;
-  if(k===' ') k='Space'; else if(k==='Delete') k='Del'; else if(k==='Escape') k='Esc'; else if(k.length===1) k=k.toUpperCase();
+  if(k===' ') k='Space'; else if(k.indexOf('Arrow')===0) k=k.slice(5); else if(k==='Delete') k='Del'; else if(k==='Escape') k='Esc'; else if(k.length===1) k=k.toUpperCase();
   if(e.shiftKey && /^[!@#$%^&*()]$/.test(e.key)) k='1234567890'['!@#$%^&*()'.indexOf(e.key)];
   if(e.code&&/^Digit\d$/.test(e.code)) k=e.code.slice(5);
   if(e.code==='Backslash') k='\\'; if(e.code==='Comma') k=',';
@@ -901,7 +982,7 @@ function App(host,opt){
   this.host=host; this.o=opt||{}; instances.push(this);
   this.lang=this.o.lang||siteLang(); this.langMode='system';
   this.themeMode='system';
-  this.s={scale:'std',width:'std',autosave:'pause',pause:3,external:'ask',view:'doc',openTarget:'current',trash:true,netImages:false,autoHide:false,reopen:false,checkStartup:false};
+  this.s={scale:'std',width:'std',lineSpacing:'std',cjkIndent:true,autosave:'pause',pause:3,external:'ask',view:'doc',openTarget:'current',trash:true,confirmMove:true,tabWidth:2,srcWrap:true,paper:'A4',margin:'std',pngScale:2,embedImages:true,printLight:true,netImages:false,autoHide:false,reopen:false,checkStartup:false};
   this.keys={}; var self=this; ACTIONS.forEach(function(a){ self.keys[a[1]]=a[4]; });
   this.build();
 }
@@ -912,8 +993,8 @@ App.prototype.build=function(){
   if(o.extraNotes) this.notes=this.notes.concat(o.extraNotes(this.lang));
   this.folders=o.folders?o.folders(this.lang):[];
   /* 侧边栏可放多个文件夹：docs 之外，侧边栏打开的演示再放一个「博客」 */
-  this.roots=[{name:'docs',collapsed:false}];
-  if(o.roots!==false&&(o.side||o.roots)){ var bl=this.lang==='en'?'Blog':'博客'; this.roots.push({name:bl,collapsed:false}); this.notes=this.notes.concat(blogNotes(this.lang).map(function(n){ n.root=bl; return n; })); }
+  this.roots=[{name:'docs',collapsed:false,main:true}];
+  if(o.roots!==false&&(o.side||o.roots)&&!o.oneRoot){ var bl=this.lang==='en'?'Blog':'博客'; this.roots.push({name:bl,collapsed:false}); this.notes=this.notes.concat(blogNotes(this.lang).map(function(n){ n.root=bl; return n; })); }
   this.tabs=[]; this.closed=[];
   this.cur=null; this.mode='doc'; this.dirty=false;
   this.host.innerHTML='';
@@ -947,6 +1028,11 @@ App.prototype.toolbarHtml=function(){
 App.prototype.applyReading=function(){
   var sc={small:.875,std:1,large:1.125,larger:1.25}[this.s.scale], w={narrow:680,std:800,wide:960}[this.s.width];
   this.app.style.setProperty('--a-scale',sc); this.app.style.setProperty('--a-width',w+'px');
+  /* 行距：紧凑 24 px、标准 28 px、宽松 32 px（16 px 字号时，app_settings.cpp） */
+  this.app.style.setProperty('--a-lh',{compact:24/28,std:1,relaxed:32/28}[this.s.lineSpacing]);
+  this.app.style.setProperty('--a-tab',this.s.tabWidth);
+  this.app.classList.toggle('nowrap',!this.s.srcWrap);
+  this.app.classList.toggle('noindent',!this.s.cjkIndent);
 };
 App.prototype.note=function(n){ for(var i=0;i<this.notes.length;i++) if(this.notes[i].name.toLowerCase()===String(n).toLowerCase()) return this.notes[i]; return null; };
 App.prototype.ctx=function(){ var self=this; return {exists:function(n){ return !!self.note(n); }}; };
@@ -961,52 +1047,147 @@ App.prototype.updateTitle=function(){
   var t=this.t.bind(this), fn=this.tb.querySelector('.fn'), st=this.tb.querySelector('.st'), rf=this.tb.querySelector('.rf');
   fn.textContent=this.cur?this.cur.name+'.md':t('未打开文件','No file open');
   if(this.status==='saving') st.textContent=t('正在保存','Saving…');
-  else if(this.status==='saved') st.textContent=t('已保存','Saved');
-  else if(this.dirty) st.textContent='● '+t('有未保存更改','Unsaved changes');
   else if(this.status&&this.status.text) st.textContent=this.status.text;
+  else if(this.dirty&&this.cur&&this.cur._paused) st.textContent=t('文件已被删除或移动，自动保存已暂停','File deleted or moved. Auto-save paused');
+  else if(this.status==='saved') st.textContent=t('已保存','Saved');
+  else if(!this.cur) st.textContent=t('未打开文件','No file open');
+  else if(this.dirty) st.textContent='● '+t('有未保存更改','Unsaved changes');
   else st.textContent=t('Markdown 文档','Markdown document');
   var refs=this.cur?this.refsTo(this.cur.name).reduce(function(a,b){return a+b.count;},0):0;
   rf.innerHTML=refs?' &nbsp;•&nbsp; <span class="refs" title="'+t('查看反向链接','Show backlinks')+'">'+(this.lang==='en'?refs+(refs>1?' links':' link'):refs+' 处引用')+'</span>':'';
   var sv=this.tb.querySelector('.save'); sv.disabled=!this.dirty; sv.classList.toggle('dirty',this.dirty);
   this.renderTabs();
 };
+App.prototype.fail=function(text){ var self=this; this.status={text:text}; this.updateTitle(); clearTimeout(this.failT); this.failT=setTimeout(function(){ if(self.status&&self.status.text===text){ self.status=null; self.updateTitle(); } },4000); };
+App.prototype.segSync=function(){ var m=this.mode; this.tb.querySelectorAll('.aseg button').forEach(function(b){ b.classList.toggle('on',b.dataset.m===m); }); };
 App.prototype.open=function(name,first,newTab){
   var n=this.note(name); if(!n) return;
   this.closePops(); this.closeFind();
-  /* 已经开着就切过去；否则 Ctrl+点击开新标签，普通点击在当前标签打开 */
+  var at=this.tabs.indexOf(this.cur), prev=this.cur;
+  /* 已经开着就切过去；Ctrl+点击、固定的标签或设置为新标签时开新标签，否则在当前标签打开 */
   if(this.tabs.indexOf(n)<0){
-    var at=this.tabs.indexOf(this.cur);
-    if(newTab||at<0||this.s.openTarget==='newTab') this.tabs.splice(at<0?this.tabs.length:at+1,0,n); else this.tabs[at]=n;
+    if(newTab||at<0||this.s.openTarget==='newTab'||(prev&&prev._pinned)) this.tabs.splice(at<0?this.tabs.length:at+1,0,n);
+    else {
+      this.tabs[at]=n;
+      /* 同一个标签里换了文档：记进这个标签自己的后退记录（最多 50 条） */
+      var h=prev._hist||{back:[],fwd:[]}; delete prev._hist; h.back.push(prev); if(h.back.length>50) h.back.shift(); h.fwd=[]; n._hist=h;
+    }
   }
   /* 每个标签各自记着有没有未保存的更改 */
   if(this.cur&&this.cur!==n) this.cur._dirty=this.dirty;
   this.cur=n; this.dirty=!!n._dirty; this.status=null;
   if(!this.dirty) n._saved=n.md;
   if(this.settingsOpen) this.closeSettings();
+  /* 默认查看方式：文档、源码，或记住上次 */
+  if(!first){ var want=this.s.view==='src'?'src':this.s.view==='doc'?'doc':this.mode; if(want!==this.mode){ this.mode=want; this.segSync(); } }
   this.renderDoc();
   this.updateTitle(); this.renderSide();
   this.page.scrollTop=0;
+};
+/* 后退 / 前进：每个标签各有一份记录 */
+App.prototype.goHist=function(d){
+  var self=this, t=this.t.bind(this), cur=this.cur; if(!cur||!cur._hist) return true;
+  var h=cur._hist, from=d<0?h.back:h.fwd, to=d<0?h.fwd:h.back;
+  while(from.length&&this.notes.indexOf(from[from.length-1])<0) from.pop();
+  if(!from.length) return true;
+  var target=from[from.length-1];
+  if(this.tabs.indexOf(target)>=0){ from.pop(); this.open(target.name); return true; }
+  function go(){ from.pop(); to.push(cur); var at=self.tabs.indexOf(cur); cur._dirty=false; delete cur._hist; self.tabs[at]=target; target._hist=h; self.dirty=false; self.cur=null; self.open(target.name); }
+  if(this.dirty){
+    this.syncFromDoc();
+    if(this.s.autosave!=='off'){ this.commitSave(); go(); return true; }
+    this.dialog(t('未保存更改','Unsaved Changes'),t('当前文档有未保存更改。切换前要保存吗？','This document has unsaved changes. Save before switching?'),[
+      {label:t('继续编辑','Keep Editing')},
+      {label:t('放弃更改','Discard Changes'),run:function(){ cur.md=cur._saved!=null?cur._saved:cur.md; self.dirty=false; go(); }},
+      {label:t('保存并切换','Save and Switch'),primary:true,run:function(){ self.commitSave(); go(); }}]);
+    return true;
+  }
+  go(); return true;
 };
 App.prototype.renderTabs=function(){
   var self=this, t=this.t.bind(this), bar=this.tabsEl; if(!bar) return;
   bar.innerHTML='';
   this.tabs.forEach(function(n){
-    var on=n===self.cur, d=on?self.dirty:!!n._dirty;
-    var tab=el('<div class="tab'+(on?' on':'')+(d?' dirty':'')+'" role="tab" aria-selected="'+on+'" title="'+esc(n.root?n.root+'/':'docs/')+esc(n.folder?n.folder+'/':'')+esc(n.name)+'.md"><span>'+esc(n.name)+'.md</span><button class="tx" title="'+t('关闭标签','Close Tab')+'">'+I.x+'</button></div>');
-    tab.onmousedown=function(e){ if(e.button===1){ e.preventDefault(); self.closeTab(n); } };
+    var on=n===self.cur, d=on?self.dirty:!!n._dirty, pin=!!n._pinned;
+    var tab=el('<div class="tab'+(on?' on':'')+(d?' dirty':'')+(pin?' pinned':'')+'" draggable="true" role="tab" aria-selected="'+on+'" title="'+esc(n.root?n.root+'/':'docs/')+esc(n.folder?n.folder+'/':'')+esc(n.name)+'.md">'+(pin?I.pin.replace('class="i"','class="i pin"'):'')+'<span>'+esc(n.name)+'.md</span>'+(pin?(d?'<span class="pdot"></span>':''):'<button class="tx" title="'+t('关闭标签','Close Tab')+'">'+I.x+'</button>')+'</div>');
+    tab.onmousedown=function(e){ if(e.button===1){ e.preventDefault(); if(!n._pinned) self.closeTab(n); } };
     tab.onclick=function(e){ if(e.target.closest('.tx')){ self.closeTab(n); return; } if(n!==self.cur) self.switchTo(n.name); };
+    tab.oncontextmenu=function(e){ e.preventDefault(); self.tabMenu(e,n); };
+    /* 拖动排序：固定的标签始终排在最前 */
+    tab.addEventListener('dragstart',function(e){ self.tabDrag=n; tab.classList.add('dragging'); e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text/plain',n.name); });
+    tab.addEventListener('dragend',function(){ self.tabDrag=null; self.renderTabs(); });
+    tab.addEventListener('dragover',function(e){ if(!self.tabDrag||self.tabDrag===n) return; e.preventDefault(); var r=tab.getBoundingClientRect(), after=e.clientX>r.left+r.width/2; tab.classList.toggle('dropl',!after); tab.classList.toggle('dropr',after); });
+    tab.addEventListener('dragleave',function(){ tab.classList.remove('dropl','dropr'); });
+    tab.addEventListener('drop',function(e){ e.preventDefault(); var m=self.tabDrag; if(!m||m===n) return; var r=tab.getBoundingClientRect(), after=e.clientX>r.left+r.width/2;
+      self.tabs.splice(self.tabs.indexOf(m),1); var to=self.tabs.indexOf(n)+(after?1:0), pins=self.tabs.filter(function(x){return x._pinned;}).length;
+      to=m._pinned?Math.min(to,pins):Math.max(to,pins); self.tabs.splice(to,0,m); self.tabDrag=null; self.renderTabs(); });
     bar.appendChild(tab);
   });
+  if(this.tabs.length){ var lb=el('<button class="tlist" title="'+t('全部标签','All Tabs')+'">'+I.chevD+'</button>'); lb.onclick=function(){ self.tabList(lb); }; bar.appendChild(lb); }
   var on=bar.querySelector('.tab.on'); if(on&&on.scrollIntoView) on.scrollIntoView({block:'nearest',inline:'nearest'});
 };
-App.prototype.closeTab=function(n){
-  var self=this, i=this.tabs.indexOf(n); if(i<0) return;
+/* 通用菜单：[文字, 提示, 动作, 不可用, 悬停说明]，null 是分隔线 */
+App.prototype.menu=function(x,y,items,width){
+  var self=this; this.closePops();
+  var ar=this.app.getBoundingClientRect(), pop=el('<div class="pop" role="menu" style="min-width:'+(width||150)+'px"></div>');
+  items.forEach(function(it){
+    if(!it){ pop.appendChild(el('<div class="sep"></div>')); return; }
+    var d=el('<div class="it'+(it[3]?' off':'')+'" role="menuitem"'+(it[4]?' title="'+esc(it[4])+'"':'')+'>'+it[0]+(it[1]?'<small>'+esc(it[1])+'</small>':'')+'</div>');
+    d.onclick=function(){ self.closePops(); if(it[2]) it[2](); }; pop.appendChild(d); });
+  this.app.appendChild(pop);
+  var w=pop.offsetWidth, h=pop.offsetHeight, left=x-ar.left, top=y-ar.top;
+  pop.style.left=Math.max(8,Math.min(left,ar.width-w-8))+'px'; pop.style.top=Math.max(8,Math.min(top,ar.height-h-8))+'px';
+  setTimeout(function(){ document.addEventListener('mousedown',function hdl(ev){ if(!pop.contains(ev.target)) pop.remove(); document.removeEventListener('mousedown',hdl); }); });
+  return pop;
+};
+App.prototype.tabMenu=function(e,n){
+  var self=this, t=this.t.bind(this), i=this.tabs.indexOf(n), en=this.lang==='en';
+  function unpinned(keep){ return self.tabs.filter(function(x,k){ return !x._pinned&&keep(x,k); }); }
+  this.menu(e.clientX,e.clientY,[
+    [n._pinned?t('取消固定','Unpin'):t('固定标签','Pin Tab'),'',function(){ self.setPinned(n,!n._pinned); }],
+    null,
+    [en?'Close':'关闭',this.keys.closeTab,function(){ self.closeTab(n); },n._pinned],
+    [t('关闭其他标签','Close Other Tabs'),'',function(){ self.closeTabs(unpinned(function(x){ return x!==n; })); }],
+    [t('关闭右侧标签','Close Tabs to the Right'),'',function(){ self.closeTabs(unpinned(function(x,k){ return k>i; })); },i>=this.tabs.length-1],
+    [t('关闭已保存的标签','Close Saved Tabs'),'',function(){ self.closeTabs(unpinned(function(x){ return !(x===self.cur?self.dirty:x._dirty); })); }],
+    null,
+    [t('重新打开关闭的标签','Reopen Closed Tab'),this.keys.reopenTab,function(){ self.reopenTab(); },!this.closed.some(function(x){ return self.notes.indexOf(x)>=0; })],
+    null,
+    [t('复制路径','Copy Path'),'',function(){ self.copyPath(n); }],
+    [t('在侧边栏显示','Reveal in Sidebar'),this.keys.revealFile,function(){ self.reveal(n); }]
+  ],200);
+};
+App.prototype.setPinned=function(n,pin){
+  /* 固定的标签按固定的先后排在最前 */
+  n._pinned=pin; this.tabs.splice(this.tabs.indexOf(n),1);
+  var pins=this.tabs.filter(function(x){ return x._pinned; }).length; this.tabs.splice(pins,0,n); this.renderTabs();
+};
+App.prototype.tabList=function(btn){
+  var self=this, r=btn.getBoundingClientRect();
+  var pop=this.menu(r.right,r.bottom+4,this.tabs.map(function(n){ var d=n===self.cur?self.dirty:n._dirty;
+    return ['<span class="ck">'+(n===self.cur?'✓':'')+'</span>'+(d?'● ':'')+esc(n.name)+'.md','',function(){ self.switchTo(n.name); }]; }),180);
+  var ar=this.app.getBoundingClientRect(); pop.style.left=Math.max(8,r.right-ar.left-pop.offsetWidth)+'px';
+};
+App.prototype.copyPath=function(n){ var p=(n.root||'docs')+'/'+(n.folder?n.folder+'/':'')+n.name+'.md'; try{ navigator.clipboard.writeText(p); }catch(e){} this.toast((this.lang==='en'?'Copied: ':'已复制：')+p); };
+App.prototype.reveal=function(n){
+  if(!n) return true; var self=this; this.toggleSide(true); this.sideTab='files';
+  this.roots.forEach(function(r){ if(n.root?r.name===n.root:r.main) r.collapsed=false; });
+  if(n.folder) this.folders.forEach(function(f){ if(f.name===n.folder) f.collapsed=false; });
+  this.renderSide();
+  var row=[].filter.call(this.side.querySelectorAll('.row'),function(x){ return x._note===n; })[0];
+  if(row){ row.scrollIntoView({block:'nearest'}); row.focus({preventScroll:true}); this.focusRow=row; if(row.animate) row.animate([{background:'var(--a-pressed)'},{background:'transparent'}],{duration:1200,easing:'cubic-bezier(.165,.84,.44,1)'}); }
+  return true;
+};
+App.prototype.closeTab=function(n,done){
+  var self=this, i=this.tabs.indexOf(n); if(i<0){ if(done) done(); return; }
   function rm(){
-    self.tabs.splice(i,1); self.closed.push(n);
-    if(n!==self.cur){ self.renderTabs(); return; }
-    var next=self.tabs[Math.min(i,self.tabs.length-1)];
-    if(next){ self.cur=null; self.open(next.name); return; }
-    self.cur=null; self.dirty=false; self.closeFind(); self.page.innerHTML=''; self.md=null; self.updateTitle(); self.renderSide();
+    i=self.tabs.indexOf(n); self.tabs.splice(i,1); self.closed.push(n); delete n._hist; n._pinned=false;
+    if(n===self.cur){
+      var next=self.tabs[Math.min(i,self.tabs.length-1)];
+      if(next){ self.cur=null; self.open(next.name); }
+      else { self.cur=null; self.dirty=false; self.closeFind(); self.page.innerHTML=''; self.md=null; self.updateTitle(); self.renderSide(); }
+    } else self.renderTabs();
+    if(done) done();
   }
   /* 有未保存更改的标签先切过去再问（与 0.6.1 一致）；自动保存开着时直接保存 */
   if(n!==this.cur&&n._dirty){ this.open(n.name); }
@@ -1016,14 +1197,15 @@ App.prototype.closeTab=function(n){
       this.dialog(t('未保存更改','Unsaved Changes'),t('当前文档有未保存更改。关闭前要保存吗？','The current document has unsaved changes. Save before closing?'),[
         {label:t('继续编辑','Keep Editing')},
         {label:t('不保存','Don’t Save'),run:function(){ self.dirty=false; n._dirty=false; n.md=n._saved!=null?n._saved:n.md; rm(); }},
-        {label:t('保存并关闭','Save and Close'),primary:true,run:function(){ self.dirty=false; n._dirty=false; rm(); }}]);
+        {label:t('保存并关闭','Save and Close'),primary:true,run:function(){ self.dirty=false; n._dirty=false; n._saved=n.md; rm(); }}]);
       return;
     }
-    this.dirty=false;
+    this.dirty=false; n._saved=n.md;
   }
   n._dirty=false;
   rm();
 };
+App.prototype.closeTabs=function(list){ var self=this; (function next(){ var n=list.shift(); if(n) self.closeTab(n,next); })(); };
 App.prototype.stepTab=function(d){ if(this.tabs.length<2) return true; var i=this.tabs.indexOf(this.cur); this.switchTo(this.tabs[(i+d+this.tabs.length)%this.tabs.length].name); return true; };
 App.prototype.reopenTab=function(){ while(this.closed.length){ var n=this.closed.pop(); if(this.notes.indexOf(n)>=0){ this.open(n.name,false,true); return true; } } return true; };
 App.prototype.renderDoc=function(){
@@ -1056,31 +1238,108 @@ App.prototype.setMode=function(m){
 App.prototype.markDirty=function(){
   var self=this; this.dirty=true; this.status=null; this.updateTitle(); this.renderSideOutline&&this.renderSide();
   clearTimeout(this.saveT);
-  if(this.s.autosave==='pause') this.saveT=setTimeout(function(){ self.save(); },this.s.pause*1000);
+  if(this.s.autosave==='pause') this.saveT=setTimeout(function(){ self.save(true); },this.s.pause*1000);
 };
-App.prototype.save=function(){
-  var self=this; if(!this.dirty) return; this.syncFromDoc(); this.dirty=false; if(this.cur) this.cur._saved=this.cur.md; this.status='saving'; this.updateTitle();
+App.prototype.save=function(auto){
+  if(!this.dirty||!this.cur) return; var n=this.cur; this.syncFromDoc();
+  /* 文件被删除或移走：自动保存暂停，手动保存时问怎么办 */
+  if(n._missing){ if(auto){ n._paused=true; this.updateTitle(); return; } this.missingDialog(); return; }
+  if(n._conflict){ this.conflictDialog(); return; }
+  this.commitSave();
+};
+App.prototype.commitSave=function(){
+  var self=this; if(!this.cur) return; this.syncFromDoc(); this.dirty=false; this.cur._dirty=false; this.cur._saved=this.cur.md; this.cur._paused=false; this.status='saving'; this.updateTitle();
   setTimeout(function(){ self.status='saved'; self.updateTitle(); setTimeout(function(){ if(self.status==='saved'){ self.status=null; self.updateTitle(); } },2500); },320);
+};
+App.prototype.reloadFromDisk=function(){
+  var n=this.cur; if(!n||n._disk==null) return; clearTimeout(this.saveT);
+  n.md=n._disk; n._saved=n.md; n._disk=null; n._conflict=false; this.dirty=false; n._dirty=false; this.status=null;
+  var st=this.page.scrollTop; this.renderDoc(); this.page.scrollTop=st; this.updateTitle(); this.renderSide();
+};
+/* 演示：另一个程序改了当前文件 */
+App.prototype.simExternalEdit=function(){
+  var self=this, t=this.t.bind(this), n=this.cur, en=this.lang==='en';
+  if(!n||n._missing){ this.toast(t('先在侧边栏打开一篇笔记。','Open a note from the sidebar first.')); return; }
+  this.syncFromDoc(); this.closePops();
+  var base=n._disk!=null?n._disk:(n._saved!=null?n._saved:n.md);
+  n._disk=base.replace(/\n*$/,'\n\n')+t('另一个程序在 '+new Date().toTimeString().slice(0,5)+' 加上了这一段。','Another program added this paragraph at '+new Date().toTimeString().slice(0,5)+'.')+'\n';
+  if(!this.dirty&&this.s.external==='reload'){ this.reloadFromDisk(); return; }
+  var file=n.name+'.md', dirty=this.dirty;
+  var msg=dirty?(en?'"'+file+'" was changed by another program.\n\nYou have unsaved changes. Reloading will discard them.':'“'+file+'”已被其他程序修改。\n\n你还有未保存的更改，重新加载会丢失这些更改。')
+    :(en?'"'+file+'" was changed by another program. Reload it?':'“'+file+'”已被其他程序修改。要重新加载吗？');
+  this.dialog(t('文件已在别处修改','File Changed Elsewhere'),msg,[
+    {label:t('保留当前内容','Keep Current Version'),run:function(){ n._conflict=true; }},
+    {label:dirty?t('放弃更改并重新加载','Discard Changes and Reload'):t('重新加载','Reload'),primary:true,danger:dirty,run:function(){ self.reloadFromDisk(); }}]);
+};
+/* 保存时发现磁盘上的版本变了：继续编辑、重新加载，或覆盖（覆盖和重新加载都要再确认一次） */
+App.prototype.conflictDialog=function(step){
+  var self=this, t=this.t.bind(this), n=this.cur; step=step||0;
+  var title=t('文件已被外部修改','File Changed on Disk');
+  if(step===0) this.dialog(title,t('文件已被其他程序修改。','The file was changed by another program.'),[
+    {label:t('继续编辑','Keep Editing')},
+    {label:t('重新加载','Reload'),run:function(){ self.conflictDialog(2); }},
+    {label:t('覆盖外部版本','Overwrite'),primary:true,danger:true,run:function(){ self.conflictDialog(1); }}],{sticky:true});
+  else if(step===1) this.dialog(title,t('确认用当前草稿覆盖检测到的外部版本？','Overwrite the version on disk with your current draft?'),[
+    {label:t('继续编辑','Keep Editing')},
+    {label:t('确认覆盖','Confirm Overwrite'),primary:true,danger:true,run:function(){ n._conflict=false; n._disk=null; self.commitSave(); }}],{sticky:true});
+  else this.dialog(title,t('重新加载将放弃当前草稿，确认继续？','Reloading discards your current draft. Continue?'),[
+    {label:t('继续编辑','Keep Editing')},
+    {label:t('放弃草稿并重新加载','Discard and Reload'),primary:true,danger:true,run:function(){ self.reloadFromDisk(); }}],{sticky:true});
+};
+/* 演示：另一个程序删除了当前文件 */
+App.prototype.simExternalDelete=function(){
+  var t=this.t.bind(this), n=this.cur;
+  if(!n||n._missing){ this.toast(t('先在侧边栏打开一篇笔记。','Open a note from the sidebar first.')); return; }
+  this.syncFromDoc(); n._missing=true; this.renderSide(); this.updateTitle();
+  this.toast(t('演示：文件已从磁盘上删除，标签和草稿还在。','Demo: the file is gone from disk; the tab and draft remain.'));
+};
+App.prototype.missingDialog=function(){
+  var self=this, t=this.t.bind(this), n=this.cur, en=this.lang==='en', file=n.name+'.md';
+  this.dialog(t('文件已不存在','File No Longer Exists'),en?'"'+file+'" was deleted or moved, and your changes aren’t saved yet.\n\nYou can recreate the file where it was, or save it as another file.':'“'+file+'”已被删除或移动，更改还没有保存。\n\n可以在原位置重新创建这个文件，或者另存为其他文件。',[
+    {label:t('另存为…','Save As…'),run:function(){ var nm=n.name+t(' 副本',' copy'); while(self.note(nm)) nm+=' 2'; n.name=nm; n._missing=false; self.commitSave(); self.renderSide(); self.toast(t('演示：另存为“','Demo: saved as “')+nm+'.md”'); }},
+    {label:t('继续编辑','Keep Editing')},
+    {label:t('在原位置重新创建','Recreate File'),primary:true,run:function(){ n._missing=false; self.commitSave(); self.renderSide(); }}]);
 };
 App.prototype.toast=function(text,ms){
   var old=this.app.querySelector('.toast'); if(old) old.remove();
   var tt=el('<div class="toast">'+esc(text)+'</div>'); this.app.appendChild(tt); setTimeout(function(){ tt.remove(); },ms||2600);
 };
-App.prototype.dialog=function(title,text,buttons){
+App.prototype.dialog=function(title,text,buttons,opts){
   var self=this; this.closePops();
   var sc=el('<div class="scrim"><div class="dlg" role="dialog"><h4>'+esc(title)+'</h4><p>'+esc(text)+'</p><div class="acts"></div></div></div>');
   var acts=sc.querySelector('.acts');
   buttons.forEach(function(b,i){ var bt=el('<button class="'+(b.primary?'pbtn':'sbtn')+(b.danger?' pbtn danger':'')+'">'+esc(b.label)+'</button>'); bt.onclick=function(){ sc.remove(); self.app.focus({preventScroll:true}); if(b.run) b.run(); }; acts.appendChild(bt); });
-  sc.addEventListener('mousedown',function(e){ if(e.target===sc){ sc.remove(); } });
+  sc.addEventListener('mousedown',function(e){ if(e.target===sc&&!(opts&&opts.sticky)){ sc.remove(); } });
   this.app.appendChild(sc); var pb=acts.querySelector('.pbtn'); if(pb) pb.focus({preventScroll:true});
   this.dlgEl=sc;
 };
 App.prototype.closePops=function(){ this.app.querySelectorAll('.pop').forEach(function(p){ p.remove(); }); this.comp=null; };
 
+/* 演示：退出再启动。开着「启动时打开上次的文件」会恢复标签（含固定）和上次看的那篇 */
+App.prototype.restart=function(){
+  var self=this, t=this.t.bind(this);
+  this.closePops(); this.closeFind(); if(this.settingsOpen) this.closeSettings(); this.syncFromDoc();
+  function go(){
+    var tabs=self.tabs.slice(), active=self.cur, last=self.mode;
+    self.app.animate&&self.app.animate([{opacity:1},{opacity:.25},{opacity:1}],{duration:500,easing:'cubic-bezier(.165,.84,.44,1)'});
+    tabs.forEach(function(n){ n._dirty=false; delete n._hist; }); self.closed=[]; self.dirty=false; self.status=null;
+    if(!self.s.reopen||!active){ tabs.forEach(function(n){ n._pinned=false; }); self.tabs=[]; self.cur=null; self.md=null; self.page.innerHTML=''; self.updateTitle(); self.renderSide();
+      self.toast(t('演示：已重新启动，没有打开上次的文件。','Demo: restarted without reopening the last file.')); return; }
+    self.cur=null; self.mode=self.s.view==='src'?'src':self.s.view==='doc'?'doc':last; self.segSync();
+    self.tabs=tabs; self.open(active.name,true);
+    self.toast(t('演示：已重新启动，恢复了上次的 ','Demo: restarted and restored ')+tabs.length+t(' 个标签。',tabs.length>1?' tabs.':' tab.'));
+  }
+  if(this.dirty&&this.s.autosave==='off'){
+    this.dialog(t('未保存更改','Unsaved Changes'),t('当前文档有未保存更改。','This document has unsaved changes.'),[{label:t('继续编辑','Keep Editing')},{label:t('不保存并退出','Don’t Save'),run:function(){ if(self.cur) self.cur.md=self.cur._saved!=null?self.cur._saved:self.cur.md; go(); }},{label:t('保存并退出','Save and Quit'),primary:true,run:function(){ if(self.cur) self.cur._saved=self.cur.md; go(); }}]);
+    return;
+  }
+  if(this.cur) this.cur._saved=this.cur.md; go();
+};
+
 /* ---------- 顶部栏 ---------- */
 App.prototype.wireToolbar=function(){
   var self=this, tb=this.tb;
-  tb.querySelector('.open').onclick=function(){ self.toast(self.t('演示里不能打开本地文件。也可以把文件夹拖进窗口。','Local files can’t be opened in this demo. You can also drop a folder here.')); };
+  tb.querySelector('.open').onclick=function(){ self.toast(self.t('演示里不能打开本地文件。也可以把文件或文件夹拖进窗口。','Local files can’t be opened in this demo. You can also drop a file or folder here.')); };
   tb.querySelectorAll('.aseg button').forEach(function(b){ b.onclick=function(){ self.setMode(b.dataset.m); }; });
   tb.querySelector('.save').onclick=function(){ self.save(); };
   tb.querySelector('.b-find').onclick=function(){ self.find ? self.closeFind() : self.openFind(false); };
@@ -1095,7 +1354,6 @@ App.prototype.toggleSide=function(force){
 
 /* ---------- 键盘 ---------- */
 App.prototype.act=function(id){
-  var self=this;
   switch(id){
     case 'toggleMode': this.setMode(this.mode==='doc'?'src':'doc'); return true;
     case 'find': this.openFind(false); return true;
@@ -1106,7 +1364,7 @@ App.prototype.act=function(id){
     case 'backlinks': this.showBacklinks(); return true;
     case 'export': this.exportMenu(); return true;
     case 'open': this.tb.querySelector('.open').click(); return true;
-    case 'revealFile': this.toggleSide(true); this.sideTab='files'; this.renderSide(); return true;
+    case 'revealFile': return this.reveal(this.cur);
     case 'bold': return this.fmt('bold');
     case 'italic': return this.fmt('italic');
     case 'strike': return this.fmt('strikeThrough');
@@ -1114,12 +1372,18 @@ App.prototype.act=function(id){
     case 'heading1': case 'heading2': case 'heading3': return this.block('h'+id.slice(-1));
     case 'paragraph': return this.block('p');
     case 'quote': return this.block('blockquote');
+    case 'orderedList': return this.fmt('insertOrderedList');
+    case 'bulletList': return this.fmt('insertUnorderedList');
+    case 'codeBlock': return this.codeBlock();
+    case 'math': return this.insertMath();
     case 'rename': return this.renameCurrent();
     case 'delete': return this.deleteFocused();
     case 'nextTab': return this.stepTab(1);
     case 'previousTab': return this.stepTab(-1);
-    case 'closeTab': if(this.cur) this.closeTab(this.cur); return true;
+    case 'closeTab': if(this.cur&&!this.cur._pinned) this.closeTab(this.cur); return true;
     case 'reopenTab': return this.reopenTab();
+    case 'back': return this.goHist(-1);
+    case 'forward': return this.goHist(1);
   }
   return false;
 };
@@ -1155,6 +1419,13 @@ App.prototype.wrapCode=function(){
   else { var c=document.createElement('code'); c.textContent=r.toString()||'code'; r.deleteContents(); r.insertNode(c); sel.removeAllRanges(); var nr=document.createRange(); nr.selectNodeContents(c); sel.addRange(nr); }
   this.markDirty(); return true;
 };
+/* 代码块：把当前段落变成代码块，光标留在里面 */
+App.prototype.codeBlock=function(){
+  if(this.mode!=='doc'||!this.md) return false; var sel=getSelection(); if(!sel.rangeCount||!this.md.contains(sel.anchorNode)) return false;
+  var b=this.blockOf(sel.anchorNode); if(!b||b.parentNode!==this.md||b.tagName==='PRE') return true;
+  var pre=el('<pre data-lang=""><code></code></pre>'); pre.firstChild.textContent=b.textContent; b.replaceWith(pre);
+  var r=document.createRange(); r.selectNodeContents(pre.firstChild); r.collapse(false); sel.removeAllRanges(); sel.addRange(r); this.markDirty(); return true;
+};
 App.prototype.block=function(tag){ if(this.mode!=='doc') return false; document.execCommand('formatBlock',false,tag); this.markDirty(); return true; };
 
 /* ---------- 文档区：编辑、双链、补全、callout、复选框 ---------- */
@@ -1163,9 +1434,30 @@ App.prototype.wirePage=function(){
   try{ document.execCommand('defaultParagraphSeparator',false,'p'); }catch(e){}
   page.addEventListener('input',function(e){
     if(self.mode!=='doc') return;
+    var an=getSelection().anchorNode, ap=an&&(an.nodeType===1?an:an.parentNode), pre=ap&&ap.closest&&ap.closest('pre[data-src]'); if(pre) pre.dataset.src=pre.textContent;
     self.markDirty();
     var p=self.blockOf(getSelection().anchorNode); if(p&&p.tagName==='P'&&p.closest('.md')===self.md&&!p.closest('.callout,blockquote,li')){ p.classList.add('b'); p.classList.toggle('cjk',cjkStart(p.textContent)); }
     self.checkCompletion();
+  });
+  page.addEventListener('keydown',function(e){
+    if(self.mode!=='doc'||!self.md||e.defaultPrevented||self.comp) return; var sel=getSelection(); if(!sel.rangeCount) return;
+    var n=sel.anchorNode, at=n&&(n.nodeType===1?n:n.parentNode); if(!at||!self.md.contains(at)) return;
+    if(e.key==='Tab'&&!e.ctrlKey&&!e.altKey){
+      var li=at.closest('li'), cell=at.closest('td,th');
+      if(li&&!li.closest('.task')){ e.preventDefault(); document.execCommand(e.shiftKey?'outdent':'indent'); self.markDirty(); return; }
+      if(cell){ e.preventDefault(); var cells=[].slice.call(cell.closest('table').querySelectorAll('td,th')), next=cells[cells.indexOf(cell)+(e.shiftKey?-1:1)];
+        if(next){ var r=document.createRange(); r.selectNodeContents(next); sel.removeAllRanges(); sel.addRange(r); } return; }
+    }
+    if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&at.closest('pre')){ e.preventDefault(); e.stopPropagation(); var pre=at.closest('pre'), p=el('<p class="b"><br></p>'); pre.after(p); var r2=document.createRange(); r2.setStart(p,0); r2.collapse(true); sel.removeAllRanges(); sel.addRange(r2); self.markDirty(); return; }
+    if(e.key==='Enter'&&!e.shiftKey&&at.closest('table.fm')){ e.preventDefault(); var row=at.closest('tr'), nx=row.nextElementSibling, dest=nx?nx.lastElementChild:row.closest('table').nextElementSibling;
+      if(dest){ var r3=document.createRange(); r3.selectNodeContents(dest); r3.collapse(!!nx?false:true); sel.removeAllRanges(); sel.addRange(r3); } }
+  });
+  page.addEventListener('click',function(e){
+    if(self.mode!=='doc'||!self.md||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey) return;
+    if(self.mathMoved){ self.mathMoved=false; return; }
+    var rh=e.target.closest('.rawh'); if(rh&&self.md.contains(rh)){ self.editRaw(rh); return; }
+    var m=e.target.closest('.mathd')||e.target.closest('math'); if(!m||!self.md.contains(m)) return;
+    self.editMath(m,false);
   });
   page.addEventListener('mousedown',function(e){
     var wl=e.target.closest('.wl,a');
@@ -1184,25 +1476,44 @@ App.prototype.wirePage=function(){
   },{passive:true});
   this.app.addEventListener('mousemove',function(e){ if(self.s.autoHide&&self.tb.classList.contains('hidden')){ var r=self.app.getBoundingClientRect(); if(e.clientY-r.top<10) self.tb.classList.remove('hidden'); } });
   // 宽公式：拖动或 Shift+滚轮横向浏览
-  page.addEventListener('pointerdown',function(e){ var m=e.target.closest('.mathd'); if(!m) return; var x=e.clientX, s=m.scrollLeft; m.setPointerCapture(e.pointerId);
-    function mv(ev){ m.scrollLeft=s-(ev.clientX-x); } function up(){ m.removeEventListener('pointermove',mv); m.removeEventListener('pointerup',up); }
+  page.addEventListener('pointerdown',function(e){ var m=e.target.closest('.mathd'); self.mathMoved=false; if(!m) return; var x=e.clientX, s=m.scrollLeft; m.setPointerCapture(e.pointerId);
+    function mv(ev){ if(Math.abs(ev.clientX-x)>4) self.mathMoved=true; m.scrollLeft=s-(ev.clientX-x); } function up(){ m.removeEventListener('pointermove',mv); m.removeEventListener('pointerup',up); }
     m.addEventListener('pointermove',mv); m.addEventListener('pointerup',up); });
   page.addEventListener('wheel',function(e){ var m=e.target.closest('.mathd'); if(m&&e.shiftKey){ m.scrollLeft+=e.deltaY||e.deltaX; e.preventDefault(); } },{passive:false});
 };
 App.prototype.blockOf=function(n){ while(n&&n!==this.md&&!(n.nodeType===1&&/^(P|H\d|LI|DIV|PRE|BLOCKQUOTE|TD|TH)$/.test(n.tagName))) n=n.parentNode; return n===this.md?null:n; };
 App.prototype.follow=function(wl){
   var self=this, t=this.t.bind(this);
-  if(wl.tagName==='A'){ this.dialog(t('继续访问','Continue'),t('您即将访问外部链接，确认离开此应用程序吗？\n\n','You’re about to open an external link. Leave the app?\n\n')+(wl.dataset.href||''),[{label:t('取消','Cancel')},{label:t('继续访问','Continue'),primary:true}]); return; }
-  var target=wl.dataset.t||wl.textContent, note=target.split('#')[0].trim(), head=target.split('#')[1];
+  if(wl.tagName==='A'){
+    var href=(wl.dataset.href||'').trim(), p=/^([a-z][a-z0-9+.-]*):/i.exec(href);
+    if(p){
+      var pr=p[1].toLowerCase()+':';
+      if(['javascript:','data:','vbscript:','file:'].indexOf(pr)>=0){ this.fail(t('已阻止不安全链接。','Blocked an unsafe link.')); return; }
+      if(pr==='http:'||pr==='https:'){ this.dialog(t('安全提示','Security Notice'),t('您即将访问外部链接，确认离开此应用程序吗？\n\n','You’re about to open an external link outside this app. Continue?\n\n')+href,[{label:t('取消','Cancel')},{label:t('继续访问','Open Link'),primary:true,run:function(){ self.openUrl(href); }}]); return; }
+      this.fail(t('只能打开 Markdown 链接或安全外部链接。','Only Markdown links or safe external links can be opened.')); return;
+    }
+    if(href[0]==='#'){ this.scrollToHeading(decodeURIComponent(href.slice(1)),true); return; }
+    var file=decodeURIComponent(href.split('#')[0]), hd=href.indexOf('#')>=0?decodeURIComponent(href.split('#')[1]):'';
+    var target=/\.(md|markdown)$/i.test(file)?this.note(file.replace(/\.(md|markdown)$/i,'').split('/').pop()):null;
+    if(target){ this.switchTo(target.name,function(){ if(hd) self.scrollToHeading(hd,true); }); return; }
+    this.fail(t('只能打开 Markdown 链接或安全外部链接。','Only Markdown links or safe external links can be opened.')); return;
+  }
+  var tg=wl.dataset.t||wl.textContent, note=tg.split('#')[0].trim(), head=tg.split('#')[1];
   if(!note){ this.scrollToHeading(head); return; }
   if(this.note(note)){ this.switchTo(note,function(){ if(head) self.scrollToHeading(head); }); return; }
   this.dialog(t('新建笔记','New Note'),this.lang==='en'?'“'+note+'” doesn’t exist yet. Create it in “docs”?':'“'+note+'”还不存在。要在“docs”里新建这篇笔记吗？',[
     {label:t('取消','Cancel')},
     {label:t('新建','New'),primary:true,run:function(){ self.notes.push({name:note,md:'# '+note+'\n\n'}); self.switchTo(note); }}]);
 };
-App.prototype.scrollToHeading=function(h){
-  if(!this.md||!h) return; var hs=this.md.querySelectorAll('h1,h2,h3,h4');
-  for(var i=0;i<hs.length;i++) if(hs[i].textContent.trim().toLowerCase()===h.trim().toLowerCase()){ this.page.scrollTo({top:hs[i].offsetTop-16,behavior:'smooth'}); return; }
+/* 系统打开链接；没有默认浏览器时提供复制 */
+App.prototype.openUrl=function(href){
+  var t=this.t.bind(this);
+  if(this.s.noBrowser){ this.dialog(t('无法打开链接','Can’t Open Link'),t('系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：','The system couldn’t open this link. A default browser may not be set. Copy the link and open it in a browser:')+'\n'+href,[{label:t('取消','Cancel')},{label:t('复制链接','Copy Link'),primary:true,run:function(){ try{ navigator.clipboard.writeText(href); }catch(e){} }}]); return; }
+  window.open(href,'_blank','noopener');
+};
+App.prototype.scrollToHeading=function(h,slug){
+  if(!this.md||!h) return; var hs=this.md.querySelectorAll('h1,h2,h3,h4'), key=h.trim().toLowerCase();
+  for(var i=0;i<hs.length;i++){ var tx=hs[i].textContent.trim().toLowerCase(); if(tx===key||(slug&&tx.replace(/\s+/g,'-')===key)){ this.page.scrollTo({top:hs[i].offsetTop-16,behavior:'smooth'}); return; } }
 };
 App.prototype.switchTo=function(name,after,newTab){
   var self=this, t=this.t.bind(this);
@@ -1215,6 +1526,55 @@ App.prototype.switchTo=function(name,after,newTab){
     newTab=true; go(); return;
   }
   go();
+};
+/* 公式：点公式打开 LaTeX 编辑框，下面实时预览；Ctrl+Shift+M 插入 */
+function texError(s,en){
+  var d=0; for(var i=0;i<s.length;i++){ var c=s[i]; if(c==='\\'){ i++; continue; } if(c==='{') d++; else if(c==='}'){ d--; if(d<0) break; } }
+  if(d!==0) return en?'Unbalanced braces in formula':'公式的花括号不配对';
+  if((s.match(/\\begin\{/g)||[]).length!==(s.match(/\\end\{/g)||[]).length) return en?'Unmatched \\begin and \\end in formula':'公式的 \\begin 与 \\end 不配对';
+  if(/\\(newcommand|renewcommand|def|let)(?![a-zA-Z])/.test(s)) return en?'Custom commands aren’t supported':'公式里不支持自定义命令';
+  return '';
+}
+App.prototype.insertMath=function(){
+  if(this.mode!=='doc'||!this.md) return false; var sel=getSelection(); if(!sel.rangeCount||!this.md.contains(sel.anchorNode)) return false;
+  var b=this.blockOf(sel.anchorNode), node;
+  /* 空的一行插入块级公式，其他位置插入行内公式 */
+  if(b&&b.tagName==='P'&&b.parentNode===this.md&&!b.textContent.trim()){ node=el('<div class="mathd" contenteditable="false" data-tex=""><math display="block"></math></div>'); b.replaceWith(node); }
+  else { node=document.createElementNS('http://www.w3.org/1998/Math/MathML','math'); node.setAttribute('data-tex',''); var r=sel.getRangeAt(0); r.collapse(false); r.insertNode(node); }
+  this.editMath(node,true); return true;
+};
+App.prototype.editMath=function(node,inserted){
+  var self=this, t=this.t.bind(this), display=node.classList.contains('mathd'), en=this.lang==='en';
+  this.closePops();
+  var pop=el('<div class="pop mathed" role="dialog" aria-label="'+t('公式','Math')+'"><textarea rows="1" spellcheck="false" aria-label="'+t('公式','Math')+'"></textarea><div class="pv"></div></div>');
+  var ta=pop.querySelector('textarea'), pv=pop.querySelector('.pv'), orig=node.getAttribute('data-tex')||'';
+  ta.value=orig; ta.placeholder=display?t('输入 LaTeX 公式，Ctrl+Enter 完成','LaTeX formula; Ctrl+Enter to finish'):t('输入 LaTeX 公式，Enter 完成','LaTeX formula; Enter to finish');
+  function place(){ var r=node.getBoundingClientRect(), ar=self.app.getBoundingClientRect(), w=Math.min(Math.max(360,r.width+24),ar.width-16);
+    pop.style.width=w+'px'; pop.style.left=Math.max(8,Math.min(r.left-ar.left,ar.width-w-8))+'px';
+    var top=r.bottom-ar.top+6; if(top+pop.offsetHeight>ar.height-8&&r.top-ar.top-pop.offsetHeight-6>=8) top=r.top-ar.top-pop.offsetHeight-6; pop.style.top=top+'px'; }
+  function refresh(){ var v=ta.value, e=texError(v,en);
+    pv.className='pv'+(!v.trim()?' ph':e?' err':'');
+    if(!v.trim()) pv.textContent=t('输入 LaTeX 公式','Type a LaTeX formula'); else if(e) pv.textContent=e; else pv.innerHTML='<math'+(display?' display="block"':'')+'>'+tex2mml(v)+'</math>';
+    ta.style.height='auto'; ta.style.height=Math.min(6*20+10,ta.scrollHeight)+'px'; place(); }
+  var done=false;
+  function commit(apply){ if(done) return; done=true; pop.remove(); var tex=ta.value;
+    if(!tex.trim()&&(apply||inserted)){ if(display) node.replaceWith(el('<p class="b"><br></p>')); else node.remove(); self.markDirty(); }
+    else if(apply&&tex!==orig){ node.setAttribute('data-tex',tex); (display?node.firstChild:node).innerHTML=tex2mml(tex); self.markDirty();
+      if(display) requestAnimationFrame(function(){ var mm=node.firstChild; mm.style.fontSize=''; var r=node.clientWidth/mm.scrollWidth; if(r<1) mm.style.fontSize=(Math.max(.75,r)*100)+'%'; }); }
+    if(self.md&&self.md.isConnected) self.md.focus({preventScroll:true}); }
+  ta.addEventListener('input',refresh);
+  ta.addEventListener('keydown',function(e){ e.stopPropagation(); if(e.key==='Escape'){ e.preventDefault(); commit(false); return; }
+    if(e.key==='Enter'&&(e.ctrlKey||e.metaKey||(!display&&!e.shiftKey))){ e.preventDefault(); commit(true); } });
+  ta.addEventListener('blur',function(){ setTimeout(function(){ if(!pop.contains(document.activeElement)) commit(true); },0); });
+  this.app.appendChild(pop); refresh(); ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length);
+};
+/* 原样保留的 HTML：平时显示预览，点进去改源码，离开后再预览 */
+App.prototype.editRaw=function(box){
+  var self=this; if(box.querySelector('pre.rs')) return;
+  var pre=el('<pre class="rs" contenteditable="plaintext-only" spellcheck="false"></pre>'); pre.textContent=box.dataset.src;
+  box.innerHTML=''; box.appendChild(pre); box.setAttribute('contenteditable','false'); pre.focus();
+  pre.addEventListener('blur',function(){ var src=pre.textContent; if(src!==box.dataset.src){ box.dataset.src=src; self.markDirty(); } var pv=safeHtml(src); box.innerHTML='<div class="rv'+(pv.empty?' muted':'')+'">'+pv.html+'</div>'; });
+  pre.addEventListener('keydown',function(e){ if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); pre.blur(); } });
 };
 /* 链接补全：输入 [[ 弹出笔记与标题 */
 App.prototype.checkCompletion=function(){
@@ -1261,7 +1621,7 @@ App.prototype.showBacklinks=function(){
   list.forEach(function(x){
     var line=esc(x.line.replace(/^#+ /,'')).replace(/\[\[[^\]]*\]\]/g,function(s){ return '<span style="color:var(--a-accent)">'+s+'</span>'; });
     var d=el('<div class="it" style="display:block;height:auto;padding:8px 10px;white-space:normal"><div style="font-size:13.5px">'+esc(x.note.name)+'</div><div style="font-size:12px;color:var(--a-muted);margin-top:2px;line-height:1.5">'+line+'</div></div>');
-    d.onclick=function(){ self.closePops(); self.switchTo(x.note.name); }; pop.appendChild(d); });
+    d.onclick=function(e){ self.closePops(); self.switchTo(x.note.name,null,e.ctrlKey||e.metaKey); }; pop.appendChild(d); });
   var r=(refEl||this.tb.querySelector('.ttl')).getBoundingClientRect();
   pop.style.left=Math.max(8,r.left-ar.left-60)+'px'; pop.style.top=(r.bottom-ar.top+8)+'px';
   this.app.appendChild(pop);
@@ -1274,14 +1634,16 @@ App.prototype.renderSide=function(){
   s.querySelectorAll('.stab').forEach(function(b){ b.onclick=function(){ self.syncFromDoc(); self.sideTab=b.dataset.t; self.renderSide(); }; });
   s.querySelector('.x').onclick=function(){ self.toggleSide(false); };
   if(this.sideTab==='files'){
-    s.insertAdjacentHTML('beforeend','<div class="fh"><span>'+t('文件夹','Folders')+'</span><button class="tbtn" data-a="new" title="'+t('新建笔记','New Note')+'">'+I.plus+'</button><button class="tbtn" data-a="folder" title="'+t('添加文件夹','Add Folder')+'">'+I.folderOpen+'</button><button class="tbtn" data-a="collapse" title="'+t('全部折叠','Collapse All')+'">'+I.collapse+'</button></div><div class="tree" role="tree"></div>');
+    var allFolded=this.roots.length&&this.roots.every(function(r){ return r.collapsed; });
+    s.insertAdjacentHTML('beforeend','<div class="fh"><span>'+t('文件夹','Folders')+'</span><button class="tbtn" data-a="new" title="'+t('新建笔记','New Note')+'">'+I.plus+'</button><button class="tbtn" data-a="folder" title="'+t('添加文件夹','Add Folder')+'">'+I.folderOpen+'</button><button class="tbtn" data-a="collapse" title="'+(allFolded?t('全部展开','Expand All'):t('全部折叠','Collapse All'))+'">'+I.collapse+'</button></div><div class="tree" role="tree"></div>');
     var tree=s.querySelector('.tree'), byName=function(a,b){ return a.name.localeCompare(b.name,'zh'); };
     this.roots.forEach(function(r,ri){
-      var main=ri===0, rr=el('<div class="row folder root'+(r.collapsed?' collapsed':'')+'" tabindex="-1" role="treeitem">'+I.chevD.replace('class="i"','class="i chev"')+I.folder+'<span>'+esc(r.name)+'</span></div>');
+      var main=!!r.main, rr=el('<div class="row folder root'+(r.collapsed?' collapsed':'')+(r.temp?' temp':'')+'" tabindex="-1" role="treeitem"'+(r.temp?' title="'+esc(t('临时显示：右键可保留在侧边栏。','Shown for the open file. Right-click to keep it in the sidebar.'))+'"':'')+'>'+I.chevD.replace('class="i"','class="i chev"')+I.folder+'<span>'+esc(r.name)+'</span></div>');
       rr.onclick=function(){ r.collapsed=!r.collapsed; self.renderSide(); };
+      rr.oncontextmenu=function(e){ e.preventDefault(); self.rootMenu(e,r); };
       self.dropTarget(rr,null,main?undefined:r.name); tree.appendChild(rr);
       if(r.collapsed) return;
-      var inRoot=self.notes.filter(function(n){ return main?!n.root:n.root===r.name; });
+      var inRoot=self.notes.filter(function(n){ return !n._missing&&(main?!n.root:n.root===r.name); });
       if(main) self.folders.forEach(function(f){
         var row=el('<div class="row folder'+(f.collapsed?' collapsed':'')+'" data-folder="'+esc(f.name)+'" tabindex="-1" style="padding-left:26px">'+I.chevD.replace('class="i"','class="i chev"')+I.folder+'<span>'+esc(f.name)+'</span></div>');
         row.onclick=function(){ f.collapsed=!f.collapsed; self.renderSide(); };
@@ -1291,8 +1653,8 @@ App.prototype.renderSide=function(){
       inRoot.filter(function(n){return !n.folder;}).sort(byName).forEach(function(n){ tree.appendChild(self.fileRow(n,1)); });
     });
     s.querySelector('[data-a=new]').onclick=function(){ self.newNote(); };
-    s.querySelector('[data-a=folder]').onclick=function(){ self.toast(t('侧边栏可以放多个文件夹。也可以把文件夹拖进窗口。','The sidebar holds several folders. You can also drop a folder here.')); };
-    s.querySelector('[data-a=collapse]').onclick=function(){ self.folders.forEach(function(f){ f.collapsed=true; }); self.roots.forEach(function(r){ r.collapsed=true; }); self.renderSide(); };
+    s.querySelector('[data-a=folder]').onclick=function(){ self.addFolder(); };
+    s.querySelector('[data-a=collapse]').onclick=function(){ self.folders.forEach(function(f){ f.collapsed=!allFolded; }); self.roots.forEach(function(r){ r.collapsed=!allFolded; }); self.renderSide(); };
   } else {
     s.insertAdjacentHTML('beforeend','<div class="tree outline"></div>');
     var o=s.querySelector('.outline'), md=this.cur?this.cur.md:'';
@@ -1301,6 +1663,34 @@ App.prototype.renderSide=function(){
     if(!o.children.length) o.innerHTML='<div class="row" style="color:var(--a-faint)">'+t('没有标题','No headings')+'</div>';
     this.markOutline();
   }
+};
+/* 添加文件夹（演示里固定加一个「素材」） */
+App.prototype.addFolder=function(){
+  var t=this.t.bind(this), nm=t('素材','Assets');
+  if(this.roots.some(function(r){ return r.name===nm&&!r.temp; })){ this.toast(this.lang==='en'?'“Assets” is already in the sidebar.':'“素材”已经在侧边栏里了。'); return; }
+  this.roots=this.roots.filter(function(r){ return r.name!==nm; });
+  this.roots.push({name:nm,collapsed:false});
+  if(!this.notes.some(function(n){ return n.root===nm; })) this.notes.push({name:t('配图清单','Image list'),root:nm,md:t('# 配图清单\n\n- 封面\n- 第三章插图\n','# Image list\n\n- Cover\n- Chapter 3 figure\n')});
+  this.toggleSide(true); this.sideTab='files'; this.renderSide();
+  this.toast(this.lang==='en'?'Demo: added the folder “Assets”.':'演示：添加了文件夹“素材”。');
+};
+/* 打开侧边栏以外的文件：它所在的文件夹临时显示（斜体），同时只有一个 */
+App.prototype.openOutside=function(){
+  var t=this.t.bind(this), nm=t('下载','Downloads'), note=t('会议纪要','Meeting notes');
+  if(this.roots.some(function(r){ return r.name===nm&&!r.temp; })){ this.switchTo(note); return; }
+  this.roots=this.roots.filter(function(r){ return !r.temp; });
+  this.roots.push({name:nm,collapsed:false,temp:true});
+  if(!this.note(note)) this.notes.push({name:note,root:nm,md:t('# 会议纪要\n\n这个文件不在侧边栏的文件夹里，打开时它所在的「下载」临时显示在侧边栏。\n\n右键「下载」选「保留在侧边栏」就会一直留着。\n','# Meeting notes\n\nThis file isn’t in a sidebar folder, so its folder, Downloads, shows in the sidebar for now.\n\nRight-click Downloads and choose Keep in Sidebar to keep it there.\n')});
+  this.toggleSide(true); this.sideTab='files'; this.switchTo(note,null,true); this.renderSide();
+};
+App.prototype.rootMenu=function(e,r){
+  var self=this, t=this.t.bind(this), i=this.roots.indexOf(r);
+  function move(d){ self.roots.splice(i,1); self.roots.splice(i+d,0,r); self.renderSide(); }
+  var items=[[t('新建','New'),'',function(){ self.newNote(r.main?undefined:r.name); }],[r.collapsed?t('展开','Expand'):t('折叠','Collapse'),'',function(){ r.collapsed=!r.collapsed; self.renderSide(); }],[t('复制路径','Copy Path'),'',function(){ var p='~/'+r.name; try{ navigator.clipboard.writeText(p); }catch(x){} self.toast((self.lang==='en'?'Copied: ':'已复制：')+p); }]];
+  if(r.temp) items.push(null,[t('保留在侧边栏','Keep in Sidebar'),'',function(){ r.temp=false; self.renderSide(); }]);
+  items.push(null,[t('上移','Move Up'),'',function(){ move(-1); },i<=0],[t('下移','Move Down'),'',function(){ move(1); },i>=this.roots.length-1],null,
+    [t('从侧边栏移除','Remove from Sidebar'),'',function(){ self.roots.splice(self.roots.indexOf(r),1); self.renderSide(); },false,t('只是不再显示，文件夹里的文件不会删除。','Only hides it here; nothing in the folder is deleted.')]);
+  this.menu(e.clientX,e.clientY,items,170);
 };
 App.prototype.markOutline=function(){
   if(this.mode!=='doc'||!this.md) return; var hs=this.md.querySelectorAll('h1,h2,h3,h4'), y=this.page.scrollTop+40, idx=0;
@@ -1323,16 +1713,25 @@ App.prototype.dropTarget=function(elm,folder,root){
   var self=this;
   elm.addEventListener('dragover',function(e){ if(!self.drag) return; e.preventDefault(); elm.classList.add('drop'); });
   elm.addEventListener('dragleave',function(){ elm.classList.remove('drop'); });
-  elm.addEventListener('drop',function(e){ e.preventDefault(); elm.classList.remove('drop'); var n=self.drag; if(!n) return; if((n.folder||null)===folder&&n.root===root) return;
-    n.folder=folder||undefined; n.root=root; if(folder){ var f=self.folders.filter(function(x){return x.name===folder;})[0]; if(f) f.collapsed=false; }
-    var to=folder||root||'docs';
-    self.renderSide(); self.renderTabs(); self.toast(self.lang==='en'?'Moved “'+n.name+'” to “'+to+'”':'已把“'+n.name+'”移到“'+to+'”'); });
+  elm.addEventListener('drop',function(e){ e.preventDefault(); elm.classList.remove('drop'); var n=self.drag; if(!n) return; if((n.folder||null)===(folder||null)&&n.root===root) return; self.moveNote(n,folder,root); });
+};
+/* 拖动移动：先确认（可在设置里关掉）；相对路径的图片和链接、会失效的双链另外提醒 */
+App.prototype.moveNote=function(n,folder,root){
+  var self=this, t=this.t.bind(this), en=this.lang==='en', to=folder||root||'docs', file=n.name+'.md', steps=[];
+  function apply(){ n.folder=folder||undefined; n.root=root; if(folder) self.folders.forEach(function(f){ if(f.name===folder) f.collapsed=false; }); self.renderSide(); self.renderTabs(); self.updateTitle(); }
+  var lost=0;
+  if((n.root||null)!==(root||null)) this.notes.forEach(function(o){ if(o!==n&&(o.root||null)===(n.root||null)){ var re=/\[\[([^\]|#]*)/g, m; while((m=re.exec(o.md))) if(m[1].trim().toLowerCase()===n.name.toLowerCase()) lost++; } });
+  var rel=(n.md.match(/\]\((?![a-z][a-z0-9+.-]*:|#)[^)]+\)/gi)||[]).map(function(x){ return x.slice(2,-1); });
+  if(lost) steps.push([t('移动文件','Move File'),en?lost+' links in this folder point to "'+file+'". Links only find notes in the same sidebar folder, so after the move to "'+to+'" they will no longer work.\n\nMove anyway?':'这个文件夹里有 '+lost+' 处链接指向“'+file+'”。链接只在同一个侧边栏文件夹里查找，移到“'+to+'”后，这些链接会失效。\n\n要继续移动吗？',t('仍然移动','Move Anyway')]);
+  if(this.s.confirmMove&&!lost&&!rel.length) steps.push([t('移动文件','Move File'),(en?'Move “'+file+'” to “'+to+'”?':'要把“'+file+'”移到“'+to+'”吗？')+'\n\n'+t('可以在设置里关闭移动前的确认。','You can turn off this confirmation in Settings.'),t('移动','Move')]);
+  if(rel.length) steps.push([t('移动文件','Move File'),en?'"'+file+'" has images or links with relative paths ('+rel.length+' in total, e.g. '+rel.slice(0,2).join(', ')+'). After the move to "'+to+'", they may no longer be found.\n\nMove anyway?':'“'+file+'”里有 '+rel.length+' 处用相对路径写的图片或链接，例如 '+rel.slice(0,2).join('、')+'。移到“'+to+'”后，它们可能找不到。\n\n要继续移动吗？',t('仍然移动','Move Anyway')]);
+  (function next(){ var st=steps.shift(); if(!st){ apply(); return; } self.dialog(st[0],st[1],[{label:t('取消','Cancel')},{label:st[2],primary:true,run:next}]); })();
 };
 App.prototype.contextMenu=function(e,row,n){
   var self=this, t=this.t.bind(this); this.closePops();
   var ar=this.app.getBoundingClientRect();
   var pop=el('<div class="pop" role="menu" style="width:130px"></div>');
-  [[t('新建','New'),'',function(){ self.newNote(); }],[t('重命名','Rename'),this.keys.rename,function(){ self.inlineRename(row,n); }],[t('删除','Delete'),this.keys['delete'],function(){ self.deleteNote(n); }],null,[t('复制路径','Copy Path'),'',function(){ self.toast((n.root||'docs')+'/'+(n.folder?n.folder+'/':'')+n.name+'.md'); }]].forEach(function(it){
+  [[t('新建','New'),'',function(){ self.newNote(n.root); }],[t('重命名','Rename'),this.keys.rename,function(){ self.inlineRename(row,n); }],[t('删除','Delete'),this.keys['delete'],function(){ self.deleteNote(n); }],null,[t('复制路径','Copy Path'),'',function(){ self.copyPath(n); }]].forEach(function(it){
     if(!it){ pop.appendChild(el('<div style="height:1px;background:var(--a-border);margin:4px 8px"></div>')); return; }
     var d=el('<div class="it">'+esc(it[0])+(it[1]?'<small>'+esc(it[1])+'</small>':'')+'</div>'); d.onclick=function(){ self.closePops(); it[2](); }; pop.appendChild(d); });
   pop.style.left=(e.clientX-ar.left)+'px'; pop.style.top=(e.clientY-ar.top)+'px';
@@ -1368,19 +1767,20 @@ App.prototype.renameNote=function(n,v){
   this.dialog(t('重命名笔记','Rename Note'),(this.lang==='en'?'Other notes link to “'+old+'”.\n\nUpdate '+cnt+' in '+files+':\n':'其他笔记里有指向“'+old+'”的链接。\n\n将更新 '+files+'中的 '+cnt+'：\n')+refs.map(function(r){return '· '+r.note.name+'.md';}).join('\n'),[
     {label:t('取消','Cancel')},{label:t('仍然重命名','Rename Anyway'),run:function(){ apply(false); }},{label:t('更新链接','Update Links'),primary:true,run:function(){ apply(true); }}]);
 };
-App.prototype.newNote=function(){
+App.prototype.newNote=function(root){
   var base=this.t('未命名','Untitled'), name=base, i=2; while(this.note(name)) name=base+' '+(i++);
-  var n={name:name,md:'# '+name+'\n\n'}; this.notes.push(n); this.renderSide();
+  var n={name:name,md:'# '+name+'\n\n',root:root}; this.notes.push(n); this.roots.forEach(function(r){ if(root?r.name===root:r.main) r.collapsed=false; }); this.renderSide();
   var row=[].filter.call(this.side.querySelectorAll('.row'),function(r){return r._note===n;})[0]; if(row) this.inlineRename(row,n,true);
 };
 App.prototype.deleteNote=function(n){
-  var self=this, t=this.t.bind(this);
+  var self=this, t=this.t.bind(this), en=this.lang==='en', file=n.name+'.md', closes=this.cur===n, unsaved=closes&&this.dirty, perm=!this.s.trash;
   function rm(){ self.notes.splice(self.notes.indexOf(n),1); var ti=self.tabs.indexOf(n); if(ti>=0&&self.cur!==n) self.tabs.splice(ti,1);
     if(self.cur===n){ self.dirty=false; self.closeTab(n); if(!self.cur&&self.notes.length) self.open(self.notes[0].name); } self.renderSide(); self.renderTabs(); }
-  if(this.s.trash){ rm(); this.toast(this.lang==='en'?'Moved “'+n.name+'.md” to the Trash':'已把“'+n.name+'.md”移到回收站'); return; }
-  this.dialog(t('删除文件','Delete File'),(this.lang==='en'?'Permanently delete “'+n.name+'.md”?\n\nThis can’t be undone.':'要永久删除“'+n.name+'.md”吗？\n\n删除后无法恢复。')+(this.cur===n?t('\n\n当前打开的文档会被关闭。','\n\nThe open document will be closed.'):''),[{label:t('取消','Cancel')},{label:t('永久删除','Delete Permanently'),primary:true,danger:true,run:rm}]);
+  /* 删除前总会确认：移到回收站，或者永久删除 */
+  var msg=perm?(en?'Permanently delete "'+file+'"? This can’t be undone.':'要永久删除“'+file+'”吗？删除后无法恢复。'):(en?'Move "'+file+'" to the Trash? You can restore it later.':'要把“'+file+'”移到回收站吗？之后可以从回收站还原。');
+  if(unsaved) msg+=t('\n\n当前文档有未保存的更改，删除后这些更改会丢失。','\n\nIts unsaved changes will be lost.'); else if(closes) msg+=t('\n\n当前打开的文档会被关闭。','\n\nThe open document will be closed.');
+  this.dialog(t('删除文件','Delete File'),msg,[{label:t('取消','Cancel')},{label:unsaved?t('放弃更改并删除','Discard and Delete'):perm?t('永久删除','Delete Permanently'):t('删除','Delete'),primary:true,danger:true,run:rm}]);
 };
-
 /* ---------- 查找替换 ---------- */
 App.prototype.openFind=function(withReplace){
   var self=this, t=this.t.bind(this);
@@ -1493,19 +1893,29 @@ App.prototype.showCat=function(c){
     var th=function(mode,name){ var on=self.themeMode===mode;
       var pv=mode==='system'?'<div style="display:flex;height:100%"><div style="flex:1;background:#fff;padding:10px"><i></i><i></i></div><div style="flex:1;background:#151515;padding:10px"><i class="d"></i><i class="d"></i></div></div>':'<div style="height:100%;padding:10px;background:'+(mode==='dark'?'#151515':'#fcfcfb')+'"><i'+(mode==='dark'?' class="d"':'')+'></i><i'+(mode==='dark'?' class="d"':'')+'></i><i'+(mode==='dark'?' class="d"':'')+'></i></div>';
       return '<div class="thc" data-mode="'+mode+'" style="flex:1;cursor:pointer;text-align:center;font-size:13.5px"><div style="height:74px;border-radius:8px;overflow:hidden;box-shadow:0 0 0 '+(on?'2px var(--a-text)':'1px var(--a-border)')+'">'+pv+'</div><div style="margin-top:6px">'+name+'</div></div>'; };
-    h=head(t('外观','Appearance'),t('主题、字号和阅读宽度。改动立即生效。','Theme, text size and reading width. Changes apply right away.'))+label(t('主题','Theme'))+
+    h=head(t('外观','Appearance'),t('主题、字号、行距和阅读宽度。改动立即生效。','Theme, text size, line spacing and reading width. Changes apply right away.'))+label(t('主题','Theme'))+
       '<div class="card" style="padding:14px;display:flex;gap:16px">'+th('system',t('跟随系统','System'))+th('light',t('浅色','Light'))+th('dark',t('深色','Dark'))+'</div>'+label(t('阅读','Reading'))+
       '<div class="card">'+opt(t('字号','Text size'),t('文档正文的文字大小','Size of the document text'),dd('scale',s.scale,[['small',t('小','Small')],['std',t('标准','Default')],['large',t('大','Large')],['larger',t('特大','Larger')]]))+
       opt(t('阅读宽度','Reading width'),t('正文每行的最大宽度','Widest a line of text gets'),dd('width',s.width,[['narrow',t('窄','Narrow')],['std',t('标准','Default')],['wide',t('宽','Wide')]]))+
+      opt(t('行距','Line spacing'),t('正文行与行之间的距离','Space between lines of text'),dd('lineSpacing',s.lineSpacing,[['compact',t('紧凑','Compact')],['std',t('标准','Default')],['relaxed',t('宽松','Relaxed')]]))+
+      opt(t('中文段首缩进','Indent Chinese paragraphs'),t('中文段落开头空两格，只影响显示，不改动文件。','Chinese paragraphs start two characters in. Display only; the file is unchanged.'),tg('cjkIndent',s.cjkIndent))+
       '<div style="padding:10px 0 14px"><div style="display:flex;justify-content:space-between;font-size:13.5px"><span>'+t('预览','Preview')+'</span><span class="pvm" style="font-size:12px;color:var(--a-muted)"></span></div><div class="pvb" style="margin-top:8px;border-radius:8px;box-shadow:0 0 0 1px var(--a-border);background:var(--a-code);overflow:hidden;display:flex;justify-content:center"><div class="pvt" style="background:var(--a-surface);padding:10px 18px;text-indent:2em"></div></div></div></div></div>';
   } else if(c==='editing'){
-    h=head(t('编辑','Editing'),t('保存、打开方式和文件操作。','Saving, opening and file operations.'))+label(t('保存','Saving'))+
+    h=head(t('编辑','Editing'),t('保存、打开方式、源码视图、文件操作和导出。','Saving, opening, the source view, file operations and export.'))+label(t('保存','Saving'))+
       '<div class="card">'+opt(t('自动保存','Auto-save'),{pause:t('停止输入一段时间后自动保存。','Saves automatically once you stop typing for a moment.'),leave:t('切换文件、切到别的窗口或关闭时保存。','Saves when you switch files, switch to another window or close.'),off:(this.lang==='en'?'Saves only when you press '+this.keys.save+'.':'只能按 '+this.keys.save+' 手动保存。')}[s.autosave],dd('autosave',s.autosave,[['pause',t('输入停顿后','After a pause')],['leave',t('离开时','On leave')],['off',t('关闭','Off')]]))+
-      (s.autosave==='pause'?opt('<span style="padding-left:14px">'+t('停顿时长','Pause length')+'</span>','',dd('pause',s.pause,[[1,t('1 秒','1 s')],[3,t('3 秒','3 s')],[5,t('5 秒','5 s')],[10,t('10 秒','10 s')]])):'')+
+      (s.autosave==='pause'?opt('<span style="padding-left:14px">'+t('停顿时长','Pause length')+'</span>','',dd('pause',s.pause,[[1,t('1 秒','1 s')],[3,t('3 秒','3 s')],[10,t('10 秒','10 s')]])):'')+
       opt(t('文件被其他程序修改时','When another program changes the file'),t('有未保存的更改时总会先询问，不会覆盖你的草稿。','With unsaved changes Vellora always asks first and never overwrites your draft.'),dd('external',s.external,[['ask',t('询问','Ask')],['reload',t('自动重新加载','Reload automatically')]]))+'</div>'+
-      label(t('打开、移动与删除','Opening, moving and deleting'))+'<div class="card">'+opt(t('默认查看方式','Default view'),(this.lang==='en'?'The view documents open in. Press '+this.keys.toggleMode+' to switch at any time.':'打开文档时使用的视图，可随时按 '+this.keys.toggleMode+' 切换。'),dd('view',s.view,[['doc',t('文档','Doc')],['src',t('源码','Source')]]))+
+      label(t('打开、移动与删除','Opening, moving and deleting'))+'<div class="card">'+opt(t('默认查看方式','Default view'),(this.lang==='en'?'The view documents open in. Press '+this.keys.toggleMode+' to switch at any time.':'打开文档时使用的视图，可随时按 '+this.keys.toggleMode+' 切换。'),dd('view',s.view,[['doc',t('文档','Doc')],['src',t('源码','Source')],['last',t('记住上次','Remember last')]]))+
       opt(t('点击打开文档','Open documents'),t('当前标签有未保存更改或已固定时，总会在新标签页打开。','Pinned tabs and tabs with unsaved changes always open documents in a new tab.'),dd('openTarget',s.openTarget,[['current',t('在当前标签页','In this tab')],['newTab',t('在新标签页','In a new tab')]]))+
-      opt(t('删除文件时移到回收站','Move deleted files to the Trash'),s.trash?t('在侧边栏删除的文件和文件夹可以从回收站找回。','Files and folders deleted in the sidebar can be restored from the Trash.'):t('删除会立即永久生效，删除前会再确认一次。','Deleting is immediate and permanent. You’ll be asked to confirm first.'),tg('trash',s.trash))+'</div></div>';
+      opt(t('删除文件时移到回收站','Move deleted files to the Trash'),s.trash?t('在侧边栏删除的文件和文件夹可以从回收站找回。','Files and folders deleted in the sidebar can be restored from the Trash.'):t('删除会立即永久生效，删除前会再确认一次。','Deleting is immediate and permanent. You’ll be asked to confirm first.'),tg('trash',s.trash))+
+      opt(t('移动文件和文件夹前确认','Confirm before moving files and folders'),t('在侧边栏拖动文件或文件夹时，先确认一次再移动。','When you drag a file or folder in the sidebar, you’ll be asked before it moves.'),tg('confirmMove',s.confirmMove))+'</div>'+
+      label(t('源码视图','Source view'))+'<div class="card">'+opt(t('Tab 宽度','Tab width'),t('一个制表符显示为几个空格的宽度','How many spaces wide a tab character looks'),dd('tabWidth',s.tabWidth,[[2,t('2 个空格','2 spaces')],[4,t('4 个空格','4 spaces')]]))+
+      opt(t('自动换行','Wrap lines'),t('关闭时，长行可以横向滚动查看。','Off: long lines scroll sideways.'),tg('srcWrap',s.srcWrap))+'</div>'+
+      label(t('导出','Export'))+'<div class="card">'+opt(t('PDF 纸张','PDF paper size'),'',dd('paper',s.paper,[['A4','A4'],['Letter','Letter']]))+
+      opt(t('PDF 页边距','PDF margins'),'',dd('margin',s.margin,[['narrow',t('窄（12.7 毫米）','Narrow (12.7 mm)')],['std',t('标准（20 毫米）','Standard (20 mm)')],['wide',t('宽（25.4 毫米）','Wide (25.4 mm)')]]))+
+      opt(t('PNG 清晰度','PNG resolution'),t('倍数越高图片越清晰，文件也越大。','Higher is sharper, and the file is larger.'),dd('pngScale',s.pngScale,[[1,'1×'],[2,'2×'],[3,'3×']]))+
+      opt(t('HTML 内嵌本地图片','Embed local images in HTML'),t('关闭时只写图片的相对路径，HTML 文件需和图片放在一起。','When off, only the images’ relative paths are written; keep the HTML file next to the images.'),tg('embedImages',s.embedImages))+
+      opt(t('深色 HTML 打印为浅色','Print dark HTML in light colors'),t('深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。','HTML exported from the dark theme switches to light colors when printed or saved as PDF. When off, it stays dark.'),tg('printLight',s.printLight))+'</div></div>';
   } else if(c==='interface'){
     h=head(t('界面','Interface'),t('阅读时的行为、启动方式和界面语言。','Reading behaviour, startup and interface language.'))+label(t('阅读','Reading'))+
       '<div class="card">'+opt(t('显示网络图片','Show network images'),t('从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。','Loads web images, such as badges. Off sends no requests.'),tg('netImages',s.netImages))+
@@ -1531,10 +1941,10 @@ App.prototype.showCat=function(c){
   pane.querySelectorAll('.thc').forEach(function(x){ x.onclick=function(){ self.themeMode=x.dataset.mode; self.applyTheme(); self.showCat('appearance'); }; });
   pane.querySelectorAll('select.dd').forEach(function(x){ x.onchange=function(){ var k=x.dataset.s, v=x.value;
     if(k==='langMode'){ self.langMode=v; self.lang=v==='system'?siteLang():v; self.rebuildChrome(); self.openSettings('interface'); return; }
-    s[k]=(k==='pause')?+v:v; self.applyReading(); self.showCat(c); }; });
-  pane.querySelectorAll('button.tg').forEach(function(x){ x.onclick=function(){ s[x.dataset.s]=!s[x.dataset.s]; if(x.dataset.s==='autoHide'&&!s.autoHide) self.tb.classList.remove('hidden'); self.showCat(c); }; });
+    s[k]=(k==='pause'||k==='tabWidth'||k==='pngScale')?+v:v; self.applyReading(); self.showCat(c); }; });
+  pane.querySelectorAll('button.tg').forEach(function(x){ x.onclick=function(){ s[x.dataset.s]=!s[x.dataset.s]; if(x.dataset.s==='autoHide'&&!s.autoHide) self.tb.classList.remove('hidden'); self.applyReading(); self.showCat(c); }; });
   if(c==='appearance'){ var sc={small:14,std:16,large:18,larger:20}[s.scale], w={narrow:680,std:800,wide:960}[s.width]; pane.querySelector('.pvm').textContent=sc+' px  •  '+w+' px';
-    var pt=pane.querySelector('.pvt'); pt.style.fontSize=sc+'px'; pt.style.lineHeight=(28*sc/16)+'px'; pt.style.width=Math.round(w*0.5)+'px'; pt.textContent=t('Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，直接在上面编辑。','Vellora is a native Markdown editor: simple symbols give you headings, lists, tables and links, and it opens as a formatted document you edit in place.'); if(self.lang==='en') pt.style.textIndent='0'; }
+    var pt=pane.querySelector('.pvt'); pt.style.fontSize=sc+'px'; pt.style.lineHeight=(28*sc/16*{compact:24/28,std:1,relaxed:32/28}[s.lineSpacing])+'px'; pt.style.textIndent=s.cjkIndent?'2em':'0'; pt.style.width=Math.round(w*0.5)+'px'; pt.textContent=t('Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，直接在上面编辑。','Vellora is a native Markdown editor: simple symbols give you headings, lists, tables and links, and it opens as a formatted document you edit in place.'); if(self.lang==='en') pt.style.textIndent='0'; }
   if(c==='shortcuts') this.renderKeys('');
   if(c==='updates') this.wireUpdate(pane);
   if(c==='about') pane.querySelector('.wn').onclick=function(){ self.whatsNew(); };
@@ -1639,7 +2049,7 @@ function N(zh,en){ return function(l){ return (l==='en'?en:zh).map(function(x){ 
 var LONG_ZH='# 写作手册\n\n## 开始\n\n打开一份 Markdown 文档，看到的就是排版好的样子。标题、列表、表格、代码和公式都已经排好，直接点进去就能改。\n\n这一段只是为了让文档长一点，方便你试试滚动。\n\n## 结构\n\n先写提纲，再填正文。每一节只讲一件事，标题写清楚这一节讲什么。\n\n段落不要太长，三到五句话就够了。读者扫一眼标题，就知道要不要往下读。\n\n### 小节\n\n小节标题用三级，正文照常写。\n\n## 修改\n\n写完先放一放，第二天再改。删掉重复的话，把被动句改成主动句。\n\n文章不是写出来的，是改出来的。\n\n## 发布\n\n导出为 HTML、PDF 或 PNG 图片，发给别人看。\n';
 var LONG_EN='# Writing handbook\n\n## Start\n\nOpen a Markdown document and it is already formatted. Headings, lists, tables, code and formulas are laid out, and you click in to edit.\n\nThis paragraph only makes the document longer so you can try scrolling.\n\n## Structure\n\nOutline first, then fill in the text. Each section says one thing, and its heading says what.\n\nKeep paragraphs short: three to five sentences. A reader skims the headings and knows whether to read on.\n\n### Subsection\n\nSubsections use level-three headings.\n\n## Revise\n\nLet it rest, then revise the next day. Cut repetition and prefer the active voice.\n\nWriting is rewriting.\n\n## Publish\n\nExport as HTML, PDF or a PNG image and send it on.\n';
 var NOTES={
-  format:N([['格式练习','# 格式练习\n\n选中下面的文字，按快捷键改格式：**粗体**、*斜体*、`行内代码`、~~删除线~~。\n\n也可以把光标放在这一行，按 Ctrl+Alt+2 变成二级标题，按 Ctrl+Alt+0 变回正文。\n\n> 引用会以左侧细线显示，文字颜色略浅。\n']],[['Formatting','# Formatting\n\nSelect some text and press a shortcut: **bold**, *italic*, `inline code`, ~~strikethrough~~.\n\nOr put the caret on this line and press Ctrl+Alt+2 for a level-two heading, Ctrl+Alt+0 for body text.\n\n> Quotes show a thin rule on the left and lighter text.\n']]),
+  format:N([['格式练习','# 格式练习\n\n选中下面的文字，按快捷键改格式：**粗体**、*斜体*、`行内代码`、~~删除线~~。\n\n也可以把光标放在这一行，按 Ctrl+Alt+2 变成二级标题，按 Ctrl+Alt+0 变回正文。\n\n> 引用会以左侧细线显示，文字颜色略浅。\n\n1. 在第二项里按 Tab 缩进一级\n2. 按 Shift+Tab 退回来\n']],[['Formatting','# Formatting\n\nSelect some text and press a shortcut: **bold**, *italic*, `inline code`, ~~strikethrough~~.\n\nOr put the caret on this line and press Ctrl+Alt+2 for a level-two heading, Ctrl+Alt+0 for body text.\n\n> Quotes show a thin rule on the left and lighter text.\n\n1. Press Tab in the second item to indent it\n2. Shift+Tab brings it back\n']]),
   tasks:N([['本周计划','# 本周计划\n\n- [x] 写完第三章\n- [x] 校对 README\n- [ ] 给封面配图\n- [ ] 周五前交初稿\n\n点方框就能勾选，源码里会同步成 `[x]`。\n']],[['This week','# This week\n\n- [x] Finish chapter 3\n- [x] Proofread README\n- [ ] Pick a cover image\n- [ ] Send the draft by Friday\n\nClick a box to tick it; the source turns into `[x]`.\n']]),
   tables:N([['版本对比','# 版本对比\n\n| 版本 | 新功能 | 平台 |\n|---|---|---|\n| 0.5.1 | Callout、代码高亮、长公式 | Windows · Linux · macOS |\n| 0.5.0 | Wiki 链接、反向链接 | Windows · Linux · macOS |\n| 0.4.2 | 设置页改版 | Windows · Linux |\n\n表格单元格可以直接点进去改。\n']],[['Versions','# Versions\n\n| Version | New | Platforms |\n|---|---|---|\n| 0.5.1 | Callouts, code highlighting, long formulas | Windows · Linux · macOS |\n| 0.5.0 | Wiki links, backlinks | Windows · Linux · macOS |\n| 0.4.2 | New settings page | Windows · Linux |\n\nClick into any cell to edit it.\n']]),
   code:N([['代码高亮','# 代码高亮\n\n```rust\n// 读取文件并统计行数\nfn main() {\n    let text = std::fs::read_to_string("README.md").unwrap();\n    println!("{} 行", text.lines().count());\n}\n```\n\n```python\n# 统计词频\ndef top_words(text, n=3):\n    counts = {}\n    for word in text.split():\n        counts[word] = counts.get(word, 0) + 1\n    return sorted(counts, key=counts.get, reverse=True)[:n]\n```\n\n```java\nString block = """\n    hello // 文本块里的不是注释\n    """;\n```\n\n```go\nfunc main() {\n\tfmt.Println("你好, Vellora")\n}\n```\n\n```cpp\n#include <cstdio>\nint main() { return std::puts(R"(raw "string")"); }\n```\n']],[['Code','# Code highlighting\n\n```rust\n// Read a file and count its lines\nfn main() {\n    let text = std::fs::read_to_string("README.md").unwrap();\n    println!("{} lines", text.lines().count());\n}\n```\n\n```python\n# Word frequency\ndef top_words(text, n=3):\n    counts = {}\n    for word in text.split():\n        counts[word] = counts.get(word, 0) + 1\n    return sorted(counts, key=counts.get, reverse=True)[:n]\n```\n\n```java\nString block = """\n    hello // not a comment inside a text block\n    """;\n```\n\n```go\nfunc main() {\n\tfmt.Println("hello, Vellora")\n}\n```\n\n```cpp\n#include <cstdio>\nint main() { return std::puts(R"(raw "string")"); }\n```\n']]),
@@ -1648,6 +2058,12 @@ var NOTES={
   cjk:N([['中文排版','# 中文排版\n\n中文段落会自动首行缩进两个字，读起来更像书。试着在下面另起一段，输入几个汉字。\n\nAn English paragraph keeps no indent, so mixed documents still look right.\n\n中英文混排时，Vellora 用系统自带的中文字体，Windows 上是微软雅黑，macOS 上是苹方。\n']],[['Chinese text','# Chinese typesetting\n\n中文段落会自动首行缩进两个字，读起来更像书。\n\nEnglish paragraphs keep no indent, so mixed documents still look right. Start a new paragraph below and type some Chinese to see the indent appear.\n\nVellora uses the system’s own CJK font: Microsoft YaHei on Windows, PingFang on macOS.\n']]),
   images:N([['README','# 项目说明\n\n![build passing](badge) 构建状态徽章来自网络。\n\n默认不联网，所以网络图片只显示替代文字。到「设置 → 界面」打开「显示网络图片」再回来看。\n']],[['README','# About this project\n\n![build passing](badge) The build badge comes from the web.\n\nVellora stays offline by default, so web images show only their alt text. Turn on “Show network images” in Settings → Interface, then come back.\n']]),
   long:N([['写作手册',LONG_ZH]],[['Handbook',LONG_EN]]),
+  source:N([['源码视图','# 源码视图\n\n下面这段代码用制表符缩进，Tab 宽度改成 4 个空格时会变宽：\n\n```python\ndef count(lines):\n\ttotal = 0\n\tfor line in lines:\n\t\ttotal += 1\n\treturn total\n```\n\n这一行特别长，用来看自动换行：Vellora 打开就是排好版的文档，按 F6 切到源码视图可以直接改 Markdown 原文，两边的修改会互相同步，改完再切回来就能看到排版后的样子。\n']],[['Source view','# Source view\n\nThe code below is indented with tab characters; with a tab width of 4 it gets wider:\n\n```python\ndef count(lines):\n\ttotal = 0\n\tfor line in lines:\n\t\ttotal += 1\n\treturn total\n```\n\nThis line is deliberately long so you can see line wrapping: Vellora opens as a formatted document, F6 switches to the source view where you edit the Markdown itself, both views stay in sync, and switching back shows the result.\n']]),
+  mathedit:N([['公式编辑','# 公式编辑\n\n点一下行内公式 $a^2 + b^2 = c^2$ 就能改它。\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$\n\n块级公式也一样，点它再按 Ctrl+Enter 完成。\n']],[['Formulas','# Editing formulas\n\nClick the inline formula $a^2 + b^2 = c^2$ to change it.\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$\n\nDisplay formulas work the same way: click one, then press Ctrl+Enter to finish.\n']]),
+  raw:N([['读书笔记','---\ntitle: 读书笔记\ndate: 2026-12-22\ntags: 阅读\n---\n\n# 读书笔记\n\n文件开头的 front matter 排成上面的表格，值可以直接改。\n\n<div align="center">\n<b>这一块是 HTML</b>，点一下看它的源码。\n</div>\n\n正文照常编辑。保存时没有改过的部分按原文写回。\n']],[['Reading notes','---\ntitle: Reading notes\ndate: 2026-12-22\ntags: reading\n---\n\n# Reading notes\n\nThe front matter at the top of the file shows as the table above, and its values are editable.\n\n<div align="center">\n<b>This block is HTML.</b> Click it to see its source.\n</div>\n\nEdit the text as usual. Anything you did not change is written back exactly as it was.\n']]),
+  move:N([['欢迎使用','# 欢迎使用\n\n把「读书笔记」拖到「归档」上，会先问一句再移动。「第三章」里有相对路径的链接，移动时会另外提醒。\n'],['第三章','# 第三章\n\n这一章的提纲在 [章节大纲](大纲.md)，是用相对路径写的链接。\n'],['读书笔记','# 读书笔记\n\n好文章是改出来的。见 [[欢迎使用]]。\n'],['旧稿','# 旧稿\n\n上个月的版本。\n','归档']],[['Welcome','# Welcome\n\nDrag “Reading notes” onto “Archive”: you are asked before it moves. “Chapter 3” has a link with a relative path, so moving it brings an extra warning.\n'],['Chapter 3','# Chapter 3\n\nThe outline is in [Chapter outline](outline.md), a link with a relative path.\n'],['Reading notes','# Reading notes\n\nGood writing is rewritten. See [[Welcome]].\n'],['Old draft','# Old draft\n\nLast month’s version.\n','Archive']]),
+  external:N([['草稿','# 草稿\n\n先改几个字，再点下面的「另一个程序改了这个文件」，看看会问什么。\n\n不改直接点，也会先问你要不要重新加载。\n'],['第三章','# 第三章\n\n这一章讲结构。\n']],[['Draft','# Draft\n\nChange a few words, then click “Another program changes this file” below and see what you are asked.\n\nClick it without changing anything and you are asked whether to reload.\n'],['Chapter 3','# Chapter 3\n\nThis chapter is about structure.\n']]),
+  mdlinks:N([['链接','# 链接\n\n按住 Ctrl 点击下面的链接：\n\n- 外部链接：[Vellora 项目主页](https://github.com/mirad-tech/vellora)\n- 另一篇笔记：[第三章](第三章.md)\n- 本文里的标题：[跳到「说明」](#说明)\n- 不安全的链接：[本地文件](file:///C:/secret.txt)\n- 其他文件：[年度报告](report.pdf)\n\n## 说明\n\n直接点击链接只会移动光标，方便改链接文字。\n'],['第三章','# 第三章\n\n这一章讲结构。\n']],[['Links','# Links\n\nCtrl-click the links below:\n\n- A web link: [Vellora on GitHub](https://github.com/mirad-tech/vellora)\n- Another note: [Chapter 3](Chapter%203.md)\n- A heading in this note: [Jump to Notes](#notes)\n- An unsafe link: [a local file](file:///C:/secret.txt)\n- Another kind of file: [Annual report](report.pdf)\n\n## Notes\n\nA plain click only moves the caret, so you can edit the link text.\n'],['Chapter 3','# Chapter 3\n\nThis chapter is about structure.\n']]),
   complete:N([['草稿','# 草稿\n\n在这一行末尾输入两个中括号试试：\n'],['第三章','# 第三章\n\n## 结构\n\n## 节奏\n'],['读书笔记','# 读书笔记\n\n## 摘录\n'],['人物小传','# 人物小传\n']],[['Draft','# Draft\n\nType two square brackets at the end of this line:\n'],['Chapter 3','# Chapter 3\n\n## Structure\n\n## Pace\n'],['Reading notes','# Reading notes\n\n## Excerpts\n'],['Characters','# Characters\n']]),
   tree:N([['欢迎使用','# 欢迎使用\n\n把文件拖到「归档」上就能移动。右键看菜单，按 F2 重命名。\n'],['第三章','# 第三章\n\n这一章讲结构。\n'],['读书笔记','# 读书笔记\n\n好文章是改出来的。\n'],['旧稿','# 旧稿\n\n上个月的版本。\n','归档']],[['Welcome','# Welcome\n\nDrag a file onto “Archive” to move it. Right-click for the menu; press F2 to rename.\n'],['Chapter 3','# Chapter 3\n\nThis chapter is about structure.\n'],['Reading notes','# Reading notes\n\nGood writing is rewritten.\n'],['Old draft','# Old draft\n\nLast month’s version.\n','Archive']])
 };
@@ -1666,13 +2082,17 @@ function delay(f){ return function(app){ setTimeout(function(){ f(app); },60); }
 var F=[
  {id:'overview',g:'start',zh:['界面概览','打开就是排好版的文档。左边是文件树和大纲，上面是顶部栏：打开、文件名与引用数、文档 / 源码切换、保存、查找、侧边栏和设置。',['默认不联网，不需要注册。','Windows、Linux 可用，macOS 为预览版。','C++ / Qt 6 界面加 Rust 内核，打开大文件也快。']],en:['Interface at a glance','Files open as formatted documents. The sidebar holds the file tree and outline; the top bar has Open, the file name and link count, the Doc / Source switch, Save, Find, the sidebar and Settings.',['Offline by default, no sign-up.','Windows and Linux; macOS is a preview.','A C++ / Qt 6 interface on a Rust core, fast with large files.']],
   keys:['open','save','settings'],src:['qt-app/src/chrome.cpp','qt-app/src/theme.h'],app:{side:true,h:520},kw:'toolbar 顶部栏 窗口 主界面 sidebar'},
- {id:'modes',g:'start',zh:['文档与源码','同一份文件有两种看法：文档视图直接排版编辑，源码视图显示原始 Markdown。按 F6 或点顶部中间的切换随时换，两边的修改互相同步。',['设置 → 编辑 → 默认查看方式，可以让文档默认以源码打开。']],en:['Document and source','One file, two views: the document view edits the formatted page, the source view shows the raw Markdown. Press F6 or use the switch at the top; edits carry over both ways.',['Settings → Editing → Default view can open files in source.']],
+ {id:'modes',g:'start',zh:['文档与源码','同一份文件有两种看法：文档视图直接排版编辑，源码视图显示原始 Markdown。按 F6 或点顶部中间的切换随时换，两边的修改互相同步。',["设置 → 编辑 → 默认查看方式，可以让文档默认以源码打开，或者记住上次用的视图。"]],en:['Document and source','One file, two views: the document view edits the formatted page, the source view shows the raw Markdown. Press F6 or use the switch at the top; edits carry over both ways.',["Settings → Editing → Default view can open documents as source, or remember the view you used last."]],
   keys:['toggleMode'],src:['qt-app/src/source_view.cpp','qt-app/src/main_window.cpp'],app:{h:420},try:['点顶部的「源码」，或点一下窗口再按 F6。','Click Source at the top, or click the window and press F6.'],kw:'F6 source markdown 源码模式 预览 preview'},
 
+ {id:"startup",g:"start",zh:["启动与打开文件","打开「设置 → 界面 → 启动时打开上次的文件」后，下次启动会恢复上次的标签页（包括固定的标签）和最后看的那一篇。Vellora 已经开着时再双击一个 .md 文件，会在这个窗口里打开，不会再开一个窗口。",["默认查看方式可以选文档、源码或记住上次：选「记住上次」时，打开文档沿用上次用的视图。", "把 Markdown 文件拖进窗口就能打开它；拖进文件夹会把它加到侧边栏。", "关掉这个选项后，Vellora 不再保存上次打开的文件和标签。"]],en:["Startup and opening files","With “Settings → Interface → Reopen last file at startup” on, the next launch brings back your tabs (pinned ones included) and the document you looked at last. When Vellora is already running, double-clicking a .md file opens it in that window instead of a new one.",["Default view can be Doc, Source or Remember last; with Remember last, documents open in the view you used most recently.", "Drop a Markdown file on the window to open it; drop a folder to add it to the sidebar.", "With the option off, Vellora keeps no record of your last file or tabs."]],
+  keys:['open','toggleMode'],src:['qt-app/src/main_window.cpp','qt-app/src/main.cpp','qt-app/src/app_settings.cpp'],app:{side:true,h:440,tabs:function(l){ return l==='en'?['Welcome','Chapter 3']:['欢迎使用','第三章']; }},sim:[['开关「启动时打开上次的文件」','Toggle “Reopen last file at startup”',function(a){ a.s.reopen=!a.s.reopen; a.toast(a.s.reopen?a.t('已打开「启动时打开上次的文件」','“Reopen last file at startup” is on'):a.t('已关闭「启动时打开上次的文件」','“Reopen last file at startup” is off')); },function(a){ return a.s.reopen; }],['退出并重新启动','Quit and relaunch',function(a){ a.restart(); }],['在文件管理器里双击「读书笔记.md」','Double-click “Reading notes.md” in the file manager',function(a){ a.switchTo(a.lang==='en'?'Reading notes':'读书笔记'); }]],try:['先打开「启动时打开上次的文件」，开两个标签，再点「退出并重新启动」。','Turn on “Reopen last file at startup”, open two tabs, then click “Quit and relaunch”.'],kw:'startup restore reopen last file session single instance drag drop 启动 恢复 上次 拖进窗口 双击'},
+ {id:"source",g:"start",zh:["源码视图设置","源码视图用等宽字体显示原文。设置 → 编辑 → 源码视图里可以把制表符显示为 2 个或 4 个空格宽，也可以关掉自动换行，让长行横向滚动。",["这两项只影响显示，不会改动文件里的制表符和换行。"]],en:["Source view settings","The source view shows the raw text in a monospaced font. In Settings → Editing → Source view, tabs can look 2 or 4 spaces wide, and line wrapping can be turned off so long lines scroll sideways.",["Both settings change only how the text looks; the tabs and line breaks in the file stay as they are."]],
+  keys:['toggleMode'],src:['qt-app/src/source_view.cpp','qt-app/src/settings_page.cpp'],app:{h:420,mode:'src',notes:NOTES.source},tag:'0.6.0',sim:[['Tab 宽度 4 个空格','Tab width 4 spaces',function(a){ a.s.tabWidth=a.s.tabWidth===4?2:4; a.applyReading(); },function(a){ return a.s.tabWidth===4; }],['自动换行','Wrap lines',function(a){ a.s.srcWrap=!a.s.srcWrap; a.applyReading(); },function(a){ return a.s.srcWrap; }]],try:['点「Tab 宽度 4 个空格」，再关掉「自动换行」横向滚动最后一行。','Click “Tab width 4 spaces”, then turn off “Wrap lines” and scroll the last line sideways.'],kw:'source view tab width wrap monospace 源码 制表符 tab 宽度 换行 自动换行'},
  {id:'wysiwyg',g:'edit',zh:['直接在文档上编辑','不用在源码和预览之间来回切：想改哪里就点哪里，打字、删改、换行都在排好版的页面上完成，保存时写回的仍是干净的 Markdown。',['改过的文件按原样保留未改动的部分（字节级往返）。','撤销 Ctrl+Z，重做 Ctrl+Y。']],en:['Edit the document itself','No flipping between source and preview: click where you want to change something and type. Saving still writes clean Markdown.',['Untouched parts of the file are kept byte for byte.','Undo with Ctrl+Z, redo with Ctrl+Y.']],
   keys:['save'],src:['qt-app/src/document_view.cpp','md/src/'],app:{h:420},try:['直接点进正文改几个字，再切到源码看看。','Click into the text, change a few words, then switch to Source.'],kw:'wysiwyg 所见即所得 编辑 edit'},
- {id:'format',g:'edit',zh:['文本格式快捷键','选中文字按快捷键：粗体、斜体、行内代码、删除线；把光标放在段落里按 Ctrl+Alt+1 到 6 设标题，Ctrl+Alt+0 变回正文。',['所有格式键都能在设置 → 快捷键里改。']],en:['Formatting shortcuts','Select text and press a shortcut for bold, italic, inline code or strikethrough. Put the caret in a paragraph and press Ctrl+Alt+1 to 6 for headings, Ctrl+Alt+0 for body text.',['Every formatting key can be changed in Settings → Shortcuts.']],
-  keys:['bold','italic','inlineCode','strike','heading1','heading2','paragraph','quote'],src:['qt-app/src/shortcuts.h'],app:{h:400,notes:NOTES.format},try:['选中一个词，按 Ctrl+B。','Select a word and press Ctrl+B.'],kw:'bold italic 粗体 斜体 删除线 标题 heading code'},
+ {id:'format',g:'edit',zh:['文本格式快捷键',"选中文字按快捷键：粗体、斜体、行内代码、删除线；把光标放在段落里按 Ctrl+Alt+1 到 3 设标题，Ctrl+Alt+0 变回正文，也能一键变成引用、代码块、有序或无序列表。",["列表里按 Tab / Shift+Tab 调整层级；表格里按 Tab 跳到下一格。", "在代码块里按 Ctrl+Enter 跳出代码块。", "所有格式键都能在设置 → 快捷键里改。"]],en:['Formatting shortcuts',"Select text and press a shortcut: bold, italic, inline code, strikethrough. With the caret in a paragraph, Ctrl+Alt+1 to 3 makes a heading and Ctrl+Alt+0 turns it back into body text; one key also makes a quote, a code block, or a numbered or bulleted list.",["In a list, Tab and Shift+Tab change the level; in a table, Tab moves to the next cell.", "Ctrl+Enter leaves a code block.", "Every formatting key can be changed in Settings → Shortcuts."]],
+  keys:['bold','italic','inlineCode','strike','heading1','heading2','paragraph','quote','codeBlock','orderedList','bulletList'],src:['qt-app/src/shortcuts.h'],app:{h:400,notes:NOTES.format},try:['选中一个词，按 Ctrl+B。','Select a word and press Ctrl+B.'],kw:'bold italic 粗体 斜体 删除线 标题 heading code'},
  {id:'tasks',g:'edit',zh:['任务列表','`- [ ]` 显示成可以点的方框。勾选后源码同步写成 `- [x]`。复选框是矢量绘制的，任何缩放下都不会被裁切。',[]],en:['Task lists','`- [ ]` becomes a box you can click, and ticking it writes `- [x]` back to the source. The boxes are vector-drawn, so they never clip at any zoom.',[]],
   src:['qt-app/src/document_view.cpp'],app:{h:360,notes:NOTES.tasks},try:['点方框勾选或取消。','Click a box to tick or untick it.'],kw:'task todo checkbox 待办 复选框'},
  {id:'tables',g:'edit',zh:['表格','GFM 表格排成带圆角细边框的网格，表头加粗，单元格可以直接编辑。过宽的表格横向滚动。',[]],en:['Tables','GFM tables render as a grid with a hairline border and rounded corners, bold headers and editable cells. Wide tables scroll sideways.',[]],
@@ -1681,39 +2101,55 @@ var F=[
   keys:['codeBlock'],src:['qt-app/src/code_highlight.cpp'],app:{h:460,notes:NOTES.code},tag:'0.5.1',kw:'code highlight syntax 代码 高亮 rust python java go cpp'},
  {id:'math',g:'edit',zh:['数学公式','`$…$` 行内公式和 `$$…$$` 块级公式直接渲染。超长公式最多缩放到 75%，剩下的部分拖动或 Shift + 滚轮横向浏览。',['导出 PDF 时宽公式会缩放到页宽，不会被裁掉。']],en:['Maths','Inline `$…$` and display `$$…$$` formulas render in place. Long formulas shrink to 75% at most and scroll sideways by dragging or Shift-scrolling.',['In PDF export, wide formulas are scaled to the page width instead of clipped.']],
   keys:['math'],src:['qt-app/src/math_render.cpp'],app:{h:440,notes:NOTES.math},tag:'0.5.1',try:['在最长的公式上按住拖动。','Drag across the longest formula.'],kw:'math latex tex formula 公式 数学'},
+ {id:"mathedit",g:"edit",zh:["编辑公式","点一下公式，下面会打开 LaTeX 输入框，边输入边预览；花括号不配对、\\begin 与 \\end 不配对这类错误直接用红字提示。行内公式按回车完成，块级公式按 Ctrl+Enter 完成，Esc 放弃修改。",["按 Ctrl+Shift+M 插入公式：在空行上插入块级公式，在文字中间插入行内公式。", "把公式清空再完成，就会删掉这个公式。", "不支持 \\newcommand 这类自定义命令。"]],en:["Editing formulas","Click a formula and a LaTeX box opens below it with a live preview; mistakes such as unbalanced braces or an unmatched \\begin and \\end show in red. Enter finishes an inline formula, Ctrl+Enter finishes a display formula, and Esc discards the change.",["Ctrl+Shift+M inserts a formula: a display formula on an empty line, an inline one inside text.", "Clear a formula and finish to delete it.", "Custom commands such as \\newcommand aren’t supported."]],
+  keys:['math'],src:['qt-app/src/document_view_math.cpp','qt-app/src/math_render.cpp'],app:{h:440,notes:NOTES.mathedit},try:['点行内公式，把 c^2 改成 c^3，按回车；再输入一个多余的 { 看提示。','Click the inline formula, change c^2 to c^3 and press Enter; then type an extra { to see the warning.'],kw:'formula latex math edit insert 公式 编辑 插入 latex'},
  {id:'callout',g:'edit',zh:['Callout 提示块','GitHub / Obsidian 写法的 `> [!NOTE]` 显示成带图标的彩色卡片，共 NOTE、TIP、IMPORTANT、WARNING、CAUTION 五种。`[!TYPE]` 后面的文字会成为自定义标题。',['点击标题行会露出原始标记，方便改类型。','导出 HTML、PDF、PNG 时保持同样的样式。']],en:['Callouts','GitHub / Obsidian-style `> [!NOTE]` blocks become tinted cards with icons: NOTE, TIP, IMPORTANT, WARNING and CAUTION. Text after `[!TYPE]` becomes a custom title.',['Click the title line to reveal the marker and change the type.','HTML, PDF and PNG exports keep the same look.']],
   src:['qt-app/src/document_view.cpp','md/src/html.rs'],app:{h:520,notes:NOTES.callout},tag:'0.5.1',try:['点任意一个提示块的标题行。','Click the title line of any callout.'],kw:'callout admonition note tip warning 提示块 警告'},
- {id:'cjk',g:'edit',zh:['中文排版','中文段落自动首行缩进两个字，英文段落不缩进；中文输入法顺畅，界面中英双语。',['字体用系统自带的中文字体：Windows 是微软雅黑，macOS 是苹方，Linux 是 Noto Sans CJK。']],en:['Chinese typesetting','Chinese paragraphs get a two-character first-line indent; English paragraphs don’t. Chinese input methods work smoothly, and the interface is bilingual.',['It uses the system CJK font: Microsoft YaHei on Windows, PingFang on macOS, Noto Sans CJK on Linux.']],
+ {id:'cjk',g:'edit',zh:['中文排版',"中文段落开头默认空两格，英文段落不缩进；缩进只影响显示，不改动文件，在设置 → 外观里可以关掉。中文输入法顺畅，界面中英双语。",['字体用系统自带的中文字体：Windows 是微软雅黑，macOS 是苹方，Linux 是 Noto Sans CJK。']],en:['Chinese typesetting',"Chinese paragraphs start two characters in by default, while English ones do not. The indent is display only and never changes the file; turn it off in Settings → Appearance. Chinese input methods work smoothly, and the interface is in Chinese and English.",['It uses the system CJK font: Microsoft YaHei on Windows, PingFang on macOS, Noto Sans CJK on Linux.']],
   src:['qt-app/src/document_view.cpp'],app:{h:400,notes:NOTES.cjk},try:['在文末另起一段输入中文，看缩进出现。','Start a new paragraph at the end and type Chinese.'],kw:'chinese cjk indent 中文 首行缩进 输入法 ime'},
  {id:'images',g:'edit',zh:['图片与网络图片','本地图片直接显示。网络图片（比如徽章）默认不下载，只显示替代文字；在设置 → 界面打开「显示网络图片」后才会联网。',[]],en:['Images and web images','Local images show directly. Web images such as badges are not downloaded by default and show their alt text; turn on “Show network images” in Settings → Interface to fetch them.',[]],
   src:['qt-app/src/remote_images.cpp'],app:{h:420,notes:NOTES.images,init:delay(function(a){ a.openSettings('interface'); })},try:['打开「显示网络图片」，再点左上角返回文档。','Turn on “Show network images”, then go back to the document.'],kw:'image picture badge 图片 网络 联网 offline'},
 
+ {id:"raw",g:"edit",zh:["保留原样的写法","文件开头的 front matter 排成两列表格，值可以直接改；HTML 块显示预览，点进去改源码，离开后再变回预览。没有改动的部分，保存时按原文写回，不会被重新格式化。",["在 front matter 的表格里按回车，跳到下一行的值，不会拆开这一行。", "front matter 里有列表、嵌套或多行的值时，按原文显示。", "脚注定义在编辑时保持原文，导出 HTML / PDF 时排成文末脚注。", "引用里套多层列表这类结构，请到源码视图调整层级；文档视图里仍能改文字和勾选任务。"]],en:["Kept as written","Front matter at the top of a file shows as a two-column table whose values you can edit. An HTML block shows a preview; click it to edit the source, and it turns back into a preview when you leave. Anything you did not change is saved exactly as it was, never reformatted.",["Enter in the front matter table moves to the next value instead of splitting the line.", "Front matter with lists, nesting or multi-line values shows as written.", "Footnote definitions stay as written while you edit and become footnotes in HTML and PDF exports.", "For structures such as several list levels inside a quote, change the levels in the source view; the document view still edits the text and task boxes."]],
+  src:['md/src/model.rs','qt-app/src/document_view_build.cpp','qt-app/src/document_view.cpp'],app:{h:460,notes:NOTES.raw},try:['改一下表格里的 date，再点 HTML 块改它的源码，最后切到源码看原文。','Change the date in the table, click the HTML block to edit its source, then switch to Source.'],kw:'front matter yaml html raw footnote nested 原样 原文 html 脚注 嵌套'},
  {id:'tree',g:'files',zh:['文件树','侧边栏列出打开的文件夹，可以放多个。点文件打开；拖到文件夹上移动；右键可新建、重命名、删除、复制路径；按 F2 重命名，按 Delete 删除到回收站。',['重命名或移动正在编辑的文档不会打断编辑。','打开文件时会自动显示它所在的文件夹。']],en:['File tree','The sidebar lists your open folders, as many as you like. Click to open, drag onto a folder to move, right-click to create, rename, delete or copy the path. F2 renames; Delete sends to the Trash.',['Renaming or moving the open document doesn’t interrupt editing.','Opening a file shows its folder automatically.']],
   keys:['toggleSidebar','rename','delete','revealFile'],src:['qt-app/src/file_tree_panel.cpp'],app:{side:true,h:440,notes:NOTES.tree,folders:function(l){ return [{name:l==='en'?'Archive':'归档',collapsed:false}]; }},try:['把「读书笔记」拖到「归档」上，或右键一个文件。','Drag “Reading notes” onto “Archive”, or right-click a file.'],kw:'file tree folder rename delete move drag 文件 重命名 删除 移动 拖动 回收站'},
+ {id:"roots",g:"files",zh:["侧边栏里的多个文件夹","点侧边栏顶部的「添加文件夹」，或把文件夹拖进窗口，就能多放几个文件夹。右键文件夹可以新建、折叠、复制路径、上移下移，或者从侧边栏移除（只是不再显示，不会删除文件）。打开侧边栏以外的文件时，它所在的文件夹以斜体临时显示，右键选「保留在侧边栏」才会留下。",["双链只在同一个侧边栏文件夹里查找，找不到别的文件夹里的笔记。", "顶部的按钮可以一次折叠或展开全部文件夹。", "要加入的文件夹在已有文件夹里面，或者包含已有的文件夹时，会提示你。"]],en:["Several folders in the sidebar","Click Add Folder at the top of the sidebar, or drop a folder on the window, to keep several folders at hand. Right-click a folder to create a note, collapse it, copy its path, move it up or down, or remove it from the sidebar (it only stops showing; nothing is deleted). Opening a file from elsewhere shows its folder in italics for now; right-click and choose Keep in Sidebar to keep it.",["Wiki links only find notes in their own sidebar folder.", "The button at the top collapses or expands every folder at once.", "You are told when a folder you add sits inside one already there, or contains one."]],
+  src:['qt-app/src/file_tree_panel.cpp','qt-app/src/main_window_sidebar.cpp'],app:{side:true,h:460},tag:'0.6.0',sim:[['打开侧边栏以外的文件','Open a file outside the sidebar',function(a){ a.openOutside(); }],['添加文件夹','Add a folder',function(a){ a.addFolder(); }]],try:['点「打开侧边栏以外的文件」，再右键斜体的「下载」选「保留在侧边栏」。','Click “Open a file outside the sidebar”, then right-click the italic “Downloads” and choose Keep in Sidebar.'],kw:'folders roots sidebar add remove temporary keep 多个文件夹 添加文件夹 移除 临时 保留在侧边栏'},
+ {id:"move",g:"files",zh:["移动与删除","在侧边栏把文件拖到文件夹上就能移动，默认会先问一句，设置 → 编辑里可以关掉这个确认。文件里有相对路径写的图片或链接，或者移到别的侧边栏文件夹后会有双链失效时，会另外提醒你。",["删除前总会确认。默认移到回收站，之后可以还原；关掉「删除文件时移到回收站」后改为永久删除。", "删除正在编辑、还有未保存更改的文档时，按钮会变成「放弃更改并删除」。", "所在位置不支持回收站，或者回收站放不下时，会问你要不要永久删除。"]],en:["Moving and deleting","Drag a file onto a folder in the sidebar to move it. You are asked first by default; turn that off in Settings → Editing. You also get a warning when the file has images or links with relative paths, or when moving it to another sidebar folder would break wiki links.",["Deleting always asks first. By default the file goes to the Trash, where you can restore it; with “Move deleted files to the Trash” off, it is deleted permanently.", "Deleting the open document with unsaved changes turns the button into Discard and Delete.", "If the location has no Trash, or the item is too large for it, you are asked whether to delete permanently."]],
+  keys:['delete'],src:['qt-app/src/main_window_sidebar.cpp','qt-app/src/file_tree_panel.cpp'],app:{side:true,h:460,notes:NOTES.move,folders:function(l){ return [{name:l==='en'?'Archive':'归档',collapsed:false}]; }},tag:'0.6.0',try:['把「读书笔记」拖到「归档」上；再试试拖「第三章」，以及把「欢迎使用」拖到「博客」。','Drag “Reading notes” onto “Archive”; then try “Chapter 3”, and dragging “Welcome” onto “Blog”.'],kw:'move drag delete trash recycle bin permanent confirm 移动 拖动 删除 回收站 永久删除 确认'},
  {id:'tabs',g:'files',zh:['标签页与多个文件夹','多篇文档用标签页同时开着。点侧边栏的文件在当前标签打开，按住 Ctrl 点击在新标签打开；当前文档有未保存的更改时也会开新标签，不会被替换。侧边栏可以放多个文件夹，各自折叠。',['Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+W 关闭，Ctrl+Shift+T 重新打开刚关的标签；鼠标中键点标签也能关闭。','设置 → 编辑 → 点击打开文档，可以改成总在新标签页打开。','打开「启动时打开上次的文件」后，下次启动会恢复上次的标签页。']],en:['Tabs and folders','Keep several documents open in tabs. Clicking a file in the sidebar opens it in the current tab; Ctrl-click opens a new tab, and a document with unsaved changes is never replaced. The sidebar holds several folders, each collapsible.',['Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+W closes one, Ctrl+Shift+T brings the last one back; middle-click a tab to close it.','Settings → Editing → Open documents can always use a new tab.','With “Reopen last file at startup” on, your tabs come back next time.']],
   keys:['nextTab','previousTab','closeTab','reopenTab'],src:['qt-app/src/main_window_tabs.cpp','qt-app/src/tab_strip.cpp','qt-app/src/file_tree_panel.cpp'],app:{side:true,h:440,tabs:function(l){ return l==='en'?['Welcome','Chapter 3']:['欢迎使用','第三章']; }},tag:'0.6.0',try:['按住 Ctrl 点「博客」里的文件，再点标签上的 × 关掉它。','Ctrl-click a file under “Blog”, then close it with the × on its tab.'],kw:'tabs tab folders multiple 标签页 标签 多文件夹 文件夹 新标签'},
+ {id:"tabmenu",g:"files",zh:["固定标签与标签菜单","右键标签可以固定它、关闭其他标签、关闭右侧标签、关闭已保存的标签、重新打开关闭的标签，或者复制路径、在侧边栏显示。固定的标签带一个图钉，排在最前，不显示关闭按钮；在固定的标签里点侧边栏的文件，总会开在新标签页。",["标签栏右端的「全部标签」列出所有标签，有未保存更改的前面有圆点。", "拖动标签可以调整顺序，固定的标签始终排在前面。", "批量关闭会跳过固定的标签；要关掉它，先取消固定。"]],en:["Pinned tabs and the tab menu","Right-click a tab to pin it, close the other tabs, the tabs to its right or the saved tabs, reopen a closed tab, copy its path, or reveal it in the sidebar. A pinned tab shows a pin, sits first and has no close button; clicking a sidebar file from a pinned tab always opens a new tab.",["All Tabs at the right end of the tab bar lists every tab, with a dot before those with unsaved changes.", "Drag a tab to reorder it; pinned tabs always stay first.", "Bulk closing skips pinned tabs; unpin a tab to close it."]],
+  keys:['closeTab','reopenTab','revealFile'],src:['qt-app/src/main_window_tabs.cpp','qt-app/src/tab_strip.cpp'],app:{side:true,h:440,tabs:function(l){ return l==='en'?['Welcome','Chapter 3','Reading notes']:['欢迎使用','第三章','读书笔记']; },init:function(a){ a.setPinned(a.tabs[0],true); }},tag:'0.6.0',try:['右键「读书笔记」选「关闭其他标签」，固定的「欢迎使用」会留下。','Right-click “Reading notes” and choose Close Other Tabs; the pinned “Welcome” stays.'],kw:'pin pinned tab menu close others right saved all tabs reorder 固定 标签菜单 关闭其他 全部标签 拖动'},
+ {id:"history",g:"files",zh:["后退与前进","每个标签记着自己打开过的文档。在同一个标签里跟着链接或从侧边栏换了文档，按 Alt+← 回到上一篇，Alt+→ 再前进。要回去的文档已经开在别的标签里时，会直接切到那个标签。",["自动保存关着、当前文档又有未保存的更改时，会先问你保存并切换、放弃更改，还是继续编辑。", "每个标签最多记 50 篇。"]],en:["Back and forward","Each tab remembers the documents it has shown. After following a link or picking another file in the same tab, Alt+← goes back and Alt+→ goes forward again. If that document is already open in another tab, that tab is shown instead.",["With auto-save off and unsaved changes, you are asked whether to save and switch, discard the changes, or keep editing.", "A tab remembers up to 50 documents."]],
+  keys:['back','forward'],src:['qt-app/src/main_window_tabs.cpp'],app:{side:true,h:420},tag:'0.6.0',try:['按住 Ctrl 点「第三章」，再按 Alt+← 回来、Alt+→ 前进。','Ctrl-click “Chapter 3”, then press Alt+← to come back and Alt+→ to go forward.'],kw:'back forward history navigate alt left right 后退 前进 历史'},
  {id:'outline',g:'files',zh:['大纲','侧边栏切到「大纲」，按标题层级列出当前文档的结构，点一下跳过去，滚动时高亮当前所在的一节。',[]],en:['Outline','Switch the sidebar to Outline to see the document’s headings by level. Click one to jump there; the current section is highlighted as you scroll.',[]],
   keys:['toggleSidebar'],src:['qt-app/src/chrome.cpp'],app:{side:true,sideTab:'outline',h:440,notes:NOTES.long},try:['点大纲里的「修改」。','Click “Revise” in the outline.'],kw:'outline toc heading 大纲 目录 标题'},
- {id:'autosave',g:'files',zh:['自动保存','默认在输入停顿 3 秒后或离开窗口时自动保存，顶部文件名下会显示「有未保存更改 → 正在保存 → 已保存」。也可以改成只在离开时保存，或者关掉只手动保存。',['停顿时长可选 1、3、5、10 秒。','文件被其他程序改动时会先询问，不会覆盖你的草稿。']],en:['Auto-save','By default Vellora saves 3 seconds after you stop typing, or when you leave the window. Under the file name you’ll see Unsaved changes → Saving… → Saved. You can save only on leave, or turn it off.',['Pause length: 1, 3, 5 or 10 seconds.','If another program changes the file, Vellora asks before touching your draft.']],
+ {id:'autosave',g:'files',zh:['自动保存','默认在输入停顿 3 秒后或离开窗口时自动保存，顶部文件名下会显示「有未保存更改 → 正在保存 → 已保存」。也可以改成只在离开时保存，或者关掉只手动保存。',["停顿时长可选 1、3、10 秒。", "文件被其他程序改动时会先询问，不会覆盖你的草稿。"]],en:['Auto-save','By default Vellora saves 3 seconds after you stop typing, or when you leave the window. Under the file name you’ll see Unsaved changes → Saving… → Saved. You can save only on leave, or turn it off.',["The pause can be 1, 3 or 10 seconds.", "If another program changes the file, you are asked first and your draft is never overwritten."]],
   keys:['save'],src:['qt-app/src/main_window.cpp','qt-app/src/app_settings.cpp'],app:{h:380,notes:NOTES.tasks},try:['改几个字，看文件名下面的状态。','Change a few words and watch the status under the file name.'],kw:'autosave save 自动保存 保存'},
  {id:'switch',g:'files',zh:['未保存的更改','关掉自动保存后，带着未保存的更改打开别的文件，会开在新标签页，原来的标签留着草稿，标签上显示一个圆点。在同一个标签里后退或前进时，会先问你：保存并切换、放弃更改，或者继续编辑。',[]],en:['Unsaved changes','With auto-save off, opening another file while you have unsaved changes puts it in a new tab; your draft stays in its own tab, marked with a dot. Going back or forward within a tab asks first: Save and Switch, Discard Changes, or Keep Editing.',[]],
   src:['qt-app/src/main_window.cpp'],app:{side:true,h:400,init:function(a){ a.s.autosave='off'; }},try:['改几个字，然后点侧边栏里的另一个文件。','Change a few words, then click another file in the sidebar.'],kw:'unsaved switch 切换 未保存 保存并切换 标签'},
 
+ {id:"external",g:"files",zh:["文件在别处被修改或删除","另一个程序改了正在打开的文件时，Vellora 会问你要不要重新加载；有未保存的更改时，按钮是「放弃更改并重新加载」，选「保留当前内容」不会动你的草稿。之后保存时磁盘上的版本仍不一样，可以选重新加载或覆盖外部版本，两者都要再确认一次。",["设置 → 编辑 → 文件被其他程序修改时，可以改成「自动重新加载」：没有未保存的更改时直接换成新内容。", "文件被删除或移走后，标签和草稿都还在，自动保存会暂停；手动保存时可以在原位置重新创建，或者另存为。"]],en:["Changed or deleted elsewhere","When another program changes the open file, Vellora asks whether to reload it. With unsaved changes the button reads Discard Changes and Reload, and Keep Current Version leaves your draft alone. If the file on disk still differs when you save, you can reload or overwrite it, and either one asks you to confirm.",["Settings → Editing → When another program changes the file can be set to Reload automatically, which takes the new version whenever you have no unsaved changes.", "If the file is deleted or moved, the tab and your draft stay and auto-save pauses; saving by hand lets you recreate the file where it was or save it under another name."]],
+  keys:['save'],src:['qt-app/src/main_window_settings.cpp','qt-app/src/chrome.cpp','core/src/reliable_save.rs'],app:{side:true,h:420,notes:NOTES.external},sim:[['另一个程序改了这个文件','Another program changes this file',function(a){ a.simExternalEdit(); }],['另一个程序删除了这个文件','Another program deletes this file',function(a){ a.simExternalDelete(); }]],try:['改几个字，点「另一个程序改了这个文件」选「保留当前内容」，再按 Ctrl+S。','Change a few words, click “Another program changes this file”, choose Keep Current Version, then press Ctrl+S.'],kw:'external change reload conflict overwrite deleted moved recreate save as 外部修改 重新加载 覆盖 删除 另存为 冲突'},
  {id:'wikilinks',g:'links',zh:['Wiki 链接','用 `[[笔记]]`、`[[笔记|别名]]`、`[[笔记#标题]]` 链接文件夹里的其他笔记。按住 Ctrl 点击跳转；直接点击只移动光标，方便改链接文字。还不存在的笔记显示成虚线，按住 Ctrl 点击就能新建。',['链接按文件名（不区分大小写）查找，同名时优先同一文件夹，其次路径最短的那篇。']],en:['Wiki links','Link to other notes in the folder with `[[note]]`, `[[note|alias]]` or `[[note#heading]]`. Ctrl-click to follow; a plain click only moves the caret so you can edit the text. Notes that don’t exist yet are dashed: Ctrl-click to create them.',['Links resolve by file name, ignoring case; with duplicates, the same folder wins, then the shortest path.']],
   src:['qt-app/src/wiki_index.cpp','md/src/wikilink.rs'],app:{side:true,h:400,note:'@2'},tag:'0.5.0',try:['按住 Ctrl 点「欢迎使用」，再试试虚线的那条。','Ctrl-click “Welcome”, then try the dashed one.'],kw:'wiki link 双链 链接 笔记 obsidian [['},
  {id:'complete',g:'links',zh:['链接补全','输入 `[[` 就会弹出笔记列表，继续输入会筛选；输入 `#` 列出那篇笔记的标题。上下键选择，回车插入。',[]],en:['Link completion','Type `[[` and a list of notes pops up, filtered as you type; type `#` to list that note’s headings. Use the arrow keys and Enter.',[]],
   src:['qt-app/src/wiki_ui.cpp'],app:{h:380,notes:NOTES.complete},tag:'0.5.0',try:['点到第二行末尾，输入 [[ 。','Click at the end of the second line and type [[.'],kw:'completion autocomplete 补全 链接补全'},
- {id:'backlinks',g:'links',zh:['反向链接','文件名下显示有几处引用，比如「Markdown 文档 · 2 处引用」。点它或按 Ctrl+Shift+L，列出链接到当前笔记的其他笔记和那一行原文。',[]],en:['Backlinks','Under the file name you’ll see how many notes link here, e.g. “Markdown document · 2 links”. Click it or press Ctrl+Shift+L for the list, with the linking line from each note.',[]],
+ {id:'backlinks',g:'links',zh:['反向链接','文件名下显示有几处引用，比如「Markdown 文档 · 2 处引用」。点它或按 Ctrl+Shift+L，列出链接到当前笔记的其他笔记和那一行原文。',["按住 Ctrl 点击列表里的笔记，在新标签页打开。"]],en:['Backlinks','Under the file name you’ll see how many notes link here, e.g. “Markdown document · 2 links”. Click it or press Ctrl+Shift+L for the list, with the linking line from each note.',["Ctrl-click a note in the list to open it in a new tab."]],
   keys:['backlinks'],src:['qt-app/src/wiki_ui.cpp'],app:{h:380,init:delay(function(a){ a.showBacklinks(); })},tag:'0.5.0',try:['点列表里的笔记跳过去。','Click a note in the list to go there.'],kw:'backlinks references 反向链接 引用'},
  {id:'rename',g:'links',zh:['重命名不断链','在文件树里重命名或移动笔记时，会列出有哪些文件、多少处链接指向它，可以一并更新。',['名字里有 #、[、] 或 | 时会提示：链接里写不出这个名称。']],en:['Renaming keeps links','When you rename or move a note in the file tree, Vellora lists which files link to it and can update them all.',['Names containing #, [, ] or | are refused, since a link can’t spell them.']],
   keys:['rename'],src:['qt-app/src/main_window.cpp'],app:{side:true,h:400,note:'@1'},tag:'0.5.0',try:['在侧边栏选中「欢迎使用」，按 F2 改个名字。','Select “Welcome” in the sidebar and press F2.'],kw:'rename link update 重命名 链接 更新'},
 
+ {id:"mdlinks",g:"links",zh:["普通链接与外部链接","用 [文字](地址) 写的链接同样按住 Ctrl 点击打开：指向 .md 文件的在 Vellora 里打开，#标题 跳到本文那一节，http 和 https 链接先弹出安全提示，确认后用系统浏览器打开。",["javascript:、data:、file: 这类链接会被拦下，不会打开。", "指向其他文件（比如 PDF）的链接不会打开，顶部会提示只能打开 Markdown 链接或安全外部链接。", "系统没有默认浏览器、打不开链接时，可以一键复制链接。"]],en:["Markdown and web links","Links written as [text](address) open with Ctrl-click too: a .md file opens in Vellora, #heading jumps to that section, and http or https links show a security notice first, then open in your browser.",["Links such as javascript:, data: and file: are blocked and never opened.", "Links to other files, such as a PDF, don’t open; the top bar says only Markdown links or safe web links can be opened.", "If the system can’t open a link because no default browser is set, you can copy it in one click."]],
+  src:['core/src/link_access.rs','qt-app/src/main_window.cpp','qt-app/src/chrome.cpp'],app:{h:460,notes:NOTES.mdlinks},sim:[['没有默认浏览器','No default browser',function(a){ a.s.noBrowser=!a.s.noBrowser; },function(a){ return a.s.noBrowser; }]],try:['按住 Ctrl 依次点每一条链接。','Ctrl-click each link in turn.'],kw:'link external url browser http https security unsafe markdown link 链接 外部链接 浏览器 安全提示'},
  {id:'find',g:'find',zh:['查找','Ctrl+F 打开查找面板，输入时实时高亮所有匹配，当前项用深色标出，右侧显示「第几个 / 共几个」。回车或箭头跳到下一个，Shift+回车上一个。',[]],en:['Find','Ctrl+F opens the find panel. Every match highlights as you type, the current one in a darker colour, with “n / total” beside it. Enter or the arrows go to the next one, Shift+Enter the previous.',[]],
   keys:['find'],src:['qt-app/src/chrome.cpp'],app:{h:420,notes:NOTES.callout,init:delay(function(a){ a.openFind(false); var q=a.find.querySelector('.q'); q.value=a.lang==='en'?'the':'的'; a.search(q.value); })},try:['在查找框里换个词，按回车跳转。','Type another word and press Enter.'],kw:'find search 查找 搜索 ctrl+f'},
  {id:'replace',g:'find',zh:['替换','Ctrl+H 或点查找框左边的箭头展开替换。可以逐个「替换」，也可以「全部替换」，结果显示「已替换 n 处」。',[]],en:['Replace','Ctrl+H, or the arrow at the left of the find box, opens Replace. Replace one at a time or Replace All; you’ll see “n replaced”.',[]],
   keys:['replace'],src:['qt-app/src/chrome.cpp'],app:{h:420,init:delay(function(a){ a.openFind(true); var q=a.find.querySelector('.q'); q.value=a.lang==='en'?'Markdown':'文档'; a.find.querySelector('.rp').value=a.lang==='en'?'notes':'笔记'; a.search(q.value); })},try:['点「全部替换」。','Click Replace All.'],kw:'replace 替换 全部替换 ctrl+h'},
 
- {id:'theme',g:'look',zh:['主题、字号与阅读宽度','主题可选跟随系统、浅色、深色；字号有小、标准、大、特大（14–20 px）；阅读宽度有窄、标准、宽（680–960 px）。改动立即生效，下方有预览。',['浅色底是暖灰 #f9f9f7，深色底是 #0b0b0b。']],en:['Theme, text size and width','Theme: System, Light or Dark. Text size: Small, Default, Large, Larger (14–20 px). Reading width: Narrow, Default, Wide (680–960 px). Changes apply at once, with a preview.',['The light canvas is a warm grey #f9f9f7; dark is #0b0b0b.']],
+ {id:'theme',g:'look',zh:["主题、字号、行距与阅读宽度","主题可选跟随系统、浅色、深色；字号有小、标准、大、特大（14–20 px）；行距有紧凑、标准、宽松；阅读宽度有窄、标准、宽（680–960 px）。改动立即生效，下方有预览。",['浅色底是暖灰 #f9f9f7，深色底是 #0b0b0b。']],en:["Theme, text size, line spacing and reading width","Theme follows the system or is set to light or dark; text size is Small, Default, Large or Larger (14–20 px); line spacing is Compact, Default or Relaxed; reading width is Narrow, Default or Wide (680–960 px). Changes apply at once, with a preview below.",['The light canvas is a warm grey #f9f9f7; dark is #0b0b0b.']],
   keys:['settings'],src:['qt-app/src/settings_page.cpp','qt-app/src/theme.h'],app:{h:500,init:delay(function(a){ a.openSettings('appearance'); })},try:['点「深色」，再把字号改成「大」。','Pick Dark, then set Text size to Large.'],kw:'theme dark light font size width 主题 深色 浅色 字号 阅读宽度'},
  {id:'shortcuts',g:'look',zh:['自定义快捷键','设置 → 快捷键列出所有操作。点一下按键就能录新组合，Esc 取消，Backspace 清除；和其他操作冲突、或占用系统快捷键时会直接提示。',['演示里改的键立刻生效，可以回到文档试试。']],en:['Custom shortcuts','Settings → Shortcuts lists every action. Click a key to record a new combination; Esc cancels, Backspace clears. Conflicts and system shortcuts are flagged right away.',['Keys you change here take effect in the demo, so go back and try them.']],
   keys:['settings'],src:['qt-app/src/shortcuts.h','qt-app/src/settings_page.cpp'],app:{h:500,init:delay(function(a){ a.openSettings('shortcuts'); })},try:['点「查找」右边的按键，按 Ctrl+B 看冲突提示。','Click the keys beside Find and press Ctrl+B to see the conflict.'],kw:'shortcut keybinding hotkey 快捷键 自定义 键位'},
@@ -1722,7 +2158,7 @@ var F=[
  {id:'language',g:'look',zh:['界面语言','默认跟随系统：系统是中文（简体或繁体）时显示简体中文，其他语言显示英文。也可以在设置 → 界面里固定。',['安装程序按 Windows 显示语言选择中文或英文。']],en:['Interface language','Follows the system by default: Chinese (Simplified or Traditional) gets Simplified Chinese, anything else English. You can pin it in Settings → Interface.',['The installer picks Chinese or English from the Windows display language.']],
   src:['qt-app/src/ui_language.cpp','qt-app/translations/'],app:{h:440,init:delay(function(a){ a.openSettings('interface'); })},try:['把「界面语言」改成另一种。','Switch the Interface language.'],kw:'language english chinese 语言 英文 中文 i18n'},
 
- {id:'export',g:'ship',zh:['导出 HTML、PDF 与 PNG','Ctrl+Shift+E 把当前文档导出成 HTML、PDF 或 PNG 长图，排版和配色与阅读视图一致：callout、代码高亮、公式、双链都保留，同一文档内的 `[[#标题]]` 在 PDF 里是可点的内部跳转。',['深色主题导出的 HTML 打印时可以换成浅色。','HTML 可以内嵌本地图片；PDF 可选纸张和页边距。','PNG 是整篇文档的一张长图，按 2 倍清晰度渲染；文档太长时会提示改用 PDF 或 HTML。']],en:['Export HTML, PDF and PNG','Ctrl+Shift+E exports the document as HTML, PDF or one long PNG with the reading view’s layout and colours: callouts, highlighting, maths and wiki links carry over, and `[[#heading]]` becomes a clickable jump in the PDF.',['Dark-theme HTML can print light.','HTML can embed local images; PDF lets you pick paper and margins.','PNG is the whole document as one long image at 2× resolution; a document too long for it suggests PDF or HTML instead.']],
+ {id:'export',g:'ship',zh:['导出 HTML、PDF 与 PNG','Ctrl+Shift+E 把当前文档导出成 HTML、PDF 或 PNG 长图，排版和配色与阅读视图一致：callout、代码高亮、公式、双链都保留，同一文档内的 `[[#标题]]` 在 PDF 里是可点的内部跳转。',["深色主题导出的 HTML 打印时可以换成浅色。", "HTML 可以内嵌本地图片；PDF 可选 A4 或 Letter 纸张和三种页边距。", "PNG 是整篇文档的一张长图，默认按 2 倍清晰度渲染，可在设置里改成 1× 或 3×；文档太长时会提示改用 PDF 或 HTML。", "这些选项都在设置 → 编辑 → 导出。"]],en:['Export HTML, PDF and PNG','Ctrl+Shift+E exports the document as HTML, PDF or one long PNG with the reading view’s layout and colours: callouts, highlighting, maths and wiki links carry over, and `[[#heading]]` becomes a clickable jump in the PDF.',["HTML exported from the dark theme can print in light colours.", "HTML can embed local images; PDF offers A4 or Letter paper and three margin sizes.", "PNG is one long image of the whole document, rendered at 2× by default and 1× or 3× in Settings; a document too long for one image gets a prompt to export PDF or HTML instead.", "All of these are in Settings → Editing → Export."]],
   keys:['export'],src:['qt-app/src/export.cpp','md/src/html.rs'],app:{h:420,notes:NOTES.callout,init:delay(function(a){ a.exportMenu(); })},try:['选「导出为 PDF…」，看文件名下的进度。','Pick “Export as PDF…” and watch the progress.'],kw:'export html pdf png image print 导出 图片 长图 打印'},
  {id:'update',g:'ship',zh:['应用内更新','安装版和 AppImage 可以在设置 → 更新里检查新版本、下载、校验 SHA256，重新启动就完成更新；便携版和 macOS 会打开发布页。默认不自动检查。',[]],en:['In-app updates','The installer and AppImage builds check, download and verify SHA256 in Settings → Updates, then finish on restart. Portable and macOS builds open the releases page. No automatic checks by default.',[]],
   src:['qt-app/src/app_update.cpp','qt-app/src/update_check.cpp'],app:{h:400,init:delay(function(a){ a.openSettings('updates'); })},try:['点「检查更新」走一遍流程（演示数据）。','Click Check for Updates to walk through it (demo data).'],kw:'update upgrade sha256 更新 升级 检查更新'},
@@ -1765,12 +2201,18 @@ function build(){
         (d[2].length?'<ul>'+d[2].map(function(x){return '<li>'+md(x)+'</li>';}).join('')+'</ul>':'')+
         '<div class="demo"><div class="stage" data-demo="'+f.id+'"><div style="height:'+((f.app&&f.app.h)||340)+'px"></div></div><div class="spec">'+
         (f.try?'<div class="try">'+(l==='en'?'Try: ':'试试：')+esc(f.try[l==='en'?1:0])+'</div>':'')+
+        (f.sim?'<div class="sim"><b>'+(l==='en'?'Simulate:':'模拟：')+'</b>'+f.sim.map(function(x,i){ return '<button type="button" data-sim="'+i+'" aria-pressed="false">'+esc(x[l==='en'?1:0])+'</button>'; }).join('')+'</div>':'')+
         (f.keys?'<div class="keys">'+f.keys.map(keyHtml).join('')+'</div>':'')+
         '<div class="src">'+(l==='en'?'Source: ':'出处：')+f.src.map(function(s){ return '<a href="'+GH+s+'" target="_blank" rel="noopener">'+esc(s)+'</a>'; }).join(' · ')+'</div></div></div></article>';
     });
     h+='</section>';
   });
   secEl.innerHTML=h;
+  secEl.querySelectorAll('[data-sim]').forEach(function(b){ b.onclick=function(){
+    var art=b.closest('.feat'), f=F.filter(function(x){ return x.id===art.dataset.id; })[0], st=art.querySelector('.stage');
+    if(!st._app) mount(st); var app=st._app; if(!app) return;
+    f.sim[+b.dataset.sim][2](app); simState(art,f);
+  }; });
   // 左侧导航
   var n='';
   G.forEach(function(g,i){ var open=groupOpen[g[0]]!==false;
@@ -1790,10 +2232,14 @@ function observe(){
   secEl.querySelectorAll('.stage').forEach(function(s){ io.observe(s); });
 }
 function mount(st){
-  var f=F.filter(function(x){return x.id===st.dataset.demo;})[0]; if(!f) return;
+  var f=F.filter(function(x){return x.id===st.dataset.demo;})[0]; if(!f||st._app) return;
   if(f.custom==='portable'){ portableDemo(st); return; }
-  new window.VelloraApp(st,f.app);
+  st._app=new window.VelloraApp(st,f.app);
+  var art=st.closest('.feat'); if(art) simState(art,f);
 }
+/* 模拟按钮里的开关显示当前状态 */
+function simState(art,f){ if(!f.sim) return; var app=art.querySelector('.stage')._app; if(!app) return;
+  art.querySelectorAll('[data-sim]').forEach(function(b){ var x=f.sim[+b.dataset.sim]; if(x[3]){ var on=!!x[3](app); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on); } }); }
 /* 滚动跟随：左侧高亮 + 右侧本节目录 */
 var spyRaf=0, curG=null;
 function spy(){
