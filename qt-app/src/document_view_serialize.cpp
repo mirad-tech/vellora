@@ -386,10 +386,18 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
   if (type == "table") {
     QMap<QPair<int, int>, QStringList> cells;
     int maxRow = -1, maxColumn = -1;
+    // The paragraph that carries the table can take typed text (the caret
+    // reaches it from above, or with Ctrl+Home). It used to be shown and never
+    // saved; it is saved as a paragraph above the table.
+    QStringList above;
     for (const QTextBlock& block : nodeBlocks_.value(id)) {
       const QTextBlockFormat format = block.blockFormat();
-      if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id ||
-          !format.hasProperty(TableRowProperty)) continue;
+      if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id) continue;
+      if (!format.hasProperty(TableRowProperty)) {
+        const QString text = inlineMarkdown(block).trimmed();
+        if (!text.isEmpty()) above.append(paragraphMarkdown(text));
+        continue;
+      }
       const int row = format.intProperty(TableRowProperty), column = format.intProperty(TableColumnProperty);
       QString text = inlineMarkdown(block);
       text.replace(QStringLiteral("  \n"), QStringLiteral("<br>"));
@@ -414,7 +422,8 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
         lines.append(QStringLiteral("| ") + values.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
       }
     }
-    return lines.join(QLatin1Char('\n'));
+    above.append(lines.join(QLatin1Char('\n')));
+    return above.join(QStringLiteral("\n\n"));
   }
   QStringList parts;
   for (const QTextBlock& block : nodeBlocks_.value(id)) {
@@ -502,6 +511,39 @@ QVector<QPair<int, QString>> DocumentView::pendingEdits() const {
 }
 
 
+// A display formula written on its own lines (`$$`, TeX, `$$`) that shares a
+// paragraph with typed text keeps those lines, and the text beside it becomes
+// its own paragraph. Joined into one line, a `%` comment in the TeX swallowed
+// the rest of the formula (`Q$$a % note b$$`).
+static bool isBlockMath(const QTextCharFormat& format) {
+  return isMathFormat(format) && format.boolProperty(MathDisplayProperty) &&
+         format.stringProperty(MathSourceProperty).contains(QLatin1Char('\n'));
+}
+static bool hasBlockMath(const QTextBlock& block) {
+  for (auto it = block.begin(); !it.atEnd(); ++it)
+    if (isBlockMath(it.fragment().charFormat())) return true;
+  return false;
+}
+static QString splitBlockMath(const QTextBlock& block, const QString& text) {
+  QStringList parts;
+  QString rest = text;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const QTextCharFormat format = it.fragment().charFormat();
+    if (!isBlockMath(format)) continue;
+    const QString spelled = mathMarkdown(format, false);
+    for (int n = it.fragment().text().count(QChar::ObjectReplacementCharacter); n > 0; --n) {
+      const int at = rest.indexOf(spelled);
+      if (at < 0) break;
+      const QString before = rest.left(at).trimmed();
+      if (!before.isEmpty()) parts << paragraphMarkdown(before);
+      parts << displayMathMarkdown(format);
+      rest = rest.mid(at + spelled.size());
+    }
+  }
+  if (!rest.trimmed().isEmpty()) parts << paragraphMarkdown(rest.trimmed());
+  return parts.join(QStringLiteral("\n\n"));
+}
+
 QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
   const auto format = block.blockFormat();
   const int role = format.intProperty(RoleProperty);
@@ -517,6 +559,9 @@ QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
     if (only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) && role == RoleBody &&
         !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty))
       out = displayMathMarkdown(only.charFormat());
+    else if (role == RoleBody && !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty) &&
+             hasBlockMath(block))
+      out = splitBlockMath(block, text);
     else if (role == RoleHeading)
       out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
     else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))

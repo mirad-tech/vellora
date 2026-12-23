@@ -81,13 +81,14 @@ private:
 public:
   SmashedAtom() = delete;
 
+  // Vellora: a null argument (`\smash &`) is drawn as nothing, not dereferenced.
   SmashedAtom(const sptr<Atom>& a, const std::string& opt) : _h(true), _d(true) {
-    _atom = a;
+    _atom = a ? a : sptrOf<EmptyAtom>();
     if (opt == "opt") _d = false;
     else if (opt == "b") _h = false;
   }
 
-  explicit SmashedAtom(const sptr<Atom>& a) : _atom(a), _h(true), _d(true) {}
+  explicit SmashedAtom(const sptr<Atom>& a) : _atom(a ? a : sptrOf<EmptyAtom>()), _h(true), _d(true) {}
 
   sptr<Box> createBox(Environment& env) override {
     sptr<Box> b = _atom->createBox(env);

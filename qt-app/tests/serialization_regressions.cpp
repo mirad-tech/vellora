@@ -307,6 +307,95 @@ class SerializationRegressions : public QObject {
       math_render::paint(&painter, QPointF(0, 0), tex, true, 20, Qt::black);
     }
   }
+  // Text typed where the caret can rest but the writer never looked (the
+  // paragraph that carries a table, a thematic break) is saved, or refused:
+  // never only shown.
+  void typedTextBesideTablesAndRulesIsSavedOrRefused_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("anchor");
+    QTest::addColumn<int>("move");
+    const QString table = QStringLiteral("intro\n\n| a |\n|---|\n| 1 |\n");
+    const QString rule = QStringLiteral("intro\n\n***\n\nouter\n");
+    QTest::newRow("table-down") << table << QString("intro") << 0;
+    QTest::newRow("table-right") << table << QString("intro") << 1;
+    QTest::newRow("rule-down") << rule << QString("intro") << 0;
+    QTest::newRow("rule-up") << rule << QString("outer") << 2;
+    QTest::newRow("leading-table") << QString("| a |\n|---|\n| 1 |\n\ntail\n") << QString("tail") << 3;
+    QTest::newRow("table-in-list") << QString("- item\n\n  | a |\n  |---|\n  | 1 |\n") << QString("item") << 0;
+  }
+  void typedTextBesideTablesAndRulesIsSavedOrRefused() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, anchor);
+    QFETCH(int, move);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText(anchor));
+    if (move == 0) { QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Down); }
+    if (move == 1) { QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Right); }
+    if (move == 2) { QTest::keyClick(&view, Qt::Key_Left); QTest::keyClick(&view, Qt::Key_Up); }
+    if (move == 3) QTest::keyClick(&view, Qt::Key_Home, Qt::ControlModifier);
+    insert(view, "ZZ");
+    const bool shown = view.document()->toPlainText().contains("ZZ");
+    const QString saved = save(markdown, view);
+    QVERIFY2(saved.contains("ZZ") == shown, qPrintable(saved));
+    // The table or the rule is still there.
+    QVERIFY2(saved.contains("| 1 |") || saved.contains("***") || saved.contains("---"), qPrintable(saved));
+  }
+  // A display formula written on its own lines keeps them when text is typed
+  // beside it: `%` starts a TeX comment, so one joined line lost `b`.
+  void displayMathKeepsItsLinesBesideTypedText() {
+    const QString md = QStringLiteral("intro\n\n$$\na % note\nb\n$$\n");
+    DocumentView view; load(view, md); QVERIFY(view.revealText("intro"));
+    QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Right);
+    insert(view, "Q");
+    const QString saved = save(md, view);
+    QVERIFY2(saved.contains("$$\na % note\nb\n$$"), qPrintable(saved));
+    QVERIFY2(saved.contains("Q"), qPrintable(saved));
+  }
+  // TeX lines may start like Markdown blocks (`+ b`, `- b`, `# x`, `> q`,
+  // `1. x`); the formula stays one formula, and an edit beside it leaves it be.
+  void displayMathLinesMayStartLikeBlocks_data() {
+    QTest::addColumn<QString>("formula");
+    QTest::newRow("plus") << QString("$$\na\n+ b\n$$\n");
+    QTest::newRow("minus") << QString("$$\na\n- b\n$$\n");
+    QTest::newRow("markers") << QString("$$\n# x\n> y\n1. z\n= w\n$$\n");
+  }
+  void displayMathLinesMayStartLikeBlocks() {
+    QFETCH(QString, formula);
+    const auto blocks = test_helpers::planBlocks(formula);
+    QCOMPARE(blocks.size(), 1);
+    QCOMPARE(blocks.first().toObject().value("type").toString(), QString("paragraph"));
+    const QString json = QString::fromUtf8(QJsonDocument(blocks).toJson(QJsonDocument::Compact));
+    const QString tex = formula.mid(3, formula.size() - 6);
+    QVERIFY2(json.contains(QString(tex).replace("\n", "\\n")), qPrintable(json));
+    const QString md = formula + QStringLiteral("\nouter\n");
+    DocumentView view; load(view, md); QVERIFY(view.revealText("outer"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "Y");
+    const QString saved = save(md, view);
+    QVERIFY2(saved.startsWith(formula), qPrintable(saved));
+    QVERIFY2(saved.contains("outerY"), qPrintable(saved));
+  }
+  // A style or smash command whose argument parses to nothing (`@`, `&`,
+  // `\hline`) crashed MicroTeX with a null atom.
+  void mathRenderSurvivesEmptyStyleArguments_data() {
+    QTest::addColumn<QString>("tex");
+    QTest::newRow("bb-at") << QString("\\mathbb{@}");
+    QTest::newRow("cal-at") << QString("\\mathcal{@}");
+    QTest::newRow("bb-amp") << QString("\\mathbb{&}");
+    QTest::newRow("bb-hline") << QString("\\mathbb{\\hline}");
+    QTest::newRow("matrix-bb") << QString("\\begin{matrix}\\mathbb & 1\\end{matrix}");
+    QTest::newRow("aligned-smash") << QString("\\begin{aligned}\\smash &= 1\\end{aligned}");
+  }
+  void mathRenderSurvivesEmptyStyleArguments() {
+    QFETCH(QString, tex);
+    QImage image(64, 64, QImage::Format_ARGB32_Premultiplied);
+    for (bool display : {false, true}) {
+      const auto metrics = math_render::measure(tex, display, 20);
+      if (!metrics.ok) continue;
+      QPainter painter(&image);
+      math_render::paint(&painter, QPointF(0, 0), tex, display, 20, Qt::black);
+    }
+    DocumentView view; load(view, QStringLiteral("$") + tex + QStringLiteral("$\n"));
+    view.resize(400, 300); view.grab();
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"

@@ -161,6 +161,9 @@ bool MainWindow::leaveTab(bool autoSave) {
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
   if (!documentPath_.isEmpty()) {
+    // An open formula editor holds an edit the draft has not seen; once this
+    // view is hidden its edits are ignored, and closing the tab lost it.
+    if (documentView_->mathEditorOpen()) documentView_->commitMathEditor(true);
     collectDraft(false);
     // Leaving a document saves it when auto-save says so: always for "when
     // leaving", for "after a pause" when that pause had not passed yet. Never

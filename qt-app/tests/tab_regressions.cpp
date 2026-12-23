@@ -1104,6 +1104,38 @@ class TabRegressions : public QObject {
     QCOMPARE(view(w)->verticalScrollBar()->value(), 0);
     verifyTopUnobstructed(view(w));
   }
+  // An open formula editor holds an edit the tab has not seen. Leaving the tab
+  // applies it, so closing that tab in the background, or the window, asks
+  // instead of dropping it.
+  void leavingATabAppliesTheOpenFormulaEditor_data() {
+    QTest::addColumn<bool>("closeWindow");
+    QTest::newRow("close-tab") << false;
+    QTest::newRow("close-window") << true;
+  }
+  void leavingATabAppliesTheOpenFormulaEditor() {
+    QFETCH(bool, closeWindow);
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "# A\n\nmath $x+1$ here\n");
+    const QString b = write(dir + "/b.md", "# B\n");
+    dialogs_.clear();
+    answer_ = QStringLiteral("不保存");
+    auto* w = new MainWindow; start(*w);
+    w->openPath(a); waitIdle(*w);
+    w->pinTab(0, true);
+    w->openPath(b); waitIdle(*w);
+    w->pinTab(0, false);
+    QCOMPARE(w->tabCount(), 2);
+    w->activateTab(0); waitIdle(*w);
+    DocumentView* v = view(*w);
+    const int at = v->document()->toPlainText().indexOf(QChar::ObjectReplacementCharacter);
+    QVERIFY(at >= 0 && v->editMathAt(at));
+    v->setMathEditorText("y+2");
+    w->activateTab(1); waitIdle(*w);
+    if (closeWindow) w->close(); else w->closeTab(0);
+    QTRY_COMPARE(dialogs_.size(), 1);
+    QCOMPARE(read(a), QStringLiteral("# A\n\nmath $x+1$ here\n"));
+    delete w;
+  }
 };
 
 QTEST_MAIN(TabRegressions)

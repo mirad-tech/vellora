@@ -345,8 +345,10 @@ fn resolve_tree_entry<T>(
   unsupported_message: &str,
   on_io_error: fn(&io::Error) -> CommandResult<T>,
 ) -> Result<ResolvedEntry, CommandResult<T>> {
-  let trimmed = path.trim();
-  if trimmed.is_empty() || (require_absolute && !Path::new(trimmed).is_absolute()) {
+  // Blank input is refused, but the path is used as given: trim() also strips
+  // U+3000, so `drafts　` resolved to its sibling `drafts` and deleted that.
+  let trimmed = path;
+  if trimmed.trim().is_empty() || (require_absolute && !Path::new(trimmed).is_absolute()) {
     return Err(CommandResult::invalid_path());
   }
   if Path::new(trimmed).file_name().is_none() {
@@ -1709,5 +1711,17 @@ mod tests {
     // The open read the finished write, so its baseline is the rewritten text.
     assert_eq!(opened.document.content, "# rewritten\n");
     assert!(is_open_document(&state, Path::new(&opened.document.path)));
+  }
+  #[test]
+  fn deleting_a_folder_whose_name_ends_in_an_ideographic_space_removes_that_folder() {
+    let dir = tempdir().unwrap();
+    let plain = dir.path().join("drafts");
+    let spaced = dir.path().join("drafts\u{3000}");
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir_all(&spaced).unwrap();
+    let state = SessionState::default();
+    delete_entry_session(&state, spaced.to_str().unwrap(), false, remove_for_test).into_result().unwrap();
+    assert!(plain.exists());
+    assert!(!spaced.exists());
   }
 }
