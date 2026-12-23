@@ -1198,6 +1198,9 @@ int DocumentView::segmentOf(const QTextBlock& block) const {
 
 bool DocumentView::blockEditable(const QTextBlock& block) const {
   if (readOnly_) return false;
+  // A thematic break saves as `---` whatever its paragraph holds: text typed
+  // there was shown and never saved. The caret may rest on it; typing may not.
+  if (block.blockFormat().intProperty(RoleProperty) == RoleRule) return false;
   const int segment = segmentOf(block);
   return segment >= 0 && editableSegments_.contains(segment);
 }

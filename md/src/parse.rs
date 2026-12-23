@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 
 use crate::model::{
   push_text, Alignment, Block, Document, ImageAltSource, Inline, Link, List, Marks, Reference, ReferenceKind,
@@ -53,6 +53,101 @@ fn masked_body(content: &str, lines: &[&str], frontmatter_end: usize) -> String 
   masked
 }
 
+/// Lines inside a `$$ ... $$` block that start like a block (`+ b`, `- b`,
+/// `# x`, `> q`, `1. x`) ended the paragraph before pulldown-cmark's math,
+/// which is inline, saw the closing `$$`: the formula showed as text and a
+/// list, and an edit nearby escaped its dollars. Those marker bytes are
+/// swapped for a letter of the same length, so every offset stays put, and
+/// [`math_events`] reads the formula back from the real source. A span with
+/// no closing `$$`, a blank line, or inside a code fence is left alone.
+pub(crate) fn mask_display_math(body: &str) -> String {
+  let mut out = body.as_bytes().to_vec();
+  let mut fence: Option<(u8, usize)> = None;
+  let mut open: Option<Vec<usize>> = None;
+  let mut offset = 0;
+  for line in body.split_inclusive('\n') {
+    let start = offset;
+    offset += line.len();
+    let text = line.trim_end_matches('\n').trim_end_matches('\r');
+    let rest = text.trim_start_matches(' ');
+    let indent = text.len() - rest.len();
+    if let Some((mark, len)) = fence {
+      let run = rest.bytes().take_while(|b| *b == mark).count();
+      if run >= len && rest[run..].trim().is_empty() {
+        fence = None;
+      }
+      continue;
+    }
+    if let Some(marks) = open.as_mut() {
+      if rest.trim().is_empty() {
+        open = None;
+        continue;
+      }
+      let at = start + indent;
+      let first = rest.as_bytes()[0];
+      if matches!(first, b'+' | b'-' | b'*' | b'>' | b'#' | b'=') {
+        marks.push(at);
+      } else if first.is_ascii_digit() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+          marks.push(at + digits);
+        }
+      }
+      if rest.trim_end().ends_with("$$") {
+        for &mark in marks.iter() {
+          out[mark] = b'x';
+        }
+        open = None;
+      }
+      continue;
+    }
+    if indent < 4 {
+      if let Some(mark @ (b'`' | b'~')) = rest.bytes().next() {
+        let run = rest.bytes().take_while(|b| *b == mark).count();
+        if run >= 3 {
+          fence = Some((mark, run));
+          continue;
+        }
+      }
+      if rest.trim_end() == "$$" {
+        open = Some(Vec::new());
+      }
+    }
+  }
+  String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
+/// pulldown-cmark's events for `masked` (see [`mask_display_math`]), with the
+/// text of every event that covers a masked byte read back from `body`.
+pub(crate) fn math_events<'a>(
+  body: &'a str,
+  masked: &'a str,
+  opts: Options,
+) -> Vec<(Event<'a>, std::ops::Range<usize>)> {
+  let parser = Parser::new_ext(masked, opts).into_offset_iter();
+  if masked == body {
+    return parser.collect();
+  }
+  parser
+    .map(|(event, range)| {
+      let real = body.get(range.clone()).unwrap_or("");
+      if masked.get(range.clone()) == Some(real) {
+        return (event, range);
+      }
+      let inner = |fence: &str| {
+        real.strip_prefix(fence).and_then(|s| s.strip_suffix(fence)).unwrap_or(real).to_string()
+      };
+      let event = match event {
+        Event::DisplayMath(_) => Event::DisplayMath(CowStr::from(inner("$$"))),
+        Event::InlineMath(_) => Event::InlineMath(CowStr::from(inner("$"))),
+        Event::Text(_) => Event::Text(CowStr::from(real.to_string())),
+        other => other,
+      };
+      (event, range)
+    })
+    .collect()
+}
+
 pub(crate) fn options() -> Options {
   Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH
 }
@@ -85,8 +180,8 @@ fn parse_with(source: &str, footnotes: bool) -> Document {
     opts.insert(Options::ENABLE_FOOTNOTES);
   }
 
-  let events: Vec<(Event, std::ops::Range<usize>)> =
-    Parser::new_ext(&body, opts).into_offset_iter().collect();
+  let masked = mask_display_math(&body);
+  let events: Vec<(Event, std::ops::Range<usize>)> = math_events(&body, &masked, opts);
   // `[[...]]` spans that are wiki links (ordinary text, not code or a link).
   let wiki_spans = crate::wikilink::spans(&body, &events);
   let footnote_numbers = if footnotes { footnote_numbers(&events) } else { HashMap::new() };

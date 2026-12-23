@@ -896,7 +896,10 @@ private:
 public:
   TextStyleAtom() = delete;
 
-  TextStyleAtom(const sptr<Atom>& a, std::string style) : _style(std::move(style)), _at(a) {}
+  // Vellora: an argument that parsed to nothing (`\mathbb{@}`, `\mathbb{&}`)
+  // is null; drawing it dereferenced null and crashed the app.
+  TextStyleAtom(const sptr<Atom>& a, std::string style)
+      : _style(std::move(style)), _at(a ? a : sptrOf<EmptyAtom>()) {}
 
   sptr<Box> createBox(Environment& env) override {
     std::string prev = env.getTextStyle();

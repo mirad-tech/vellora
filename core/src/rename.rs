@@ -216,11 +216,12 @@ fn create_new_file(path: &Path) -> io::Result<()> {
 /// Creates an empty Markdown file in `directory`, never replacing an existing
 /// entry. An empty `name` picks the first free "未命名.md", "未命名 2.md", ...
 pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<EntryPayload> {
-  let trimmed = directory.trim();
+  // Used as given (see session::resolve_tree_entry): trim() also strips U+3000.
+  let trimmed = directory;
   // Keep the folder as the caller named it: canonicalizing would follow a
   // junction or symlink, and the file tree would no longer find the new file.
   let directory = Path::new(trimmed);
-  if trimmed.is_empty() || !directory.is_absolute() {
+  if trimmed.trim().is_empty() || !directory.is_absolute() {
     return CommandResult::invalid_path();
   }
   match fs::metadata(directory) {
@@ -276,8 +277,9 @@ pub fn create_markdown_entry(directory: &str, name: &str) -> CommandResult<Entry
 /// Only an empty regular file is removed: anything with content, a link, a
 /// folder or another file type is left in place. A missing file counts as done.
 pub fn remove_empty_markdown(path: &str) -> CommandResult<EmptyPayload> {
-  let trimmed = path.trim();
-  if trimmed.is_empty() {
+  // Used as given (see session::resolve_tree_entry): trim() also strips U+3000.
+  let trimmed = path;
+  if trimmed.trim().is_empty() {
     return CommandResult::invalid_path();
   }
   let path = Path::new(trimmed);

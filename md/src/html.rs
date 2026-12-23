@@ -19,7 +19,7 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Tag, TagEnd};
 
 use crate::anchor::{base_id, Anchors};
 use crate::parse::yaml_header_end_line;
@@ -382,7 +382,8 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
   // Consecutive lines of an HTML block, cleaned as one piece.
   let mut html_block = String::new();
   let mut blocked_images = 0;
-  let raw_events: Vec<(Event, Range<usize>)> = Parser::new_ext(&body, options()).into_offset_iter().collect();
+  let masked = crate::parse::mask_display_math(&body);
+  let raw_events: Vec<(Event, Range<usize>)> = crate::parse::math_events(&body, &masked, options());
   let wiki_spans = crate::wikilink::spans(&body, &raw_events);
 
   let marker =
