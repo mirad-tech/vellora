@@ -521,6 +521,104 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 .duo .doc .math .op{font-style:normal;padding:0 .15em}
 .duo .doc p{margin:4px 0 0}
 .duo .doc .t + .t{margin-top:2px}
+/* ===== 第二批动效（P0-2、P1、P2） ===== */
+/* 功能区：左边文案随滚动，右边窗口粘性固定；手机改为点选 */
+.tour{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:56px;margin-top:24px;position:relative}
+.tour-steps{list-style:none;margin:0;padding:0 0 0 24px;position:relative}
+.tour-bar{display:none;position:absolute;left:0;top:0;bottom:0;width:2px;border-radius:2px;background:var(--border)}
+.js .tour-bar{display:block}
+.tour-bar i{position:absolute;left:0;top:0;width:2px;height:30px;border-radius:2px;background:var(--warm);transition:transform var(--d-sheet) var(--e-out)}
+.tstep{padding:18px 0;border-radius:12px}
+.js .tstep{min-height:52vh;padding:0;display:flex;flex-direction:column;justify-content:center}
+.tstep h3{font-size:20px;font-weight:600;letter-spacing:-.01em;margin-bottom:8px}
+.tstep p{margin:0;color:var(--muted);font-size:15px;line-height:1.65;max-width:400px}
+.js .tstep{opacity:.4;cursor:pointer;transition:opacity var(--d-sheet) var(--e-out),background var(--d-sheet) var(--e-out),box-shadow var(--d-sheet) var(--e-out)}
+.js .tstep.on{opacity:1}
+.tour-view{display:none}
+.js .tour-view{display:block}
+.tour-stick{position:sticky;top:calc(50vh - 180px)}
+.tour-dots{display:flex;gap:7px;justify-content:center;margin-top:16px}
+.tour-dots i{width:5px;height:5px;border-radius:50%;background:var(--border-strong);transition:background var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
+.tour-dots i.on{background:var(--text);transform:scale(1.3)}
+.tour-mini{color:var(--text);transition:background-color var(--d-sheet) var(--e-out),color var(--d-sheet) var(--e-out)}
+.tour-mini .side .ol{display:none}
+.tour-mini.s-outline .side ul:not(.ol){display:none}
+.tour-mini.s-outline .side .ol{display:block}
+.tour-mini .side .ol li{padding-left:8px}
+.tour-mini .side .ol li.lv2{padding-left:20px}
+.tour-mini .side .ol li:first-child{background:var(--hover);color:var(--text)}
+.tour-mini.s-flip{--bg:#121211;--surface:#1e1e1c;--raised:#1a1a19;--text:#ededeb;--muted:#a3a29e;--faint:#908f8a;--primary:#ededeb;--primary-fg:#181817;--accent:#6cb0f5;--code:#292926;--border:rgba(240,240,236,.09);--border-strong:rgba(240,240,236,.20);--hover:rgba(240,240,236,.06);--pressed:rgba(240,240,236,.11);--edge:rgba(255,255,255,.07);--edge-hi:rgba(255,255,255,.22)}
+:root[data-theme="dark"] .tour-mini.s-flip{--bg:#f9f9f7;--surface:#fcfcfb;--raised:#ffffff;--text:#0b0b0b;--muted:#52514e;--faint:#6b6a66;--primary:#0b0b0b;--primary-fg:#fcfcfb;--accent:#184f95;--code:#f3f3f0;--border:rgba(11,11,11,.10);--border-strong:rgba(11,11,11,.20);--hover:rgba(11,11,11,.05);--pressed:rgba(11,11,11,.09);--edge:rgba(11,11,11,.10);--edge-hi:rgba(11,11,11,.22)}
+@media (max-width:860px){
+  .tour{grid-template-columns:1fr;gap:20px}
+  .tour-view{order:-1}
+  .tour-stick{position:relative;top:auto}
+  .js .tour-bar{display:none}
+  .tour-steps{padding:0;display:grid;gap:8px}
+  .tstep,.js .tstep{min-height:0;padding:14px 16px;box-shadow:inset 0 0 0 1px var(--border)}
+  .js .tstep:not(.on) p{display:none}
+  .tour .mini{height:260px}
+  .js .tstep{opacity:.6}
+  .js .tstep.on{opacity:1;box-shadow:inset 0 0 0 1px var(--border-strong);background:color-mix(in srgb,var(--raised) 70%,transparent)}
+  .tstep h3{font-size:16px;margin-bottom:4px}
+  .tstep p{font-size:14px}
+}
+/* 快捷键：键帽松开时轻微回弹；关闭标签 */
+kbd:not(.down){transition:transform var(--d-base) var(--e-overshoot),box-shadow var(--d-base) var(--e-out),background var(--d-base) var(--e-out)}
+.mini.s-close .tabs .t1{display:none}
+.kb-hint{margin:16px 0 0;font-size:13px;color:var(--faint)}
+/* 功能卡片：图标的小动作（静止时内容完整） */
+.card .ico svg *{transition:transform var(--d-sheet) var(--e-out),opacity var(--d-sheet) var(--e-out)}
+.card .ico svg{transition:transform var(--d-slow) var(--e-overshoot);overflow:visible}
+.card:hover .i-md .l{transform:translateX(-1.5px)}
+.card:hover .i-md .r{transform:translateX(1.5px)}
+.i-dir .flap{opacity:0;transform:translateY(1px)}
+.card:hover .i-dir .flap{opacity:1;transform:none}
+.card:hover .i-tone{transform:rotate(180deg)}
+.card.tone{transition:transform var(--d-sheet) var(--e-out),box-shadow var(--d-sheet) var(--e-out),background var(--d-slow) var(--e-out)}
+.card.tone:hover{background:color-mix(in srgb,var(--text) 5%,var(--raised))}
+@keyframes sweep{0%{transform:none}35%{transform:translateX(-2px)}75%{transform:translateX(2px)}100%{transform:none}}
+.card:hover .i-find{animation:sweep .7s var(--e-out)}
+.i-cjk .ind{opacity:0}
+.card:hover .i-cjk .ind{opacity:1}
+.card:hover .i-cjk .full{opacity:0}
+/* Hero：标题逐字由模糊变清晰；版本徽标落定；下载按钮磁吸 */
+.hero h1{--h1g:linear-gradient(180deg,var(--text) 35%,color-mix(in srgb,var(--text) 52%,var(--bg)))}
+.hero h1.split{background:none}
+.hero h1.split .ch{display:inline-block;white-space:pre;background:var(--h1g);-webkit-background-clip:text;background-clip:text;color:transparent}
+@keyframes blurin{from{opacity:0;transform:translateY(.28em);filter:blur(8px)}to{opacity:1;transform:none;filter:none}}
+.hero h1.blurin .ch{animation:blurin .7s var(--e-enter) both;animation-delay:calc(var(--i) * 32ms + 80ms)}
+@keyframes pillset{from{scale:.92}to{scale:1}}
+.js .pill.in{animation:pillset var(--d-slow) var(--e-out) both}
+.btn.primary{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out),box-shadow var(--d-base) var(--e-out),transform var(--d-slow) var(--e-overshoot),translate var(--d-sheet) var(--e-out)}
+.hero .btn.primary svg{transition:transform var(--d-base) var(--e-out)}
+.hero .btn.primary.near svg{transform:translateY(2px)}
+.btn.near .arr{transform:translateX(2px)}
+/* 实拍区：字幕与画面同步；暂停按钮 */
+.cam-cap{position:absolute;left:0;right:0;bottom:16px;display:grid;justify-items:center;pointer-events:none;z-index:2;opacity:0;transition:opacity var(--d-sheet) var(--e-out)}
+.cam .window.playing .cam-cap{opacity:1}
+.cam-cap span{grid-area:1/1;padding:6px 12px;border-radius:999px;background:color-mix(in srgb,var(--bg) 84%,transparent);backdrop-filter:blur(8px);box-shadow:0 0 0 1px var(--border),var(--shadow-sm);font-size:12.5px;line-height:1.4;color:var(--text);white-space:nowrap;opacity:0;transform:translateY(4px);transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
+.cam-cap span.on{opacity:1;transform:none}
+.cam-pause{position:absolute;right:12px;bottom:12px;z-index:3;width:34px;height:34px;border-radius:50%;border:0;padding:0;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 84%,transparent);backdrop-filter:blur(8px);box-shadow:0 0 0 1px var(--border),var(--shadow-sm);color:var(--text);cursor:pointer;opacity:0;visibility:hidden;transition:opacity var(--d-base) var(--e-out),visibility 0s linear var(--d-base)}
+.cam .window.playing .cam-pause{opacity:1;visibility:visible;transition-delay:0s}
+.cam-pause svg{width:14px;height:14px}
+.cam-pause .pl,.cam-pause[aria-pressed="true"] .pa{display:none}
+.cam-pause[aria-pressed="true"] .pl{display:block}
+.cam .window video[controls]~.cam-pause{display:none}
+@media (max-width:560px){.cam-cap{bottom:8px}.cam-cap span{font-size:11px;padding:4px 10px}}
+/* 收尾：页脚链接轻浮、图标翻一下、回到顶部 */
+footer nav a{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out),translate var(--d-base) var(--e-out)}
+footer nav a:hover{translate:0 -1px}
+@keyframes turn{0%{transform:none}45%{transform:perspective(420px) rotateY(-26deg) translateY(-3px)}100%{transform:none}}
+.final img.turn{animation:turn .8s var(--e-out)}
+.totop{position:fixed;right:20px;bottom:20px;z-index:40;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--text);
+  background:color-mix(in srgb,var(--raised) 86%,transparent);backdrop-filter:blur(10px);box-shadow:0 0 0 1px var(--border),var(--shadow-lg);
+  opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out),visibility 0s linear var(--d-sheet),box-shadow var(--d-base) var(--e-out)}
+.totop.show{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+.totop:hover{box-shadow:0 0 0 1px var(--border-strong),var(--shadow-lg)}
+.totop svg{width:16px;height:16px}
+@media (prefers-reduced-motion:reduce){.hero h1.split .ch{opacity:1;filter:none;transform:none}}
+
 /* ===== 共用动效：index.html 与 docs.html 两页保持完全一致，改一处要同步另一处 =====
    时长 5 档 + 缓动曲线取自 openclaudeui（cds-theme.css，MIT） */
 :root{--d-fast:60ms;--d-snap:120ms;--d-base:200ms;--d-sheet:300ms;--d-slow:450ms;
@@ -590,6 +688,8 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
         <span class="sizer"></span>
         <img class="layer shot" id="cam-shot" src="assets/poster-light-zh.jpg" alt="Vellora" width="1120" height="720">
         <video class="layer" id="hero-video" muted loop playsinline preload="metadata" width="1120" height="720" aria-label="Vellora"></video>
+        <div class="cam-cap" id="cam-cap" aria-hidden="true"><span data-zh="打开标签页" data-en="Open tabs">打开标签页</span><span data-zh="添加待办" data-en="Add a task">添加待办</span><span data-zh="切换源码" data-en="Switch to source">切换源码</span><span data-zh="搜索" data-en="Search">搜索</span></div>
+        <button type="button" class="cam-pause" id="cam-pause" aria-pressed="false" aria-label="暂停"><svg class="pa" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="2.6" height="10" rx=".8"/><rect x="9.4" y="3" width="2.6" height="10" rx=".8"/></svg><svg class="pl" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L5.9 2.7a.6.6 0 0 0-.9.5z"/></svg></button>
       </div>
     </div>
     <p class="demo-hint" data-zh="实拍 Vellora：从两个文件夹打开标签页、添加待办、切换源码、搜索。" data-en="Vellora in action: open tabs from two folders, add a task, switch to source, search.">实拍 Vellora：从两个文件夹打开标签页、添加待办、切换源码、搜索。</p>
@@ -603,6 +703,16 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
     <h2 data-reveal style="--d:.05s" data-zh="该有的都有，多余的没有" data-en="Everything you need, nothing you don't">该有的都有，多余的没有</h2>
     <p class="sub" data-reveal style="--d:.1s" data-zh="默认不联网，设置与系统一致，打开就能用。" data-en="Offline by default, follows your system settings, ready the moment it opens.">默认不联网，设置与系统一致，打开就能用。</p>
   </div>
+  <div class="tour" id="tour">
+    <div class="tour-steps"><span class="tour-bar" aria-hidden="true"><i></i></span>
+      <div class="tstep" data-s="edit"><h3 data-zh="在文档里直接改" data-en="Edit right in the document">在文档里直接改</h3><p data-zh="选中文字按 Ctrl+B 就变粗，不用记 Markdown 符号，也不用在源码和预览之间来回切。" data-en="Select text and press Ctrl+B to make it bold. No Markdown syntax to remember, no switching between source and preview.">选中文字按 Ctrl+B 就变粗，不用记 Markdown 符号，也不用在源码和预览之间来回切。</p></div>
+      <div class="tstep" data-s="tabs"><h3 data-zh="标签页与多文件夹" data-en="Tabs and folders">标签页与多文件夹</h3><p data-zh="侧边栏可以放多个文件夹，点文件就在标签页里打开，Ctrl+Tab 切到下一个。" data-en="Keep several folders in the sidebar, open files in tabs, and press Ctrl+Tab for the next one.">侧边栏可以放多个文件夹，点文件就在标签页里打开，Ctrl+Tab 切到下一个。</p></div>
+      <div class="tstep" data-s="outline"><h3 data-zh="侧边栏与大纲" data-en="Sidebar and outline">侧边栏与大纲</h3><p data-zh="Ctrl+\ 开合侧边栏；切到大纲，按标题在长文档里跳转。" data-en="Press Ctrl+\ to show or hide the sidebar, or switch it to the outline to jump between headings.">Ctrl+\ 开合侧边栏；切到大纲，按标题在长文档里跳转。</p></div>
+      <div class="tstep" data-s="find"><h3 data-zh="搜索替换" data-en="Find and replace">搜索替换</h3><p data-zh="Ctrl+F 高亮所有匹配，Ctrl+H 一步替换，撤销也只要一下。" data-en="Ctrl+F highlights every match, Ctrl+H replaces them in one step, and undo is one key away.">Ctrl+F 高亮所有匹配，Ctrl+H 一步替换，撤销也只要一下。</p></div>
+      <div class="tstep" data-s="theme"><h3 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h3><p data-zh="主题跟随系统切换，也可以在设置里固定一种。" data-en="The theme follows your system, or you can pick one in Settings.">主题跟随系统切换，也可以在设置里固定一种。</p></div>
+    </div>
+    <div class="tour-view" aria-hidden="true"><div class="tour-stick"><div class="tour-win"></div><div class="tour-dots"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+  </div>
   <div class="bento">
     <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h3l7-7-3-3-7 7z"/><path d="M8.5 4.5l3 3"/></svg></div>
       <h3 data-zh="所见即所得" data-en="Edit in place">所见即所得</h3>
@@ -612,19 +722,19 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
         <div class="arrow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg></div>
         <div class="pane doc" id="live-doc"></div>
       </div></div>
-    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g class="i-md"><path class="l" d="M5.5 4 2 8l3.5 4"/><path class="r" d="M10.5 4 14 8l-3.5 4"/></g></svg></div>
       <h3 data-zh="完整的 Markdown" data-en="Full Markdown">完整的 Markdown</h3>
       <p data-zh="标题、引用、列表、任务列表、表格、图片、代码块，还有 LaTeX 数学公式与化学式。" data-en="Headings, quotes, lists, task lists, tables, images, code blocks, plus LaTeX math and chemical formulas.">标题、引用、列表、任务列表、表格、图片、代码块，还有 LaTeX 数学公式与化学式。</p></div>
-    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h4l1.5 1.5H14v7H2z"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g class="i-dir"><path d="M2 4h4l1.5 1.5H14v7H2z"/><path class="flap" d="M2 12.5 3.6 8h11.2l-1.6 4.5"/></g></svg></div>
       <h3 data-zh="标签页与多文件夹" data-en="Tabs and folders">标签页与多文件夹</h3>
       <p data-zh="多篇文档用标签页同时打开；侧边栏可放多个文件夹，也能切到大纲。新建、重命名、拖动移动、删除到回收站。" data-en="Open several documents in tabs; keep several folders in the sidebar, or switch it to the outline. Create, rename, drag to move, delete to trash.">多篇文档用标签页同时打开；侧边栏可放多个文件夹，也能切到大纲。新建、重命名、拖动移动、删除到回收站。</p></div>
-    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></div>
+    <div class="card wide tone"><div class="ico"><svg class="i-tone" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></div>
       <h3 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h3>
       <p data-zh="主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。" data-en="Theme follows your system; adjust font size and reading width; the top bar can hide while you read.">主题跟随系统，字号和阅读宽度可调，阅读时顶栏可自动隐藏。</p></div>
-    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></svg></div>
+    <div class="card"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g class="i-find"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></g></svg></div>
       <h3 data-zh="搜索替换" data-en="Find and replace">搜索替换</h3>
       <p data-zh="搜索替换、撤销重做，切换文件时可以先保存。" data-en="Find and replace, undo and redo, and save before switching files.">搜索替换、撤销重做，切换文件时可以先保存。</p></div>
-    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M8 4v9M4.5 7.5h7M4.5 10.5h7"/></svg></div>
+    <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g class="i-cjk"><path class="full" d="M2.5 4h11"/><path class="ind" d="M6 4h7.5"/><path d="M2.5 7h11M2.5 10h11M2.5 13h7"/></g></svg></div>
       <h3 data-zh="为中文而做" data-en="Made for Chinese">为中文而做</h3>
       <p data-zh="中文输入顺畅，正文支持首行缩进，界面中英双语。" data-en="Smooth Chinese input, first-line indent for body text, bilingual interface.">中文输入顺畅，正文支持首行缩进，界面中英双语。</p></div>
   </div>
@@ -646,6 +756,8 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
       <button type="button" class="key" data-act="italic"><span data-zh="斜体" data-en="Italic">斜体</span><span><kbd class="mod">Ctrl</kbd><kbd>I</kbd></span></button>
       <button type="button" class="key" data-act="replace"><span data-zh="替换" data-en="Replace">替换</span><span><kbd class="mod">Ctrl</kbd><kbd>H</kbd></span></button>
       <button type="button" class="key" data-act="settings"><span data-zh="设置" data-en="Settings">设置</span><span><kbd class="mod">Ctrl</kbd><kbd>,</kbd></span></button>
+      <button type="button" class="key" data-act="close"><span data-zh="关闭标签" data-en="Close tab">关闭标签</span><span><kbd class="mod">Ctrl</kbd><kbd>W</kbd></span></button>
+      <button type="button" class="key" data-act="reopen"><span data-zh="重新打开标签" data-en="Reopen tab">重新打开标签</span><span><kbd class="mod">Ctrl</kbd><kbd aria-label="Shift">⇧</kbd><kbd>T</kbd></span></button>
     </div>
     <div class="mini" id="kb-mini" aria-hidden="true">
       <div class="tb"><span class="dots"><i></i><i></i><i></i></span><span class="fn"><span class="t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span><span class="t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</span></span>
@@ -687,6 +799,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       </div>
     </div>
   </div>
+  <p class="kb-hint" data-zh="再点一次或按 Esc 复原。F6 和侧边栏快捷键也可以直接在键盘上按。" data-en="Click again or press Esc to reset. F6 and the sidebar shortcut also work from your keyboard.">再点一次或按 Esc 复原。F6 和侧边栏快捷键也可以直接在键盘上按。</p>
 </div></section>
 
 <section id="shots"><div class="wrap">
@@ -769,6 +882,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     <a class="ghost" href="https://github.com/mirad-tech/vellora/issues" data-zh="反馈问题" data-en="Feedback">反馈问题</a>
   </nav>
 </div></footer>
+<a class="totop" id="totop" href="#top" aria-label="回到顶部"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8"/></svg></a>
 
 <script>
 (function(){
@@ -868,16 +982,31 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     if(vid.dataset.k===k) return; vid.dataset.k=k;
     shot.src='assets/poster-'+k+'.jpg';
     vid.poster='assets/poster-'+k+'.jpg';
-    var playing=win.classList.contains('playing');
     vid.src='assets/demo-'+k+'.mp4';
-    if(playing||still){ var p=vid.play(); if(p&&p.catch) p.catch(function(){}); }
+    camSync();
+  }
+  /* 只在画面可见、没被暂停时播放 */
+  var userPaused=false, camIn=true, pauseBtn=document.getElementById('cam-pause'), capEl=document.getElementById('cam-cap');
+  function camSync(){
+    if(win.classList.contains('playing')&&!userPaused&&camIn){ var p=vid.play(); if(p&&p.catch) p.catch(function(){ vid.controls=true; }); }
+    else vid.pause();
   }
   function setPlaying(on){
     if(win.classList.contains('playing')===on) return;
     win.classList.toggle('playing',on);
-    if(on){ try{vid.currentTime=0}catch(e){} var p=vid.play(); if(p&&p.catch) p.catch(function(){ vid.controls=true; }); }
-    else vid.pause();
+    if(on){ try{vid.currentTime=0}catch(e){} }
+    camSync();
   }
+  /* 字幕：按实录的时间点（各语言、主题的录屏流程相同） */
+  var CAP=[0,7.5,11.8,15.4], capI=-1;
+  function capSync(){
+    if(!capEl) return; var t=vid.currentTime||0, i=0;
+    for(var j=0;j<CAP.length;j++) if(t>=CAP[j]) i=j;
+    if(i===capI) return; capI=i;
+    [].forEach.call(capEl.children,function(c,j){ c.classList.toggle('on',j===i); });
+  }
+  function pauseLabel(){ if(!pauseBtn) return; var en=lang()==='en';
+    pauseBtn.setAttribute('aria-label', userPaused?(en?'Play':'播放'):(en?'Pause':'暂停')); }
   function camAt(p){
     // 0 → 0.6：摆正、略微放大；之后接上视频
     var t=ease(clamp(p/0.6));
@@ -888,6 +1017,10 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   }
   if(cam){
     media();
+    vid.addEventListener('timeupdate',capSync); vid.addEventListener('seeked',capSync); capSync();
+    if(pauseBtn){ pauseBtn.addEventListener('click',function(){ userPaused=!userPaused; pauseBtn.setAttribute('aria-pressed',userPaused?'true':'false'); pauseLabel(); camSync(); });
+      pauseLabel(); document.addEventListener('vellora:lang',pauseLabel); }
+    if('IntersectionObserver' in window) new IntersectionObserver(function(es){ camIn=es[es.length-1].isIntersecting; camSync(); },{threshold:.2}).observe(win);
     document.addEventListener('vellora:lang',media);
     document.addEventListener('vellora:theme',media);
     if(still){ win.classList.add('playing'); vid.controls=true; }
@@ -961,35 +1094,73 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     document.addEventListener('vellora:lang',function(){ if(liveStarted) liveLoop(); });
   }
 
-  /* ---------- 3. 快捷键：键帽依次按下，小窗口即时演示 ---------- */
+  /* ---------- 3. 快捷键：键帽按下回弹，小窗口即时演示；F6、Ctrl+\\ 也可直接按 ---------- */
   var mini=document.getElementById('kb-mini'), keyBtns=[].slice.call(document.querySelectorAll('#kb-keys .key'));
-  var STATES=['s-source','s-find','s-tab','s-side','s-bold','s-italic','s-replace','s-settings'];
-  var kbTimers=[], kbIdx=0, kbAuto=true, kbVisible=false, kbCycle=null;
+  var STATES=['s-source','s-find','s-tab','s-side','s-bold','s-italic','s-replace','s-settings','s-close'];
+  var kbTimers=[], kbIdx=0, kbAuto=true, kbVisible=false, kbCycle=null, userCur=null, kbResume=null;
   function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; }
   function later(f,ms){ kbTimers.push(setTimeout(f,ms)); }
+  function miniReset(m){
+    STATES.forEach(function(s){ m.classList.remove(s); });
+    m.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
+    m.querySelector('.m-doc').classList.add('a'); m.querySelector('.m-src').classList.remove('a');
+  }
+  /* 标签关闭/重开：邻居用 FLIP 让位（只动 transform） */
+  function flipTabs(m,mutate,enter){
+    var tabs=[].slice.call(m.querySelectorAll('.tabs .tab')), before=tabs.map(function(t){ return t.getBoundingClientRect().left; });
+    mutate();
+    if(still||!tabs[0].animate) return;
+    tabs.forEach(function(t,i){
+      if(!t.offsetParent) return;
+      if(t===enter){ t.animate([{opacity:0,transform:'scale(.92)'},{opacity:1,transform:'none'}],{duration:220,easing:EASE_OUT}); return; }
+      var dx=before[i]-t.getBoundingClientRect().left;
+      if(dx) t.animate([{transform:'translateX('+dx+'px)'},{transform:'none'}],{duration:300,easing:EASE_OUT});
+    });
+  }
+  function kbReset(){ kbClear(); keyBtns.forEach(function(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false'); }); miniReset(mini); }
   function press(btn){
     kbClear();
     var act=btn.dataset.act;
-    keyBtns.forEach(function(b){ b.classList.toggle('on',b===btn); });
-    STATES.forEach(function(s){ mini.classList.remove(s); });
-    mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
-    mini.querySelector('.m-doc').classList.add('a'); mini.querySelector('.m-src').classList.remove('a');
+    keyBtns.forEach(function(b){ b.classList.toggle('on',b===btn); b.setAttribute('aria-pressed',b===btn?'true':'false'); });
+    miniReset(mini);
+    if(act==='reopen') mini.classList.add('s-tab','s-close');
     var kbds=[].slice.call(btn.querySelectorAll('kbd'));
-    // 键帽依次按下
     kbds.forEach(function(k,i){ later(function(){ k.classList.add('down'); },i*110); });
-    later(function(){ kbds.forEach(function(k){ k.classList.remove('down'); }); },kbds.length*110+260);
-    var at=kbds.length*110+80;
+    later(function(){ kbds.forEach(function(k){ k.classList.remove('down'); }); },kbds.length*110+220);
     later(function(){
+      if(act==='close'){
+        var t1=mini.querySelector('.tabs .t1'), go=function(){ flipTabs(mini,function(){ mini.classList.add('s-tab','s-close'); }); };
+        if(still||!t1.animate) go(); else t1.animate([{opacity:1},{opacity:0,transform:'scale(.92)'}],{duration:150,easing:EASE_OUT}).onfinish=go;
+        return;
+      }
+      if(act==='reopen'){ flipTabs(mini,function(){ mini.classList.remove('s-tab','s-close'); },mini.querySelector('.tabs .t1')); return; }
       mini.classList.add('s-'+act);
       if(act==='source'){ mini.querySelector('.m-doc').classList.remove('a'); mini.querySelector('.m-src').classList.add('a'); }
       if(act==='bold'||act==='italic') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
-    },at);
+    },kbds.length*110+80);
   }
   function kbNext(){ if(!kbAuto||!kbVisible) return; press(keyBtns[kbIdx%4]); kbIdx++; }
+  /* 用户操作：暂停自动演示 8 秒；再点同一个键复原 */
+  function userAct(b){
+    kbAuto=false; clearTimeout(kbResume); kbResume=setTimeout(function(){ kbAuto=true; userCur=null; },8000);
+    if(b&&b===userCur){ userCur=null; kbReset(); return; }
+    if(!b){ userCur=null; kbReset(); return; }
+    userCur=b; press(b); var i=keyBtns.indexOf(b); kbIdx=i<4?i+1:0;
+  }
   if(mini){
-    keyBtns.forEach(function(b,i){ b.addEventListener('click',function(){ kbAuto=false; clearInterval(kbCycle); press(b); kbIdx=i<4?i+1:0;
-      // 点过之后 8 秒没操作，恢复自动演示
-      clearTimeout(b._r); b._r=setTimeout(function(){ kbAuto=true; },8000); }); });
+    keyBtns.forEach(function(b){ b.setAttribute('aria-pressed','false'); b.addEventListener('click',function(){ userAct(b); }); });
+    addEventListener('keydown',function(e){
+      if(e.defaultPrevented||e.altKey) return;
+      var t=e.target; if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      var hv=document.getElementById('vwin'); if(hv){ var hr=hv.getBoundingClientRect(); if(hr.bottom>0&&hr.top<innerHeight) return; }
+      var r=mini.getBoundingClientRect(); if(r.top<0||r.bottom>innerHeight) return;
+      var mod=e.ctrlKey||e.metaKey, act=null;
+      if(e.key==='F6'&&!mod&&!e.shiftKey) act='source';
+      else if(mod&&!e.shiftKey&&(e.key==='\\'||e.code==='Backslash')) act='side';
+      else if(e.key==='Escape'&&!mod){ if(userCur||keyBtns.some(function(b){return b.classList.contains('on')})) userAct(null); return; }
+      if(!act) return;
+      e.preventDefault(); userAct(keyBtns.filter(function(b){ return b.dataset.act===act; })[0]);
+    });
     if(!still){
       new IntersectionObserver(function(es){ es.forEach(function(e){ kbVisible=e.isIntersecting; if(kbVisible&&!kbCycle){ kbNext(); kbCycle=setInterval(kbNext,3400); } if(!kbVisible){ clearInterval(kbCycle); kbCycle=null; } }); },{threshold:.4}).observe(mini);
     } else press(keyBtns[0]);
@@ -1036,6 +1207,96 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       });
     },{threshold:.15});
     io.observe(bento);
+  }
+
+  /* ---------- 7. 功能区：滚动驱动演示（桌面左边文案滚动、右边窗口粘性；手机点选） ---------- */
+  var tour=document.getElementById('tour');
+  if(tour&&mini){
+    var tm=mini.cloneNode(true); tm.removeAttribute('id'); tm.classList.add('tour-mini'); miniReset(tm);
+    var ol=document.createElement('ul'); ol.className='ol';
+    [['读书笔记','Reading notes',0],['干净的文档','Clean documents',1],['搜索与替换','Find and replace',1],['第三章 · 回到海边','Chapter three',0],['那年夏天','That summer',1]].forEach(function(o){
+      var li=document.createElement('li'); li.setAttribute('data-zh',o[0]); li.setAttribute('data-en',o[1]); li.textContent=o[lang()==='en'?1:0]; if(o[2]) li.className='lv2'; ol.appendChild(li); });
+    tm.querySelector('.side').appendChild(ol);
+    tour.querySelector('.tour-win').appendChild(tm);
+    var steps=[].slice.call(tour.querySelectorAll('.tstep')), tdots=[].slice.call(tour.querySelectorAll('.tour-dots i')), tbar=tour.querySelector('.tour-bar i');
+    var MAP={edit:['s-bold'],tabs:['s-side','s-tab'],outline:['s-side','s-outline'],find:['s-find'],theme:['s-flip']};
+    var TS=STATES.concat(['s-outline','s-flip']), tIdx=-1, tT=[], wide=matchMedia('(min-width:861px)');
+    function tBar(){ if(tIdx<0||!tbar) return; var h=steps[tIdx].querySelector('h3'); tbar.style.transform='translateY('+(h.offsetTop+(h.offsetHeight-30)/2)+'px)'; }
+    function tGo(i){
+      if(i===tIdx) return;
+      var dir=tIdx<0?0:(i>tIdx?1:-1); tIdx=i; tT.forEach(clearTimeout); tT=[];
+      steps.forEach(function(st,j){ st.classList.toggle('on',j===i); if(j===i) st.setAttribute('aria-current','step'); else st.removeAttribute('aria-current'); });
+      tdots.forEach(function(d,j){ d.classList.toggle('on',j===i); });
+      tBar();
+      TS.forEach(function(c){ tm.classList.remove(c); }); tm.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
+      var k=steps[i].dataset.s; MAP[k].forEach(function(c){ tm.classList.add(c); });
+      if(k==='edit') tT.push(setTimeout(function(){ tm.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },500));
+      if(k==='find') tT.push(setTimeout(function(){ tm.classList.add('s-replace'); },900));
+      if(dir&&!still&&tm.animate) tm.querySelector('.page').animate([{opacity:.35,transform:'translateY('+(dir*10)+'px)'},{opacity:1,transform:'none'}],{duration:300,easing:EASE_OUT});
+    }
+    steps.forEach(function(st,i){
+      st.tabIndex=0; st.setAttribute('role','button');
+      st.addEventListener('click',function(){ tGo(i); });
+      st.addEventListener('keydown',function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); tGo(i); } });
+    });
+    tGo(0);
+    /* 桌面：经过视口中线的那一段即当前项；快速滚动只落最后一项 */
+    if('IntersectionObserver' in window){
+      var tio=new IntersectionObserver(function(es){
+        if(!wide.matches) return;
+        var hit=null; es.forEach(function(e){ if(e.isIntersecting) hit=e.target; });
+        if(hit) tGo(steps.indexOf(hit));
+      },{rootMargin:'-50% 0px -50% 0px'});
+      steps.forEach(function(st){ tio.observe(st); });
+    }
+    addEventListener('resize',tBar);
+    if(document.fonts) document.fonts.ready.then(tBar);
+  }
+
+  /* ---------- 8. Hero：标题逐字由模糊变清晰（只播一次），下载按钮轻微吸附 ---------- */
+  var h1=document.querySelector('.hero h1');
+  function splitH1(anim){
+    if(!h1) return;
+    var txt=h1.textContent, parts=lang()==='en'?txt.split(/(\s+)/):Array.from(txt), n=0;
+    h1.textContent='';
+    parts.forEach(function(p){
+      if(!p) return;
+      if(/^\s+$/.test(p)){ h1.appendChild(document.createTextNode(p)); return; }
+      var sp=document.createElement('span'); sp.className='ch'; sp.style.setProperty('--i',n++); sp.textContent=p; h1.appendChild(sp);
+    });
+    h1.setAttribute('aria-label',txt);
+    h1.classList.add('split'); h1.classList.toggle('blurin',!!anim);
+  }
+  if(h1){
+    h1.removeAttribute('data-reveal'); h1.classList.remove('in');
+    splitH1(!still);
+    document.addEventListener('vellora:lang',function(){ splitH1(false); });
+  }
+  var mags=[].slice.call(document.querySelectorAll('.hero .cta .btn.primary, .final .cta .btn.primary'));
+  if(!still&&mags.length&&matchMedia('(hover:hover) and (pointer:fine)').matches){
+    var mX=0,mY=0,mQ=false;
+    addEventListener('pointermove',function(e){ mX=e.clientX; mY=e.clientY; if(mQ) return; mQ=true; requestAnimationFrame(function(){ mQ=false;
+      mags.forEach(function(b){
+        var r=b.getBoundingClientRect(), dx=mX-(r.left+r.width/2), dy=mY-(r.top+r.height/2);
+        var near=Math.abs(dx)<r.width/2+40&&Math.abs(dy)<r.height/2+28;
+        b.classList.toggle('near',near);
+        b.style.translate=near?Math.max(-4,Math.min(4,dx*.1)).toFixed(1)+'px '+Math.max(-3,Math.min(3,dy*.15)).toFixed(1)+'px':'';
+      }); }); },{passive:true});
+  }
+
+  /* ---------- 9. 收尾：结尾图标进入视口翻一下；回到顶部按钮 ---------- */
+  var fimg=document.querySelector('.final img');
+  if(fimg&&!still&&'IntersectionObserver' in window){
+    var fio=new IntersectionObserver(function(es){ if(es[0].isIntersecting){ fio.disconnect(); setTimeout(function(){ fimg.classList.add('turn'); },350); } },{threshold:.8});
+    fio.observe(fimg);
+  }
+  var totop=document.getElementById('totop');
+  if(totop){
+    var ttQ=false;
+    function ttSync(){ ttQ=false; totop.classList.toggle('show',scrollY>innerHeight*1.5); }
+    addEventListener('scroll',function(){ if(!ttQ){ ttQ=true; requestAnimationFrame(ttSync); } },{passive:true});
+    function ttLabel(){ totop.setAttribute('aria-label',lang()==='en'?'Back to top':'回到顶部'); }
+    ttSync(); ttLabel(); document.addEventListener('vellora:lang',ttLabel);
   }
 
   /* ---------- 6. 截图 / 下载：选一项显示一张 ---------- */
