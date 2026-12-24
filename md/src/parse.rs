@@ -109,8 +109,11 @@ pub(crate) fn mask_display_math(body: &str) -> String {
           continue;
         }
       }
-      if rest.trim_end() == "$$" {
-        open = Some(Vec::new());
+      // `$$` alone, or `$$E = mc^2` whose formula goes on below.
+      if let Some(after) = rest.strip_prefix("$$") {
+        if !after.contains("$$") {
+          open = Some(Vec::new());
+        }
       }
     }
   }
@@ -146,6 +149,26 @@ pub(crate) fn math_events<'a>(
       (event, range)
     })
     .collect()
+}
+
+/// `source` with up to `depth` quote markers (`>` and one space after it)
+/// taken off the start of every line but the first.
+fn strip_quote_markers(source: &str, depth: usize) -> String {
+  let mut lines = source.split('\n');
+  let mut out = lines.next().unwrap_or("").to_string();
+  for line in lines {
+    let mut rest = line;
+    for _ in 0..depth {
+      let trimmed = rest.trim_start_matches(' ');
+      match trimmed.strip_prefix('>') {
+        Some(after) => rest = after.strip_prefix(' ').unwrap_or(after),
+        None => break,
+      }
+    }
+    out.push('\n');
+    out.push_str(rest);
+  }
+  out
 }
 
 pub(crate) fn options() -> Options {
@@ -505,10 +528,14 @@ fn convert_block(
         if !matches!(builder.stack.last(), Some(Frame::ImageAlt { .. })) =>
       {
         let display = matches!(event, Event::DisplayMath(_));
+        // Inside a quote or callout the source's later lines carry the `> `
+        // markers, which saving writes again: `> a` became `> > a`.
+        let quotes = builder.stack.iter().filter(|frame| matches!(frame, Frame::BlockQuote(_))).count();
+        let source = if quotes > 0 { strip_quote_markers(authored, quotes) } else { authored.to_string() };
         builder.push_inline(|marks| Inline::Math {
           tex: tex.to_string(),
           display,
-          source: authored.to_string(),
+          source,
           marks,
         })?;
         continue;

@@ -373,6 +373,31 @@ class SerializationRegressions : public QObject {
     QVERIFY2(saved.startsWith(formula), qPrintable(saved));
     QVERIFY2(saved.contains("outerY"), qPrintable(saved));
   }
+  // 2026-12-24 review: a closing `$$` taken for an opener turned the heading
+  // and list between two formulas into text (`\# Title`, `\- one`), and a
+  // formula in a quote or callout gained a `>` on every save (`> > a`).
+  void displayMathReviewCases_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("anchor");
+    QTest::addColumn<QString>("kept");
+    QTest::newRow("between-formulas") << QString("$$E = mc^2\n$$\n# Title\n- one\n- two\n$$\nF = ma\n$$\n")
+                                      << QString("two") << QString("# Title\n- one\n- two");
+    QTest::newRow("quote-same-paragraph") << QString("> quote\n> $$\n> a\n> b\n> $$\n") << QString("quote")
+                                          << QString("> $$\n> a\n> b\n> $$");
+    QTest::newRow("quote-own-paragraph") << QString("> quote\n>\n> $$\n> a\n> b\n> $$\n") << QString("quote")
+                                         << QString("> $$\n> a\n> b\n> $$");
+  }
+  void displayMathReviewCases() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, anchor);
+    QFETCH(QString, kept);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText(anchor));
+    QTest::keyClick(&view, Qt::Key_End); insert(view, "Y");
+    const QString saved = save(markdown, view);
+    QVERIFY2(saved.contains(anchor + "Y"), qPrintable(saved));
+    QVERIFY2(saved.contains(kept), qPrintable(saved));
+    QVERIFY2(!saved.contains("> >") && !saved.contains("\\#") && !saved.contains("\\-"), qPrintable(saved));
+  }
   // A style or smash command whose argument parses to nothing (`@`, `&`,
   // `\hline`) crashed MicroTeX with a null atom.
   void mathRenderSurvivesEmptyStyleArguments_data() {
