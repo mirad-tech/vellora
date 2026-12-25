@@ -532,12 +532,7 @@ fn convert_block(
         // markers, which saving writes again: `> a` became `> > a`.
         let quotes = builder.stack.iter().filter(|frame| matches!(frame, Frame::BlockQuote(_))).count();
         let source = if quotes > 0 { strip_quote_markers(authored, quotes) } else { authored.to_string() };
-        builder.push_inline(|marks| Inline::Math {
-          tex: tex.to_string(),
-          display,
-          source,
-          marks,
-        })?;
+        builder.push_inline(|marks| Inline::Math { tex: tex.to_string(), display, source, marks })?;
         continue;
       }
       _ => builder.handle(event)?,
