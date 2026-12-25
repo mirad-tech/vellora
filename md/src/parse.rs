@@ -58,17 +58,123 @@ fn masked_body(content: &str, lines: &[&str], frontmatter_end: usize) -> String 
 /// which is inline, saw the closing `$$`: the formula showed as text and a
 /// list, and an edit nearby escaped its dollars. Those marker bytes are
 /// swapped for a letter of the same length, so every offset stays put, and
-/// [`math_events`] reads the formula back from the real source. A span with
-/// no closing `$$`, a blank line, or inside a code fence is left alone.
+/// [`math_events`] reads the formula back from the real source.
+///
+/// A swap is only kept when the byte ends up inside a formula. Anything else
+/// (an HTML block, a `$$` that was not an opener) gets its real byte back, so
+/// this can never turn a heading or a list into text.
 pub(crate) fn mask_display_math(body: &str) -> String {
+  let marks = math_marks(body);
   let mut out = body.as_bytes().to_vec();
+  for &(at, _) in &marks {
+    out[at] = b'x';
+  }
+  let mut left: Vec<(usize, u8)> = marks;
+  // Each pass parses the whole document, so give up on the swaps altogether
+  // rather than chase a pathological input one stray byte at a time.
+  for pass in 0.. {
+    if left.is_empty() {
+      break;
+    }
+    if pass == 4 {
+      return body.to_string();
+    }
+    let Ok(masked) = std::str::from_utf8(&out) else { return body.to_string() };
+    let formulas: Vec<std::ops::Range<usize>> = Parser::new_ext(masked, options())
+      .into_offset_iter()
+      .filter(|(event, _)| matches!(event, Event::InlineMath(_) | Event::DisplayMath(_)))
+      .map(|(_, range)| range)
+      .collect();
+    let (kept, stray): (Vec<_>, Vec<_>) =
+      left.iter().copied().partition(|(at, _)| formulas.iter().any(|range| range.contains(at)));
+    if stray.is_empty() {
+      break;
+    }
+    for (at, byte) in stray {
+      out[at] = byte;
+    }
+    left = kept;
+  }
+  String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
+/// Unescaped `$$` pairs on a line, outside code spans.
+fn dollar_fences(line: &str) -> usize {
+  let bytes = line.as_bytes();
+  let (mut at, mut count) = (0, 0);
+  while at < bytes.len() {
+    match bytes[at] {
+      b'\\' => at += 2,
+      b'`' => {
+        let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
+        let mut end = at + run;
+        let mut closed = None;
+        while end < bytes.len() {
+          let other = bytes[end..].iter().take_while(|b| **b == b'`').count();
+          if other == run {
+            closed = Some(end + run);
+            break;
+          }
+          end += other.max(1);
+        }
+        at = closed.unwrap_or(at + run);
+      }
+      b'$' if bytes.get(at + 1) == Some(&b'$') => {
+        count += 1;
+        at += 2;
+      }
+      _ => at += 1,
+    }
+  }
+  count
+}
+
+/// Strips up to `limit` block quote markers; returns how many and the rest.
+fn quote_prefix(line: &str, limit: usize) -> (usize, &str) {
+  let (mut depth, mut rest) = (0, line);
+  while depth < limit {
+    let spaces = rest.len() - rest.trim_start_matches(' ').len();
+    let Some(after) = (if spaces < 4 { rest[spaces..].strip_prefix('>') } else { None }) else { break };
+    rest = after.strip_prefix(' ').unwrap_or(after);
+    depth += 1;
+  }
+  (depth, rest)
+}
+
+/// Offsets (and original bytes) of the block markers inside display formulas
+/// that start on their own line, in block quotes too.
+fn math_marks(body: &str) -> Vec<(usize, u8)> {
+  enum State {
+    Outside,
+    /// Inside a formula whose `$$` starts its line.
+    Block {
+      depth: usize,
+      marks: Vec<(usize, u8)>,
+    },
+    /// Inside a `$$` opened in the middle of a line: only tracked, so that
+    /// its closing `$$` is not mistaken for an opener.
+    Midline {
+      depth: usize,
+    },
+  }
+  let mut found = Vec::new();
   let mut fence: Option<(u8, usize)> = None;
-  let mut open: Option<Vec<usize>> = None;
+  let mut state = State::Outside;
   let mut offset = 0;
   for line in body.split_inclusive('\n') {
     let start = offset;
     offset += line.len();
-    let text = line.trim_end_matches('\n').trim_end_matches('\r');
+    let full = line.trim_end_matches('\n').trim_end_matches('\r');
+    let limit = match &state {
+      State::Outside => usize::MAX,
+      State::Block { depth, .. } | State::Midline { depth } => *depth,
+    };
+    let (mut depth, mut text) = quote_prefix(full, limit);
+    if !matches!(state, State::Outside) && depth < limit {
+      // The quote that held the formula ended.
+      state = State::Outside;
+      (depth, text) = quote_prefix(full, usize::MAX);
+    }
     let rest = text.trim_start_matches(' ');
     let indent = text.len() - rest.len();
     if let Some((mark, len)) = fence {
@@ -78,50 +184,125 @@ pub(crate) fn mask_display_math(body: &str) -> String {
       }
       continue;
     }
-    if let Some(marks) = open.as_mut() {
-      if rest.trim().is_empty() {
-        open = None;
-        continue;
-      }
-      let at = start + indent;
-      let first = rest.as_bytes()[0];
-      if matches!(first, b'+' | b'-' | b'*' | b'>' | b'#' | b'=') {
-        marks.push(at);
-      } else if first.is_ascii_digit() {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
-          marks.push(at + digits);
-        }
-      }
-      if rest.trim_end().ends_with("$$") {
-        for &mark in marks.iter() {
-          out[mark] = b'x';
-        }
-        open = None;
-      }
+    if rest.trim().is_empty() {
+      state = State::Outside;
       continue;
     }
-    if indent < 4 {
-      if let Some(mark @ (b'`' | b'~')) = rest.bytes().next() {
-        let run = rest.bytes().take_while(|b| *b == mark).count();
-        if run >= 3 {
-          fence = Some((mark, run));
-          continue;
+    let fences = dollar_fences(rest);
+    match &mut state {
+      State::Block { marks, .. } => {
+        let at = start + (full.len() - text.len()) + indent;
+        let first = rest.as_bytes()[0];
+        if matches!(first, b'+' | b'-' | b'*' | b'>' | b'#' | b'=') {
+          marks.push((at, first));
+        } else if first.is_ascii_digit() {
+          let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+          if let Some(&delimiter @ (b'.' | b')')) = rest.as_bytes().get(digits) {
+            marks.push((at + digits, delimiter));
+          }
+        }
+        if fences > 0 {
+          // One `$$` ending the line closes the formula. Anything else means
+          // this was not the block it looked like.
+          if fences == 1 && rest.trim_end().ends_with("$$") {
+            found.append(marks);
+          }
+          state = State::Outside;
         }
       }
-      // `$$` alone, or `$$E = mc^2` whose formula goes on below.
-      if let Some(after) = rest.strip_prefix("$$") {
-        if !after.contains("$$") {
-          open = Some(Vec::new());
+      State::Midline { .. } => {
+        if fences % 2 == 1 {
+          state = State::Outside;
+        }
+      }
+      State::Outside => {
+        if indent >= 4 {
+          continue;
+        }
+        if let Some(mark @ (b'`' | b'~')) = rest.bytes().next() {
+          let run = rest.bytes().take_while(|b| *b == mark).count();
+          if run >= 3 {
+            fence = Some((mark, run));
+            continue;
+          }
+        }
+        if fences % 2 == 1 {
+          state = if rest.starts_with("$$") {
+            State::Block { depth, marks: Vec::new() }
+          } else {
+            State::Midline { depth }
+          };
         }
       }
     }
   }
-  String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+  found
+}
+
+/// A formula's source or TeX without the block quote markers and list item
+/// indentation its continuation lines carry in the file. The serializer adds
+/// them again, so keeping them would double them on every save.
+fn without_containers(text: &str, quotes: usize, in_list: bool) -> String {
+  if (quotes == 0 && !in_list) || !text.contains('\n') {
+    return text.to_string();
+  }
+  let mut lines = text.split('\n');
+  let first = lines.next().unwrap_or("");
+  let rest: Vec<&str> = lines
+    .map(|line| {
+      let mut line = line;
+      for _ in 0..quotes {
+        let Some(after) = line.trim_start_matches([' ', '\t']).strip_prefix('>') else { break };
+        line = after.strip_prefix(' ').unwrap_or(after);
+      }
+      line
+    })
+    .collect();
+  let indent_of = |line: &str| line.len() - line.trim_start_matches(' ').len();
+  let dedent = if in_list {
+    rest
+      .iter()
+      .filter(|line| !line.trim().is_empty())
+      .map(|line| indent_of(line))
+      .filter(|n| *n > 0)
+      .min()
+      .unwrap_or(0)
+  } else {
+    0
+  };
+  let mut out = first.to_string();
+  for line in rest {
+    out.push('\n');
+    out.push_str(&line[indent_of(line).min(dedent)..]);
+  }
+  out
+}
+
+/// How many block quotes and list items are open, kept up to date per event.
+#[derive(Default)]
+struct Containers {
+  quotes: usize,
+  items: usize,
+}
+
+impl Containers {
+  fn see(&mut self, event: &Event) {
+    match event {
+      Event::Start(Tag::BlockQuote(_)) => self.quotes += 1,
+      Event::End(TagEnd::BlockQuote(_)) => self.quotes = self.quotes.saturating_sub(1),
+      Event::Start(Tag::Item) => self.items += 1,
+      Event::End(TagEnd::Item) => self.items = self.items.saturating_sub(1),
+      _ => {}
+    }
+  }
+
+  fn strip(&self, text: &str) -> String {
+    without_containers(text, self.quotes, self.items > 0)
+  }
 }
 
 /// pulldown-cmark's events for `masked` (see [`mask_display_math`]), with the
-/// text of every event that covers a masked byte read back from `body`.
+/// TeX of every formula that covers a masked byte read back from `body`.
 pub(crate) fn math_events<'a>(
   body: &'a str,
   masked: &'a str,
@@ -131,44 +312,25 @@ pub(crate) fn math_events<'a>(
   if masked == body {
     return parser.collect();
   }
+  let mut containers = Containers::default();
   parser
     .map(|(event, range)| {
+      containers.see(&event);
       let real = body.get(range.clone()).unwrap_or("");
       if masked.get(range.clone()) == Some(real) {
         return (event, range);
       }
       let inner = |fence: &str| {
-        real.strip_prefix(fence).and_then(|s| s.strip_suffix(fence)).unwrap_or(real).to_string()
+        containers.strip(real.strip_prefix(fence).and_then(|s| s.strip_suffix(fence)).unwrap_or(real))
       };
       let event = match event {
         Event::DisplayMath(_) => Event::DisplayMath(CowStr::from(inner("$$"))),
         Event::InlineMath(_) => Event::InlineMath(CowStr::from(inner("$"))),
-        Event::Text(_) => Event::Text(CowStr::from(real.to_string())),
         other => other,
       };
       (event, range)
     })
     .collect()
-}
-
-/// `source` with up to `depth` quote markers (`>` and one space after it)
-/// taken off the start of every line but the first.
-fn strip_quote_markers(source: &str, depth: usize) -> String {
-  let mut lines = source.split('\n');
-  let mut out = lines.next().unwrap_or("").to_string();
-  for line in lines {
-    let mut rest = line;
-    for _ in 0..depth {
-      let trimmed = rest.trim_start_matches(' ');
-      match trimmed.strip_prefix('>') {
-        Some(after) => rest = after.strip_prefix(' ').unwrap_or(after),
-        None => break,
-      }
-    }
-    out.push('\n');
-    out.push_str(rest);
-  }
-  out
 }
 
 pub(crate) fn options() -> Options {
@@ -514,7 +676,9 @@ fn convert_block(
   footnotes: &HashMap<String, usize>,
 ) -> Option<Block> {
   let mut builder = Builder { stack: vec![Frame::Root(Vec::new())], footnotes, depth: 0, lost: false };
+  let mut containers = Containers::default();
   for (event, range) in events {
+    containers.see(event);
     let authored = &source[range.clone()];
     match event {
       Event::Text(text)
@@ -528,11 +692,12 @@ fn convert_block(
         if !matches!(builder.stack.last(), Some(Frame::ImageAlt { .. })) =>
       {
         let display = matches!(event, Event::DisplayMath(_));
-        // Inside a quote or callout the source's later lines carry the `> `
-        // markers, which saving writes again: `> a` became `> > a`.
-        let quotes = builder.stack.iter().filter(|frame| matches!(frame, Frame::BlockQuote(_))).count();
-        let source = if quotes > 0 { strip_quote_markers(authored, quotes) } else { authored.to_string() };
-        builder.push_inline(|marks| Inline::Math { tex: tex.to_string(), display, source, marks })?;
+        builder.push_inline(|marks| Inline::Math {
+          tex: tex.to_string(),
+          display,
+          source: containers.strip(authored),
+          marks,
+        })?;
         continue;
       }
       _ => builder.handle(event)?,

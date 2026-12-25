@@ -434,7 +434,7 @@ private:
 public:
   LapedAtom() = delete;
 
-  LapedAtom(const sptr<Atom>& a, wchar_t type) : _at(a), _type(type) {}
+  LapedAtom(const sptr<Atom>& a, wchar_t type) : _at(a ? a : sptrOf<EmptyAtom>()), _type(type) {}
 
   sptr<Box> createBox(Environment& env) override {
     auto b = _at->createBox(env);
@@ -595,7 +595,7 @@ public:
     UnitType ru, float r,
     UnitType hu, float h,
     UnitType du, float d
-  ) : _base(base), _ru(ru), _r(r), _hu(hu), _h(h), _du(du), _d(d) {}
+  ) : _base(base ? base : sptrOf<EmptyAtom>()), _ru(ru), _r(r), _hu(hu), _h(h), _du(du), _d(d) {}
 
   AtomType leftType() const override { return _base->leftType(); }
 
@@ -648,8 +648,8 @@ public:
   ResizeAtom() = delete;
 
   ResizeAtom(const sptr<Atom>& base, const std::string& ws, const std::string& hs, bool keepAspectRatio) {
-    _type = base->_type;
-    _base = base;
+    _base = base ? base : sptrOf<EmptyAtom>();
+    _type = _base->_type;
     _keepAspectRatio = keepAspectRatio;
     auto[wu, w] = SpaceAtom::getLength(ws);
     auto[hu, h] = SpaceAtom::getLength(hs);

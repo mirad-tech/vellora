@@ -202,7 +202,7 @@ public:
   MulticolumnAtom(int n, const std::string& align, const sptr<Atom>& cols)
     : _width(0), _beforeVlines(0), _afterVlines(0), _row(0), _col(0) {
     _n = n >= 1 ? n : 1;
-    _cols = cols;
+    _cols = cols ? cols : sptrOf<EmptyAtom>();
     _align = parseAlign(align);
   }
 
@@ -269,7 +269,7 @@ public:
   MultiRowAtom() = delete;
 
   MultiRowAtom(int n, const std::wstring& option, const sptr<Atom>& rows)
-    : _i(0), _j(0), _rows(rows), _n(n == 0 ? 1 : n) {}
+    : _i(0), _j(0), _rows(rows ? rows : sptrOf<EmptyAtom>()), _n(n == 0 ? 1 : n) {}
 
   inline void setRowColumn(int r, int c) {
     _i = r;

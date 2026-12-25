@@ -255,8 +255,8 @@ sptr<Box> NthRoot::createBox(Environment& env) {
 
 RotateAtom::RotateAtom(const sptr<Atom>& base, float angle, const wstring& option)
   : _angle(0), _option(Rotation::bl), _xunit(UnitType::em), _yunit(UnitType::em), _x(0), _y(0) {
-  _type = base->_type;
-  _base = base;
+  _base = base ? base : sptrOf<EmptyAtom>();
+  _type = _base->_type;
   _angle = angle;
   const string x = wide2utf8(option);
   const auto& opt = parseOption(x);
@@ -283,8 +283,8 @@ RotateAtom::RotateAtom(const sptr<Atom>& base, float angle, const wstring& optio
 
 RotateAtom::RotateAtom(const sptr<Atom>& base, const wstring& angle, const wstring& option)
   : _angle(0), _option(Rotation::none), _xunit(UnitType::em), _yunit(UnitType::em), _x(0), _y(0) {
-  _type = base->_type;
-  _base = base;
+  _base = base ? base : sptrOf<EmptyAtom>();
+  _type = _base->_type;
   valueof(angle, _angle);
   const string x = wide2utf8(option);
   _option = RotateBox::getOrigin(x);

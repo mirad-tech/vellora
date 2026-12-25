@@ -18,6 +18,7 @@ using Args = std::vector<std::wstring>;
 wchar_t convertToRomanNumber(wchar_t c);
 
 class Formula;
+class ArrayFormula;
 
 class MacroInfo;
 
@@ -249,6 +250,11 @@ public:
    * @throw ex_parse if the parser is not in array mode
    */
   void addRow() const;
+
+  /** Vellora: the formula being built if it is an array, else nullptr. A braced
+   * group inside an array has a plain formula of its own, so _arrayMode alone
+   * does not allow the cast. */
+  ArrayFormula* arrayFormula() const;
 
   /**
    * Parse the input string

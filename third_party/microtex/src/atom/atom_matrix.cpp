@@ -285,8 +285,9 @@ void MatrixAtom::recalculateLine(
     if (h > bh) {
       b->_height = (h - bh + vspace) / 2.f;
     } else if (h < bh) {
-      const float ex = (bh - h) / skipped / 2.f;
-      const int mr = m->_i + m->_n;
+      const float ex = skipped > 0 ? (bh - h) / skipped / 2.f : 0.f;
+      // Vellora: \multirow may name more rows than the array has.
+      const int mr = std::min(rows, m->_i + m->_n);
       for (int j = m->_i; j < mr; j++) {
         if (boxarr[j][0]->_type != AtomType::hline) {
           height[j] += ex;
