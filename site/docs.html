@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能文档 — Vellora</title>
 <meta name="description" content="Vellora 的全部功能，每个功能都配有照真实界面复刻的可交互演示。">
-<meta name="vellora-version" content="0.5.1">
+<meta name="vellora-version" content="0.6.1">
 <link rel="canonical" href="https://mirad-tech.github.io/vellora/docs.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Vellora">
@@ -626,7 +626,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
     <p class="lead" data-zh="Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.6.1 真实界面复刻，配色和尺寸取自源码里的主题。" data-en="Every Vellora feature is here, and each section comes with a live demo you can use: rebuilt from the real 0.6.1 interface, with colours and sizes taken from the theme in the source.">Vellora 的每个功能都在这里，每一节都配了一块可以直接上手的演示：照着 0.6.1 真实界面复刻，配色和尺寸取自源码里的主题。</p>
     <div class="metabar">
       <button type="button" class="chip" id="copy-link"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.6.6M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.6-.6"/></svg><span data-zh="复制链接" data-en="Copy link">复制链接</span></button>
-      <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.5.1 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-18</span>
+      <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.6.1 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-25</span>
     </div>
     <p class="intro" data-zh="演示和软件用的是同一套快捷键：先点一下演示窗口，再按 F6、Ctrl+F、Ctrl+\ 这些键试试。演示里改的内容只留在这个页面，刷新就恢复。" data-en="The demos take the same shortcuts as the app: click a demo window first, then try F6, Ctrl+F or Ctrl+\. Whatever you change stays on this page and resets when you reload.">演示和软件用的是同一套快捷键：先点一下演示窗口，再按 F6、Ctrl+F、Ctrl+\ 这些键试试。演示里改的内容只留在这个页面，刷新就恢复。</p>
     <div id="sections"></div>
@@ -961,6 +961,8 @@ var ACTIONS=[
   ['Tabs','back','后退','Back','Alt+Left'],
   ['Tabs','forward','前进','Forward','Alt+Right']
 ];
+/* macOS binds Back / Forward to Cmd+[ / Cmd+] (qt-app/src/shortcuts.h). */
+if(isMac) ACTIONS.forEach(function(a){ if(a[1]==='back') a[4]='Ctrl+['; else if(a[1]==='forward') a[4]='Ctrl+]'; });
 var GROUPS={FileAndWindow:['文件与窗口','Files and window'],Find:['查找','Find'],Format:['文本格式','Text formatting'],Files:['侧边栏文件','Sidebar files'],Tabs:['标签页','Tabs']};
 var SYSTEM=[['撤销','Undo','Ctrl+Z'],['重做','Redo','Ctrl+Y'],['复制 / 剪切 / 粘贴','Copy / cut / paste','Ctrl+C'],['全选','Select all','Ctrl+A'],['关闭面板或取消','Close panel or cancel','Esc'],['显示顶部栏','Show top bar','Alt']];
 function comboOf(e){
@@ -2167,6 +2169,8 @@ var F=[
  {id:'portable',g:'ship',zh:['便携版','解压即用，不需要安装和管理员权限。文件夹里的 portable.txt 让设置保存在同一文件夹的 Vellora.ini，不写注册表；文件夹不能写入时改存注册表。',['便携版不注册文件关联，也不创建快捷方式。','删除整个文件夹即可卸载。']],en:['Portable build','Unzip and run, no install or admin rights. The portable.txt file keeps settings in Vellora.ini in the same folder instead of the registry; if the folder isn’t writable, the registry is used.',['The portable build registers no file types and creates no shortcuts.','Delete the folder to uninstall.']],
   src:['installer/README.md','installer/package-qt.ps1'],custom:'portable',kw:'portable zip usb 便携 绿色版 免安装'}
 ];
+if(isMac) F.forEach(function(f){ if(f.id!=='history') return; var m=function(x){ return x.replace(/Alt\+←/g,'⌘[').replace(/Alt\+→/g,'⌘]'); }; f.zh[1]=m(f.zh[1]); f.en[1]=m(f.en[1]); if(f.try) f.try=f.try.map(m); });
+
 
 /* ---------- 便携版演示：设置写到哪里 ---------- */
 function portableDemo(host){
