@@ -64,3 +64,82 @@ fn plain_text_carries_the_formula() {
   let doc = parse("面积 $\\pi r^2$\n");
   assert_eq!(doc.plain_text(), "面积 \\pi r^2");
 }
+
+/// Every formula source anywhere in the document, containers included.
+fn all_sources(source: &str) -> Vec<String> {
+  fn walk(block: &Block, found: &mut Vec<String>) {
+    match block {
+      Block::BlockQuote(children) => children.iter().for_each(|child| walk(child, found)),
+      Block::List(list) => list.items.iter().flatten().for_each(|child| walk(child, found)),
+      other => found.extend(math_runs(other).into_iter().map(|(_, _, source)| source)),
+    }
+  }
+  let mut found = Vec::new();
+  parse(source).segments.iter().for_each(|segment| walk(&segment.block, &mut found));
+  found
+}
+
+#[test]
+fn a_closing_fence_is_not_taken_for_an_opener() {
+  for source in [
+    "$$E = mc^2\n$$\n# Title\n- one\n- two\n$$\nF = ma\n$$\n",
+    "$$E = mc^2\n$$\n# Title\n- one\n$$F = ma$$\n",
+    "$$\na\n$$.\n# Title\n- one\n$$\nb\n$$\n",
+    "see $$x\n$$\n# Title\n- one\n$$\nb\n$$\n",
+  ] {
+    let export = vellora_md::html::export(source);
+    let html = format!("{:?}", export.parts);
+    assert!(html.contains("<h1"), "{source:?} {html}");
+    assert!(html.contains("<li>one"), "{source:?} {html}");
+    assert_eq!(vellora_md::outline::heading_offsets(source).len(), 1, "{source:?}");
+  }
+}
+
+#[test]
+fn text_that_is_not_a_formula_keeps_its_bytes() {
+  let export = vellora_md::html::export("<div>\n$$\n- a\n$$\n</div>\n");
+  assert!(format!("{:?}", export.parts).contains("- a"));
+}
+
+#[test]
+fn formula_sources_carry_no_container_prefix() {
+  let formula = "$$\na\nb\n$$".to_string();
+  for source in [
+    "> $$\n> a\n> b\n> $$\n",
+    "> quote\n> $$\n> a\n> b\n> $$\n",
+    "> > $$\n> > a\n> > b\n> > $$\n",
+    "- item\n\n  $$\n  a\n  b\n  $$\n",
+    "- item\n  $$\n  a\n  b\n  $$\n",
+    "> - item\n>\n>   $$\n>   a\n>   b\n>   $$\n",
+    "1. > $$\n   > a\n   > b\n   > $$\n",
+  ] {
+    assert_eq!(all_sources(source), vec![formula.clone()], "{source:?}");
+    assert_eq!(all_sources(&source.replace('\n', "\r\n")), vec![formula.clone()], "crlf {source:?}");
+  }
+}
+
+#[test]
+fn block_like_lines_stay_inside_quoted_and_listed_formulas() {
+  for source in [
+    "> $$\n> a\n> + b\n> - c\n> > d\n> $$\n",
+    "- item\n\n  $$\n  a\n  + b\n  - c\n  > d\n  $$\n",
+    "$$a\n+ b\n- c\n> d\n$$\n",
+  ] {
+    let sources = all_sources(source);
+    assert_eq!(sources.len(), 1, "{source:?}");
+    assert!(
+      sources[0].contains("+ b") && sources[0].contains("- c") && sources[0].contains("> d"),
+      "{sources:?}"
+    );
+  }
+}
+
+#[test]
+fn quoted_formula_tex_carries_no_quote_markers() {
+  for source in ["> $$\n> a\n> b\n> $$\n", "> $$\n> a\n> + b\n> $$\n"] {
+    let doc = parse(source);
+    let Block::BlockQuote(children) = &doc.segments[0].block else { panic!("quote: {source:?}") };
+    let runs = math_runs(&children[0]);
+    assert!(!runs[0].0.contains('>'), "{:?}", runs[0].0);
+  }
+}

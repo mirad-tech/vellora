@@ -138,8 +138,13 @@ void TeXParser::addAtom(const sptr<Atom>& atom) const {
 }
 
 void TeXParser::addRow() const {
-  if (!_arrayMode) throw ex_parse("Can not add row in none-array mode!");
-  ((ArrayFormula*) _formula)->addRow();
+  auto* array = arrayFormula();
+  if (!_arrayMode || array == nullptr) throw ex_parse("Can not add row in none-array mode!");
+  array->addRow();
+}
+
+ArrayFormula* TeXParser::arrayFormula() const {
+  return _formula->isArrayMode() ? static_cast<ArrayFormula*>(_formula) : nullptr;
 }
 
 wstring TeXParser::getDollarGroup(wchar_t openclose) {
@@ -843,7 +848,7 @@ void TeXParser::parse() {
         sptr<Atom> atom = processEscape();
         _formula->add(atom);
         auto* h = dynamic_cast<HlineAtom*>(atom.get());
-        if (_arrayMode && h != nullptr) ((ArrayFormula*) _formula)->addRow();
+        if (_arrayMode && h != nullptr && arrayFormula() != nullptr) arrayFormula()->addRow();
         if (_insertion) _insertion = false;
       }
         break;
@@ -876,10 +881,10 @@ void TeXParser::parse() {
       }
         break;
       case '&': {
-        if (!_arrayMode) {
+        if (!_arrayMode || arrayFormula() == nullptr) {
           throw ex_parse("Character '&' is only available in array mode!");
         }
-        ((ArrayFormula*) _formula)->addCol();
+        arrayFormula()->addCol();
         _pos++;
       }
         break;

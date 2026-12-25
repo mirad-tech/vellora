@@ -285,6 +285,20 @@ class SerializationRegressions : public QObject {
                        QStringLiteral("x\\above"), QStringLiteral("\\b\\hdotsfor{}\\]"),
                        QStringLiteral("\\cr\\pu{\\beed}{}"),
                        QStringLiteral("\\displaystyle a\\over\\color{red}")};
+    // Commands whose argument yields no atom at all.
+    for (const char* tex : {"\\mathclap{@}", "\\shoveleft$", "\\shoveright$", "\\scalebox{2}{@}",
+                            "\\raisebox{1em}{@}", "\\rotatebox{90}{@}", "\\resizebox{1em}{!}{@}",
+                            "\\prescript{1}{2}{@}", "\\mathbb&", "\\smash&",
+                            "\\substack\\multirow{2}{*}\\prescript",
+                            "\\substack\\multicolumn{2}{c}$",
+                            // \multirow naming more rows than the array has.
+                            "\\begin{array}{c}\\multirow{5}{*}{a}\\end{array}",
+                            "\\begin{matrix}\\multirow{-5}{*}{a}\\end{matrix}",
+                            "\\substack{\\multirow{2}{*}{a}}",
+                            // A braced group inside an array is not itself an array.
+                            "\\\\{x\\\\y}\\hline", "\\\\{\\sqrt}\\hline",
+                            "\\begin{matrix}{a&b}\\end{matrix}"})
+      inputs << QString::fromLatin1(tex);
     static const char* pool[] = {"\\kern ", " \\kern  ", "\\kern x", "\\hskip", "\\mkern", "\\limits", "\\nolimits", "' ", "''", "^", "_", "{", "}", "&", "\\\\", "\\left(", "\\right)", "\\middle", "", "\\frac", "\\sqrt", "[", "]", "\\over", "\\atop", "\\choose", "\\begin{matrix}", "\\end{matrix}", "\\begin{array}{c}", "\\end{array}", "\\begin{cases}", "\\end{cases}", "\\begin{aligned}", "\\end{aligned}", "x", "y", "2", "\\sum", "\\int", "\\text{", "\\mathrm{", "\\color{red}", "\\textcolor{red}{", "\\hat", "\\overbrace", "\\underbrace", "\\boxed{", "\\not", "\\big", "\\left.", "\\right.", "\\cancel{", "\\substack{", "\\overset{", "\\stackrel{", "\\xrightarrow", "\\xrightarrow[", "\\operatorname{", "\\mathop{", "\\binom{", "\\cfrac{", "\\rule{", "\\raisebox{", "\\char", "\\char\"", "\\hline", "\\phantom{", "\\sideset{", "\\prescript{", "\\tag{", "\\nonumber", "\\\\[2pt]", "\\displaystyle", "\\scriptstyle", "\\mathbb{", "\\mathcal{", "\\pmb{", "\\boldsymbol{", "\\dot", "\\ddot", "\\vec", "\\widehat{", "~", "#", "%", " ", " ", "\\,", "\\!", "\\quad", "\\dots", "\\cdots", "\\verb", "\\fbox{", "\\colorbox{red}{", "\\fcolorbox{red}{blue}{", "\\hspace{", "\\vspace{", "\\includegraphics{", "\\label{", "\\ref{", "\\newline", "\\cr", "\\multicolumn{2}{c}{", "\\cline{1-2}", "\\genfrac", "\\dfrac", "\\tfrac", "\\lim", "\\max", "\\to", "\\mapsto", "\\{", "\\}", "\\langle", "\\rangle", "\\", ""};
     quint32 state = 7;
     const auto next = [&state]() {
@@ -306,6 +320,30 @@ class SerializationRegressions : public QObject {
       QPainter painter(&image);
       math_render::paint(&painter, QPointF(0, 0), tex, true, 20, Qt::black);
     }
+  }
+  // A formula in a quote or a list item gets its container prefix exactly once
+  // and keeps its lines when text in the same segment is edited.
+  void formulaInContainerSurvivesAnEditBesideIt_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("expected");
+    const auto row = [](const char* name, const char* before, const char* after) {
+      QTest::newRow(name) << QString::fromUtf8(before) << QString::fromUtf8(after);
+    };
+    row("quote-same-paragraph", "> word\n> $$\n> a % n\n> b\n> $$\n", "> wordZ\n> $$\n> a % n\n> b\n> $$\n");
+    row("quote-own-paragraph", "> word\n>\n> $$\n> a\n> b\n> $$\n", "> wordZ\n> \n> $$\n> a\n> b\n> $$\n");
+    row("quote-text-after", "> $$\n> a\n> b\n> $$\n> word\n", "> $$\n> a\n> b\n> $$\n> wordZ\n");
+    row("callout", "> [!NOTE]\n> $$\n> a\n> b\n> $$\n> word\n", "> [!NOTE]\n> $$\n> a\n> b\n> $$\n> wordZ\n");
+    row("quote-plus-line", "> word\n> $$\n> a\n> + b\n> $$\n", "> wordZ\n> $$\n> a\n> + b\n> $$\n");
+    row("list-same-paragraph", "- word\n  $$\n  a % n\n  b\n  $$\n", "- wordZ\n  $$\n  a % n\n  b\n  $$\n");
+    row("list-own-paragraph", "- word\n\n  $$\n  a % n\n  b\n  $$\n", "- wordZ\n  \n  $$\n  a % n\n  b\n  $$\n");
+  }
+  void formulaInContainerSurvivesAnEditBesideIt() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, expected);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText("word"));
+    QTest::keyClick(&view, Qt::Key_Right);
+    insert(view, "Z");
+    QCOMPARE(save(markdown, view), expected);
   }
   // Text typed where the caret can rest but the writer never looked (the
   // paragraph that carries a table, a thematic break) is saved, or refused:
@@ -372,6 +410,31 @@ class SerializationRegressions : public QObject {
     const QString saved = save(md, view);
     QVERIFY2(saved.startsWith(formula), qPrintable(saved));
     QVERIFY2(saved.contains("outerY"), qPrintable(saved));
+  }
+  // 2026-12-24 review: a closing `$$` taken for an opener turned the heading
+  // and list between two formulas into text (`\# Title`, `\- one`), and a
+  // formula in a quote or callout gained a `>` on every save (`> > a`).
+  void displayMathReviewCases_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("anchor");
+    QTest::addColumn<QString>("kept");
+    QTest::newRow("between-formulas") << QString("$$E = mc^2\n$$\n# Title\n- one\n- two\n$$\nF = ma\n$$\n")
+                                      << QString("two") << QString("# Title\n- one\n- two");
+    QTest::newRow("quote-same-paragraph") << QString("> quote\n> $$\n> a\n> b\n> $$\n") << QString("quote")
+                                          << QString("> $$\n> a\n> b\n> $$");
+    QTest::newRow("quote-own-paragraph") << QString("> quote\n>\n> $$\n> a\n> b\n> $$\n") << QString("quote")
+                                         << QString("> $$\n> a\n> b\n> $$");
+  }
+  void displayMathReviewCases() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, anchor);
+    QFETCH(QString, kept);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText(anchor));
+    QTest::keyClick(&view, Qt::Key_End); insert(view, "Y");
+    const QString saved = save(markdown, view);
+    QVERIFY2(saved.contains(anchor + "Y"), qPrintable(saved));
+    QVERIFY2(saved.contains(kept), qPrintable(saved));
+    QVERIFY2(!saved.contains("> >") && !saved.contains("\\#") && !saved.contains("\\-"), qPrintable(saved));
   }
   // A style or smash command whose argument parses to nothing (`@`, `&`,
   // `\hline`) crashed MicroTeX with a null atom.

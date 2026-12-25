@@ -64,7 +64,7 @@ inline macro(cellcolor) {
   if (!tp.isArrayMode()) throw ex_parse("Command \\cellcolor must used in array environment!");
   color c = ColorAtom::getColor(wide2utf8(args[1]));
   auto atom = sptrOf<CellColorAtom>(c);
-  ((ArrayFormula*) tp._formula)->addCellSpecifier(atom);
+  if (auto* array = tp.arrayFormula()) array->addCellSpecifier(atom);
   return nullptr;
 }
 
@@ -99,7 +99,7 @@ inline macro(rowcolor) {
   if (!tp.isArrayMode()) throw ex_parse("Command \\rowcolor must used in array environment!");
   color c = ColorAtom::getColor(wide2utf8(args[1]));
   auto spe = sptrOf<CellColorAtom>(c);
-  ((ArrayFormula*) tp._formula)->addRowSpecifier(spe);
+  if (auto* array = tp.arrayFormula()) array->addRowSpecifier(spe);
   return nullptr;
 }
 
@@ -364,6 +364,7 @@ inline macro(sideset) {
 
 inline macro(prescript) {
   auto base = Formula(tp, args[3])._root;
+  if (!base) base = sptrOf<EmptyAtom>();
   auto p = sptrOf<PhantomAtom>(base, false, true, true);
   auto s = sptrOf<ScriptsAtom>(p, Formula(tp, args[2])._root, Formula(tp, args[1])._root, false);
   tp.addAtom(s);
@@ -500,7 +501,7 @@ inline macro(middle) {
 }
 
 inline macro(cr) {
-  if (tp.isArrayMode()) {
+  if (tp.isArrayMode() && tp.arrayFormula() != nullptr) {
     tp.addRow();
   } else {
     ArrayFormula arr;
@@ -548,7 +549,7 @@ inline macro(multicolumn) {
   valueof(args[1], n);
   const std::string x = wide2utf8(args[2]);
   tp.addAtom(sptrOf<MulticolumnAtom>(n, x, Formula(tp, args[3])._root));
-  ((ArrayFormula*) tp._formula)->addCol(n);
+  if (auto* array = tp.arrayFormula()) array->addCol(n);
   return nullptr;
 }
 
@@ -560,7 +561,7 @@ inline macro(hdotsfor) {
   float f = 1.f;
   if (!args[2].empty()) valueof(args[2], f);
   tp.addAtom(sptrOf<HdotsforAtom>(n, f));
-  ((ArrayFormula*) tp._formula)->addCol(n);
+  if (auto* array = tp.arrayFormula()) array->addCol(n);
   return nullptr;
 }
 
@@ -660,12 +661,14 @@ inline macro(gatheredATATenv) {
 
 inline macro(shoveright) {
   auto a = Formula(tp, args[1])._root;
+  if (!a) a = sptrOf<EmptyAtom>();
   a->_alignment = Alignment::right;
   return a;
 }
 
 inline macro(shoveleft) {
   auto a = Formula(tp, args[1])._root;
+  if (!a) a = sptrOf<EmptyAtom>();
   a->_alignment = Alignment::left;
   return a;
 }

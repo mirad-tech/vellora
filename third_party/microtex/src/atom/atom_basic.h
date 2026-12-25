@@ -112,7 +112,7 @@ public:
   ScaleAtom() = delete;
 
   ScaleAtom(const sptr<Atom>& base, float sx, float sy) noexcept
-    : _base(base), _sx(sx), _sy(sy) {
+    : _base(base ? base : sptrOf<EmptyAtom>()), _sx(sx), _sy(sy) {
     _type = _base->_type;
   }
 

@@ -616,8 +616,9 @@ fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T
     text("只能移动 .md、.markdown 文件或文件夹。", "Only .md and .markdown files or folders can be moved."),
     move_failure,
   )?;
-  let folder = directory.trim();
-  if folder.is_empty() || !Path::new(folder).is_absolute() {
+  // Used as given (see resolve_tree_entry): a trimmed `drafts　` is `drafts`.
+  let folder = directory;
+  if folder.trim().is_empty() || !Path::new(folder).is_absolute() {
     return Err(CommandResult::failure(
       "INVALID_ARGUMENT",
       text("目标文件夹无效。", "Invalid destination folder."),
@@ -1723,5 +1724,19 @@ mod tests {
     delete_entry_session(&state, spaced.to_str().unwrap(), false, remove_for_test).into_result().unwrap();
     assert!(plain.exists());
     assert!(!spaced.exists());
+  }
+  #[test]
+  fn moving_into_a_folder_whose_name_ends_in_an_ideographic_space_lands_there() {
+    let dir = tempdir().unwrap();
+    let plain = dir.path().join("drafts");
+    let spaced = dir.path().join("drafts\u{3000}");
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir_all(&spaced).unwrap();
+    let note = dir.path().join("note.md");
+    fs::write(&note, "x").unwrap();
+    let state = SessionState::default();
+    move_entry_session(&state, note.to_str().unwrap(), spaced.to_str().unwrap()).into_result().unwrap();
+    assert!(spaced.join("note.md").exists());
+    assert!(!plain.join("note.md").exists());
   }
 }

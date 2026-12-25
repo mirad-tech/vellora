@@ -512,19 +512,20 @@ QVector<QPair<int, QString>> DocumentView::pendingEdits() const {
 
 
 // A display formula written on its own lines (`$$`, TeX, `$$`) that shares a
-// paragraph with typed text keeps those lines, and the text beside it becomes
-// its own paragraph. Joined into one line, a `%` comment in the TeX swallowed
-// the rest of the formula (`Q$$a % note b$$`).
+// paragraph with typed text keeps those lines. Joined into one line, a `%`
+// comment in the TeX swallowed the rest of the formula (`Q$$a % note b$$`).
+// An edited formula has no authored source left, so its TeX decides.
 static bool isBlockMath(const QTextCharFormat& format) {
-  return isMathFormat(format) && format.boolProperty(MathDisplayProperty) &&
-         format.stringProperty(MathSourceProperty).contains(QLatin1Char('\n'));
+  if (!isMathFormat(format) || !format.boolProperty(MathDisplayProperty)) return false;
+  const QString source = format.stringProperty(MathSourceProperty);
+  return (source.isEmpty() ? format.stringProperty(MathTexProperty).trimmed() : source).contains(QLatin1Char('\n'));
 }
 static bool hasBlockMath(const QTextBlock& block) {
   for (auto it = block.begin(); !it.atEnd(); ++it)
     if (isBlockMath(it.fragment().charFormat())) return true;
   return false;
 }
-static QString splitBlockMath(const QTextBlock& block, const QString& text) {
+static QString splitBlockMath(const QTextBlock& block, const QString& text, const QString& separator) {
   QStringList parts;
   QString rest = text;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -541,7 +542,7 @@ static QString splitBlockMath(const QTextBlock& block, const QString& text) {
     }
   }
   if (!rest.trimmed().isEmpty()) parts << paragraphMarkdown(rest.trimmed());
-  return parts.join(QStringLiteral("\n\n"));
+  return parts.join(separator);
 }
 
 QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
@@ -556,12 +557,17 @@ QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
   } else {
     const QTextFragment only = singleMathFragment(block);
     const QString text = inlineMarkdown(block);
-    if (only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) && role == RoleBody &&
-        !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty))
+    const bool inList = format.hasProperty(ListDepthProperty);
+    const bool mayHoldFormula = (role == RoleBody || role == RoleListItem) && !format.hasProperty(TableRowProperty);
+    if (mayHoldFormula && only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) &&
+        ((role == RoleBody && !inList) || isBlockMath(only.charFormat())))
       out = displayMathMarkdown(only.charFormat());
-    else if (role == RoleBody && !format.hasProperty(ListDepthProperty) && !format.hasProperty(TableRowProperty) &&
-             hasBlockMath(block))
-      out = splitBlockMath(block, text);
+    else if (mayHoldFormula && hasBlockMath(block))
+      // Inside a list item or a quote the parts stay one paragraph, so a
+      // tight list does not turn loose. The caller indents every line.
+      out = splitBlockMath(block, text,
+                           inList || format.intProperty(QuoteDepthProperty) > 0 ? QStringLiteral("\n")
+                                                                                : QStringLiteral("\n\n"));
     else if (role == RoleHeading)
       out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
     else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))

@@ -98,11 +98,12 @@ fn folder_id(metadata: &fs::Metadata) -> (u64, u64) {
 /// The walk stops at `MAX_FOLDER_DEPTH` levels and reports `truncated` when it
 /// reaches `MAX_INDEXED_FILES` notes or `MAX_SCANNED_ENTRIES` entries.
 pub fn list_markdown_files(root: &str) -> CommandResult<FolderListing> {
-  let trimmed = root.trim();
-  if trimmed.is_empty() {
+  if root.trim().is_empty() {
     return CommandResult::invalid_folder_path();
   }
-  let root = match fs::canonicalize(trimmed) {
+  // Used as given: a trimmed `notes　` is its sibling `notes`, whose links a
+  // rename would then rewrite.
+  let root = match fs::canonicalize(root) {
     Ok(path) if path.is_dir() => path,
     _ => return CommandResult::folder_not_found(),
   };
@@ -415,5 +416,18 @@ mod tests {
         _ => panic!("an empty path is invalid"),
       }
     }
+  }
+  #[test]
+  fn a_root_ending_in_an_ideographic_space_is_not_its_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("notes");
+    let spaced = dir.path().join("notes\u{3000}");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::write(plain.join("other.md"), "x").unwrap();
+    std::fs::write(spaced.join("mine.md"), "x").unwrap();
+    let listing = list_markdown_files(spaced.to_str().unwrap()).into_result().unwrap();
+    assert_eq!(listing.files.len(), 1);
+    assert!(listing.files[0].path.ends_with("mine.md"), "{:?}", listing.files);
   }
 }
