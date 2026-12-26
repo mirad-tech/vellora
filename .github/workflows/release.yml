@@ -42,9 +42,18 @@ jobs:
         with:
           key: release-windows
 
+      - name: Cache Qt 6.12.1 MSVC 2022 x64
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_64
+          key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
+
       - name: Install Qt 6.12.1 MSVC 2022 x64
+        if: steps.qt-cache.outputs.cache-hit != 'true'
         uses: jurplel/install-qt-action@v4
         with:
+          dir: ${{ runner.temp }}
           version: '6.12.1'
           host: 'windows'
           target: 'desktop'
@@ -53,7 +62,61 @@ jobs:
           # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
           aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
           modules: 'qtimageformats'
-          cache: 'true'
+          cache: 'false'
+
+      - name: Export cached Qt environment
+        if: steps.qt-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_64'
+          if (!(Test-Path -LiteralPath (Join-Path $qtRoot 'bin\qmake.exe'))) { throw "Missing cached Qt: $qtRoot" }
+          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Cache jom
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jom
+          key: win-jom-1.1.4
+
+      - name: Setup jom
+        shell: pwsh
+        run: |
+          $jomDir = Join-Path $env:RUNNER_TEMP 'jom'
+          $jomExe = Join-Path $jomDir 'jom.exe'
+          if (!(Test-Path -LiteralPath $jomExe)) {
+            New-Item -ItemType Directory -Force -Path $jomDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'jom.zip'
+            Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom_1_1_4.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $jomDir -Force
+            Remove-Item -LiteralPath $zip -Force
+          }
+          $jomDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Compute Windows build cache key
+        id: microtex-key
+        shell: pwsh
+        run: |
+          $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
+          "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore sccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
+          restore-keys: |
+            sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/microtex.lib
+          key: microtex-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ hashFiles('third_party/microtex/**') }}
 
       - name: Install NSIS
         shell: pwsh
@@ -65,7 +128,19 @@ jobs:
 
       - name: Build Setup and portable zip
         shell: pwsh
-        run: ./installer/package-qt.ps1 -Version '${{ needs.version.outputs.version }}' -QtRoot $env:QT_ROOT_DIR -MakeNsis $env:MAKENSIS -OutputDir "$env:GITHUB_WORKSPACE\dist" -RunTests $false
+        env:
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_SCCACHE: '1'
+          SCCACHE_DIR: ${{ runner.temp }}\sccache
+          SCCACHE_CACHE_SIZE: '1G'
+        run: |
+          sccache --zero-stats
+          try {
+            ./installer/package-qt.ps1 -Version '${{ needs.version.outputs.version }}' -QtRoot $env:QT_ROOT_DIR -MakeNsis $env:MAKENSIS -OutputDir "$env:GITHUB_WORKSPACE\dist" -RunTests $false
+          } finally {
+            sccache --show-stats
+            sccache --stop-server
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -100,11 +175,31 @@ jobs:
         with:
           key: release-linux-${{ matrix.arch }}
 
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-${{ matrix.arch }}-qt6.12.1-
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/libmicrotex.a
+          key: microtex-linux-${{ matrix.arch }}-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Cache linuxdeploy tools
+        uses: actions/cache@v4
+        with:
+          path: target/linuxdeploy
+          key: linuxdeploy-${{ matrix.arch }}-v1
+
       - name: Install system packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            build-essential ccache libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core file
@@ -123,7 +218,14 @@ jobs:
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           VELLORA_ARCH: ${{ matrix.arch }}
-        run: SKIP_BUILD=0 ./installer/linux/package-appimage.sh "$GITHUB_WORKSPACE/dist"
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          SKIP_BUILD=0 ./installer/linux/package-appimage.sh "$GITHUB_WORKSPACE/dist"
+          ccache -s || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -140,10 +242,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Flatpak SDK and runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/flatpak
+          key: flatpak-sdk-x86_64-${{ hashFiles('packaging/flatpak/io.github.mirad_tech.Vellora.yml') }}
+
+      - name: Cache flatpak-builder ccache
+        uses: actions/cache@v4
+        with:
+          path: .flatpak-builder/ccache
+          key: flatpak-ccache-x86_64-${{ github.run_id }}
+          restore-keys: |
+            flatpak-ccache-x86_64-
+
       - name: Install flatpak-builder
         run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            flatpak flatpak-builder appstream desktop-file-utils
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
       - name: Validate metadata
@@ -156,7 +273,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p dist
-          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+          flatpak-builder --user --ccache --install-deps-from=flathub --disable-rofiles-fuse \
             --repo=repo --force-clean build-dir packaging/flatpak/io.github.mirad_tech.Vellora.yml
           flatpak build-bundle repo "dist/Vellora-$VERSION-x86_64.flatpak" io.github.mirad_tech.Vellora \
             --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -183,6 +300,23 @@ jobs:
         with:
           key: release-macos
 
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos-qt6.12.1-
+
+      - name: Cache MicroTeX static library (universal)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-macos/microtex/libmicrotex.a
+          key: microtex-macos-universal-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Ensure ccache
+        run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+
       - name: Install Qt 6.12.1 (macOS)
         uses: jurplel/install-qt-action@v4
         with:
@@ -197,7 +331,14 @@ jobs:
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           VELLORA_VERSION: ${{ needs.version.outputs.version }}
-        run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+          ccache -s || true
 
       - uses: actions/upload-artifact@v4
         with:
