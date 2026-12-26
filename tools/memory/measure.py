@@ -143,21 +143,12 @@ def main() -> int:
 
     app = args.app.resolve()
     results = {"label": args.label, "platform": args.platform, "source_mode": args.source, "docs": {}}
-    # On a fresh Windows runner (when the cached baseline run is skipped), the
-    # very first ~20s of GUI launches incur ~34 MB of cold OS/DirectWrite
-    # working-set overhead that disappears on subsequent runs. Measuring larger
-    # documents first (which have wide headroom and unaffected peaks) warms the
-    # VM with zero extra runs while keeping output in canonical DOCS order.
-    order = list(reversed(DOCS)) if sys.platform == "win32" else list(DOCS)
-    measured = {}
-    for name in order:
+    for name in DOCS:
         doc = (args.docs / f"{name}.md").resolve()
         result = measure_one(app, doc, args.source, args.settle, args.timeout)
         result["bytes"] = doc.stat().st_size
-        measured[name] = result
+        results["docs"][name] = result
         print(f"{args.label} {name}: {json.dumps(result)}", flush=True)
-    for name in DOCS:
-        results["docs"][name] = measured[name]
 
     limits = {}
     if args.budget:

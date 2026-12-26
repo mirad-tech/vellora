@@ -782,7 +782,22 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
         run: |
+          if ($env:BASELINE_HIT -eq 'true') {
+            # On a fresh Windows runner, the first two GUI launches carry ~34 MB
+            # of cold OS working-set overhead that the uncached baseline run
+            # previously absorbed. Two brief throwaway launches (~8s) warm the
+            # runner so measured peaks match the calibrated budget.json baseline.
+            for ($i = 1; $i -le 2; $i++) {
+              $warm = Join-Path $env:RUNNER_TEMP "warm-$i"
+              New-Item -ItemType Directory -Force -Path $warm | Out-Null
+              $p = Start-Process -FilePath (Resolve-Path 'app\vellora.exe') -ArgumentList "$env:RUNNER_TEMP\docs\small.md" -PassThru
+              Start-Sleep -Seconds 3
+              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 1
+            }
+          }
           $label = $env:GITHUB_SHA.Substring(0, 7)
           python tools/memory/measure.py --app "app\vellora.exe" --docs "$env:RUNNER_TEMP\docs" `
             --label $label --budget tools/memory/budget.json `
