@@ -707,23 +707,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
     steps:
-      - name: Start Windows FontCache service early
-        if: needs.changes.outputs.code == 'true'
-        shell: pwsh
-        run: |
-          # On a fresh Windows runner, FontCache is trigger-started by the first
-          # DirectWrite app and takes ~15s to build; starting it before checkout
-          # avoids cold in-process font mapping (+34 MB on small/medium) when the
-          # cached release baseline run is skipped.
-          $svc = Get-Service -Name FontCache -ErrorAction SilentlyContinue
-          if ($svc) {
-            Write-Host "FontCache initial status: $($svc.Status) (StartType: $($svc.StartType))"
-            if ($svc.Status -ne 'Running') {
-              Start-Service -Name FontCache -ErrorAction SilentlyContinue
-            }
-            Write-Host "FontCache status after start: $((Get-Service -Name FontCache).Status)"
-          }
-
       - name: Checkout repository
         if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v4
