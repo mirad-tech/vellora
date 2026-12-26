@@ -43,6 +43,14 @@ def peak_bytes(proc: psutil.Process) -> int:
     return int(proc.memory_info().peak_wset)
 
 
+def _stage_file(src: str, dst: str) -> None:
+    """Hardlink read-only app binaries/DLLs when on the same volume, else copy."""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
 def fresh_launch(app: pathlib.Path, doc: pathlib.Path, profile: pathlib.Path, source: bool):
     """Starts the app on a profile no earlier run touched."""
     env = dict(os.environ)
@@ -53,10 +61,10 @@ def fresh_launch(app: pathlib.Path, doc: pathlib.Path, profile: pathlib.Path, so
         # profile folder) is new too. Qt comes from PATH or the copied folder.
         exe_dir = profile / "app"
         if (app.parent / "Qt6Core.dll").exists():
-            shutil.copytree(app.parent, exe_dir)
+            shutil.copytree(app.parent, exe_dir, copy_function=_stage_file)
         else:
             exe_dir.mkdir(parents=True)
-            shutil.copy2(app, exe_dir / app.name)
+            _stage_file(str(app), str(exe_dir / app.name))
         (exe_dir / "portable.txt").write_text("", encoding="utf-8")
         env["USERPROFILE"] = str(profile)
         args = [str(exe_dir / app.name)]
