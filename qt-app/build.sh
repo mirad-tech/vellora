@@ -93,7 +93,7 @@ if [[ "$run_tests" == 1 ]]; then
 fi
 
 build_qt_project() {
-  local pro="$1" output="$2" test_hooks="${3:-0}" make_jobs="${4:-$jobs}" defines bundle=()
+  local pro="$1" output="$2" test_hooks="${3:-0}" make_jobs="${4:-$jobs}" extra_arg="${5:-}" defines bundle=()
   mkdir -p "$output"
   (
     cd "$output"
@@ -104,7 +104,7 @@ build_qt_project() {
     # The suites launch the hook-enabled app as ../test-app/Vellora on macOS.
     [[ "$macos" == 1 && "$test_hooks" == 1 ]] && bundle=('CONFIG-=app_bundle')
     "$QMAKE" "$pro" "$defines" "CONFIG+=$spec" 'CONFIG-=debug_and_release' "BRIDGE_DIR=$bridge" \
-      ${PREFIX:+"PREFIX=$PREFIX"} ${qmake_extra[@]+"${qmake_extra[@]}"} ${bundle[@]+"${bundle[@]}"}
+      ${PREFIX:+"PREFIX=$PREFIX"} ${extra_arg:+"$extra_arg"} ${qmake_extra[@]+"${qmake_extra[@]}"} ${bundle[@]+"${bundle[@]}"}
     make -j"$make_jobs"
   )
 }
@@ -155,14 +155,14 @@ build_qt_projects_parallel() {
     while [[ ${#pids[@]} -ge "$limit" ]]; do
       reap_finished 1
     done
-    IFS='|' read -r pro output hooks <<<"$entry"
+    IFS='|' read -r pro output hooks extra_arg <<<"$entry"
     mkdir -p "$output"
     log="$output/build.log"
     exit_file="$output/.build.exit"
     rm -f "$exit_file" "$exit_file.tmp"
     (
       set +e
-      build_qt_project "$pro" "$output" "${hooks:-0}" "$make_jobs" >"$log" 2>&1
+      build_qt_project "$pro" "$output" "${hooks:-0}" "$make_jobs" "${extra_arg:-}" >"$log" 2>&1
       rc=$?
       printf '%s\n' "$rc" >"$exit_file.tmp"
       mv -f "$exit_file.tmp" "$exit_file"
@@ -187,11 +187,16 @@ if [[ "$run_tests" == 1 ]]; then
   core_conc=2
   (( jobs < 2 )) && core_conc=1
   core_make_jobs=$(( (jobs + core_conc - 1) / core_conc ))
+  # Build the shared static libraries once concurrently (app-common is linked
+  # by both app and test-app; test-lib-docview is linked by test-lib-app suites
+  # too), then build the tiny 3-file app and test-app executables concurrently.
   build_qt_projects_parallel "$core_conc" "$core_make_jobs" \
-    "$project/vellora.pro|$build_root/app|0" \
-    "$project/vellora.pro|$build_root/test-app|1" \
+    "$project/vellora_common.pro|$build_root/app-common|0" \
     "$project/tests/test_lib_docview.pro|$build_root/test-lib-docview|0" \
     "$project/tests/test_lib_app.pro|$build_root/test-lib-app|0"
+  build_qt_projects_parallel "$core_conc" "$core_make_jobs" \
+    "$project/vellora.pro|$build_root/app|0|VELLORA_APP_COMMON_LIB=1" \
+    "$project/vellora.pro|$build_root/test-app|1|VELLORA_APP_COMMON_LIB=1"
 else
   build_qt_project "$project/vellora.pro" "$build_root/app"
 fi
