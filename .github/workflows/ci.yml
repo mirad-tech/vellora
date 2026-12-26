@@ -430,21 +430,19 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS (Qt 6.12.1 + Rust, dmg)
+    name: macOS (Qt 6.12.1 + Rust, tests)
     # Not a required check yet: no one has tried the macOS build on a real Mac.
+    # Runs in parallel with macos-dmg so test suites do not block universal DMG
+    # packaging or downstream Intel/dark-mode smoke tests.
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-15
-    outputs:
-      dmg_uploaded: ${{ steps.upload-dmg.outcome == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -464,12 +462,6 @@ jobs:
         with:
           path: target/qt-release/microtex/libmicrotex.a
           key: microtex-macos-arm64-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
-
-      - name: Cache MicroTeX static library (universal)
-        uses: actions/cache@v4
-        with:
-          path: target/qt-macos/microtex/libmicrotex.a
-          key: microtex-macos-universal-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
 
       - name: Ensure ccache
         run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
@@ -498,17 +490,6 @@ jobs:
           ./qt-app/build.sh --test
           ccache -s || true
 
-      - name: Package dmg (Apple silicon + Intel)
-        # Still package when a suite fails, so the build can be looked at.
-        if: ${{ !cancelled() }}
-        env:
-          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
-          VELLORA_REUSE_MICROTEX: '1'
-          VELLORA_CCACHE: '1'
-          CCACHE_DIR: ${{ runner.temp }}/ccache
-          CCACHE_MAXSIZE: 500M
-        run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
-
       - name: Save ccache (main only)
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@v4
@@ -516,7 +497,99 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ccache-macos-qt6.12.1-${{ github.run_id }}
 
-      - name: Screenshots of the packaged app
+      - name: Window screenshots (test-hook build)
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          for lang in zh en; do
+            VELLORA_TEST_INSTANCE="shot-$lang" VELLORA_LANG="$lang" \
+              VELLORA_SCREENSHOT="$PWD/shots/window-$lang.png" \
+              ./target/qt-release/test-app/Vellora "$PWD/README.md" || true
+          done
+          ls -l shots
+          for f in shots/*.png; do
+            [ -f "$f" ] || continue
+            sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
+          done
+
+      - name: Upload window screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-window-screenshots
+          path: shots/*.png
+          if-no-files-found: warn
+
+  macos-dmg:
+    name: macOS (Qt 6.12.1 + Rust, universal dmg)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-15
+    outputs:
+      dmg_uploaded: ${{ steps.upload-dmg.outcome == 'success' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-dmg
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-dmg-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos-dmg-qt6.12.1-
+            ccache-macos-qt6.12.1-
+
+      - name: Cache MicroTeX static library (universal)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-macos/microtex/libmicrotex.a
+          key: microtex-macos-universal-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Ensure ccache
+        run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+
+      - name: Install Qt 6.12.1 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Package dmg (Apple silicon + Intel)
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+          ccache -s || true
+
+      - name: Save ccache (main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-dmg-qt6.12.1-${{ github.run_id }}
+
+      - name: Desktop screenshot of the packaged app
         if: ${{ !cancelled() }}
         run: |
           mkdir -p shots
@@ -524,20 +597,13 @@ jobs:
           mount="$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')"
           cp -R "$mount/Vellora.app" /Applications/
           hdiutil detach "$mount"
-          # Window capture from Qt itself (test-hook build, isolated settings).
-          for lang in zh en; do
-            VELLORA_TEST_INSTANCE="shot-$lang" VELLORA_LANG="$lang" \
-              VELLORA_SCREENSHOT="$PWD/shots/window-$lang.png" \
-              ./target/qt-release/test-app/Vellora "$PWD/README.md" || true
-          done
-          # The packaged app on the real desktop, opened the way Finder opens a file.
           open -a /Applications/Vellora.app "$PWD/README.md"
           sleep 8
           screencapture -x shots/desktop.png || true
           osascript -e 'quit app "Vellora"' || pkill -x Vellora || true
           ls -l shots
-          # Also in the log as JPEG/base64, for readers without artifact access.
           for f in shots/*.png; do
+            [ -f "$f" ] || continue
             sips -s format jpeg -s formatOptions 70 "$f" --out "${f%.png}.jpg" >/dev/null
             echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "=== END"
           done
@@ -551,7 +617,7 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-      - name: Upload screenshots
+      - name: Upload desktop screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -565,10 +631,8 @@ jobs:
   # running and did not crash, and takes a desktop screenshot.
   macos-smoke:
     name: macOS smoke (${{ matrix.label }})
-    needs: macos
-    # Run whenever a dmg was actually uploaded (even if a regression suite
-    # failed), but skip when macos was skipped or cancelled before packaging.
-    if: ${{ !cancelled() && needs.macos.outputs.dmg_uploaded == 'true' }}
+    needs: macos-dmg
+    if: ${{ !cancelled() && needs.macos-dmg.outputs.dmg_uploaded == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
