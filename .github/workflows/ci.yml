@@ -767,34 +767,54 @@ jobs:
           name: vellora-windows-app
           path: app
 
-      - name: Prepare documents and apps
+      - name: Resolve latest release tag
+        id: prev
         if: needs.changes.outputs.code == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python -m pip install psutil
+          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
+          if ($LASTEXITCODE -ne 0) { $previous = '' }
+          "tag=$previous" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $global:LASTEXITCODE = 0
+
+      - name: Cache release memory baseline
+        id: baseline-cache
+        if: needs.changes.outputs.code == 'true' && steps.prev.outputs.tag != ''
+        uses: actions/cache@v4
+        with:
+          path: memory-baseline.json
+          key: memory-baseline-windows-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
+
+      - name: Prepare documents and apps
+        if: needs.changes.outputs.code == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
+          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
+        run: |
+          python -m pip install --quiet psutil
           python tools/memory/gen_docs.py "$env:RUNNER_TEMP\docs"
-          # Already deployed with windeployqt in the qt job.
-          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\build") { Remove-Item -LiteralPath "$env:RUNNER_TEMP\build" -Recurse -Force }
-          Copy-Item -LiteralPath app -Destination "$env:RUNNER_TEMP\build" -Recurse
-          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
-          if ($LASTEXITCODE -eq 0 -and $previous) {
-            gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
+          if ($env:BASELINE_HIT -ne 'true' -and $env:PREVIOUS) {
+            gh release download $env:PREVIOUS --repo $env:GITHUB_REPOSITORY --pattern '*-portable-x64.zip' --dir "$env:RUNNER_TEMP\release-dl"
             if ($LASTEXITCODE -eq 0) {
               $zip = Get-ChildItem "$env:RUNNER_TEMP\release-dl" -Filter '*.zip' | Select-Object -First 1
               Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP\release"
               $exe = Get-ChildItem "$env:RUNNER_TEMP\release" -Recurse -Filter 'vellora.exe' | Select-Object -First 1
-              "PREVIOUS=$previous" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
               "PREVIOUS_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              "MEASURE_BASELINE=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             }
           }
           $global:LASTEXITCODE = 0
 
       - name: Measure the latest release (baseline, not checked)
-        if: needs.changes.outputs.code == 'true' && env.PREVIOUS != ''
+        if: needs.changes.outputs.code == 'true' && env.MEASURE_BASELINE == 'true'
         continue-on-error: true
         shell: pwsh
+        env:
+          PREVIOUS: ${{ steps.prev.outputs.tag }}
         run: |
           python tools/memory/measure.py --app "$env:PREVIOUS_EXE" --docs "$env:RUNNER_TEMP\docs" `
             --label $env:PREVIOUS --results memory-baseline.json
@@ -802,9 +822,27 @@ jobs:
       - name: Measure this build against the budget
         if: needs.changes.outputs.code == 'true'
         shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
         run: |
+          if ($env:BASELINE_HIT -eq 'true') {
+            # On a fresh Windows runner, the first two GUI launches carry ~34 MB
+            # of cold OS working-set overhead that the uncached baseline run
+            # previously absorbed. Two brief throwaway launches (~8s) warm the
+            # runner so measured peaks match the calibrated budget.json baseline.
+            for ($i = 1; $i -le 2; $i++) {
+              $warm = Join-Path $env:RUNNER_TEMP "warm-$i"
+              New-Item -ItemType Directory -Force -Path $warm | Out-Null
+              $p = Start-Process -FilePath (Resolve-Path 'app\vellora.exe') -ArgumentList "$env:RUNNER_TEMP\docs\small.md" -PassThru
+              Start-Sleep -Seconds 3
+              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 1
+            }
+          }
           $label = $env:GITHUB_SHA.Substring(0, 7)
-          python tools/memory/measure.py --app "$env:RUNNER_TEMP\build\vellora.exe" --docs "$env:RUNNER_TEMP\docs" `
+          python tools/memory/measure.py --app "app\vellora.exe" --docs "$env:RUNNER_TEMP\docs" `
             --label $label --budget tools/memory/budget.json `
             --baseline memory-baseline.json --results memory-results.json --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
