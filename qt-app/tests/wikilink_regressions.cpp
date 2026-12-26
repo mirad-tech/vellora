@@ -114,6 +114,10 @@ class WikilinkRegressions : public QObject {
     });
     timer.start();
     action();
+    // An open runs in the background and its error dialog comes when it is
+    // done: keep answering until the window is idle, or that dialog waits forever.
+    if (auto* window = qobject_cast<MainWindow*>(&host))
+      QTest::qWaitFor([window] { return !window->isAsyncBusy(); }, 10000);
     QTest::qWait(60);
     return seen;
   }
