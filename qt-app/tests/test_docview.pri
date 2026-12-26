@@ -17,12 +17,23 @@ QT += svg network
     # Before bridge.pri and math.pri: the library needs the bridge and MicroTeX.
     LIBS += $$quote($$VELLORA_TEST_LIB_FILE)
     PRE_TARGETDEPS += $$quote($$VELLORA_TEST_LIB_FILE)
+    # test-lib-app builds only app-layer files and relies on test-lib-docview.
+    equals(VELLORA_TEST_LIB, app) {
+        VELLORA_DOCVIEW_LIB_DIR = $$clean_path($$OUT_PWD/../test-lib-docview)
+        win32 {
+            VELLORA_DOCVIEW_LIB_FILE = $$VELLORA_DOCVIEW_LIB_DIR/vellora-test-lib-docview.lib
+        } else {
+            VELLORA_DOCVIEW_LIB_FILE = $$VELLORA_DOCVIEW_LIB_DIR/libvellora-test-lib-docview.a
+        }
+        LIBS += $$quote($$VELLORA_DOCVIEW_LIB_FILE)
+        PRE_TARGETDEPS += $$quote($$VELLORA_DOCVIEW_LIB_FILE)
+    }
     VELLORA_MATH_LINK_ONLY = 1
 }
 include($$PWD/../bridge.pri)
 include($$PWD/../math.pri)
 RESOURCES += $$PWD/../resources.qrc
-isEmpty(VELLORA_TEST_LIB) {
+isEmpty(VELLORA_TEST_LIB):isEmpty(VELLORA_SKIP_DOCVIEW_SOURCES) {
     SOURCES += \
         $$PWD/../src/bridge.cpp \
         $$PWD/../src/code_highlight.cpp \

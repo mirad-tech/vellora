@@ -62,7 +62,7 @@ $useJom = $useSccache -and [bool]$jomCmd
 if ($useJom) {
   Write-Host "Build accelerator: jom ($($jomCmd.Source)) + sccache"
 }
-function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false) {
+function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $false, [string[]]$ExtraArgs = @()) {
   New-Item -ItemType Directory -Force -Path $Output | Out-Null
   Push-Location $Output
   try {
@@ -73,6 +73,7 @@ function Initialize-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = 
     }
     $defines = if ($TestHooks) { 'DEFINES+=VELLORA_ENABLE_TEST_HOOKS' } else { 'DEFINES-=VELLORA_ENABLE_TEST_HOOKS' }
     $qmakeArgs = @($Pro, $defines, "CONFIG+=$spec", 'CONFIG-=debug_and_release', "BRIDGE_DIR=$($bridge.Replace('\','/'))")
+    if ($ExtraArgs.Count) { $qmakeArgs += $ExtraArgs }
     if ($useJom) {
       # Single-file rules (no nmake batching) and no shared PDB -FS flag so
       # sccache can cache every Release .cpp compilation under jom /J.
@@ -113,7 +114,8 @@ function Build-QtProject([string]$Pro, [string]$Output, [bool]$TestHooks = $fals
 function Build-QtProjects([object[]]$Projects, [int]$Concurrency = $SuiteJobs) {
   foreach ($p in $Projects) {
     $hooks = if ($p.ContainsKey('TestHooks')) { [bool]$p.TestHooks } else { $false }
-    Initialize-QtProject $p.Pro $p.Output $hooks
+    $extra = if ($p.ContainsKey('ExtraArgs')) { [string[]]$p.ExtraArgs } else { @() }
+    Initialize-QtProject $p.Pro $p.Output $hooks $extra
   }
   # A list, not an array: the block below runs in its own scope.
   $failed = [Collections.Generic.List[string]]::new()
@@ -191,20 +193,32 @@ if ($selectedRaw) {
   $suites = $allSuites
 }
 if ($Test) {
-  # app, test-app and the needed shared test static libraries are independent
-  # once MicroTeX and the Rust bridge exist; build them concurrently.
-  $coreProjects = [Collections.Generic.List[object]]::new()
-  $coreProjects.Add(@{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false })
-  if (@($suites | Where-Object { $_.NeedsTestApp }).Count) {
-    $coreProjects.Add(@{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'test-app'); TestHooks = $true })
+  # Build shared static libraries once concurrently (app-common avoids compiling
+  # 29 unchanged .cpp files twice for app + test-app; test-lib-docview avoids
+  # compiling 12 docview .cpp files twice for test-lib-docview + test-lib-app).
+  $needsTestApp = @($suites | Where-Object { $_.NeedsTestApp }).Count -gt 0
+  $needsAppLib = @($suites | Where-Object { $_.Lib -eq 'app' }).Count -gt 0
+  $needsDocviewLib = $needsAppLib -or (@($suites | Where-Object { $_.Lib -eq 'docview' }).Count -gt 0)
+  $libProjects = [Collections.Generic.List[object]]::new()
+  if ($needsTestApp) {
+    $libProjects.Add(@{ Pro = (Join-Path $project 'vellora_common.pro'); Output = (Join-Path $BuildRoot 'app-common'); TestHooks = $false })
+  } else {
+    $libProjects.Add(@{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false })
   }
-  if (@($suites | Where-Object { $_.Lib -eq 'docview' }).Count) {
-    $coreProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_docview.pro'); Output = (Join-Path $BuildRoot 'test-lib-docview'); TestHooks = $false })
+  if ($needsDocviewLib) {
+    $libProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_docview.pro'); Output = (Join-Path $BuildRoot 'test-lib-docview'); TestHooks = $false })
   }
-  if (@($suites | Where-Object { $_.Lib -eq 'app' }).Count) {
-    $coreProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_app.pro'); Output = (Join-Path $BuildRoot 'test-lib-app'); TestHooks = $false })
+  if ($needsAppLib) {
+    $libProjects.Add(@{ Pro = (Join-Path $project 'tests\test_lib_app.pro'); Output = (Join-Path $BuildRoot 'test-lib-app'); TestHooks = $false })
   }
-  Build-QtProjects @($coreProjects) $SuiteJobs
+  Build-QtProjects @($libProjects) $SuiteJobs
+  if ($needsTestApp) {
+    $appTargets = @(
+      @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'app'); TestHooks = $false; ExtraArgs = @('VELLORA_APP_COMMON_LIB=1') },
+      @{ Pro = (Join-Path $project 'vellora.pro'); Output = (Join-Path $BuildRoot 'test-app'); TestHooks = $true; ExtraArgs = @('VELLORA_APP_COMMON_LIB=1') }
+    )
+    Build-QtProjects @($appTargets) $SuiteJobs
+  }
 } else {
   Build-QtProject (Join-Path $project 'vellora.pro') (Join-Path $BuildRoot 'app')
 }
