@@ -23,9 +23,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Job IDs (qt, linux, macos) intentionally match ci.yml so Swatinem/rust-cache
-  # computes identical cache keys and PR builds restore directly from main.
-  qt:
+  # Job IDs (build-windows, build-linux, macos) intentionally match ci.yml so
+  # Swatinem/rust-cache computes identical cache keys and PR builds restore
+  # directly from main.
+  build-windows:
     name: Warm caches (Windows)
     runs-on: windows-latest
     steps:
@@ -35,6 +36,8 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: qt
 
       - name: Cache Qt 6.12.1 MSVC 2022 x64
         id: qt-cache
@@ -126,7 +129,7 @@ jobs:
             sccache --stop-server
           }
 
-  linux:
+  build-linux:
     name: Warm caches (Linux ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     strategy:

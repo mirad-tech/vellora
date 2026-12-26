@@ -16,6 +16,8 @@ native="$(dirname "$project")"
 spec=release
 clean=0
 run_tests=0
+build_only=0
+run_only=0
 universal=0
 macos=0
 [[ "$(uname -s)" == Darwin ]] && macos=1
@@ -28,6 +30,8 @@ while [[ $# -gt 0 ]]; do
     --debug) spec=debug ;;
     --clean) clean=1 ;;
     --test) run_tests=1 ;;
+    --build-only) build_only=1 ;;
+    --run-only) run_only=1 ;;
     --universal) universal=1 ;;
     --build-root) build_root="$2"; shift ;;
     --cargo-target-dir) cargo_target_dir="$2"; shift ;;
@@ -43,7 +47,12 @@ done
 mkdir -p "$build_root" "$cargo_target_dir"
 build_root="$(cd "$build_root" && pwd)"
 cargo_target_dir="$(cd "$cargo_target_dir" && pwd)"
+if [[ "$build_only" == 1 && "$run_only" == 1 ]]; then
+  echo "--build-only and --run-only cannot be used together." >&2
+  exit 2
+fi
 
+if [[ "$run_only" == 0 ]]; then
 if [[ -z "${QMAKE:-}" ]]; then
   if command -v qmake6 >/dev/null 2>&1; then QMAKE=qmake6
   elif command -v qmake >/dev/null 2>&1; then QMAKE=qmake
@@ -218,6 +227,7 @@ fi
 if [[ "$macos" == 1 ]]; then exe="$build_root/app/Vellora.app/Contents/MacOS/Vellora"
 else exe="$build_root/app/vellora"; fi
 [[ -x "$exe" ]] || { echo "Missing built app: $exe" >&2; exit 1; }
+fi
 
 if [[ "$run_tests" == 1 ]]; then
   # project:output directory:executable, the same suites as build.ps1.
@@ -255,10 +265,14 @@ if [[ "$run_tests" == 1 ]]; then
     suite_build_entries+=("$project/tests/$pro.pro|$build_root/$out|0")
     active_suites+=("$suite")
   done
-  if [[ ${#suite_build_entries[@]} -gt 0 ]]; then
+  if [[ "$run_only" == 0 && ${#suite_build_entries[@]} -gt 0 ]]; then
     suite_conc="$jobs"
     (( suite_conc > 4 )) && suite_conc=4
     build_qt_projects_parallel "$suite_conc" 1 "${suite_build_entries[@]}"
+  fi
+  if [[ "$build_only" == 1 ]]; then
+    echo "Built (build-only): $exe"
+    exit 0
   fi
   failed=()
   export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
@@ -359,4 +373,4 @@ if [[ "$run_tests" == 1 ]]; then
     exit 1
   fi
 fi
-echo "Built: $exe"
+if [[ "$run_only" == 0 ]]; then echo "Built: $exe"; fi

@@ -72,8 +72,8 @@ jobs:
         shell: pwsh
         run: ./tools/check.ps1
 
-  qt:
-    name: Qt 6.12.1 + Rust Full Regressions
+  build-windows:
+    name: Build Windows (Qt 6.12.1 + Rust)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
@@ -86,6 +86,8 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: qt
 
       - name: Cache Qt 6.12.1 MSVC 2022 x64
         id: qt-cache
@@ -164,21 +166,21 @@ jobs:
           path: target/qt-release/microtex/microtex.lib
           key: microtex-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ hashFiles('third_party/microtex/**') }}
 
-      - name: Run full build and regression suites
+      - name: Build app and regression suite binaries
         shell: pwsh
         env:
           VELLORA_REUSE_MICROTEX: '1'
           VELLORA_SCCACHE: '1'
           SCCACHE_DIR: ${{ runner.temp }}\sccache
           SCCACHE_CACHE_SIZE: '1G'
-          # On PRs, run the Windows-sensitive and end-to-end suites here (all 20
+          # On PRs, build the Windows-sensitive and end-to-end suites here (all 20
           # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
-          # workflow_dispatch runs all 20 suites on Windows too.
+          # workflow_dispatch builds and runs all 20 suites on Windows too.
           VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' }}
         run: |
           sccache --zero-stats
           try {
-            ./tools/check.ps1 -Full -SkipRustChecks
+            ./qt-app/build.ps1 -Test -SkipRustTests -BuildOnly -QtRoot $env:QT_ROOT_DIR -EmitLegacyOutput:$false
           } finally {
             sccache --show-stats
             sccache --stop-server
@@ -191,11 +193,9 @@ jobs:
           path: ${{ runner.temp }}/sccache
           key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
 
-      - name: Deploy app for the memory budget
+      - name: Deploy app for the memory budget and stage test binaries
         shell: pwsh
         run: |
-          # Deploy this build the way the portable zip ships it, so memory-windows
-          # loads the same Qt plugins as the release without reinstalling Qt.
           $dir = 'target\memory-app'
           if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
           New-Item -ItemType Directory -Path $dir | Out-Null
@@ -204,6 +204,19 @@ jobs:
             --no-opengl-sw --no-compiler-runtime "$dir\vellora.exe"
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
 
+          $bundle = 'target\win-tests'
+          if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Recurse -Force }
+          New-Item -ItemType Directory -Path (Join-Path $bundle 'test-app') | Out-Null
+          Copy-Item target\qt-release\test-app\vellora.exe (Join-Path $bundle 'test-app\')
+          $testExes = Get-ChildItem target\qt-release -Directory |
+            Where-Object { $_.Name -eq 'tests' -or $_.Name -like '*-tests' } |
+            ForEach-Object { Get-ChildItem $_.FullName -Filter 'vellora-*.exe' -File }
+          foreach ($exe in $testExes) {
+            $sub = Join-Path $bundle $exe.Directory.Name
+            New-Item -ItemType Directory -Force -Path $sub | Out-Null
+            Copy-Item -LiteralPath $exe.FullName -Destination $sub
+          }
+
       - name: Upload app for the memory budget
         uses: actions/upload-artifact@v4
         with:
@@ -211,6 +224,92 @@ jobs:
           path: target/memory-app
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload test binaries for sharded execution
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-windows-tests
+          path: target/win-tests
+          if-no-files-found: error
+          retention-days: 1
+
+  test-windows:
+    name: Test Windows (${{ matrix.shard }})
+    needs: [changes, build-windows]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: e2e
+            pr_suites: 'regressions'
+            full_suites: 'regressions wikilink_regressions parity_document_regressions'
+          - shard: suites
+            pr_suites: 'conflict_regressions settings_regressions file_tree_regressions ime_raw_regressions tab_regressions'
+            full_suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Qt 6.12.1 MSVC 2022 x64
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_64
+          key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
+
+      - name: Install Qt 6.12.1 MSVC 2022 x64
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: jurplel/install-qt-action@v4
+        with:
+          dir: ${{ runner.temp }}
+          version: '6.12.1'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
+          modules: 'qtimageformats'
+          cache: 'false'
+
+      - name: Export cached Qt environment
+        if: steps.qt-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_64'
+          if (!(Test-Path -LiteralPath (Join-Path $qtRoot 'bin\Qt6Core.dll'))) { throw "Missing cached Qt: $qtRoot" }
+          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Download prebuilt test binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: vellora-windows-tests
+          path: target/qt-release
+
+      - name: Run Qt regression shard (${{ matrix.shard }})
+        shell: pwsh
+        env:
+          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && matrix.full_suites || matrix.pr_suites }}
+        run: ./qt-app/build.ps1 -Test -RunOnly -QtRoot $env:QT_ROOT_DIR -BuildRoot "$env:GITHUB_WORKSPACE\target\qt-release"
+
+  # Preserves the exact required status check name for branch protection.
+  qt:
+    name: Qt 6.12.1 + Rust Full Regressions
+    needs: [changes, build-windows, test-windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Windows build and test shards passed
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          BUILD: ${{ needs.build-windows.result }}
+          TESTS: ${{ needs.test-windows.result }}
+        run: |
+          echo "Code changed: $CODE; Build: $BUILD; Tests: $TESTS"
+          [ "$CODE" != true ] && exit 0
+          [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   windows-installer:
     name: Windows installer (test build)
@@ -312,12 +411,11 @@ jobs:
           Write-Host "Updated $previous -> $version in place and Vellora reopened."
           $reopened | Stop-Process -Force
 
-  linux:
-    name: Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
+  build-linux:
+    name: Build Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
     # The oldest supported Ubuntu runner sets the AppImage's minimum glibc.
-    # A skipped matrix job reports under an unexpanded name, so the required
-    # checks would never pass; skip the steps instead.
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -335,21 +433,17 @@ jobs:
             qt_arch: linux_gcc_arm64
     steps:
       - name: Checkout repository
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        if: needs.changes.outputs.code == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
-        if: needs.changes.outputs.code == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
 
       - name: Restore ccache
-        if: needs.changes.outputs.code == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -358,21 +452,18 @@ jobs:
             ccache-linux-${{ matrix.arch }}-qt6.12.1-
 
       - name: Cache MicroTeX static library
-        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@v4
         with:
           path: target/qt-release/microtex/libmicrotex.a
           key: microtex-linux-${{ matrix.arch }}-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
 
       - name: Cache linuxdeploy tools
-        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@v4
         with:
           path: target/linuxdeploy
           key: linuxdeploy-${{ matrix.arch }}-v1
 
       - name: Install system packages
-        if: needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
@@ -382,7 +473,6 @@ jobs:
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core file
 
       - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
-        if: needs.changes.outputs.code == 'true'
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -392,8 +482,7 @@ jobs:
           modules: 'qtimageformats'
           cache: 'true'
 
-      - name: Build and run Rust + Qt regression suites
-        if: needs.changes.outputs.code == 'true'
+      - name: Build app, Rust tests, and Qt suite binaries
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
@@ -404,30 +493,141 @@ jobs:
           CCACHE_MAXSIZE: 500M
         run: |
           ccache -z || true
-          ./qt-app/build.sh --test
+          ./qt-app/build.sh --test --build-only
           ccache -s || true
 
       - name: Save ccache (main only)
-        if: needs.changes.outputs.code == 'true' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
 
       - name: Package AppImage
-        if: needs.changes.outputs.code == 'true'
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           VELLORA_ARCH: ${{ matrix.arch }}
         run: SKIP_BUILD=1 ./installer/linux/package-appimage.sh "$GITHUB_WORKSPACE/dist"
 
+      - name: Bundle prebuilt Qt test binaries
+        run: |
+          (
+            cd target/qt-release
+            tar -cf "$RUNNER_TEMP/vellora-linux-tests.tar" \
+              test-app/vellora \
+              tests/vellora-* \
+              *-tests/vellora-*
+          )
+          ls -lh "$RUNNER_TEMP/vellora-linux-tests.tar"
+
       - name: Upload AppImage
-        if: needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: vellora-linux-${{ matrix.arch }}-appimage
           path: dist/*.AppImage
           if-no-files-found: error
+
+      - name: Upload test binaries for sharded execution
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-linux-${{ matrix.arch }}-tests
+          path: ${{ runner.temp }}/vellora-linux-tests.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  test-linux:
+    name: Test Linux ${{ matrix.arch }} (${{ matrix.shard }})
+    needs: [changes, build-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            qt_host: linux
+            qt_arch: linux_gcc_64
+            shard: serial
+            suites: 'regressions wikilink_regressions parity_document_regressions'
+          - os: ubuntu-22.04
+            arch: x86_64
+            qt_host: linux
+            qt_arch: linux_gcc_64
+            shard: parallel
+            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+            shard: serial
+            suites: 'regressions wikilink_regressions parity_document_regressions'
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+            shard: parallel
+            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt runtime packages
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            libgl1 libegl1 libfontconfig1 libfreetype6 \
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core
+
+      - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: ${{ matrix.qt_host }}
+          target: 'desktop'
+          arch: ${{ matrix.qt_arch }}
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Download prebuilt test binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: vellora-linux-${{ matrix.arch }}-tests
+          path: ${{ runner.temp }}/tests-bundle
+
+      - name: Run Qt regression shard (${{ matrix.shard }})
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_PLUGIN_PATH: ${{ env.QT_ROOT_DIR }}/plugins
+          LD_LIBRARY_PATH: ${{ env.QT_ROOT_DIR }}/lib
+          VELLORA_QT_SUITES: ${{ matrix.suites }}
+        run: |
+          mkdir -p target/qt-release
+          tar -xf "$RUNNER_TEMP/tests-bundle/vellora-linux-tests.tar" -C target/qt-release
+          ./qt-app/build.sh --test --run-only
+
+  # Preserves the exact required status check names for branch protection.
+  linux:
+    name: Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
+    needs: [changes, build-linux, test-linux]
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - name: Verify Linux build and test shards passed
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          BUILD: ${{ needs.build-linux.result }}
+          TESTS: ${{ needs.test-linux.result }}
+        run: |
+          echo "Code changed: $CODE; Build: $BUILD; Tests: $TESTS"
+          [ "$CODE" != true ] && exit 0
+          [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   macos:
     name: macOS (Qt 6.12.1 + Rust, tests)
@@ -714,7 +914,8 @@ jobs:
   # the memory-results-* artifacts.
   memory-linux:
     name: Memory budget (Linux)
-    needs: [changes, linux]
+    needs: [changes, build-linux]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -809,7 +1010,8 @@ jobs:
 
   memory-windows:
     name: Memory budget (Windows)
-    needs: [changes, qt]
+    needs: [changes, build-windows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     env:
       PYTHONUTF8: '1'
