@@ -5,6 +5,8 @@ param(
   [switch]$Clean,
   [switch]$Test,
   [switch]$SkipRustTests,
+  [switch]$BuildOnly,
+  [switch]$RunOnly,
   [string]$QtRoot = $env:QT_ROOT,
   [string]$MsvcRoot = $env:VELLORA_MSVC_ROOT,
   [string]$WindowsSdkRoot = $env:WindowsSdkDir,
@@ -27,6 +29,12 @@ if (!$BuildRoot) { $BuildRoot = Join-Path $native "target\qt-$spec" }
 if (!$CargoTargetDir) { $CargoTargetDir = Join-Path $native 'target' }
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
 $CargoTargetDir = [IO.Path]::GetFullPath($CargoTargetDir)
+if ($BuildOnly -and $RunOnly) { throw '-BuildOnly and -RunOnly cannot be used together.' }
+if ($RunOnly) {
+  if ($QtRoot -and (Test-Path -LiteralPath (Join-Path $QtRoot 'bin'))) {
+    $env:PATH = "$QtRoot\bin;$env:PATH"
+  }
+} else {
 if (!(Test-Path -LiteralPath (Join-Path $QtRoot 'bin\qmake.exe'))) { throw "Qt qmake not found: $QtRoot" }
 if (!$MsvcRoot) {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -160,6 +168,7 @@ if ($env:VELLORA_REUSE_MICROTEX -eq '1' -and !$Clean -and (Test-Path -LiteralPat
 } else {
   Build-QtProject (Join-Path $native 'third_party\microtex\microtex.pro') $microtexDir
 }
+}
 $exe = Join-Path $BuildRoot 'app\vellora.exe'
 $allSuites = @(
   @{ Project = 'regressions'; Output = 'tests'; Exe = 'vellora-regressions'; Lib = 'app'; NeedsTestApp = $true },
@@ -192,6 +201,7 @@ if ($selectedRaw) {
 } else {
   $suites = $allSuites
 }
+if (!$RunOnly) {
 if ($Test) {
   # Build shared static libraries once concurrently (app-common avoids compiling
   # 29 unchanged .cpp files twice for app + test-app; test-lib-docview avoids
@@ -225,14 +235,18 @@ if ($Test) {
 if (!(Test-Path -LiteralPath $exe)) { throw "Missing built app: $exe" }
 # Retain the installer script's established input path, never use it as input.
 if ($EmitLegacyOutput) { Copy-Item -LiteralPath $exe -Destination (Join-Path $project 'vellora.exe') -Force }
+}
 if ($Test) {
-  # Most suites compile a single .cpp and link against the prebuilt static test
-  # library, so saturate all cores (up to 4) for their compile+link phase.
-  $suiteLinkJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
-  $suiteProjects = foreach ($s in $suites) {
-    @{ Pro = (Join-Path $project ("tests\" + $s.Project + '.pro')); Output = (Join-Path $BuildRoot $s.Output) }
+  if (!$RunOnly) {
+    # Most suites compile a single .cpp and link against the prebuilt static test
+    # library, so saturate all cores (up to 4) for their compile+link phase.
+    $suiteLinkJobs = [Math]::Max(1, [Math]::Min(4, $Jobs))
+    $suiteProjects = foreach ($s in $suites) {
+      @{ Pro = (Join-Path $project ("tests\" + $s.Project + '.pro')); Output = (Join-Path $BuildRoot $s.Output) }
+    }
+    Build-QtProjects @($suiteProjects) $suiteLinkJobs
   }
-  Build-QtProjects @($suiteProjects) $suiteLinkJobs
+  if (!$BuildOnly) {
   $oldPlatform = $env:QT_QPA_PLATFORM
   $oldFontDir = $env:QT_QPA_FONTDIR
   try {
@@ -282,5 +296,6 @@ if ($Test) {
     }
     if ($failedSuites.Count) { throw ("Qt regressions failed: " + ($failedSuites -join '; ')) }
   } finally { $env:QT_QPA_PLATFORM = $oldPlatform; $env:QT_QPA_FONTDIR = $oldFontDir }
+  }
 }
-Write-Host "Built: $exe"
+if (!$RunOnly) { Write-Host "Built: $exe" }
