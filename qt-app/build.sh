@@ -73,9 +73,18 @@ if [[ "${VELLORA_CCACHE:-0}" == 1 ]] && command -v ccache >/dev/null 2>&1; then
 fi
 if [[ "$universal" == 1 ]]; then
   [[ "$macos" == 1 ]] || { echo "--universal is for macOS only." >&2; exit 2; }
-  for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo "${cargo_args[@]}" --target "$target"
-  done
+  cargo "${cargo_args[@]}" --target aarch64-apple-darwin &
+  pid_arm64=$!
+  cargo "${cargo_args[@]}" --target x86_64-apple-darwin &
+  pid_x64=$!
+  rc_arm64=0
+  rc_x64=0
+  wait "$pid_arm64" || rc_arm64=$?
+  wait "$pid_x64" || rc_x64=$?
+  if [[ "$rc_arm64" != 0 || "$rc_x64" != 0 ]]; then
+    echo "Universal Rust bridge build failed (arm64=$rc_arm64, x86_64=$rc_x64)." >&2
+    exit 1
+  fi
   bridge="$cargo_target_dir/universal/$spec"
   mkdir -p "$bridge"
   lipo -create -output "$bridge/libvellora_bridge.a" \
