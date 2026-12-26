@@ -150,8 +150,8 @@ jobs:
           $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Cache sccache
-        uses: actions/cache@v4
+      - name: Restore sccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sccache
           key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
@@ -183,6 +183,13 @@ jobs:
             sccache --show-stats
             sccache --stop-server
           }
+
+      - name: Save sccache (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
 
       - name: Deploy app for the memory budget
         shell: pwsh
@@ -341,14 +348,21 @@ jobs:
         with:
           key: linux-${{ matrix.arch }}
 
-      - name: Cache ccache
+      - name: Restore ccache
         if: needs.changes.outputs.code == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
           restore-keys: |
             ccache-linux-${{ matrix.arch }}-qt6.12.1-
+
+      - name: Cache MicroTeX static library
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/libmicrotex.a
+          key: microtex-linux-${{ matrix.arch }}-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
 
       - name: Cache linuxdeploy tools
         if: needs.changes.outputs.code == 'true'
@@ -384,6 +398,7 @@ jobs:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
           PREFIX: /usr
+          VELLORA_REUSE_MICROTEX: '1'
           VELLORA_CCACHE: '1'
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 500M
@@ -391,6 +406,13 @@ jobs:
           ccache -z || true
           ./qt-app/build.sh --test
           ccache -s || true
+
+      - name: Save ccache (main only)
+        if: needs.changes.outputs.code == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
 
       - name: Package AppImage
         if: needs.changes.outputs.code == 'true'
@@ -429,13 +451,25 @@ jobs:
         with:
           key: macos
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-macos-qt6.12.1-${{ github.run_id }}
           restore-keys: |
             ccache-macos-qt6.12.1-
+
+      - name: Cache MicroTeX static library (arm64)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/libmicrotex.a
+          key: microtex-macos-arm64-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Cache MicroTeX static library (universal)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-macos/microtex/libmicrotex.a
+          key: microtex-macos-universal-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
 
       - name: Ensure ccache
         run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
@@ -454,6 +488,7 @@ jobs:
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
+          VELLORA_REUSE_MICROTEX: '1'
           VELLORA_CCACHE: '1'
           VELLORA_TEST_JOBS: '2'
           CCACHE_DIR: ${{ runner.temp }}/ccache
@@ -468,10 +503,18 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          VELLORA_REUSE_MICROTEX: '1'
           VELLORA_CCACHE: '1'
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 500M
         run: ./installer/macos/package-dmg.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: Save ccache (main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-qt6.12.1-${{ github.run_id }}
 
       - name: Screenshots of the packaged app
         if: ${{ !cancelled() }}

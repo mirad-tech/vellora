@@ -1,0 +1,259 @@
+name: Cache Warmup
+
+# Because ci.yml only runs on pull_request, PR-scoped caches are isolated from
+# future PRs and main's baseline caches go stale. This lightweight build-only
+# workflow refreshes shared Rust, ccache/sccache, and MicroTeX caches on main
+# after code merges (no slow test suites or installers), keeping PR cache hit
+# rates high without bloating the 10 GB repo cache budget.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  # Job IDs (qt, linux, macos) intentionally match ci.yml so Swatinem/rust-cache
+  # computes identical cache keys and PR builds restore directly from main.
+  qt:
+    name: Warm caches (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Qt 6.12.1 MSVC 2022 x64
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_64
+          key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
+
+      - name: Install Qt 6.12.1 MSVC 2022 x64
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: jurplel/install-qt-action@v4
+        with:
+          dir: ${{ runner.temp }}
+          version: '6.12.1'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
+          modules: 'qtimageformats'
+          cache: 'false'
+
+      - name: Export cached Qt environment
+        if: steps.qt-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_64'
+          if (!(Test-Path -LiteralPath (Join-Path $qtRoot 'bin\qmake.exe'))) { throw "Missing cached Qt: $qtRoot" }
+          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Cache jom
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jom
+          key: win-jom-1.1.4
+
+      - name: Setup jom
+        shell: pwsh
+        run: |
+          $jomDir = Join-Path $env:RUNNER_TEMP 'jom'
+          $jomExe = Join-Path $jomDir 'jom.exe'
+          if (!(Test-Path -LiteralPath $jomExe)) {
+            New-Item -ItemType Directory -Force -Path $jomDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'jom.zip'
+            Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom_1_1_4.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $jomDir -Force
+            Remove-Item -LiteralPath $zip -Force
+          }
+          $jomDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Compute Windows build cache key
+        id: microtex-key
+        shell: pwsh
+        run: |
+          $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
+          "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache sccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
+          restore-keys: |
+            sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/microtex.lib
+          key: microtex-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Warm build caches (build only)
+        shell: pwsh
+        env:
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_SCCACHE: '1'
+          SCCACHE_DIR: ${{ runner.temp }}\sccache
+          SCCACHE_CACHE_SIZE: '1G'
+        run: |
+          sccache --zero-stats
+          try {
+            ./qt-app/build.ps1 -QtRoot $env:QT_ROOT_DIR -EmitLegacyOutput:$false
+          } finally {
+            sccache --show-stats
+            sccache --stop-server
+          }
+
+  linux:
+    name: Warm caches (Linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-${{ matrix.arch }}-qt6.12.1-
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/libmicrotex.a
+          key: microtex-linux-${{ matrix.arch }}-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Install system packages
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            build-essential ccache libgl1-mesa-dev libegl1 libfontconfig1 libfreetype6 \
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xkb1 libdbus-1-3
+
+      - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: ${{ matrix.qt_host }}
+          target: 'desktop'
+          arch: ${{ matrix.qt_arch }}
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Warm build caches (build only)
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          PREFIX: /usr
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./qt-app/build.sh
+          ccache -s || true
+
+  macos:
+    name: Warm caches (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-qt6.12.1-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos-qt6.12.1-
+
+      - name: Cache MicroTeX static library (arm64)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/libmicrotex.a
+          key: microtex-macos-arm64-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Cache MicroTeX static library (universal)
+        uses: actions/cache@v4
+        with:
+          path: target/qt-macos/microtex/libmicrotex.a
+          key: microtex-macos-universal-qt6.12.1-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Ensure ccache
+        run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+
+      - name: Install Qt 6.12.1 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+          modules: 'qtimageformats'
+          cache: 'true'
+
+      - name: Warm build caches (arm64 + universal build only)
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          VELLORA_REUSE_MICROTEX: '1'
+          VELLORA_CCACHE: '1'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache -z || true
+          ./qt-app/build.sh
+          ./qt-app/build.sh --universal --build-root "$PWD/target/qt-macos"
+          ccache -s || true
