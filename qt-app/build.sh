@@ -182,7 +182,13 @@ build_qt_projects_parallel() {
 }
 
 # The math renderer, built once and linked by the app and every suite.
-build_qt_project "$native/third_party/microtex/microtex.pro" "$build_root/microtex"
+microtex_dir="$build_root/microtex"
+microtex_lib="$microtex_dir/libmicrotex.a"
+if [[ "${VELLORA_REUSE_MICROTEX:-0}" == 1 && "$clean" == 0 && -s "$microtex_lib" ]]; then
+  echo "==> Reusing cached MicroTeX library: $microtex_lib"
+else
+  build_qt_project "$native/third_party/microtex/microtex.pro" "$microtex_dir"
+fi
 if [[ "$run_tests" == 1 ]]; then
   core_conc=2
   (( jobs < 2 )) && core_conc=1
