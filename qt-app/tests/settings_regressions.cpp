@@ -3635,6 +3635,12 @@ class SettingsRegressions : public QObject {
       w1.close();
     }
 
+    // Returning to A without scrolling makes it the most recently read file.
+    QSettings settings;
+    const auto history = app_settings::loadReadingPositions(settings);
+    QVERIFY(history.size() >= 2);
+    QVERIFY(FileTreePanel::samePath(history.first().path, tabA));
+
     MainWindow w2;
     w2.restoreWorkspace();
     w2.resize(900, 700);

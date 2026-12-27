@@ -1935,7 +1935,8 @@ void MainWindow::recordCurrentReadingPosition() {
               entry.sourceHeadingStart != before.sourceHeadingStart || entry.sourceHeadingHash != before.sourceHeadingHash ||
               qAbs(entry.sourceRatio - before.sourceRatio) >= 0.001;
   }
-  if (!changed) return;
+  // Revisiting a saved position still promotes it in the capped history.
+  if (!changed && existingIndex <= 0) return;
   if (!entry.hasAny()) {
     if (existingIndex >= 0) {
       readingPositions_.removeAt(existingIndex);
