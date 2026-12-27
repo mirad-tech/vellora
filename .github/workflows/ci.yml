@@ -174,7 +174,7 @@ jobs:
           SCCACHE_DIR: ${{ runner.temp }}\sccache
           SCCACHE_CACHE_SIZE: '1G'
           # Only PRs restrict the build. An empty filter builds every suite in build.ps1.
-          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
+          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions document_stats_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
         run: |
           sccache --zero-stats
           try {
@@ -244,8 +244,8 @@ jobs:
             pr_suites: 'regressions'
             full_suites: 'regressions wikilink_regressions parity_document_regressions'
           - shard: suites
-            pr_suites: 'conflict_regressions settings_regressions file_tree_regressions ime_raw_regressions tab_regressions'
-            full_suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            pr_suites: 'conflict_regressions settings_regressions document_stats_regressions file_tree_regressions ime_raw_regressions tab_regressions'
+            full_suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -553,7 +553,7 @@ jobs:
             qt_host: linux
             qt_arch: linux_gcc_64
             shard: parallel
-            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
           - os: ubuntu-24.04-arm
             arch: aarch64
             qt_host: linux_arm64
@@ -565,7 +565,7 @@ jobs:
             qt_host: linux_arm64
             qt_arch: linux_gcc_arm64
             shard: parallel
-            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1089,25 +1089,13 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-          BASELINE_HIT: ${{ steps.baseline-cache.outputs.cache-hit }}
         run: |
-          if ($env:BASELINE_HIT -eq 'true') {
-            # On a fresh Windows runner, the first two GUI launches carry ~34 MB
-            # of cold OS working-set overhead that the uncached baseline run
-            # previously absorbed. Two brief throwaway launches (~8s) warm the
-            # runner so measured peaks match the calibrated budget.json baseline.
-            for ($i = 1; $i -le 2; $i++) {
-              $warm = Join-Path $env:RUNNER_TEMP "warm-$i"
-              New-Item -ItemType Directory -Force -Path $warm | Out-Null
-              $p = Start-Process -FilePath (Resolve-Path 'app\vellora.exe') -ArgumentList "$env:RUNNER_TEMP\docs\small.md" -PassThru
-              Start-Sleep -Seconds 3
-              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-              Start-Sleep -Seconds 1
-            }
-          }
+          # Without a live baseline run, warm the runner with isolated launches
+          # that reach the same idle state as a measured launch (see PR #107).
+          $warmups = if ($env:MEASURE_BASELINE -eq 'true' -and (Test-Path memory-baseline.json)) { 0 } else { 3 }
           $label = $env:GITHUB_SHA.Substring(0, 7)
           python tools/memory/measure.py --app "app\vellora.exe" --docs "$env:RUNNER_TEMP\docs" `
-            --label $label --budget tools/memory/budget.json `
+            --label $label --warmup $warmups --budget tools/memory/budget.json `
             --baseline memory-baseline.json --results memory-results.json --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

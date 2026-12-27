@@ -1238,6 +1238,91 @@ QString DocumentView::selectedText() const {
   return text;
 }
 
+QString DocumentView::selectedStatsText() const {
+  if (isComposing() || !cursor_.hasSelection() || empty_ || !document_) return {};
+  const auto extract = [](auto&& self, const DocumentView* view, int start, int end, int depth) -> QString {
+    if (!view || view->empty_ || !view->document_ || start >= end || depth > 16) return {};
+    QString out;
+    bool needSeparator = false;
+    auto separate = [&] {
+      if (needSeparator && !out.isEmpty() && !out.endsWith(QLatin1Char('\n'))) {
+        out.append(QLatin1Char('\n'));
+      }
+      needSeparator = false;
+    };
+    const QTextDocument* doc = view->document_;
+    for (QTextBlock block = doc->findBlock(start);
+         block.isValid() && block.position() < end; block = block.next()) {
+      const QTextBlockFormat format = block.blockFormat();
+      const int role = format.intProperty(RoleProperty);
+      if (format.boolProperty(FrontMatterProperty) || format.boolProperty(RawProperty) ||
+          format.boolProperty(DisplayMutedProperty) || role == RoleCode || role == RoleRule ||
+          role == RoleImage) {
+        if (!out.isEmpty()) needSeparator = true;
+        continue;
+      }
+      if (format.hasProperty(RawPreviewOwnerProperty)) {
+        if (start < block.position() + block.length() - 1) {
+          const auto it = view->rawSurfaces_.constFind(format.intProperty(RawPreviewOwnerProperty));
+          if (it != view->rawSurfaces_.constEnd() && it.value().preview && !it.value().preview->empty_ &&
+              it.value().preview->document()) {
+            const int previewEnd = qMax(0, it.value().preview->document()->characterCount() - 1);
+            const QString previewText = self(self, it.value().preview.data(), 0, previewEnd, depth + 1);
+            if (!previewText.isEmpty()) {
+              needSeparator = true;
+              separate();
+              out.append(previewText);
+              needSeparator = true;
+            }
+          }
+        }
+        continue;
+      }
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid()) continue;
+        const int fragStart = qMax(start, fragment.position());
+        const int fragEnd = qMin(end, fragment.position() + fragment.length());
+        if (fragStart >= fragEnd) continue;
+        const QTextCharFormat cf = fragment.charFormat();
+        if (cf.boolProperty(ListMarkerProperty) ||
+            (cf.hasProperty(QTextFormat::ForegroundBrush) &&
+             cf.foreground().style() != Qt::NoBrush &&
+             cf.foreground().color().alpha() == 0)) {
+          continue;
+        }
+        if (cf.boolProperty(InlineCodeProperty) || isMathFormat(cf) ||
+            cf.hasProperty(ImageSourceProperty) || cf.objectType() != QTextFormat::NoObject ||
+            cf.isImageFormat()) {
+          if (!out.isEmpty()) needSeparator = true;
+          continue;
+        }
+        const QString slice = fragment.text().mid(fragStart - fragment.position(), fragEnd - fragStart);
+        for (const QChar ch : slice) {
+          if (ch == QChar::ObjectReplacementCharacter || ch == QChar::LineSeparator ||
+              ch == QChar::ParagraphSeparator || ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
+            if (!out.isEmpty()) needSeparator = true;
+          } else {
+            separate();
+            out.append(ch);
+          }
+        }
+      }
+      if (!out.isEmpty()) needSeparator = true;
+    }
+    return out;
+  };
+  QString text = extract(extract, this, cursor_.selectionStart(), cursor_.selectionEnd(), 0);
+  // A selection entirely inside code still has readable text of its own.
+  if (text.isEmpty()) {
+    text = cursor_.selectedText();
+    text.remove(QChar::ObjectReplacementCharacter);
+    text.replace(QChar::ParagraphSeparator, '\n');
+    text.replace(QChar::LineSeparator, '\n');
+  }
+  return text;
+}
+
 static void intersectCharFormat(QTextCharFormat& target, const QTextCharFormat& other) {
   const auto properties = target.properties();
   for (auto it = properties.cbegin(); it != properties.cend(); ++it) {
@@ -2117,7 +2202,28 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
       if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(copied);
     });
   }
+  if (event->reason() != QContextMenuEvent::Keyboard) {
+    const int mathPos = mathObjectAt(event->pos());
+    if (mathPos >= 0) {
+      QTextCharFormat format;
+      if (!mathCursorAt(document_, mathPos, &format).isNull() && format.hasProperty(MathTexProperty)) {
+        QString tex = format.stringProperty(MathTexProperty);
+        // Block delimiters on their own lines leave a newline at each end.
+        if (tex.startsWith('\n')) tex.remove(0, 1);
+        if (tex.endsWith('\n')) tex.chop(1);
+        if (!tex.trimmed().isEmpty()) {
+          menu.addSeparator();
+          connect(menu.addAction(ui::tr("复制 LaTeX")), &QAction::triggered, this, [tex] {
+            if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(tex);
+          });
+        }
+      }
+    }
+  }
   if (!previewMode_ && exportWidth_ <= 0) {
+    menu.addSeparator();
+    connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
+            [this] { emit documentStatsRequested(); });
     menu.addSeparator();
     connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
     connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });

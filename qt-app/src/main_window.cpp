@@ -1,9 +1,11 @@
 #include "main_window.h"
 
 #include <QApplication>
+#include <algorithm>
 #include <utility>
 #include <limits>
 #include <QCloseEvent>
+#include <QCryptographicHash>
 #include <QCursor>
 #include <QDragEnterEvent>
 #include <QFileDialog>
@@ -44,6 +46,7 @@
 #include "shortcuts.h"
 #include "bridge.h"
 #include "chrome.h"
+#include "document_stats.h"
 #include "document_view.h"
 #include "export.h"
 #include "file_tree_panel.h"
@@ -252,6 +255,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(&treeWorkTimer_, &QTimer::timeout, this, [this] { runTreeWork(true); });
   autoSaveTimer_.setSingleShot(true);
   connect(&autoSaveTimer_, &QTimer::timeout, this, &MainWindow::autoSaveNow);
+  readingSaveTimer_.setSingleShot(true);
+  readingSaveTimer_.setInterval(800);
+  connect(&readingSaveTimer_, &QTimer::timeout, this, [this] {
+    recordCurrentReadingPosition();
+    flushReadingPositions();
+  });
   externalChangeTimer_.setSingleShot(true);
   externalChangeTimer_.setInterval(300);
   connect(&externalChangeTimer_, &QTimer::timeout, this, &MainWindow::checkExternalChange);
@@ -269,6 +278,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     }
   });
   qApp->installEventFilter(this);
+}
+
+MainWindow::~MainWindow() {
+  readingSaveTimer_.stop();
+  if (settingsEnabled_ && preferences_.rememberReadingPosition && documentView_ && sourceView_ && !opening_) {
+    recordCurrentReadingPosition();
+    flushReadingPositions();
+  }
 }
 
 void MainWindow::buildUi() {
@@ -331,17 +348,12 @@ void MainWindow::buildUi() {
   connect(fileTree_, &RootsPanel::newFileRequested, this, &MainWindow::createFileIn);
   connect(fileTree_, &RootsPanel::rememberedRootsChanged, this, &MainWindow::saveWorkspace);
   connect(toolbar_, &Toolbar::modeChanged, this, [this](int mode) { closeSettings(); setMode(mode); });
-  connect(search_, &SearchPanel::queryChanged, this, [this](const QString&) { refreshSearch(true); });
-  connect(search_, &SearchPanel::navigateRequested, this, [this](int delta) {
-    if (documentMode_) {
-      if (documentView_->searchMatchCount() > 0)
-        documentView_->focusSearchResult(documentView_->searchActiveIndex() + delta);
-      search_->setCounter(documentView_->searchActiveIndex() + 1, documentView_->searchMatchCount());
-      avoidSearchPanel();
-    } else {
-      showSourceMatch(sourceSearchIndex_ + delta);
-    }
+  connect(search_, &SearchPanel::queryChanged, this, [this](const QString&) {
+    if (!search_->isVisible()) resumeSearch_.clear();
+    refreshSearch(true);
   });
+  connect(search_, &SearchPanel::navigateRequested, this, &MainWindow::navigateSearch);
+  connect(toolbar_, &Toolbar::statusClicked, this, &MainWindow::openExportedFolder);
   connect(search_, &SearchPanel::replaceRequested, this, &MainWindow::replaceCurrent);
   connect(search_, &SearchPanel::replaceAllRequested, this, &MainWindow::replaceAll);
   connect(search_, &SearchPanel::replaceToggled, this, [this](bool open) {
@@ -383,6 +395,7 @@ void MainWindow::buildUi() {
     updateToolbarAutoHide();
   });
   connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(false); });
+  connect(toolbar_, &Toolbar::documentStatsRequested, this, [this] { closeSettings(); toggleDocumentStats(); });
   // Changes other programs make to the folder: looked for when Vellora comes
   // back to the front, and every 15 seconds while it is there.
   wikiRefreshTimer_.setInterval(15000);
@@ -575,6 +588,8 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave, 
 }
 
 void MainWindow::noteDocumentEdited() {
+  ++searchDocumentRevision_;
+  resumeSearch_.clear();
   failure_.clear();
   savedFeedback_ = false;
   search_->setFeedback(QString());
@@ -676,7 +691,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
       openingNewTab_ = false;
       // Back/Forward moves the history only once its document is shown.
       commitHistoryStep();
-      applyDocument(std::move(payload));
+      applyDocument(std::move(payload), !sourceMode);
       opening_ = false;
       heap_trim::releaseSoon(this);
       if (sourceMode) {
@@ -705,16 +720,25 @@ void MainWindow::resetSessionState() {
   if (!exportJob_) {
     ++exportNotice_;
     exportStatus_.clear();
+    exportStatusTip_.clear();
+    exportFolderPath_.clear();
   }
   documentMode_ = true;
   sourceVisited_ = false;
+  documentRestored_ = false;
+  skipReadingRestore_ = false;
+  ++readingRestoreToken_;
   sourceScroll_ = documentScroll_ = sourceSelectionStart_ = sourceSelectionEnd_ = 0;
   sourceTopInset_ = 32;
   toolbar_->setMode(kModeDocument);
   stack_->setCurrentWidget(documentView_);
   closeSearch();
+  if (statsPopup_ && statsPopup_->isVisible()) statsPopup_->dismiss();
   for (auto* field : search_->findChildren<QLineEdit*>()) field->clear();
   searchQuery_.clear();
+  resumeSearch_.clear();
+  searchDocumentRevision_ = 0;
+  searchMatchesRevision_ = 0;
   sourceMatches_.clear();
   sourceSearchIndex_ = -1;
 }
@@ -749,7 +773,11 @@ void MainWindow::runAsyncPlan(const QString& markdown, std::function<void(QJsonO
             });
 }
 
-void MainWindow::applyDocument(QJsonObject payload) {
+void MainWindow::applyDocument(QJsonObject payload, bool restoreReadingPosition) {
+  if (!documentPath_.isEmpty()) {
+    recordCurrentReadingPosition();
+    if (readingPositionsDirty_ && !readingSaveTimer_.isActive()) readingSaveTimer_.start();
+  }
   QScopedValueRollback<bool> applying(applying_, true);
   resetSessionState();
   const QJsonObject document = payload.value("document").toObject();
@@ -762,6 +790,14 @@ void MainWindow::applyDocument(QJsonObject payload) {
   sourceView_->setMarkdown(savedMarkdown_);
   // The sidebar stays open: its file panel is how documents are switched.
   refreshOutline(outlinePlan);
+  if (!wikiReveal_.path.isEmpty() && FileTreePanel::samePath(wikiReveal_.path, documentPath_))
+    skipReadingRestore_ = true;
+  if (restoreReadingPosition && !skipReadingRestore_) {
+    restoreDocumentReadingPosition();
+    documentRestored_ = true;
+  } else if (skipReadingRestore_) {
+    documentRestored_ = true;
+  }
   updateActiveHeading();
   refreshIdentity();
   documentView_->setFocus();
@@ -841,6 +877,22 @@ bool MainWindow::collectDraft(bool showFailure) {
   return true;
 }
 
+namespace {
+QString readingHeadingHash(const QString& headingId) {
+  if (headingId.isEmpty()) return {};
+  return QString::fromLatin1(
+      QCryptographicHash::hash(headingId.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
+
+int findReadingHeading(const QJsonArray& headings, const QString& hash) {
+  if (hash.isEmpty()) return -1;
+  for (int i = 0; i < headings.size(); ++i) {
+    if (readingHeadingHash(headings[i].toObject().value("id").toString()) == hash) return i;
+  }
+  return -1;
+}
+}  // namespace
+
 void MainWindow::setMode(int mode) {
   if (isAsyncBusy()) return;
   setModeWithPlan(mode, nullptr);
@@ -860,13 +912,32 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       rememberLastView(nowSource);
       refreshOutlineForDraft();
       if (search_->isVisible()) refreshSearch(true);
+      else resumeSearch_.clear();
       finishAsync();
     };
     if (toSource) {
-      const QJsonObject anchor = sourceVisited_ ? QJsonObject() : documentView_->readingAnchor();
+      // A source-first open briefly builds a document view at the top.
+      // It has not been read yet and must not overwrite the saved anchor.
+      if (documentRestored_) recordCurrentReadingPosition();
+      const auto* saved = (!sourceVisited_ && !skipReadingRestore_) ? savedReadingPosition(documentPath_) : nullptr;
+      const bool restoreSavedSource = saved && saved->hasSource;
+      int savedSourceOffset = restoreSavedSource ? saved->sourceOffset : -1;
+      if (restoreSavedSource && saved->sourceHeadingStart >= 0 && outlineSynced_) {
+        const int heading = findReadingHeading(headings_, saved->sourceHeadingHash);
+        if (heading >= 0 && heading < sourceHeadingPositions_.size()) {
+          const int start = sourceHeadingPositions_[heading];
+          const int end = sourceHeadingPositions_.value(heading + 1, draftMarkdown_.size() + 1);
+          const int relative = savedSourceOffset - saved->sourceHeadingStart;
+          if (start != saved->sourceHeadingStart)
+            savedSourceOffset = relative >= 0 && relative < end - start ? start + relative : start;
+        }
+      }
+      const qreal savedSourceRatio = restoreSavedSource ? saved->sourceRatio : -1.0;
+      const bool skipAnchorMapping = sourceVisited_ || restoreSavedSource;
+      const QJsonObject anchor = skipAnchorMapping ? QJsonObject() : documentView_->readingAnchor();
       documentScroll_ = documentView_->scrollValue();
       const qreal ratio = qreal(documentScroll_) / qMax(1, documentView_->verticalScrollBar()->maximum());
-      auto applySourceSwitch = [this, ratio, finishSwitch](int initialOffset) {
+      auto applySourceSwitch = [this, ratio, restoreSavedSource, savedSourceOffset, savedSourceRatio, finishSwitch](int initialOffset) {
         if (sourceMarkdown() != draftMarkdown_) {
           sourceBaselineMarkdown_ = draftMarkdown_;
           sourceView_->setMarkdown(draftMarkdown_);
@@ -881,11 +952,27 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         if (sourceVisited_) {
           sourceView_->restoreTopInset(sourceTopInset_);
           sourceView_->verticalScrollBar()->setValue(sourceScroll_);
+        } else if (restoreSavedSource) {
+          const quint64 expectedSession = session_;
+          const quint64 token = ++readingRestoreToken_;
+          // Source margins and wrapping finish after the stacked widget is shown.
+          QTimer::singleShot(0, this, [this, savedSourceOffset, savedSourceRatio, expectedSession, token] {
+            if (session_ != expectedSession || token != readingRestoreToken_ || documentMode_ ||
+                compositionActive() || skipReadingRestore_)
+              return;
+            QScopedValueRollback<bool> applying(applying_, true);
+            sourceView_->restoreReadingOffset(savedSourceOffset, savedSourceRatio);
+            sourceScroll_ = sourceView_->verticalScrollBar()->value();
+            sourceTopInset_ = sourceView_->topInset();
+            updateActiveHeading();
+          });
         } else if (initialOffset >= 0) {
           const quint64 expectedSession = session_;
+          const quint64 token = ++readingRestoreToken_;
           // Source margins and wrapping finish after the stacked widget is shown.
-          QTimer::singleShot(0, this, [this, initialOffset, expectedSession] {
-            if (session_ == expectedSession && !documentMode_ && !compositionActive())
+          QTimer::singleShot(0, this, [this, initialOffset, expectedSession, token] {
+            if (session_ == expectedSession && token == readingRestoreToken_ && !documentMode_ &&
+                !compositionActive())
               sourceView_->revealOffset(initialOffset);
           });
         } else {
@@ -895,7 +982,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         sourceView_->setFocus();
         finishSwitch(true);
       };
-      if (sourceVisited_) {
+      if (skipAnchorMapping) {
         applySourceSwitch(-1);
         return;
       }
@@ -908,14 +995,24 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         heap_trim::releaseSoon(this);
       });
     } else {
+      recordCurrentReadingPosition();
       sourceScroll_ = sourceView_->verticalScrollBar()->value();
       sourceTopInset_ = sourceView_->topInset();
       sourceSelectionStart_ = sourceView_->textCursor().anchor();
       sourceSelectionEnd_ = sourceView_->textCursor().position();
       auto applyDocumentSwitch = [this, finishSwitch] {
-        documentMode_ = true;
-        stack_->setCurrentWidget(documentView_);
-        documentView_->setScrollValue(documentScroll_);
+        {
+          QScopedValueRollback<bool> applying(applying_, true);
+          documentMode_ = true;
+          stack_->setCurrentWidget(documentView_);
+          if (!documentRestored_ && !skipReadingRestore_) {
+            if (!restoreDocumentReadingPosition()) documentView_->setScrollValue(documentScroll_);
+            documentRestored_ = true;
+          } else {
+            documentRestored_ = true;
+            documentView_->setScrollValue(documentScroll_);
+          }
+        }
         documentView_->setFocus();
         finishSwitch(false);
       };
@@ -947,12 +1044,17 @@ void MainWindow::refreshIdentity() {
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
-  // The export's reasons go with its status, and only while it shows.
+  // The export's reasons and folder link go with its status, and only while it shows.
   const bool exportShown = !opening_ && !busy_ && failure_.isEmpty() && !exportStatus_.isEmpty();
-  toolbar_->setDocumentName(documentName_, status, dirty_, exportShown ? exportStatusTip_ : QString());
+  const bool exportActionable = exportShown && !exportJob_ && !exportFolderPath_.isEmpty();
+  toolbar_->setDocumentName(documentName_, status, dirty_, exportShown ? exportStatusTip_ : QString(),
+                            exportActionable);
   refreshBacklinkCount();
   toolbar_->setDocumentAvailable(!documentPath_.isEmpty());
   toolbar_->setBusy(busy_ || isAsyncBusy());
+  if ((documentPath_.isEmpty() || busy_ || isAsyncBusy()) && statsPopup_ && statsPopup_->isVisible()) {
+    statsPopup_->dismiss();
+  }
   toolbar_->setSaveEnabled(!documentPath_.isEmpty() && dirty_ && !busy_ && !isAsyncBusy());
   documentView_->setReadOnly(isAsyncBusy());
   sourceView_->setReadOnly(isAsyncBusy());
@@ -1269,6 +1371,7 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
                                                          : ui::tr("正在导出 HTML… %1%");
     exportStatus_ = label.arg(percent);
     exportStatusTip_.clear();
+    exportFolderPath_.clear();
     refreshIdentity();
   };
   connect(job, &exporting::Job::progressChanged, this, progress);
@@ -1277,7 +1380,8 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
     if (exportJob_ == job) exportJob_ = nullptr;
     const quint64 notice = ++exportNotice_;
     const int skipped = ok ? job->skippedImages() : 0;
-    const QString exported = QFileInfo(job->target()).fileName();
+    const QString targetPath = ok ? QFileInfo(job->target()).absoluteFilePath() : QString();
+    const QString exported = ok ? QFileInfo(targetPath).fileName() : QString();
     // The status line holds a short summary; the reasons are its tooltip, so
     // they stay readable when the line is elided.
     exportStatus_ = !ok ? QString()
@@ -1288,6 +1392,7 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
                  "../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。",
                  skipped)
         : QString();
+    exportFolderPath_ = ok ? QFileInfo(targetPath).absolutePath() : QString();
     refreshIdentity();
     if (!ok) {
       if (modalOpen_) {
@@ -1303,12 +1408,25 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
     QTimer::singleShot(skipped > 0 ? 12000 : 4000, this, [this, notice] {
       if (notice != exportNotice_ || exportJob_) return;
       exportStatus_.clear();
+      exportStatusTip_.clear();
+      exportFolderPath_.clear();
       refreshIdentity();
     });
   });
   progress(0);
   job->start();
   return job;
+}
+
+void MainWindow::openExportedFolder() {
+  if (opening_ || busy_ || !failure_.isEmpty() || exportJob_ || exportStatus_.isEmpty() || exportFolderPath_.isEmpty())
+    return;
+  const QFileInfo info(exportFolderPath_);
+  if (!info.exists() || !info.isDir()) {
+    showError(ui::tr("找不到导出文件夹：%1").arg(exportFolderPath_));
+    return;
+  }
+  openUrlOrExplain(this, QUrl::fromLocalFile(info.absoluteFilePath()));
 }
 
 void MainWindow::openLink(const QString& href) {
@@ -1326,6 +1444,7 @@ void MainWindow::openLink(const QString& href) {
       const QString target = QUrl::fromPercentEncoding(href.mid(1).toUtf8());
       for (int i=0;i<headings_.size();++i) {
         if (headings_[i].toObject().value("id").toString() == target) {
+          cancelPendingReadingRestore();
           syncHeadingTopInset();
           documentView_->revealHeading(i);
           return;
@@ -1402,6 +1521,8 @@ void MainWindow::openSearchPanel(bool replaceMode) {
 void MainWindow::refreshSearch(bool resetIndex) {
   if (refreshingSearch_ || !search_->isVisible()) return;
   QScopedValueRollback<bool> refreshing(refreshingSearch_,true);
+  resumeSearch_.clear();
+  searchMatchesRevision_ = searchDocumentRevision_;
   const QString query=search_->query().trimmed();
   const bool queryChanged=query!=searchQuery_;
   searchQuery_=query;
@@ -1431,6 +1552,54 @@ void MainWindow::refreshSearch(bool resetIndex) {
     if((resetIndex||queryChanged)&&sourceSearchIndex_>=0) {sourceView_->setTextCursor(sourceMatches_[sourceSearchIndex_]);sourceView_->ensureCursorVisible();}
   }
   positionSearchPanel();
+}
+
+void MainWindow::navigateSearch(int delta) {
+  if (documentPath_.isEmpty() || modalOpen_ || busy_ || compositionActive()) return;
+  int resumeIndex = -1;
+  if (!search_->isVisible()) {
+    const QString query = search_->query().trimmed();
+    if (query.isEmpty()) return;
+    const bool canResume = resumeSearch_.valid() &&
+                           resumeSearch_.query == query &&
+                           resumeSearch_.session == session_ &&
+                           resumeSearch_.documentRevision == searchDocumentRevision_ &&
+                           resumeSearch_.documentMode == documentMode_;
+    if (canResume) resumeIndex = resumeSearch_.index;
+    toolbar_->setSearchChecked(true);
+    search_->show();
+    search_->raise();
+    refreshSearch(!canResume);
+    positionSearchPanel();
+    updateToolbarAutoHide();
+    if (!canResume && delta >= 0) return;
+  }
+  const int current = resumeIndex >= 0 ? resumeIndex
+                                     : (documentMode_ ? documentView_->searchActiveIndex() : sourceSearchIndex_);
+  if (documentMode_) {
+    if (documentView_->searchMatchCount() > 0)
+      documentView_->focusSearchResult(current + delta);
+    search_->setCounter(documentView_->searchActiveIndex() + 1, documentView_->searchMatchCount());
+    avoidSearchPanel();
+  } else {
+    showSourceMatch(current + delta);
+  }
+}
+
+bool MainWindow::handleFindShortcut(const QKeyEvent* key, QWidget* target) {
+  if (modalOpen_ || shortcuts::recording() || settingsPage_ || compositionActive() || documentPath_.isEmpty() || busy_)
+    return false;
+  const QKeyCombination pressed = shortcuts::normalized(key);
+  const bool next = pressed == QKeyCombination(Qt::Key_F3);
+  const bool prev = pressed == QKeyCombination(Qt::ShiftModifier, Qt::Key_F3);
+  if (!next && !prev) return false;
+  if (shortcuts::isBound(pressed)) return false;
+  if (target && fileTree_ && fileTree_->isRenameEditor(target)) return false;
+  if (target && !search_->isAncestorOf(target) && documentMode_ && documentView_->mathEditorOpen()) return false;
+  if (!search_->isVisible() && search_->query().trimmed().isEmpty()) return false;
+  if (backlinksPopup_ && backlinksPopup_->isVisible()) backlinksPopup_->dismiss();
+  navigateSearch(next ? 1 : -1);
+  return true;
 }
 
 void MainWindow::showSourceMatch(int index) {
@@ -1511,6 +1680,17 @@ void MainWindow::replaceAll() {
   search_->setFeedback(count ? ui::tr("已替换 %n 处", count) : ui::tr("内容未变化"));
 }
 void MainWindow::closeSearch() {
+  const QString query = search_->query().trimmed();
+  const int currentIndex = documentMode_
+      ? (documentView_->searchMatchCount() > 0 ? documentView_->searchActiveIndex() : -1)
+      : (!sourceMatches_.isEmpty() ? sourceSearchIndex_ : -1);
+  if (search_->isVisible() && !documentPath_.isEmpty() && !query.isEmpty() &&
+      query == searchQuery_ && searchMatchesRevision_ == searchDocumentRevision_ &&
+      currentIndex >= 0) {
+    resumeSearch_ = {query, session_, searchDocumentRevision_, documentMode_, currentIndex};
+  } else {
+    resumeSearch_.clear();
+  }
   search_->closePanel();toolbar_->setSearchChecked(false);
   documentView_->setSearchQuery(QString(),false);
   sourceView_->setExtraSelections({});
@@ -1549,6 +1729,12 @@ void MainWindow::restoreWorkspace() {
   lastFile_ = app_settings::loadLastFile(*settings);
   lastViewSource_ = app_settings::loadLastViewSource(*settings);
   applyPreferences(app_settings::loadPreferences(*settings));
+  if (preferences_.rememberReadingPosition) {
+    readingPositions_ = app_settings::loadReadingPositions(*settings);
+  } else {
+    readingPositions_.clear();
+  }
+  readingPositionsDirty_ = false;
   lastUpdateCheck_ = app_settings::loadLastUpdateCheck(*settings, QCoreApplication::applicationVersion());
   if (lastUpdateCheck_.isValid()) latestRelease_.status = update_check::Result::Status::UpToDate;
   // Off by default: no network access at startup unless the user turned it on.
@@ -1601,6 +1787,184 @@ void MainWindow::rememberLastFile() {
   app_settings::saveOpenTabs(*settings, open);
 }
 
+namespace {
+qreal roundReadingFraction(qreal value) {
+  return qRound(qBound<qreal>(0.0, value, 1.0) * 10000.0) / 10000.0;
+}
+}  // namespace
+
+void MainWindow::scheduleReadingPositionSave() {
+  if (!settingsEnabled_ || !preferences_.rememberReadingPosition || applying_ || documentPath_.isEmpty()) return;
+  readingSaveTimer_.start();
+}
+
+void MainWindow::cancelPendingReadingRestore() {
+  skipReadingRestore_ = true;
+  ++readingRestoreToken_;
+}
+
+const app_settings::ReadingPosition* MainWindow::savedReadingPosition(const QString& path) const {
+  if (!settingsEnabled_ || !preferences_.rememberReadingPosition || path.isEmpty()) return nullptr;
+  for (const auto& entry : readingPositions_) {
+    if (FileTreePanel::samePath(entry.path, path)) return &entry;
+  }
+  return nullptr;
+}
+
+bool MainWindow::restoreDocumentReadingPosition() {
+  if (skipReadingRestore_ || !settingsEnabled_ || !preferences_.rememberReadingPosition || !documentView_)
+    return false;
+  const auto* entry = savedReadingPosition(documentPath_);
+  if (!entry || !entry->hasDocument) return false;
+  DocumentView::ReadingPositionAnchor anchor;
+  anchor.atTop = false;
+  anchor.segment = entry->docSegment;
+  anchor.segmentFraction = entry->docSegmentFraction;
+  anchor.charOffset = entry->docCharOffset;
+  anchor.ratio = entry->docRatio;
+  int resolvedHeading = findReadingHeading(headings_, entry->docHeadingHash);
+  if (resolvedHeading >= 0) {
+    anchor.headingStart = entry->docHeadingStart;
+    // Older records have no heading offset. A moved heading is still a
+    // better fallback than an absolute paragraph in a different section.
+    if (anchor.headingStart < 0 && resolvedHeading != entry->docHeading) {
+      anchor.charOffset = -1;
+      anchor.segment = -1;
+    }
+  }
+  if (resolvedHeading < 0 && entry->docHeading >= 0 && entry->docHeading < headings_.size()) {
+    resolvedHeading = entry->docHeading;
+  }
+  anchor.heading = resolvedHeading;
+  const bool restored = documentView_->restoreReadingPositionAnchor(anchor);
+  if (restored) {
+    documentScroll_ = documentView_->scrollValue();
+    lastDocumentScroll_ = documentScroll_;
+    updateActiveHeading();
+  }
+  return restored;
+}
+
+void MainWindow::recordCurrentReadingPosition() {
+  if (!settingsEnabled_ || !preferences_.rememberReadingPosition || documentPath_.isEmpty()) return;
+  int existingIndex = -1;
+  for (int i = 0; i < readingPositions_.size(); ++i) {
+    if (FileTreePanel::samePath(readingPositions_[i].path, documentPath_)) {
+      existingIndex = i;
+      break;
+    }
+  }
+  app_settings::ReadingPosition entry =
+      existingIndex >= 0 ? readingPositions_.at(existingIndex) : app_settings::ReadingPosition{};
+  const app_settings::ReadingPosition before = entry;
+  bool changed = false;
+  if (documentMode_) {
+    auto clearDocument = [&] {
+      entry.hasDocument = false;
+      entry.docHeading = -1;
+      entry.docHeadingStart = -1;
+      entry.docHeadingHash.clear();
+      entry.docSegment = -1;
+      entry.docSegmentFraction = 0.0;
+      entry.docCharOffset = -1;
+      entry.docRatio = -1.0;
+      // An explicit source top only overrides a saved document anchor.
+      if (entry.hasSource && entry.sourceOffset == 0 && entry.sourceRatio <= 0.0) {
+        entry.hasSource = false;
+        entry.sourceOffset = -1;
+        entry.sourceRatio = -1.0;
+      }
+    };
+    if (!documentView_ || documentView_->scrollValue() <= 0) {
+      clearDocument();
+    } else {
+      const auto anchor = documentView_->readingPositionAnchor();
+      if (anchor.atTop) {
+        clearDocument();
+      } else {
+        entry.hasDocument = true;
+        entry.docHeading = anchor.heading;
+        entry.docHeadingStart = anchor.headingStart;
+        entry.docHeadingHash =
+            (anchor.heading >= 0 && anchor.heading < headings_.size())
+                ? readingHeadingHash(headings_[anchor.heading].toObject().value(QStringLiteral("id")).toString())
+                : QString();
+        entry.docSegment = anchor.segment;
+        entry.docSegmentFraction = roundReadingFraction(anchor.segmentFraction);
+        entry.docCharOffset = anchor.charOffset;
+        entry.docRatio = anchor.ratio >= 0.0 ? roundReadingFraction(anchor.ratio) : -1.0;
+      }
+    }
+    changed = entry.hasDocument != before.hasDocument || entry.docHeading != before.docHeading ||
+              entry.docHeadingStart != before.docHeadingStart ||
+              entry.docHeadingHash != before.docHeadingHash || entry.docSegment != before.docSegment ||
+              entry.docCharOffset != before.docCharOffset ||
+              qAbs(entry.docSegmentFraction - before.docSegmentFraction) >= 0.001 ||
+              qAbs(entry.docRatio - before.docRatio) >= 0.001 ||
+              entry.hasSource != before.hasSource || entry.sourceOffset != before.sourceOffset ||
+              qAbs(entry.sourceRatio - before.sourceRatio) >= 0.001;
+  } else {
+    if (!sourceView_ || sourceView_->verticalScrollBar()->value() <= 0) {
+      if (sourceView_ && entry.hasDocument) {
+        entry.hasSource = true;
+        entry.sourceOffset = 0;
+        entry.sourceRatio = 0.0;
+      } else {
+        entry.hasSource = false;
+        entry.sourceOffset = -1;
+        entry.sourceRatio = -1.0;
+      }
+    } else {
+      QScrollBar* bar = sourceView_->verticalScrollBar();
+      entry.hasSource = true;
+      entry.sourceOffset = sourceView_->visibleTopOffset();
+      entry.sourceRatio = bar->maximum() > 0 ? roundReadingFraction(double(bar->value()) / bar->maximum()) : 0.0;
+    }
+    entry.sourceHeadingHash.clear();
+    entry.sourceHeadingStart = -1;
+    if (entry.sourceOffset > 0 && outlineSynced_) {
+      const auto it = std::upper_bound(sourceHeadingPositions_.cbegin(), sourceHeadingPositions_.cend(),
+                                       entry.sourceOffset);
+      if (it != sourceHeadingPositions_.cbegin()) {
+        const int heading = int(it - sourceHeadingPositions_.cbegin()) - 1;
+        entry.sourceHeadingStart = sourceHeadingPositions_.at(heading);
+        entry.sourceHeadingHash = readingHeadingHash(headings_.at(heading).toObject().value("id").toString());
+      }
+    }
+    changed = entry.hasSource != before.hasSource || entry.sourceOffset != before.sourceOffset ||
+              entry.sourceHeadingStart != before.sourceHeadingStart || entry.sourceHeadingHash != before.sourceHeadingHash ||
+              qAbs(entry.sourceRatio - before.sourceRatio) >= 0.001;
+  }
+  // Revisiting a saved position still promotes it in the capped history.
+  if (!changed && existingIndex <= 0) return;
+  if (!entry.hasAny()) {
+    if (existingIndex >= 0) {
+      readingPositions_.removeAt(existingIndex);
+      readingPositionsDirty_ = true;
+    }
+    return;
+  }
+  entry.path = documentPath_;
+  entry.updatedAt = QDateTime::currentMSecsSinceEpoch();
+  if (existingIndex >= 0) readingPositions_[existingIndex] = std::move(entry);
+  else readingPositions_.prepend(std::move(entry));
+  std::sort(readingPositions_.begin(), readingPositions_.end(),
+            [](const app_settings::ReadingPosition& a, const app_settings::ReadingPosition& b) {
+              return a.updatedAt > b.updatedAt;
+            });
+  if (readingPositions_.size() > app_settings::kMaxReadingPositions)
+    readingPositions_.resize(app_settings::kMaxReadingPositions);
+  readingPositionsDirty_ = true;
+}
+
+void MainWindow::flushReadingPositions() {
+  if (!settingsEnabled_ || !preferences_.rememberReadingPosition || !readingPositionsDirty_) return;
+  readingSaveTimer_.stop();
+  const auto settings = app_settings::open();
+  app_settings::saveReadingPositions(*settings, readingPositions_);
+  readingPositionsDirty_ = false;
+}
+
 void MainWindow::applyTextSize() {
   if (!textSizeStale_) return;
   // Nothing open: the next document is laid out at the new size anyway.
@@ -1627,6 +1991,7 @@ void MainWindow::applyTextSize() {
   lastDocumentScroll_ = documentView_->verticalScrollBar()->value();
   if (!documentMode_) documentScroll_ = documentView_->scrollValue();
   if (search_->isVisible()) refreshSearch(true);
+  else resumeSearch_.clear();
 }
 
 void MainWindow::saveWorkspace() {
@@ -1724,6 +2089,7 @@ bool MainWindow::eventFilter(QObject* watched,QEvent* event) {
     if (matchWindowShortcut(key) != shortcuts::Action::Count) {
       keyPressEvent(key);return true;
     }
+    if (handleFindShortcut(key, widget)) return true;
     // Esc in the rename field or inline math editor only cancels that edit.
     // A docked sidebar stays. An open link completion list takes Esc itself.
     if(key->key()==Qt::Key_Escape && key->modifiers()==Qt::NoModifier &&
@@ -1754,6 +2120,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
   if(settingsPage_&&action!=Action::Count&&action!=Action::Settings&&action!=Action::Save)closeSettings();
   // Any other window shortcut closes the backlinks card first.
   if(action!=Action::Count&&action!=Action::Backlinks&&backlinksPopup_->isVisible())backlinksPopup_->dismiss();
+  if(action!=Action::Count&&statsPopup_&&statsPopup_->isVisible())statsPopup_->dismiss();
   if(event->key()==Qt::Key_Escape&&event->modifiers()==Qt::NoModifier){if(compositionActive())return;if(search_->isVisible())closeSearch();else if(sideFloating_&&side_->isVisible())setSidebarVisible(false,false);else QMainWindow::keyPressEvent(event);return;}
   switch(action) {
     case Action::Open: chooseFile(); return;
@@ -1776,6 +2143,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Forward: navigateHistory(1); return;
     default: break;
   }
+  if (handleFindShortcut(event, focusWidget())) return;
   QMainWindow::keyPressEvent(event);
 }
 
@@ -1803,6 +2171,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
   }
   saveWorkspace();
+  recordCurrentReadingPosition();
+  flushReadingPositions();
   discardFreshFiles(false);
   event->accept();
 }

@@ -139,9 +139,16 @@ def main() -> int:
     parser.add_argument("--source", action="store_true", help="open in source mode")
     parser.add_argument("--settle", type=float, default=5.0)
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--warmup", type=int, default=0,
+                        help="number of isolated small-document launches before measurement")
     args = parser.parse_args()
 
     app = args.app.resolve()
+    for i in range(args.warmup):
+        warm = measure_one(app, (args.docs / "small.md").resolve(), args.source, args.settle, args.timeout)
+        print(f"{args.label} warmup {i + 1}: {json.dumps(warm)}", flush=True)
+        if not warm["settled"]:
+            raise RuntimeError("warmup did not settle before timeout")
     results = {"label": args.label, "platform": args.platform, "source_mode": args.source, "docs": {}}
     for name in DOCS:
         doc = (args.docs / f"{name}.md").resolve()

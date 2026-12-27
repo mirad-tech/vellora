@@ -95,6 +95,8 @@ struct Preferences {
   bool autoHideToolbar = false;
   LanguageChoice language = LanguageChoice::System;
   bool restoreLastFile = false;
+  // Remember per-file reading positions across sessions (document and source separately).
+  bool rememberReadingPosition = true;
   bool checkUpdatesAtStartup = false;
   // Download http(s) images a document names. Off: nothing is requested.
   bool showNetworkImages = false;
@@ -128,7 +130,9 @@ struct Preferences {
   bool operator==(const Preferences& other) const {
     return theme == other.theme && textSize == other.textSize && readingWidth == other.readingWidth &&
            autoHideToolbar == other.autoHideToolbar && language == other.language &&
-           restoreLastFile == other.restoreLastFile && checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
+           restoreLastFile == other.restoreLastFile &&
+           rememberReadingPosition == other.rememberReadingPosition &&
+           checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
            showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
            defaultView == other.defaultView && openTarget == other.openTarget && moveToTrash == other.moveToTrash &&
@@ -164,6 +168,38 @@ void saveOpenTabs(QSettings& settings, const QVector<OpenTab>& tabs);
 // The view the last document was in (DefaultView::Remember): true = source.
 bool loadLastViewSource(const QSettings& settings);
 void saveLastViewSource(QSettings& settings, bool source);
+
+// Maximum number of recently read files whose positions are kept.
+inline constexpr int kMaxReadingPositions = 100;
+
+// Per-file reading anchors without storing document body text. Document mode
+// and source mode are tracked independently; relative paths follow portable
+// mode via saveFolder()/loadFile().
+struct ReadingPosition {
+  QString path;
+  bool hasDocument = false;
+  int docHeading = -1;
+  QString docHeadingHash;      // Non-reversible SHA-256 prefix of heading id
+  int docHeadingStart = -1;    // Old heading position, in rendered UTF-16 units
+  int docSegment = -1;
+  qreal docSegmentFraction = 0.0;
+  int docCharOffset = -1;      // Visible top-line UTF-16 offset in DocumentView
+  qreal docRatio = -1.0;       // Fallback overall scroll ratio [0, 1]
+
+  bool hasSource = false;
+  int sourceOffset = -1;       // Visible top-line UTF-16 offset in SourceView
+  QString sourceHeadingHash;
+  int sourceHeadingStart = -1; // Normalized-LF source offset, independent of the rendered view
+  qreal sourceRatio = -1.0;    // Fallback overall scroll ratio [0, 1]
+
+  qint64 updatedAt = 0;        // UTC msecs since epoch for LRU eviction
+
+  bool hasAny() const { return hasDocument || hasSource; }
+};
+
+QVector<ReadingPosition> loadReadingPositions(QSettings& settings);
+void saveReadingPositions(QSettings& settings, QVector<ReadingPosition> positions);
+void clearReadingPositions(QSettings& settings);
 
 // The last completed update check that confirmed `currentVersion` is up to
 // date. Stored as UTC ISO-8601 under updates/lastCheckedAt along with

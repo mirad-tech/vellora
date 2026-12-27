@@ -791,6 +791,14 @@ Move anyway?</translation>
         <translation>Report Issue</translation>
     </message>
     <message>
+        <source>分别保存源码和文档模式的阅读位置，关闭后停止读写并清除历史。</source>
+        <translation>Save reading positions separately for document and source modes. Turning this off stops reading and writing positions and clears saved history.</translation>
+    </message>
+    <message>
+        <source>记住阅读位置</source>
+        <translation>Remember reading position</translation>
+    </message>
+    <message>
         <source>阅读宽度</source>
         <translation>Reading width</translation>
     </message>
@@ -1216,6 +1224,10 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Copy Link</translation>
     </message>
     <message>
+        <source>复制 LaTeX</source>
+        <translation>Copy LaTeX</translation>
+    </message>
+    <message>
         <source>公式</source>
         <translation>Math</translation>
     </message>
@@ -1362,6 +1374,14 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>已导出到 %1</source>
         <translation>Exported to %1</translation>
+    </message>
+    <message>
+        <source>点击打开所在文件夹</source>
+        <translation>Click to open containing folder</translation>
+    </message>
+    <message>
+        <source>找不到导出文件夹：%1</source>
+        <translation>Couldn't find the export folder: %1</translation>
     </message>
     <message numerus="yes">
         <source>已导出到 %1（%n 张图片未导出）</source>
@@ -1775,6 +1795,57 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>全部展开</source>
         <translation>Expand All</translation>
+    </message>
+    <message>
+        <source>文档统计</source>
+        <translation>Document Statistics</translation>
+    </message>
+    <message>
+        <source>中文字数</source>
+        <translation>CJK characters</translation>
+    </message>
+    <message>
+        <source>英文单词</source>
+        <translation>English words</translation>
+    </message>
+    <message>
+        <source>预计阅读</source>
+        <translation>Reading time</translation>
+    </message>
+    <message>
+        <source>标题数量</source>
+        <translation>Headings</translation>
+    </message>
+    <message>
+        <source>任务进度</source>
+        <translation>Tasks</translation>
+    </message>
+    <message>
+        <source>文件大小</source>
+        <translation>File size</translation>
+    </message>
+    <message>
+        <source>选区统计</source>
+        <translation>Selection Statistics</translation>
+    </message>
+    <message>
+        <source>字符数</source>
+        <translation>Characters</translation>
+    </message>
+    <message>
+        <source>0 分钟</source>
+        <translation>0 min</translation>
+    </message>
+    <message>
+        <source>不足 1 分钟</source>
+        <translation>&lt; 1 min</translation>
+    </message>
+    <message numerus="yes">
+        <source>约 %n 分钟</source>
+        <translation>
+            <numerusform>~%n min</numerusform>
+            <numerusform>~%n min</numerusform>
+        </translation>
     </message>
 </context>
 </TS>

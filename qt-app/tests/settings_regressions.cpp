@@ -20,6 +20,7 @@
 #include "app_update.h"
 #include "update_check.h"
 #include "whats_new.h"
+#include "wiki_index.h"
 
 using app_settings::LanguageChoice;
 using app_settings::Preferences;
@@ -39,6 +40,20 @@ struct RunningNotesVersion {
   RunningNotesVersion() { QCoreApplication::setApplicationVersion(whats_new::entries().first().version); }
   ~RunningNotesVersion() { QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0")); }
 };
+
+QByteArray buildLongMarkdown(int sections, const QByteArray& marker = QByteArray()) {
+  QByteArray text;
+  for (int s = 1; s <= sections; ++s) {
+    text += "# Section " + QByteArray::number(s) + "\n\n";
+    for (int p = 0; p < 5; ++p) {
+      text += "Section " + QByteArray::number(s) + " paragraph " + QByteArray::number(p) +
+              " holds enough words to wrap across multiple lines at narrow and wide windows alike.";
+      if (!marker.isEmpty()) text += " " + marker;
+      text += "\n\n";
+    }
+  }
+  return text;
+}
 }  // namespace
 
 class SettingsRegressions : public QObject {
@@ -3266,6 +3281,677 @@ class SettingsRegressions : public QObject {
     QTest::keyClick(view, Qt::Key_Home, Qt::ControlModifier);
     QCOMPARE(bar->value(), 0);
     verifyTopUnobstructed();
+  }
+
+  // -------------------------------------------------------------- reading positions
+
+  void readingPositionDefaultsOnAndRestoresAcrossCloseAndWindows() {
+    QVERIFY(Preferences().rememberReadingPosition);
+    const QByteArray marker("UNIQUE_BODY_MARKER_42");
+    const QString docA = files_.filePath(QStringLiteral("rp_a.md"));
+    const QString docB = files_.filePath(QStringLiteral("rp_b.md"));
+    write(docA, buildLongMarkdown(12, marker));
+    write(docB, buildLongMarkdown(4));
+
+    int savedOffset = -1;
+    int savedHeading = -1;
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(docA);
+      waitIdle(w1);
+      auto* view = w1.currentDocumentView();
+      auto* bar = view->verticalScrollBar();
+      QVERIFY(bar->maximum() > 200);
+      bar->setValue(bar->maximum() / 2);
+      QCoreApplication::processEvents();
+      const auto anchor = view->readingPositionAnchor();
+      QVERIFY(!anchor.atTop);
+      QVERIFY(anchor.charOffset > 0);
+      savedOffset = anchor.charOffset;
+      savedHeading = anchor.heading;
+
+      // Switch to another file and back: docA restores without dirtying draft.
+      w1.openPath(docB);
+      waitIdle(w1);
+      QCOMPARE(w1.currentDocumentView()->scrollValue(), 0);
+      w1.openPath(docA);
+      waitIdle(w1);
+      QVERIFY(w1.currentDocumentView()->scrollValue() > 0);
+      QVERIFY(!w1.tabDirty(0));
+      QVERIFY(qAbs(w1.currentDocumentView()->readingPositionAnchor().charOffset - savedOffset) <= 120);
+      w1.close();
+    }
+
+    {
+      QSettings settings;
+      QVERIFY(!settings.contains(QStringLiteral("reading/rememberPosition")));
+      QVERIFY(settings.value(QStringLiteral("readingPositions/size")).toInt() >= 1);
+      for (const QString& key : settings.allKeys()) {
+        QVERIFY2(!key.contains(QString::fromLatin1(marker)), qPrintable(key));
+        QVERIFY2(!settings.value(key).toString().contains(QString::fromLatin1(marker)),
+                 qPrintable(key));
+      }
+    }
+
+    // Cross-window restore (new MainWindow instance reading isolated settings).
+    MainWindow w2;
+    w2.restoreWorkspace();
+    w2.resize(900, 700);
+    w2.show();
+    w2.openPath(docA);
+    waitIdle(w2);
+    auto* view2 = w2.currentDocumentView();
+    QVERIFY(view2->scrollValue() > 0);
+    QVERIFY(!w2.tabDirty(0));
+    const auto restored = view2->readingPositionAnchor();
+    QVERIFY(qAbs(restored.charOffset - savedOffset) <= 120);
+    QCOMPARE(restored.heading, savedHeading);
+    w2.close();
+  }
+
+  void readingPositionSeparatesModesAndAdaptsToFontAndWidth() {
+    const QString path = files_.filePath(QStringLiteral("rp_modes.md"));
+    write(path, buildLongMarkdown(16));
+
+    int docOffset = -1;
+    int srcOffset = -1;
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(path);
+      waitIdle(w1);
+      auto* docView = w1.currentDocumentView();
+      auto* docBar = docView->verticalScrollBar();
+      QVERIFY(docBar->maximum() > 300);
+      docBar->setValue(qRound(docBar->maximum() * 0.28));
+      QCoreApplication::processEvents();
+      docOffset = docView->readingPositionAnchor().charOffset;
+      QVERIFY(docOffset > 0);
+
+      w1.showSourceMode();
+      waitIdle(w1);
+      QTest::qWait(50);
+      auto* srcView = w1.currentSourceView();
+      auto* srcBar = srcView->verticalScrollBar();
+      QVERIFY(srcBar->maximum() > 20);
+      srcBar->setValue(qRound(srcBar->maximum() * 0.78));
+      QCoreApplication::processEvents();
+      srcOffset = srcView->visibleTopOffset();
+      QVERIFY(srcOffset > docOffset);
+      QVERIFY(!w1.tabDirty(0));
+      w1.close();
+    }
+
+    // Reopen with larger font and wider window: both modes restore independently.
+    MainWindow w2;
+    w2.restoreWorkspace();
+    Preferences prefs = w2.preferences();
+    prefs.textSize = TextSize::Larger;
+    w2.setPreferences(prefs);
+    w2.resize(1120, 760);
+    w2.show();
+    w2.openPath(path);
+    waitIdle(w2);
+    auto* docView2 = w2.currentDocumentView();
+    QVERIFY(docView2->scrollValue() > 0);
+    QVERIFY(qAbs(docView2->readingPositionAnchor().charOffset - docOffset) <= 120);
+    QVERIFY(!w2.tabDirty(0));
+
+    w2.showSourceMode();
+    waitIdle(w2);
+    auto* srcView2 = w2.currentSourceView();
+    QTRY_VERIFY_WITH_TIMEOUT(qAbs(srcView2->visibleTopOffset() - srcOffset) <= 160, 3000);
+    QVERIFY(srcView2->visibleTopOffset() > docOffset);
+    QVERIFY(!w2.tabDirty(0));
+    w2.close();
+
+    // A source-first open must not reset the independent document anchor.
+    MainWindow w3;
+    w3.restoreWorkspace();
+    w3.resize(1120, 760);
+    w3.show();
+    w3.openPath(path, true);
+    waitIdle(w3);
+    QTRY_VERIFY(qAbs(w3.currentSourceView()->visibleTopOffset() - srcOffset) <= 160);
+    w3.findChild<Toolbar*>()->modeSwitch()->setCurrent(0);
+    waitIdle(w3);
+    QVERIFY(w3.currentDocumentView()->isVisible());
+    QVERIFY(qAbs(w3.currentDocumentView()->readingPositionAnchor().charOffset - docOffset) <= 180);
+    w3.close();
+  }
+
+  void readingPositionFollowsMovedSectionsInBothModes() {
+    const QString path = files_.filePath(QStringLiteral("rp_moved_sections.md"));
+    const QByteArray original = buildLongMarkdown(100);
+    const QByteArray prefix = buildLongMarkdown(20).replace("Section", "Inserted");
+    const QString docText = QStringLiteral("Section 58 paragraph 2");
+    const QString srcText = QStringLiteral("Section 71 paragraph 3");
+    bool firstOpen = true;
+    // An insertion, removal and a preface that changes no heading ordinals.
+    for (const QByteArray& extra : {QByteArray(), prefix, QByteArray(), QByteArray("New preface.\n\n")}) {
+      write(path, extra + original);
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.openPath(path);
+      waitIdle(w);
+      auto* doc = w.currentDocumentView();
+      const auto paragraph = doc->document()->find(docText);
+      QVERIFY(!paragraph.isNull());
+      if (firstOpen) {
+        const auto rect = doc->document()->documentLayout()->blockBoundingRect(paragraph.block());
+        doc->setScrollValue(qRound(rect.top()) + 40);
+      }
+      const auto anchor = doc->readingPositionAnchor();
+      QVERIFY(doc->document()->findBlock(anchor.charOffset).text().startsWith(docText));
+      w.showSourceMode();
+      waitIdle(w);
+      auto* src = w.currentSourceView();
+      const auto sourceLine = src->document()->find(srcText);
+      QVERIFY(!sourceLine.isNull());
+      if (firstOpen) src->restoreReadingOffset(sourceLine.block().position());
+      QTRY_COMPARE(src->visibleTopOffset(), sourceLine.block().position());
+      QVERIFY(!w.tabDirty(0));
+      QVERIFY(w.close());
+      firstOpen = false;
+    }
+  }
+
+  void readingPositionLinkJumpTakesPrecedence() {
+    const QString folder = files_.filePath(QStringLiteral("rp_wiki"));
+    QVERIFY(QDir().mkpath(folder));
+    const QString indexPath = QDir(folder).filePath(QStringLiteral("index.md"));
+    const QString targetPath = QDir(folder).filePath(QStringLiteral("target.md"));
+    write(indexPath, "Go to [[target#Section 2]].\n");
+    write(targetPath, buildLongMarkdown(12));
+
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(targetPath);
+      waitIdle(w1);
+      auto* bar = w1.currentDocumentView()->verticalScrollBar();
+      bar->setValue(qRound(bar->maximum() * 0.85));
+      QCoreApplication::processEvents();
+      QVERIFY(w1.currentDocumentView()->currentHeadingIndex() >= 7);
+      w1.close();
+    }
+
+    MainWindow w2;
+    w2.restoreWorkspace();
+    w2.resize(900, 700);
+    w2.show();
+    w2.openFolder(folder);
+    QTRY_VERIFY_WITH_TIMEOUT(w2.wikiIndex() && w2.wikiIndex()->ready(), 5000);
+    w2.openPath(indexPath);
+    waitIdle(w2);
+    emit w2.currentDocumentView()->linkActivated(QStringLiteral("vellora-wikilink:target#Section 2"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        FileTreePanel::samePath(w2.documentPath(), targetPath) && !w2.isAsyncBusy() && !w2.hasPendingWikiReveal(),
+        5000);
+    QTest::qWait(350);
+    QVERIFY(w2.currentDocumentView()->currentHeadingIndex() <= 3);
+    w2.close();
+  }
+
+  void readingPositionDisableStopsReadWriteAndClearsHistory() {
+    const QString path = files_.filePath(QStringLiteral("rp_disable.md"));
+    write(path, buildLongMarkdown(12));
+
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(path);
+      waitIdle(w1);
+      auto* bar = w1.currentDocumentView()->verticalScrollBar();
+      bar->setValue(bar->maximum() / 2);
+      QCoreApplication::processEvents();
+      w1.close();
+    }
+
+    {
+      QSettings settings;
+      QVERIFY(settings.value(QStringLiteral("readingPositions/size")).toInt() >= 1);
+    }
+
+    {
+      MainWindow w2;
+      w2.restoreWorkspace();
+      w2.resize(900, 700);
+      w2.show();
+      w2.openSettings();
+      SettingsPage* page = w2.settingsPage();
+      QVERIFY(page);
+      page->setCurrentCategory(SettingsPage::Interface);
+      auto* toggle = page->findChild<ToggleSwitch*>(QStringLiteral("rememberReadingPositionToggle"));
+      QVERIFY(toggle);
+      QVERIFY(toggle->isChecked());
+      toggle->click();
+      QVERIFY(!toggle->isChecked());
+      QVERIFY(!w2.preferences().rememberReadingPosition);
+      w2.closeSettings();
+
+      QSettings settings;
+      QVERIFY(settings.contains(QStringLiteral("reading/rememberPosition")));
+      QVERIFY(!settings.value(QStringLiteral("reading/rememberPosition")).toBool());
+      for (const QString& key : settings.allKeys()) {
+        QVERIFY2(!key.startsWith(QStringLiteral("readingPositions/")), qPrintable(key));
+      }
+
+      w2.openPath(path);
+      waitIdle(w2);
+      QCOMPARE(w2.currentDocumentView()->scrollValue(), 0);
+      auto* bar = w2.currentDocumentView()->verticalScrollBar();
+      bar->setValue(bar->maximum() / 2);
+      QCoreApplication::processEvents();
+      w2.close();
+    }
+
+    {
+      QSettings settings;
+      for (const QString& key : settings.allKeys()) {
+        QVERIFY2(!key.startsWith(QStringLiteral("readingPositions/")), qPrintable(key));
+      }
+    }
+
+    MainWindow w3;
+    w3.restoreWorkspace();
+    w3.resize(900, 700);
+    w3.show();
+    w3.openPath(path);
+    waitIdle(w3);
+    QCOMPARE(w3.currentDocumentView()->scrollValue(), 0);
+    w3.close();
+  }
+
+  void readingPositionCapsHistoryAtHundredFiles() {
+    QVector<app_settings::ReadingPosition> entries;
+    entries.reserve(120);
+    for (int i = 0; i < 120; ++i) {
+      app_settings::ReadingPosition entry;
+      entry.path = files_.filePath(QStringLiteral("cap_%1.md").arg(i));
+      entry.hasDocument = true;
+      entry.docSegment = i;
+      entry.docSegmentFraction = 0.5;
+      entry.docRatio = 0.5;
+      entry.updatedAt = 1000 + i;
+      entries.append(entry);
+    }
+    QSettings settings;
+    app_settings::saveReadingPositions(settings, entries);
+    const auto loaded = app_settings::loadReadingPositions(settings);
+    QCOMPARE(loaded.size(), app_settings::kMaxReadingPositions);
+    QVERIFY(loaded.first().path.endsWith(QStringLiteral("cap_119.md")));
+    QVERIFY(loaded.last().path.endsWith(QStringLiteral("cap_20.md")));
+    for (const auto& entry : loaded) {
+      QVERIFY(entry.docSegment >= 20);
+    }
+  }
+
+  void readingPositionMultiTabAndRestartRestore() {
+    const QString tabA = files_.filePath(QStringLiteral("rp_tab_a.md"));
+    const QString tabB = files_.filePath(QStringLiteral("rp_tab_b.md"));
+    write(tabA, buildLongMarkdown(12));
+    write(tabB, buildLongMarkdown(12));
+
+    int offsetA = -1;
+    int offsetB = -1;
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      Preferences prefs = w1.preferences();
+      prefs.restoreLastFile = true;
+      w1.setPreferences(prefs);
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(tabA);
+      waitIdle(w1);
+      auto* barA = w1.currentDocumentView()->verticalScrollBar();
+      barA->setValue(qRound(barA->maximum() * 0.35));
+      QCoreApplication::processEvents();
+      offsetA = w1.currentDocumentView()->readingPositionAnchor().charOffset;
+      QVERIFY(offsetA > 0);
+
+      w1.openPathInNewTab(tabB);
+      waitIdle(w1);
+      auto* barB = w1.currentDocumentView()->verticalScrollBar();
+      barB->setValue(qRound(barB->maximum() * 0.70));
+      QCoreApplication::processEvents();
+      offsetB = w1.currentDocumentView()->readingPositionAnchor().charOffset;
+      QVERIFY(offsetB > offsetA);
+
+      w1.activateTab(0);
+      QCoreApplication::processEvents();
+      w1.close();
+    }
+
+    // Returning to A without scrolling makes it the most recently read file.
+    QSettings settings;
+    const auto history = app_settings::loadReadingPositions(settings);
+    QVERIFY(history.size() >= 2);
+    QVERIFY(FileTreePanel::samePath(history.first().path, tabA));
+
+    MainWindow w2;
+    w2.restoreWorkspace();
+    w2.resize(900, 700);
+    w2.show();
+    QVERIFY(w2.openLastFile());
+    QTRY_COMPARE_WITH_TIMEOUT(w2.tabCount(), 2, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(FileTreePanel::samePath(w2.documentPath(), tabA) && !w2.isAsyncBusy(), 5000);
+    QVERIFY(!w2.tabDirty(0));
+    QVERIFY(!w2.tabDirty(1));
+    QVERIFY(qAbs(w2.currentDocumentView()->readingPositionAnchor().charOffset - offsetA) <= 120);
+
+    w2.activateTab(1);
+    QCoreApplication::processEvents();
+    QVERIFY(FileTreePanel::samePath(w2.documentPath(), tabB));
+    QVERIFY(qAbs(w2.currentDocumentView()->readingPositionAnchor().charOffset - offsetB) <= 120);
+    w2.close();
+  }
+
+  void readingPositionSourceSoftWrapRepeatedRestoreIsStable() {
+    QByteArray longWrapped;
+    for (int i = 0; i < 40; ++i) {
+      longWrapped += "Paragraph " + QByteArray::number(i) + " ";
+      longWrapped += QByteArray("soft wrapping prose repeats across many visual lines without hard breaks ").repeated(7);
+      longWrapped += "\n\n";
+    }
+    const QString text = QString::fromUtf8(longWrapped);
+    const QString path = files_.filePath(QStringLiteral("rp_softwrap.md"));
+    write(path, longWrapped);
+
+    // Standalone SourceView: inverse/idempotent round-trip, no cursor or focus side effects,
+    // and stability across width/font-size changes.
+    {
+      QWidget host;
+      auto* layout = new QVBoxLayout(&host);
+      auto* focusHolder = new QLineEdit(&host);
+      auto* src = new SourceView(&host);
+      layout->addWidget(focusHolder);
+      layout->addWidget(src);
+      host.resize(840, 680);
+      host.show();
+      src->setMarkdown(text);
+      QCoreApplication::processEvents();
+
+      QScrollBar* bar = src->verticalScrollBar();
+      QVERIFY(bar->maximum() > 40);
+      const QTextBlock sampleBlock = src->document()->findBlockByNumber(16);
+      QVERIFY(sampleBlock.isValid());
+      // Move inside a soft-wrapped block (not at its first line).
+      if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(src->document()->documentLayout())) {
+        for (QTextBlock b = src->document()->begin(); b.isValid(); b = b.next()) {
+          plain->ensureBlockLayout(b);
+          if (b == sampleBlock) break;
+        }
+      }
+      QVERIFY(sampleBlock.layout()->lineCount() >= 3);
+      const int targetLine = sampleBlock.firstLineNumber() + 2;
+      bar->setValue(targetLine);
+      QCoreApplication::processEvents();
+
+      const int savedOffset = src->visibleTopOffset();
+      const int savedBarValue = bar->value();
+      QVERIFY(savedOffset > sampleBlock.position());
+      QCOMPARE(savedBarValue, targetLine);
+
+      for (int repeat = 0; repeat < 5; ++repeat) {
+        src->setMarkdown(text);
+        QTextCursor kept(src->document());
+        kept.setPosition(17);
+        kept.setPosition(29, QTextCursor::KeepAnchor);
+        src->setTextCursor(kept);
+        focusHolder->setFocus();
+        QCoreApplication::processEvents();
+        QWidget* const focusedBefore = QApplication::focusWidget();
+
+        src->restoreReadingOffset(savedOffset);
+        QCOMPARE(src->visibleTopOffset(), savedOffset);
+        QCOMPARE(bar->value(), savedBarValue);
+        QCOMPARE(src->textCursor().anchor(), 17);
+        QCOMPARE(src->textCursor().position(), 29);
+        QCOMPARE(QApplication::focusWidget(), focusedBefore);
+        QVERIFY(!src->hasFocus());
+      }
+
+      // Change width and font scale: restored visual line still contains savedOffset,
+      // and subsequent save/restore cycles remain strictly idempotent.
+      theme::setTextScale(1.25);
+      src->applyTextSize();
+      host.resize(620, 680);
+      QCoreApplication::processEvents();
+      src->restoreReadingOffset(savedOffset);
+      const int scaledOffset = src->visibleTopOffset();
+      const int scaledBarValue = bar->value();
+      const QTextBlock scaledBlock = src->document()->findBlock(savedOffset);
+      const QTextLine scaledLine = scaledBlock.layout()->lineForTextPosition(savedOffset - scaledBlock.position());
+      QVERIFY(scaledLine.isValid());
+      QCOMPARE(scaledOffset, scaledBlock.position() + scaledLine.textStart());
+      src->restoreReadingOffset(scaledOffset);
+      QCOMPARE(src->visibleTopOffset(), scaledOffset);
+      QCOMPARE(bar->value(), scaledBarValue);
+      theme::setTextScale(1.0);
+    }
+
+    // Repeated fresh-window reopen cycles must never drift upward by a visual line.
+    int initialOffset = -1;
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(path, true);
+      waitIdle(w1);
+      auto* src = w1.currentSourceView();
+      auto* bar = src->verticalScrollBar();
+      QVERIFY(bar->maximum() > 50);
+      bar->setValue(bar->maximum() / 2);
+      QCoreApplication::processEvents();
+      const QTextBlock topBlock = src->document()->findBlockByLineNumber(bar->value());
+      QVERIFY(topBlock.isValid());
+      initialOffset = src->visibleTopOffset();
+      if (bar->value() == topBlock.firstLineNumber()) {
+        bar->setValue(bar->value() + 1);
+        QCoreApplication::processEvents();
+        initialOffset = src->visibleTopOffset();
+      }
+      QVERIFY(initialOffset > 0);
+      QVERIFY(!w1.tabDirty(0));
+      w1.close();
+    }
+
+    for (int cycle = 0; cycle < 4; ++cycle) {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.openPath(path, true);
+      waitIdle(w);
+      auto* src = w.currentSourceView();
+      QTRY_COMPARE_WITH_TIMEOUT(src->visibleTopOffset(), initialOffset, 3000);
+      QVERIFY(!w.tabDirty(0));
+      w.close();
+
+      QSettings settings;
+      const auto entries = app_settings::loadReadingPositions(settings);
+      QCOMPARE(entries.size(), 1);
+      QVERIFY(entries.first().hasSource);
+      QCOMPARE(entries.first().sourceOffset, initialOffset);
+    }
+  }
+
+  void readingPositionDistinguishesExplicitSourceTopFromUnvisited() {
+    const QString docOnlyTop = files_.filePath(QStringLiteral("rp_doc_only_top.md"));
+    const QString srcOnlyTop = files_.filePath(QStringLiteral("rp_src_only_top.md"));
+    const QString unvisitedSrc = files_.filePath(QStringLiteral("rp_unvisited_src.md"));
+    const QString explicitSrcTop = files_.filePath(QStringLiteral("rp_explicit_src_top.md"));
+    const QByteArray body = buildLongMarkdown(16);
+    write(docOnlyTop, body);
+    write(srcOnlyTop, body);
+    write(unvisitedSrc, body);
+    write(explicitSrcTop, body);
+
+    // Opening at top (document-only or source-only) must not write history.
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.openPath(docOnlyTop);
+      waitIdle(w);
+      QCOMPARE(w.currentDocumentView()->scrollValue(), 0);
+      w.close();
+    }
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.openPath(srcOnlyTop, true);
+      waitIdle(w);
+      QCOMPARE(w.currentSourceView()->verticalScrollBar()->value(), 0);
+      w.close();
+    }
+    {
+      QSettings settings;
+      QVERIFY(app_settings::loadReadingPositions(settings).isEmpty());
+    }
+
+    // Never-visited source maps from the saved 60% document position.
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(unvisitedSrc);
+      waitIdle(w1);
+      auto* docBar = w1.currentDocumentView()->verticalScrollBar();
+      QVERIFY(docBar->maximum() > 200);
+      docBar->setValue(qRound(docBar->maximum() * 0.60));
+      QCoreApplication::processEvents();
+      w1.close();
+    }
+    {
+      QSettings settings;
+      const auto entries = app_settings::loadReadingPositions(settings);
+      QCOMPARE(entries.size(), 1);
+      QVERIFY(entries.first().hasDocument);
+      QVERIFY(!entries.first().hasSource);
+    }
+    {
+      MainWindow w2;
+      w2.restoreWorkspace();
+      w2.resize(900, 700);
+      w2.show();
+      w2.openPath(unvisitedSrc);
+      waitIdle(w2);
+      QVERIFY(w2.currentDocumentView()->scrollValue() > 0);
+      w2.showSourceMode();
+      waitIdle(w2);
+      QTRY_VERIFY_WITH_TIMEOUT(w2.currentSourceView()->verticalScrollBar()->value() > 0, 3000);
+      w2.close();
+    }
+
+    // Explicit source top after viewing document at 60% must persist across restart.
+    int savedDocOffset = -1;
+    {
+      MainWindow w1;
+      w1.restoreWorkspace();
+      w1.resize(900, 700);
+      w1.show();
+      w1.openPath(explicitSrcTop);
+      waitIdle(w1);
+      auto* docBar = w1.currentDocumentView()->verticalScrollBar();
+      QVERIFY(docBar->maximum() > 200);
+      docBar->setValue(qRound(docBar->maximum() * 0.60));
+      QCoreApplication::processEvents();
+      savedDocOffset = w1.currentDocumentView()->readingPositionAnchor().charOffset;
+      QVERIFY(savedDocOffset > 0);
+
+      w1.showSourceMode();
+      waitIdle(w1);
+      QTRY_VERIFY_WITH_TIMEOUT(w1.currentSourceView()->verticalScrollBar()->value() > 0, 3000);
+      w1.currentSourceView()->verticalScrollBar()->setValue(0);
+      QCoreApplication::processEvents();
+      QCOMPARE(w1.currentSourceView()->visibleTopOffset(), 0);
+      w1.close();
+    }
+    {
+      QSettings settings;
+      const auto entries = app_settings::loadReadingPositions(settings);
+      bool found = false;
+      for (const auto& entry : entries) {
+        if (FileTreePanel::samePath(entry.path, explicitSrcTop)) {
+          found = true;
+          QVERIFY(entry.hasDocument);
+          QVERIFY(entry.hasSource);
+          QCOMPARE(entry.sourceOffset, 0);
+          QCOMPARE(entry.sourceRatio, 0.0);
+        }
+      }
+      QVERIFY(found);
+    }
+    {
+      MainWindow w2;
+      w2.restoreWorkspace();
+      w2.resize(900, 700);
+      w2.show();
+      w2.openPath(explicitSrcTop);
+      waitIdle(w2);
+      QVERIFY(w2.currentDocumentView()->scrollValue() > 0);
+      QVERIFY(qAbs(w2.currentDocumentView()->readingPositionAnchor().charOffset - savedDocOffset) <= 120);
+
+      w2.showSourceMode();
+      waitIdle(w2);
+      QTest::qWait(50);
+      QCOMPARE(w2.currentSourceView()->verticalScrollBar()->value(), 0);
+      QCOMPARE(w2.currentSourceView()->visibleTopOffset(), 0);
+      w2.close();
+    }
+    {
+      QSettings settings;
+      const auto entries = app_settings::loadReadingPositions(settings);
+      bool found = false;
+      for (const auto& entry : entries) {
+        if (FileTreePanel::samePath(entry.path, explicitSrcTop)) {
+          found = true;
+          QVERIFY(entry.hasDocument);
+          QVERIFY(entry.hasSource);
+          QCOMPARE(entry.sourceOffset, 0);
+          QCOMPARE(entry.sourceRatio, 0.0);
+        }
+      }
+      QVERIFY(found);
+    }
+
+    // Returning document mode to top clears the now-empty entry.
+    {
+      MainWindow w3;
+      w3.restoreWorkspace();
+      w3.resize(900, 700);
+      w3.show();
+      w3.openPath(explicitSrcTop);
+      waitIdle(w3);
+      w3.currentDocumentView()->verticalScrollBar()->setValue(0);
+      QCoreApplication::processEvents();
+      w3.close();
+    }
+    {
+      QSettings settings;
+      for (const auto& entry : app_settings::loadReadingPositions(settings)) {
+        QVERIFY(!FileTreePanel::samePath(entry.path, explicitSrcTop));
+      }
+    }
   }
 
 };

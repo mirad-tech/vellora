@@ -8,6 +8,7 @@
 #include <QStandardPaths>
 #include <memory>
 #include <algorithm>
+#include <utility>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -1170,9 +1171,14 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
   auto* identity = identity_ = new QWidget(this);
 
   nameLabel_ = new QLabel(QStringLiteral("Vellora"), identity);
+  nameLabel_->setObjectName(QStringLiteral("documentNameLabel"));
   nameLabel_->setTextFormat(Qt::PlainText);
+  nameLabel_->installEventFilter(this);
   statusLabel_ = new QLabel(ui::tr("未打开文件"), identity);
+  statusLabel_->setObjectName(QStringLiteral("documentStatusLabel"));
   statusLabel_->setTextFormat(Qt::PlainText);
+  statusLabel_->setAttribute(Qt::WA_Hover, true);
+  statusLabel_->installEventFilter(this);
   // How many links in the folder point at this note; a click lists them.
   backlinksButton_ = new QToolButton(identity);
   backlinksButton_->setObjectName(QStringLiteral("backlinkCount"));
@@ -1310,6 +1316,7 @@ void Toolbar::layoutControls() {
   const int countButtonWidth =
       backlinkCount_ > 0 ? backlinksButton_->fontMetrics().horizontalAdvance(backlinksButton_->text()) + 8 : 0;
   QString status;
+  const QString nameText = documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_;
   const auto place = [&](bool counted) {
     status = counted ? documentStatus_ + QStringLiteral(" ·") : documentStatus_;
     const int countWidth = counted ? countButtonWidth : 0;
@@ -1318,13 +1325,15 @@ void Toolbar::layoutControls() {
     if (narrow) {
       const int statusWidth = qMax(0, qMin(identity_->width() * 45 / 100, statusText + 6 + countWidth));
       const int nameWidth = qMax(0, qMin(identity_->width() - statusWidth - 8,
-                                         nameLabel_->fontMetrics().horizontalAdvance(documentName_) + 6));
+                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + 6));
       nameLabel_->setGeometry(0, 0, nameWidth, 22);
       statusLabel_->setGeometry(nameWidth + 8, 0, qMax(0, statusWidth - countWidth), 22);
       countX = statusLabel_->x() + qMin(statusLabel_->width(), statusText + 1);
       backlinksButton_->setGeometry(countX, 3, countWidth, 16);
     } else {
-      nameLabel_->setGeometry(0, 0, identity_->width(), 17);
+      const int nameWidth = qMax(0, qMin(identity_->width(),
+                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + 6));
+      nameLabel_->setGeometry(0, 0, nameWidth, 17);
       statusLabel_->setGeometry(0, 18, qMax(0, identity_->width() - countWidth), 14);
       countX = qMin(statusLabel_->width(), statusText + 1);
       backlinksButton_->setGeometry(countX, 16, countWidth, 17);
@@ -1336,34 +1345,51 @@ void Toolbar::layoutControls() {
   const bool fits = backlinkCount_ > 0 && place(true);
   if (!fits) place(false);
   backlinksButton_->setVisible(fits);
-  nameLabel_->setText(nameLabel_->fontMetrics().elidedText(documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_, Qt::ElideRight, nameLabel_->width()));
+  nameLabel_->setText(nameLabel_->fontMetrics().elidedText(nameText, Qt::ElideRight, nameLabel_->width()));
   const QString shown = statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width());
   statusLabel_->setText(shown);
   // The whole status under the pointer when it had to be cut, or the reasons
-  // the caller gave; nothing when the line says it all.
+  // the caller gave; nothing when the line says it all. When clickable (clean
+  // export confirmation), tell the user clicking opens the folder.
+  const QString clickableTip = ui::tr("点击打开所在文件夹");
   statusLabel_->setToolTip(!documentStatusTip_.isEmpty() ? documentStatusTip_
-                           : shown != status            ? documentStatus_
-                                                        : QString());
+      : statusClickable_ ? (shown != status ? documentStatus_ + QLatin1Char('\n') + clickableTip : clickableTip)
+      : shown != status  ? documentStatus_
+                         : QString());
   mode_->raise();
 }
 
 // Same colour and size on the status line and the backlink count beside it.
 void Toolbar::styleStatus() {
-  const QString color = (statusMuted_ ? theme::muted() : theme::faint()).name();
-  statusLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;").arg(color));
+  const QString baseColor = (statusMuted_ ? theme::muted() : theme::faint()).name();
+  const bool hover = statusClickable_ && statusHovered_;
+  const QString statusColor = hover ? theme::text().name() : baseColor;
+  statusLabel_->setStyleSheet(
+      hover ? QStringLiteral("color: %1; font-size: 11px; text-decoration: underline;").arg(statusColor)
+            : QStringLiteral("color: %1; font-size: 11px;").arg(statusColor));
+  QFont font = statusLabel_->font();
+  if (font.underline() != hover) {
+    font.setUnderline(hover);
+    statusLabel_->setFont(font);
+  }
   backlinksButton_->setStyleSheet(QStringLiteral(
       "QToolButton#backlinkCount { border: 0; border-radius: 4px; background: transparent; color: %1;"
       "  font-size: 11px; padding: 0 4px; }"
       "QToolButton#backlinkCount:hover, QToolButton#backlinkCount[open=\"true\"] { background: %2; color: %3; }"
       "QToolButton#backlinkCount:pressed { background: %4; }"
       "QToolButton#backlinkCount:focus { outline: 0; }")
-      .arg(color, theme::rgbaCss(theme::hover()), theme::text().name(), theme::rgbaCss(theme::pressed())));
+      .arg(baseColor, theme::rgbaCss(theme::hover()), theme::text().name(), theme::rgbaCss(theme::pressed())));
 }
 
-void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip) {
+void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip,
+                              bool statusClickable) {
   documentName_ = name.isEmpty() ? QStringLiteral("Vellora") : name;
   documentStatus_ = (unsaved ? QStringLiteral("● ") : QString()) + status;
   documentStatusTip_ = statusTip;
+  statusClickable_ = statusClickable;
+  if (!statusClickable_) statusHovered_ = false;
+  statusLabel_->setCursor(statusClickable_ ? Qt::PointingHandCursor : Qt::ArrowCursor);
+  statusLabel_->setAccessibleDescription(statusClickable_ ? ui::tr("点击打开所在文件夹") : QString());
   statusMuted_ = true;
   nameLabel_->setToolTip(name);
   layoutControls();
@@ -1371,6 +1397,27 @@ void Toolbar::setDocumentName(const QString& name, const QString& status, bool u
   saveButton_->setProperty("primary", unsaved);
   syncSaveIcon();
   repolish(saveButton_);
+}
+
+bool Toolbar::filterStatusEvent(QEvent* event) {
+    if (event->type() == QEvent::Enter && statusClickable_) {
+      statusHovered_ = true;
+      styleStatus();
+    } else if (event->type() == QEvent::Leave) {
+      if (statusHovered_) {
+        statusHovered_ = false;
+        styleStatus();
+      }
+    } else if (event->type() == QEvent::MouseButtonPress && statusClickable_) {
+      if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) return true;
+    } else if (event->type() == QEvent::MouseButtonRelease && statusClickable_) {
+      auto* mouse = static_cast<QMouseEvent*>(event);
+      if (mouse->button() == Qt::LeftButton && statusLabel_->rect().contains(mouse->pos())) {
+        emit statusClicked();
+        return true;
+      }
+    }
+  return false;
 }
 
 void Toolbar::setBacklinkCount(int count) {
@@ -1390,12 +1437,63 @@ void Toolbar::setBacklinksOpen(bool open) {
   repolish(backlinksButton_);
 }
 
+void Toolbar::setDocumentStatsOpen(bool open) {
+  if (statsOpen_ == open) return;
+  statsOpen_ = open;
+  nameLabel_->setProperty("open", open);
+  repolish(nameLabel_);
+}
+
+bool Toolbar::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == statusLabel_) return filterStatusEvent(event);
+  if (watched == nameLabel_) {
+    if (!documentAvailable_ || busy_) {
+      namePressed_ = false;
+      return false;
+    }
+    if (event->type() == QEvent::MouseButtonPress) {
+      auto* mouse = static_cast<QMouseEvent*>(event);
+      if (mouse->button() == Qt::LeftButton) {
+        namePressed_ = true;
+        namePressPos_ = mouse->globalPosition().toPoint();
+      }
+      // Never swallow press so parent/window dragging remains unaffected.
+      return false;
+    }
+    if (event->type() == QEvent::MouseMove) {
+      if (namePressed_) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        if ((mouse->globalPosition().toPoint() - namePressPos_).manhattanLength() >=
+            QApplication::startDragDistance()) {
+          namePressed_ = false;
+        }
+      }
+      return false;
+    }
+    if (event->type() == QEvent::MouseButtonRelease) {
+      auto* mouse = static_cast<QMouseEvent*>(event);
+      const bool wasPressed = std::exchange(namePressed_, false);
+      if (wasPressed && mouse->button() == Qt::LeftButton &&
+          nameLabel_->rect().contains(mouse->position().toPoint()) &&
+          (mouse->globalPosition().toPoint() - namePressPos_).manhattanLength() <
+              QApplication::startDragDistance()) {
+        emit documentStatsRequested();
+        return true;
+      }
+      return false;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
 void Toolbar::setMode(int mode) { mode_->setCurrent(mode, false); }
 void Toolbar::setBusy(bool busy) { busy_ = busy; updateAvailability(); }
 void Toolbar::setDocumentAvailable(bool available) { documentAvailable_ = available; updateAvailability(); }
 void Toolbar::updateAvailability() {
   openButton_->setEnabled(!busy_);
   const bool enabled = documentAvailable_ && !busy_;
+  nameLabel_->setCursor(enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
+  if (!enabled) namePressed_ = false;
   mode_->setEnabled(enabled);
   mode_->setCursor(enabled ? Qt::PointingHandCursor : Qt::ForbiddenCursor);
   searchButton_->setEnabled(enabled);

@@ -19,6 +19,7 @@
 
 #include "bridge.h"
 #include "chrome.h"
+#include "document_stats.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
 
@@ -46,6 +47,12 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   connect(document, &DocumentView::exportRequested, this, [this, document](int format) {
     if (document == documentView_) exportDocument(format);
   });
+  connect(document, &DocumentView::documentStatsRequested, this, [this, document] {
+    if (document == documentView_) openDocumentStats();
+  });
+  connect(source, &SourceView::documentStatsRequested, this, [this, source] {
+    if (source == sourceView_) openDocumentStats();
+  });
   connect(source, &QPlainTextEdit::textChanged, this, [this, source] {
     if (source != sourceView_ || applying_ || documentMode_) return;
     draftMarkdown_ = sourceMarkdown();
@@ -68,6 +75,7 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   connect(document->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, document](int value) {
     if (document != documentView_) return;
     updateActiveHeading();
+    if (!applying_ && !keepingDocumentStill_) scheduleReadingPositionSave();
     // Auto-hide, as in browsers and readers: scrolling down hides the top
     // bar, scrolling back up shows it again.
     const int previous = std::exchange(lastDocumentScroll_, value);
@@ -86,7 +94,9 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
     }
   });
   connect(source->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, source] {
-    if (source == sourceView_) updateActiveHeading();
+    if (source != sourceView_) return;
+    updateActiveHeading();
+    if (!applying_) scheduleReadingPositionSave();
   });
   // Each tab's links are resolved from its own document.
   document->setWikiLinkResolver([this, document](const QString& label) {
@@ -120,6 +130,8 @@ MainWindow::DocumentTab* MainWindow::makeTab() {
   tab->sourceTopInset = 32;
   tab->sourceSearchIndex = -1;
   tab->textSizeStale = false;
+  tab->documentRestored = false;
+  tab->skipReadingRestore = false;
   DocumentTab* raw = tab.get();
   tabs_.insert(tabs_.begin() + activeTab_ + 1, std::move(tab));
   return raw;
@@ -192,9 +204,12 @@ bool MainWindow::leaveTab(bool autoSave) {
   closeSearch();
   wikiCompleter_->dismiss();
   if (backlinksPopup_ && backlinksPopup_->isVisible()) backlinksPopup_->dismiss();
+  if (statsPopup_ && statsPopup_->isVisible()) statsPopup_->dismiss();
   if (!documentPath_.isEmpty()) bridge::parkDocument(documentPath_, dirty_);
   // A pause of auto-save that no longer applies is not carried along.
   if (!autoSavePaused()) autoSavePausedPath_.clear();
+  recordCurrentReadingPosition();
+  if (readingPositionsDirty_ && !readingSaveTimer_.isActive()) readingSaveTimer_.start();
   stashTab(*tabs_[activeTab_]);
   return true;
 }
@@ -206,6 +221,12 @@ void MainWindow::enterTab(int index, bool parked) {
   ++session_;
   // Auto-save paused for this tab's missing file stays paused when it is back.
   if (!autoSavePausedPath_.isEmpty()) autoSavePausedSession_ = session_;
+  if (!exportJob_ && !exportStatus_.isEmpty()) {
+    ++exportNotice_;
+    exportStatus_.clear();
+    exportStatusTip_.clear();
+    exportFolderPath_.clear();
+  }
   wikiReveal_ = WikiReveal();
   const bool reload = std::exchange(tab.reloadPending, false);
   if (parked && !documentPath_.isEmpty()) {
@@ -364,6 +385,8 @@ void MainWindow::closeTab(int index) {
     while (closedTabs_.size() > kClosedTabsKept) closedTabs_.removeFirst();
   }
   if (tabs_.size() == 1) {
+    recordCurrentReadingPosition();
+    flushReadingPositions();
     // The last tab stays, empty.
     tabs_[0]->pinned = false;
     tabs_[0]->back.clear();
@@ -378,6 +401,7 @@ void MainWindow::closeTab(int index) {
     // Parked by leaving, then forgotten. Already asked about: whatever the
     // answer, closing never auto-saves what the user chose not to keep.
     leaveTab(false);
+    flushReadingPositions();
     DocumentTab& gone = *tabs_[index];
     DocumentView* document = gone.documentView;
     SourceView* source = gone.sourceView;
@@ -387,6 +411,7 @@ void MainWindow::closeTab(int index) {
     document->deleteLater();
     source->deleteLater();
   } else {
+    flushReadingPositions();
     DocumentTab& gone = *tabs_[index];
     DocumentView* document = gone.documentView;
     SourceView* source = gone.sourceView;

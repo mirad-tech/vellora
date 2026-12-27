@@ -176,6 +176,7 @@ $allSuites = @(
   @{ Project = 'i18n_regressions'; Output = 'i18n-tests'; Exe = 'vellora-i18n-regressions'; Lib = 'app' },
   @{ Project = 'settings_regressions'; Output = 'settings-tests'; Exe = 'vellora-settings-regressions'; Lib = 'app' },
   @{ Project = 'wikilink_regressions'; Output = 'wikilink-tests'; Exe = 'vellora-wikilink-regressions'; Lib = 'app' },
+  @{ Project = 'document_stats_regressions'; Output = 'document-stats-tests'; Exe = 'vellora-document-stats-regressions'; Lib = 'app' },
   @{ Project = 'code_copy_regressions'; Output = 'code-copy-tests'; Exe = 'vellora-code-copy-regressions'; Lib = 'app' },
   @{ Project = 'chrome_ui_regressions'; Output = 'chrome-ui-tests'; Exe = 'vellora-chrome-ui-regressions'; Lib = '' },
   @{ Project = 'ime_raw_regressions'; Output = 'ime-raw-tests'; Exe = 'vellora-ime-raw-regressions'; Lib = 'app' },

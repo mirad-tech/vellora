@@ -69,21 +69,6 @@ bool writableNote(const QString& target) {
   return DocumentView::isValidWikiInner(target);
 }
 
-// Inside a fenced code block, counting fences from the top of the document.
-bool insideFence(const QTextBlock& current) {
-  bool inside = false;
-  QString fence;
-  for (QTextBlock block = current.document()->begin(); block.isValid() && block != current; block = block.next()) {
-    const QString line = block.text().trimmed();
-    if (!inside && (line.startsWith(QStringLiteral("```")) || line.startsWith(QStringLiteral("~~~")))) {
-      inside = true;
-      fence = line.left(3);
-    } else if (inside && line.startsWith(fence)) {
-      inside = false;
-    }
-  }
-  return inside;
-}
 }  // namespace
 
 // ---------------------------------------------------------------- popup
@@ -374,7 +359,7 @@ WikiCompleter::Context WikiCompleter::context() const {
     before = cursor.block().text().left(cursor.positionInBlock());
     // Inside a code span on this line, or a fenced block: not a link.
     if (before.count(QLatin1Char('`')) % 2 == 1) return context;
-    if (before.contains(QStringLiteral("[[")) && insideFence(cursor.block())) return context;
+    if (before.contains(QStringLiteral("[[")) && sourceView_->insideCodeBlock()) return context;
     const QRect local = sourceView_->cursorRect(cursor);
     if (!sourceView_->viewport()->rect().intersects(local.adjusted(0, 0, 1, 1))) return context;
     context.caret = QRect(sourceView_->viewport()->mapToGlobal(local.topLeft()), local.size());

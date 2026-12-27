@@ -238,6 +238,7 @@ if [[ "$run_tests" == 1 ]]; then
     "i18n_regressions:i18n-tests:vellora-i18n-regressions"
     "settings_regressions:settings-tests:vellora-settings-regressions"
     "wikilink_regressions:wikilink-tests:vellora-wikilink-regressions"
+    "document_stats_regressions:document-stats-tests:vellora-document-stats-regressions"
     "code_copy_regressions:code-copy-tests:vellora-code-copy-regressions"
     "chrome_ui_regressions:chrome-ui-tests:vellora-chrome-ui-regressions"
     "ime_raw_regressions:ime-raw-tests:vellora-ime-raw-regressions"
