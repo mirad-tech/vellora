@@ -1,9 +1,16 @@
 name: Flatpak
 
 # Builds the Flatpak bundle from packaging/flatpak and checks the AppStream
-# metadata. Not a required check; runs when the packaging or the Linux desktop
-# files change, or by hand.
+# metadata. Pushes to main seed SDK and compiler caches shared by release tags.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/flatpak/**'
+      - 'installer/linux/**'
+      - 'Cargo.lock'
+      - '.github/workflows/flatpak.yml'
+      - '.github/workflows/release.yml'
   pull_request:
     paths:
       - 'packaging/flatpak/**'

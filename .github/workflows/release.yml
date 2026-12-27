@@ -104,8 +104,9 @@ jobs:
           $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Restore sccache
-        uses: actions/cache/restore@v4
+      # cache-warmup.yml refreshes the shared main baseline. Tag writes help same-tag retries only.
+      - name: Cache sccache
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sccache
           key: sccache-win-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ github.run_id }}
@@ -175,8 +176,8 @@ jobs:
         with:
           key: release-linux-${{ matrix.arch }}
 
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
+      - name: Cache ccache
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-linux-${{ matrix.arch }}-qt6.12.1-${{ github.run_id }}
@@ -242,14 +243,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Flatpak SDK and runtime
-        uses: actions/cache@v4
+      # flatpak.yml writes both caches on main so different tags can reuse them.
+      - name: Restore Flatpak SDK and runtime
+        uses: actions/cache/restore@v4
         with:
           path: ~/.local/share/flatpak
           key: flatpak-sdk-x86_64-${{ hashFiles('packaging/flatpak/io.github.mirad_tech.Vellora.yml') }}
 
-      - name: Cache flatpak-builder ccache
-        uses: actions/cache@v4
+      - name: Restore flatpak-builder ccache
+        uses: actions/cache/restore@v4
         with:
           path: .flatpak-builder/ccache
           key: flatpak-ccache-x86_64-${{ github.run_id }}
@@ -300,8 +302,8 @@ jobs:
         with:
           key: release-macos
 
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
+      - name: Cache ccache
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-macos-qt6.12.1-${{ github.run_id }}
