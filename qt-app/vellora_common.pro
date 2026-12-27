@@ -23,6 +23,7 @@ SOURCES += \
     $$PWD/src/code_highlight.cpp \
     $$PWD/src/display_animation_driver.cpp \
     $$PWD/src/document_accessibility.cpp \
+    $$PWD/src/document_stats.cpp \
     $$PWD/src/document_view.cpp \
     $$PWD/src/document_view_build.cpp \
     $$PWD/src/document_view_edit.cpp \
@@ -55,6 +56,7 @@ HEADERS += \
     $$PWD/src/code_highlight.h \
     $$PWD/src/display_animation_driver.h \
     $$PWD/src/document_accessibility.h \
+    $$PWD/src/document_stats.h \
     $$PWD/src/document_view.h \
     $$PWD/src/document_view_internal.h \
     $$PWD/src/export.h \

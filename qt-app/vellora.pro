@@ -41,6 +41,7 @@ HEADERS += \
         src/code_highlight.cpp \
         src/display_animation_driver.cpp \
         src/document_accessibility.cpp \
+        src/document_stats.cpp \
         src/document_view.cpp \
         src/document_view_build.cpp \
         src/document_view_edit.cpp \
@@ -72,6 +73,7 @@ HEADERS += \
         src/code_highlight.h \
         src/display_animation_driver.h \
         src/document_accessibility.h \
+        src/document_stats.h \
         src/document_view.h \
         src/document_view_internal.h \
         src/export.h \

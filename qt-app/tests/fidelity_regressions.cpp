@@ -5,6 +5,7 @@
 #include "document_view.h"
 #include "theme.h"
 #include "test_helpers.h"
+#include "ui_text.h"
 
 class FidelityRegressions : public QObject {
   Q_OBJECT
@@ -898,6 +899,95 @@ class FidelityRegressions : public QObject {
                qPrintable(QString("margin=%1 indent=%2").arg(b.blockFormat().leftMargin()).arg(b.blockFormat().textIndent())));
     }
     QCOMPARE(save(v, source), source);
+  }
+
+  void contextMenuCopyLatexCopiesRawTexWithoutDelimiters() {
+    QClipboard* clipboard = QGuiApplication::clipboard();
+    QVERIFY(clipboard != nullptr);
+    const QString previousClipboard = clipboard->text();
+    const auto restoreClipboard = qScopeGuard([clipboard, previousClipboard] {
+      clipboard->setText(previousClipboard);
+    });
+
+    const QString source = QStringLiteral("plain $x^2 + 1$\n\n$$\n\\frac{a}{b}\n$$\n");
+    DocumentView view;
+    view.resize(700, 500);
+    view.show();
+    load(view, source);
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    int inlinePos = -1;
+    int displayPos = -1;
+    for (QTextBlock block = view.document()->begin(); block.isValid(); block = block.next()) {
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid() || fragment.text() != QString(QChar::ObjectReplacementCharacter)) continue;
+        const QTextCharFormat format = fragment.charFormat();
+        if (!format.hasProperty(QTextFormat::UserProperty + 45)) continue;
+        if (format.boolProperty(QTextFormat::UserProperty + 46)) displayPos = fragment.position();
+        else inlinePos = fragment.position();
+      }
+    }
+    QVERIFY(inlinePos >= 0);
+    QVERIFY(displayPos >= 0);
+
+    const QRectF inlineRect = view.mathObjectViewportRect(inlinePos);
+    const QRectF displayRect = view.mathObjectViewportRect(displayPos);
+    QVERIFY(!inlineRect.isEmpty());
+    QVERIFY(!displayRect.isEmpty());
+
+    const QString copyLabel = ui::tr("复制 LaTeX");
+    auto openContextMenu = [&](const QPoint& pos, QContextMenuEvent::Reason reason, bool triggerCopy, bool* triggered) {
+      QStringList actions;
+      if (triggered) *triggered = false;
+      QTimer::singleShot(0, &view, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) menu = view.findChild<QMenu*>(QStringLiteral("documentMenu"));
+        if (!menu) return;
+        for (QAction* action : menu->actions()) {
+          if (!action->isSeparator()) actions << action->text();
+          if (triggerCopy && action->text() == copyLabel) {
+            action->trigger();
+            if (triggered) *triggered = true;
+          }
+        }
+        menu->close();
+      });
+      QContextMenuEvent menuEvent(reason, pos, view.viewport()->mapToGlobal(pos));
+      view.contextMenuEvent(&menuEvent);
+      return actions;
+    };
+
+    bool triggered = false;
+    clipboard->setText(QStringLiteral("sentinel"));
+    const QStringList inlineActions =
+        openContextMenu(inlineRect.center().toPoint(), QContextMenuEvent::Mouse, true, &triggered);
+    QVERIFY(inlineActions.contains(copyLabel));
+    QVERIFY(triggered);
+    QCOMPARE(clipboard->text(), QStringLiteral("x^2 + 1"));
+    QVERIFY(!clipboard->text().contains(QLatin1Char('$')));
+
+    clipboard->setText(QStringLiteral("sentinel"));
+    const QStringList displayActions =
+        openContextMenu(displayRect.center().toPoint(), QContextMenuEvent::Mouse, true, &triggered);
+    QVERIFY(displayActions.contains(copyLabel));
+    QVERIFY(triggered);
+    QCOMPARE(clipboard->text(), QStringLiteral("\\frac{a}{b}"));
+    QVERIFY(!clipboard->text().contains(QLatin1Char('$')));
+
+    const QPoint plainPoint(view.contentLeft() + 4, qRound(inlineRect.center().y()));
+    QVERIFY(!inlineRect.adjusted(-2, -2, 2, 2).contains(plainPoint));
+    const QStringList plainActions =
+        openContextMenu(plainPoint, QContextMenuEvent::Mouse, false, nullptr);
+    QVERIFY(!plainActions.contains(copyLabel));
+
+    const QStringList keyboardActions =
+        openContextMenu(inlineRect.center().toPoint(), QContextMenuEvent::Keyboard, false, nullptr);
+    QVERIFY(!keyboardActions.contains(copyLabel));
+
+    QVERIFY(view.pendingEdits().isEmpty());
+    QVERIFY(!view.document()->isUndoAvailable());
+    QCOMPARE(save(view, source), source);
   }
 };
 QTEST_MAIN(FidelityRegressions)

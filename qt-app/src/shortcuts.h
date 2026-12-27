@@ -195,6 +195,15 @@ inline bool matches(Action action, const QKeyEvent* event) {
   return !isEmpty(pressed) && bindings(action).contains(pressed);
 }
 
+// True when any action (including user overrides) is bound to `combination`.
+inline bool isBound(QKeyCombination combination) {
+  if (isEmpty(combination)) return false;
+  for (int i = 0; i < kActionCount; ++i) {
+    if (bindings(actionAt(i)).contains(combination)) return true;
+  }
+  return false;
+}
+
 // The first of `candidates` the key press is bound to, or Action::Count.
 inline Action matchAny(const QKeyEvent* event, std::initializer_list<Action> candidates) {
   const QKeyCombination pressed = normalized(event);

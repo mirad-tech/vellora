@@ -2473,19 +2473,32 @@ void DocumentView::setPreviewContext(const QString& markdown) {
 }
 
 namespace {
-QMap<int,QPair<qreal,qreal>> segmentBounds(QTextDocument* document,const QJsonArray& model) {
-  QHash<int,int> owners;
-  std::function<void(const QJsonObject&,int)> collect=[&](const QJsonObject& node,int inherited) {
-    const int segment=node.value("segment").toInt(inherited);
-    owners.insert(node.value("nodeId").toInt(-1),segment);
-    forEachPlanChild(node,[&](const QJsonObject& child){ collect(child,segment); return true; });
+QHash<int, int> rawPreviewSegmentOwners(const QJsonArray& model) {
+  QHash<int, int> owners;
+  std::function<void(const QJsonObject&, int)> collect = [&](const QJsonObject& node, int inherited) {
+    const int segment = node.value("segment").toInt(inherited);
+    owners.insert(node.value("nodeId").toInt(-1), segment);
+    forEachPlanChild(node, [&](const QJsonObject& child) { collect(child, segment); return true; });
   };
-  for(const auto& value:model) collect(value.toObject(),-1);
+  for (const auto& value : model) collect(value.toObject(), -1);
+  return owners;
+}
+
+int blockSegmentId(const QTextBlock& block, const QHash<int, int>& owners) {
+  const auto format = block.blockFormat();
+  return format.hasProperty(SegmentProperty)
+             ? format.intProperty(SegmentProperty)
+             : (format.hasProperty(RawPreviewOwnerProperty)
+                    ? owners.value(format.intProperty(RawPreviewOwnerProperty), -1)
+                    : -1);
+}
+
+QMap<int,QPair<qreal,qreal>> segmentBounds(QTextDocument* document,const QJsonArray& model) {
+  const QHash<int, int> owners = rawPreviewSegmentOwners(model);
   QMap<int,QPair<qreal,qreal>> bounds;
   for(auto block=document->begin();block.isValid();block=block.next()) {
     if(!block.isVisible())continue;
-    const auto format=block.blockFormat();
-    const int segment=format.hasProperty(SegmentProperty)?format.intProperty(SegmentProperty):format.hasProperty(RawPreviewOwnerProperty)?owners.value(format.intProperty(RawPreviewOwnerProperty),-1):-1;
+    const int segment = blockSegmentId(block, owners);
     if(segment<0)continue;
     const auto rect=document->documentLayout()->blockBoundingRect(block);
     if(!bounds.contains(segment))bounds.insert(segment,{rect.top(),rect.bottom()});
@@ -2527,6 +2540,117 @@ bool DocumentView::restoreReadingAnchor(const QJsonObject& anchor) {
   const qreal fraction=qBound<qreal>(0,anchor.value("fraction").toDouble(),1);
   setScrollValue(qRound(range.first+fraction*(range.second-range.first)+topPadding()));
   return true;
+}
+
+DocumentView::ReadingPositionAnchor DocumentView::readingPositionAnchor() const {
+  ReadingPositionAnchor anchor;
+  if (empty_ || modelTree_.isEmpty() || scrollValue() <= 0) return anchor;
+  anchor.atTop = false;
+  const int scroll = scrollValue();
+  const qreal top = scroll - topPadding();
+  anchor.ratio = verticalScrollBar()->maximum() > 0
+                     ? qBound<qreal>(0.0, double(scroll) / verticalScrollBar()->maximum(), 1.0)
+                     : 0.0;
+  const auto bounds = segmentBounds(document_, modelTree_);
+  if (!bounds.isEmpty()) {
+    int segment = bounds.lastKey();
+    for (auto it = bounds.cbegin(); it != bounds.cend(); ++it) {
+      if (it.value().second >= top) { segment = it.key(); break; }
+    }
+    const auto range = bounds.value(segment);
+    anchor.segment = segment;
+    anchor.segmentFraction =
+        qBound<qreal>(0.0, (top - range.first) / qMax<qreal>(1.0, range.second - range.first), 1.0);
+  }
+  // Visible top-line character offset adapts exactly to font size and window width changes.
+  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
+    if (!block.isVisible()) continue;
+    const QRectF rect = document_->documentLayout()->blockBoundingRect(block);
+    if (rect.bottom() < top) continue;
+    if (QTextLayout* layout = block.layout(); layout && layout->lineCount() > 0) {
+      for (int i = 0; i < layout->lineCount(); ++i) {
+        const QTextLine line = layout->lineAt(i);
+        if (rect.top() + line.y() + line.height() >= top) {
+          anchor.charOffset = block.position() + line.textStart();
+          break;
+        }
+      }
+    }
+    if (anchor.charOffset < 0) anchor.charOffset = block.position();
+    break;
+  }
+  int heading = -1;
+  forEachHeadingEntry([&](const QTextBlock& block, const QRectF& rect, int rawNode,
+                          DocumentView* preview, int first, int count) {
+    if (count > 0 && rect.top() + topPadding() <= scroll + headingTopInset_ + 24) {
+      heading = rawNode >= 0 ? first + qMax(0, preview->currentHeadingIndex()) : first;
+      anchor.headingStart = block.position();
+    }
+    return true;
+  });
+  anchor.heading = heading;
+  return anchor;
+}
+
+bool DocumentView::restoreReadingPositionAnchor(const ReadingPositionAnchor& anchor) {
+  if (empty_ || anchor.atTop) return false;
+  // A matching heading can move even when its ordinal hasn't changed. Rebase
+  // the visible line on that heading before considering absolute segments.
+  int offset = anchor.charOffset;
+  int segment = anchor.segment;
+  if (anchor.headingStart >= 0 && anchor.heading >= 0) {
+    int start = -1, end = document_->characterCount();
+    forEachHeadingEntry([&](const QTextBlock& block, const QRectF&, int, DocumentView*, int first, int count) {
+      if (count == 0) return true;
+      if (first > anchor.heading) {
+        end = block.position();
+        return false;
+      }
+      if (anchor.heading < first + count) start = block.position();
+      return true;
+    });
+    if (start >= 0 && start != anchor.headingStart) {
+      const int relative = offset < anchor.headingStart ? -1 : offset - anchor.headingStart;
+      offset = relative >= 0 && relative < end - start ? start + relative : -1;
+      segment = -1;
+    }
+  }
+  const QHash<int, int> owners = rawPreviewSegmentOwners(modelTree_);
+  if (offset >= 0 && offset < document_->characterCount()) {
+    const QTextBlock block = document_->findBlock(offset);
+    if (block.isValid() && block.isVisible()) {
+      const int blockSeg = blockSegmentId(block, owners);
+      if (segment < 0 || blockSeg == segment) {
+        const QRectF rect = document_->documentLayout()->blockBoundingRect(block);
+        qreal lineY = 0.0;
+        if (QTextLayout* layout = block.layout(); layout && layout->lineCount() > 0) {
+          const QTextLine line = layout->lineForTextPosition(offset - block.position());
+          if (line.isValid()) lineY = line.y();
+        }
+        setScrollValue(qRound(rect.top() + lineY + topPadding()));
+        return true;
+      }
+    }
+  }
+  if (segment >= 0) {
+    const auto bounds = segmentBounds(document_, modelTree_);
+    if (bounds.contains(segment)) {
+      const auto range = bounds.value(segment);
+      const qreal fraction = qBound<qreal>(0.0, anchor.segmentFraction, 1.0);
+      setScrollValue(qRound(range.first + fraction * (range.second - range.first) + topPadding()));
+      return true;
+    }
+  }
+  int target = 0;
+  if (anchor.heading >= 0 && headingTargetPosition(anchor.heading, &target)) {
+    setScrollValue(qMax(0, target));
+    return true;
+  }
+  if (anchor.ratio > 0.0 && verticalScrollBar()->maximum() > 0) {
+    setScrollValue(qRound(qBound<qreal>(0.0, anchor.ratio, 1.0) * verticalScrollBar()->maximum()));
+    return true;
+  }
+  return false;
 }
 
 void DocumentView::restoreSelectionState(const QPair<int,int>& state) {

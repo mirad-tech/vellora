@@ -50,6 +50,7 @@ class Job;
 class WikiIndex;
 class WikiCompleter;
 class BacklinksPopup;
+class DocumentStatsPopup;
 struct WikiBacklink;
 
 // Where the main window goes on screen. Pure functions over rects in Qt's
@@ -73,6 +74,7 @@ class MainWindow : public QMainWindow {
   Q_OBJECT
  public:
   explicit MainWindow(QWidget* parent = nullptr);
+  ~MainWindow() override;
   // offerSave: the switch came from the file panel, so an unsaved document
   // offers "保存并切换" next to discarding.
   // `newTab`: in a new tab whatever the shown one holds (Ctrl+click).
@@ -94,10 +96,13 @@ class MainWindow : public QMainWindow {
   // Tests: a place to go once a switched-to note opens is still waiting.
   bool hasPendingWikiReveal() const { return !wikiReveal_.path.isEmpty(); }
   BacklinksPopup* backlinksPopup() const { return backlinksPopup_; }
+  DocumentStatsPopup* statsPopup() const { return statsPopup_; }
   // The card listing the notes that link here, opened from the top bar's
   // count (and its shortcut, Ctrl+Shift+L by default). Only a keyboard
   // activation (`selectFirst`) preselects the first row.
   void toggleBacklinks(bool selectFirst = false);
+  void toggleDocumentStats();
+  void openDocumentStats();
   QString documentPath() const { return documentPath_; }
   // Shows a folder in the file panel and remembers it for the next launch.
   void openFolder(const QString& path);
@@ -230,7 +235,13 @@ class MainWindow : public QMainWindow {
   bool confirmSaveOrDiscard(const QString& message, const QString& saveLabel, const QString& discardLabel);
   // Takes the payload by value so its plan can be handed to the view as the
   // only reference and freed as soon as the view is built (see setPlan).
-  void applyDocument(QJsonObject payload);
+  void applyDocument(QJsonObject payload, bool restoreReadingPosition = true);
+  void scheduleReadingPositionSave();
+  void recordCurrentReadingPosition();
+  void flushReadingPositions();
+  const app_settings::ReadingPosition* savedReadingPosition(const QString& path) const;
+  bool restoreDocumentReadingPosition();
+  void cancelPendingReadingRestore();
   void setMode(int mode);
   void setModeWithPlan(int mode, const QJsonObject* precomputedPlan);
   void refreshIdentity();
@@ -239,6 +250,8 @@ class MainWindow : public QMainWindow {
   void invalidateHiddenOutline();
   void updateActiveHeading();
   void refreshSearch(bool resetIndex = false);
+  void navigateSearch(int delta);
+  bool handleFindShortcut(const QKeyEvent* key, QWidget* target = nullptr);
   void showSourceMatch(int index);
   void replaceCurrent();
   void replaceAll();
@@ -304,6 +317,7 @@ class MainWindow : public QMainWindow {
   void avoidSearchPanel();
   void showError(const QString& message);
   void showExportMenu();
+  void openExportedFolder();
   void showOpenError(const QString& message);
   void openLink(const QString& href);
   // Wiki links: what renaming or moving notes does to the links at them.
@@ -493,7 +507,25 @@ class MainWindow : public QMainWindow {
   int sourceSelectionStart_ = 0;
   int sourceSelectionEnd_ = 0;
   int sourceSearchIndex_ = -1;
+  QVector<app_settings::ReadingPosition> readingPositions_;
+  bool readingPositionsDirty_ = false;
+  QTimer readingSaveTimer_;
+  bool documentRestored_ = false;
+  bool skipReadingRestore_ = false;
+  quint64 readingRestoreToken_ = 0;
   QString searchQuery_;
+  struct ResumeSearchState {
+    QString query;
+    quint64 session = 0;
+    quint64 documentRevision = 0;
+    bool documentMode = true;
+    int index = -1;
+    bool valid() const { return !query.isEmpty() && index >= 0; }
+    void clear() { *this = ResumeSearchState(); }
+  };
+  ResumeSearchState resumeSearch_;
+  quint64 searchDocumentRevision_ = 0;
+  quint64 searchMatchesRevision_ = 0;
   QString outlineMarkdown_;
   bool outlineSynced_ = false;
   QVector<QTextCursor> sourceMatches_;
@@ -506,6 +538,7 @@ class MainWindow : public QMainWindow {
   QPointer<exporting::Job> exportJob_;
   QString exportStatus_;
   QString exportStatusTip_;  // why images were left out, shown as the status tooltip
+  QString exportFolderPath_;  // folder of the last successful export while its notice shows
   quint64 exportNotice_ = 0;
   QJsonArray headings_;
 
@@ -519,6 +552,7 @@ class MainWindow : public QMainWindow {
   WikiIndex* makeWikiIndex();
   WikiCompleter* wikiCompleter_ = nullptr;
   BacklinksPopup* backlinksPopup_ = nullptr;
+  DocumentStatsPopup* statsPopup_ = nullptr;
   // Links to the open document, as last counted, and which document that was.
   int backlinkCount_ = 0;
   QString backlinkCountPath_;
@@ -546,7 +580,8 @@ class MainWindow : public QMainWindow {
   X(sourceScroll) X(sourceTopInset) X(sourceSelectionStart) X(sourceSelectionEnd)                    \
   X(sourceSearchIndex) X(outlineMarkdown) X(outlineSynced) X(sourceMatches)                          \
   X(sourceHeadingPositions) X(headings) X(declinedDiskContent) X(autoSavePausedPath)                \
-  X(autoSavePausedSession) X(lastDocumentScroll) X(textSizeStale) X(backlinkCount) X(backlinkCountPath)
+  X(autoSavePausedSession) X(lastDocumentScroll) X(textSizeStale) X(backlinkCount) X(backlinkCountPath) \
+  X(documentRestored) X(skipReadingRestore)
   static quint64 nextTabId() {
     static quint64 last = 0;
     return ++last;

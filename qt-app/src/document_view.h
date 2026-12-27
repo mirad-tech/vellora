@@ -143,6 +143,9 @@ class DocumentView : public QAbstractScrollArea {
   int searchMatchCount() const { return matchCount_; }
   int searchActiveIndex() const { return activeMatch_; }
   QString selectedText() const;
+  // Plain text across the full selection for document statistics, excluding
+  // markers, object placeholders, code, front matter, and raw source.
+  QString selectedStatsText() const;
   QJsonObject selectionMime() const;
   bool isComposing() const { return !preedit_.isEmpty(); }
   bool replaceCurrent(const QString& replacement);
@@ -155,6 +158,18 @@ class DocumentView : public QAbstractScrollArea {
   int currentHeadingIndex() const;
   QJsonObject readingAnchor() const;
   bool restoreReadingAnchor(const QJsonObject& anchor);
+  // Compact, body-text-free reading position anchor for cross-session memory.
+  struct ReadingPositionAnchor {
+    bool atTop = true;
+    int heading = -1;
+    int headingStart = -1;
+    int segment = -1;
+    qreal segmentFraction = 0.0;
+    int charOffset = -1;
+    qreal ratio = -1.0;
+  };
+  ReadingPositionAnchor readingPositionAnchor() const;
+  bool restoreReadingPositionAnchor(const ReadingPositionAnchor& anchor);
   QPair<int,int> selectionState() const { return {cursor_.anchor(), cursor_.position()}; }
   void restoreSelectionState(const QPair<int,int>& state);
   void setScrollValue(int value);
@@ -275,6 +290,7 @@ class DocumentView : public QAbstractScrollArea {
   void viewportChanged();
   // The context menu's Export as HTML (0), PDF (1) or PNG (2).
   void exportRequested(int format);
+  void documentStatsRequested();
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.

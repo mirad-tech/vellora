@@ -174,7 +174,7 @@ jobs:
           SCCACHE_DIR: ${{ runner.temp }}\sccache
           SCCACHE_CACHE_SIZE: '1G'
           # Only PRs restrict the build. An empty filter builds every suite in build.ps1.
-          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
+          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions document_stats_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
         run: |
           sccache --zero-stats
           try {
@@ -244,8 +244,8 @@ jobs:
             pr_suites: 'regressions'
             full_suites: 'regressions wikilink_regressions parity_document_regressions'
           - shard: suites
-            pr_suites: 'conflict_regressions settings_regressions file_tree_regressions ime_raw_regressions tab_regressions'
-            full_suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            pr_suites: 'conflict_regressions settings_regressions document_stats_regressions file_tree_regressions ime_raw_regressions tab_regressions'
+            full_suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -553,7 +553,7 @@ jobs:
             qt_host: linux
             qt_arch: linux_gcc_64
             shard: parallel
-            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
           - os: ubuntu-24.04-arm
             arch: aarch64
             qt_host: linux_arm64
@@ -565,7 +565,7 @@ jobs:
             qt_host: linux_arm64
             qt_arch: linux_gcc_arm64
             shard: parallel
-            suites: 'conflict_regressions i18n_regressions settings_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+            suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

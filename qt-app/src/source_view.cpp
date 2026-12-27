@@ -24,6 +24,7 @@ namespace {
 class SourceDocumentLayout final : public QPlainTextDocumentLayout {
  public:
   explicit SourceDocumentLayout(QTextDocument* document) : QPlainTextDocumentLayout(document) {}
+  void syncSize() { emit documentSizeChanged(documentSize()); }
   QRectF blockBoundingRect(const QTextBlock& block) const override {
     QRectF bounds = QPlainTextDocumentLayout::blockBoundingRect(block);
     if (!block.isVisible()) return bounds;
@@ -195,6 +196,90 @@ void SourceView::revealOffset(int offset) {
   if (cursorRect().top() >= 0 && cursorRect().top() <= 24) restoreTopInset(24 - cursorRect().top());
 }
 
+int SourceView::visibleTopOffset() const {
+  const QScrollBar* bar = verticalScrollBar();
+  if (!bar || bar->value() <= bar->minimum()) return 0;
+  const QTextBlock block = firstVisibleBlock();
+  if (!block.isValid()) return 0;
+  if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
+    plain->ensureBlockLayout(block);
+    plain->blockBoundingRect(block);
+  }
+  const QTextLayout* layout = block.layout();
+  const int lineCount = layout ? layout->lineCount() : 0;
+  if (lineCount <= 0) return qMax(0, block.position());
+  const int lineInBlock = qBound(0, bar->value() - block.firstLineNumber(), lineCount - 1);
+  const QTextLine line = layout->lineAt(lineInBlock);
+  return line.isValid() ? qMax(0, block.position() + line.textStart()) : qMax(0, block.position());
+}
+
+void SourceView::restoreReadingOffset(int offset, qreal fallbackRatio) {
+  restoreTopInset(32);
+  QScrollBar* bar = verticalScrollBar();
+  if (!bar) return;
+  if (offset == 0) {
+    bar->setValue(bar->minimum());
+    return;
+  }
+  if (offset > 0) {
+    QTextDocument* doc = document();
+    const int maxPos = qMax(0, doc->characterCount() - 1);
+    const int pos = qBound(0, offset, maxPos);
+    auto* plain = qobject_cast<QPlainTextDocumentLayout*>(doc->documentLayout());
+    if (!plain) {
+      if (fallbackRatio >= 0.0) {
+        bar->setValue(bar->maximum() > 0
+                          ? qRound(qBound<qreal>(0.0, fallbackRatio, 1.0) * bar->maximum())
+                          : bar->minimum());
+      }
+      return;
+    }
+    int targetVisualLine = 0;
+    // Showing the scrollbar after laying out soft-wrapped blocks can narrow the
+    // viewport margin, so converge layout width, line count, and range together
+    // without moving the caret or stealing focus.
+    for (int pass = 0; pass < 3; ++pass) {
+      const int prevWidth = viewport()->width();
+      const bool prevBarVisible = bar->isVisible();
+      const QTextBlock targetBlock = doc->findBlock(pos);
+      if (!targetBlock.isValid()) break;
+
+      for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        plain->ensureBlockLayout(b);
+        if (b == targetBlock) break;
+      }
+      const qreal targetHeight = plain->blockBoundingRect(targetBlock).height();
+      const qreal neededHeight = qMax<qreal>(0.0, viewport()->height()) + targetHeight;
+      qreal coveredHeight = 0.0;
+      for (QTextBlock b = targetBlock; b.isValid() && coveredHeight < neededHeight; b = b.next()) {
+        plain->ensureBlockLayout(b);
+        coveredHeight += plain->blockBoundingRect(b).height();
+      }
+      static_cast<SourceDocumentLayout*>(plain)->syncSize();
+
+      const QTextLayout* layout = targetBlock.layout();
+      const int lineCount = layout ? layout->lineCount() : 0;
+      int lineInBlock = 0;
+      if (lineCount > 0) {
+        const int relPos = qBound(0, pos - targetBlock.position(), qMax(0, targetBlock.length() - 1));
+        const QTextLine line = layout->lineForTextPosition(relPos);
+        if (line.isValid()) lineInBlock = qBound(0, line.lineNumber(), lineCount - 1);
+      }
+      targetVisualLine = targetBlock.firstLineNumber() + lineInBlock;
+
+      rebuildMargins();
+      if (viewport()->width() == prevWidth && bar->isVisible() == prevBarVisible) break;
+    }
+    bar->setValue(qBound(bar->minimum(), targetVisualLine, bar->maximum()));
+    return;
+  }
+  if (fallbackRatio >= 0.0) {
+    bar->setValue(bar->maximum() > 0
+                      ? qRound(qBound<qreal>(0.0, fallbackRatio, 1.0) * bar->maximum())
+                      : bar->minimum());
+  }
+}
+
 // The same menu as the reading view (labels, shortcuts and theme), not Qt's
 // standard one, which follows the system language and style.
 void SourceView::contextMenuEvent(QContextMenuEvent* event) {
@@ -212,6 +297,9 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
       [this](QAction* action, QKeySequence::StandardKey, int index) {
         connect(action, &QAction::triggered, this, kSlots[index]);
       });
+  menu.addSeparator();
+  connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
+          [this] { emit documentStatsRequested(); });
   menu.exec(event->globalPos());
 }
 
@@ -225,6 +313,83 @@ QString SourceView::selectedText() const {
   const QTextCursor cursor = textCursor();
   if (!cursor.hasSelection()) return QString();
   return cursor.selectedText().replace(QChar(0x2029), '\n');
+}
+
+// Strip at most the enclosing quote depth: a '>' inside code is literal.
+static int quotePrefix(QStringView line, int limit, int& depth) {
+  int pos = 0;
+  depth = 0;
+  while (depth < limit) {
+    int i = pos;
+    while (i < line.size() && i - pos < 3 && line[i] == ' ') ++i;
+    if (i == line.size() || line[i] != '>') break;
+    pos = i + 1;
+    if (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+    ++depth;
+  }
+  return pos;
+}
+
+bool SourceView::insideCodeBlock(QString* selectedCode) const {
+  const QTextCursor cursor = textCursor();
+  const int start = cursor.selectionStart();
+  const int last = qMax(start, cursor.selectionEnd() - 1);
+  QString fence;
+  int depth = 0, fenceIndent = 0;
+  bool indented = false, canIndent = true;
+  QString literal;
+  for (auto block = document()->begin(); block.isValid() && block.position() <= last; block = block.next()) {
+    const QString text = block.text();
+    const bool selected = block.position() + block.length() > start;
+    int quotes = 0;
+    int prefix = quotePrefix(text, fence.isEmpty() ? 128 : depth, quotes);
+    if (quotes != depth) {
+      if (block.position() > start) return false;
+      fence.clear();
+      indented = false;
+      canIndent = true;
+      depth = quotes;
+    }
+    const auto line = QStringView(text).mid(prefix);
+    int spaces = 0;
+    while (spaces < line.size() && spaces < 4 && line[spaces] == ' ') ++spaces;
+    const auto body = line.mid(spaces);
+    if (!fence.isEmpty()) {
+      const auto marker = body.trimmed();
+      if (spaces < 4 && body.startsWith(fence) && marker.count(fence.front()) == marker.size()) {
+        if (selected) return false;
+        fence.clear();
+        canIndent = true;
+        continue;
+      }
+      prefix += qMin(spaces, fenceIndent);
+    } else if ((canIndent || indented) && (spaces == 4 || body.startsWith('\t'))) {
+      indented = true;
+      prefix += spaces == 4 ? 4 : spaces + 1;
+    } else if (indented && body.trimmed().isEmpty()) {
+      prefix += spaces;
+    } else {
+      // Fence lines and mixed selections go through the Markdown parser.
+      if (selected) return false;
+      indented = false;
+      canIndent = body.trimmed().isEmpty();
+      if (spaces < 4 && (body.startsWith(u"```") || body.startsWith(u"~~~"))) {
+        int length = 3;
+        while (length < body.size() && body[length] == body.front()) ++length;
+        fence = body.left(length).toString();
+        fenceIndent = spaces;
+      }
+      continue;
+    }
+    if (selected && selectedCode) {
+      const int begin = qMax(prefix, start - block.position());
+      const int end = qMin(int(text.size()), cursor.selectionEnd() - block.position());
+      if (block.position() > start) literal += '\n';
+      if (end > begin) literal += QStringView(text).mid(begin, end - begin);
+    }
+  }
+  if (selectedCode) *selectedCode = literal;
+  return !fence.isEmpty() || indented;
 }
 
 void SourceView::inputMethodEvent(QInputMethodEvent* event) {

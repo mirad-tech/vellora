@@ -2542,6 +2542,466 @@ class NativeRegressions : public QObject {
     QTRY_COMPARE(QString::fromUtf8(read(path)), QStringLiteral("公式 $c^2$ 结尾\n"));
     QVERIFY(!view->mathEditorOpen());
   }
+
+  void findNextAndPreviousWithF3RespectCustomShortcutsAndIme() {
+    const auto restoreShortcuts = qScopeGuard([] { shortcuts::setOverrides({}); });
+    const QByteArray original("alpha one\n\nalpha two\n\nalpha three\n");
+    const QString path = fixture(original);
+    MainWindow w;
+    show(w, path);
+    auto* search = w.findChild<SearchPanel*>();
+    QVERIFY(search);
+    const auto fields = search->findChildren<QLineEdit*>();
+    QCOMPARE(fields.size(), 2);
+    QLineEdit* query = fields[0];
+    QLineEdit* replace = fields[1];
+    const auto counterText = [search]() -> QString {
+      for (QLabel* label : search->findChildren<QLabel*>())
+        if (label->text().contains(QStringLiteral(" / "))) return label->text();
+      return QString();
+    };
+
+    // Document mode: F3 / Shift+F3 work from search input, replace input, and document view.
+    w.openSearchPanel(false);
+    QTRY_VERIFY(search->isVisible());
+    query->setText(QStringLiteral("alpha"));
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    query->setFocus();
+    QTest::keyClick(query, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(query, Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    w.openSearchPanel(true);
+    replace->setFocus();
+    QTest::keyClick(replace, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    // Closed search bar with a retained query reopens cleanly on F3 / Shift+F3.
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    // Source mode: F3 / Shift+F3 cycle matches from search input and source editor.
+    mode(w, 1);
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    query->setFocus();
+    QTest::keyClick(query, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QCOMPARE(source(w)->textCursor().selectedText(), QStringLiteral("alpha"));
+    source(w)->setFocus();
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+    QTest::keyClick(source(w), Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    // Active IME composition suppresses F3 in both source editor and search input.
+    // Qt replaces an active selection when a preedit begins.
+    auto caret = source(w)->textCursor();
+    caret.clearSelection();
+    source(w)->setTextCursor(caret);
+    test_helpers::sendPreedit(source(w), QStringLiteral("ni"), {}, true);
+    QVERIFY(source(w)->isComposing());
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+    test_helpers::cancelIme(source(w), true);
+    QVERIFY(!source(w)->isComposing());
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    query->setFocus();
+    test_helpers::sendPreedit(query, QStringLiteral("ni"), {}, true);
+    QVERIFY(search->isComposing());
+    QTest::keyClick(query, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+    test_helpers::cancelIme(query, true);
+    QVERIFY(!search->isComposing());
+    QTest::keyClick(query, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+
+    // Custom shortcuts (both non-window format actions and window actions) win over F3 / Shift+F3.
+    mode(w, 0);
+    // The document view retains its last active match across a mode switch.
+    QTRY_COMPARE(counterText(), QStringLiteral("3 / 3"));
+    shortcuts::setOverrides({{shortcuts::id(shortcuts::Action::Bold), QStringLiteral("F3")}});
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    shortcuts::setOverrides({{shortcuts::id(shortcuts::Action::ToggleMode), QStringLiteral("Shift+F3")}});
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    waitIdle(w);
+    QVERIFY(source(w)->isVisible());
+    shortcuts::setOverrides({});
+    QCOMPARE(read(path), original);
+  }
+
+  void findResumeAfterCloseInDocumentAndSourceModes() {
+    const auto restoreShortcuts = qScopeGuard([] { shortcuts::setOverrides({}); });
+    const QByteArray original("alpha one\n\nalpha two\n\nalpha three\n");
+    const QString path = fixture(original);
+    const QString otherPath = fixture(QByteArrayLiteral("alpha a\n\nalpha b\n"));
+    MainWindow w;
+    show(w, path);
+    auto* search = w.findChild<SearchPanel*>();
+    QVERIFY(search);
+    const auto fields = search->findChildren<QLineEdit*>();
+    QCOMPARE(fields.size(), 2);
+    QLineEdit* query = fields[0];
+    QLineEdit* replace = fields[1];
+    const auto counterText = [search]() -> QString {
+      for (QLabel* label : search->findChildren<QLabel*>())
+        if (label->text().contains(QStringLiteral(" / "))) return label->text();
+      return QString();
+    };
+
+    // Document mode: 2/3 -> Esc (editor / search box / replace box / closed signal) -> F3 / Shift+F3.
+    w.openSearchPanel(false);
+    QTRY_VERIFY(search->isVisible());
+    query->setText(QStringLiteral("alpha"));
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+
+    // Esc in editor, then F3 -> 3/3, Esc -> F3 -> 1/3 (wrap), Esc -> Shift+F3 -> 3/3, Esc -> Shift+F3 -> 2/3.
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+
+    // Esc inside SearchPanel query input (emits SearchPanel::closed()).
+    query->setFocus();
+    QTest::keyClick(query, Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    // Esc inside replace input and direct SearchPanel::closed().
+    // Expanding replace keeps the active match. Wrap to the first match.
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    w.openSearchPanel(true);
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    replace->setFocus();
+    QTest::keyClick(replace, Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(replace, Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    emit search->closed();
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    // No-result query closes and reopens cleanly without crashing.
+    query->setText(QStringLiteral("missing-token"));
+    QTRY_COMPARE(counterText(), QStringLiteral("0 / 0"));
+    QTest::keyClick(query, Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("0 / 0"));
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(doc(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("0 / 0"));
+
+    // Query change while closed invalidates the saved index (even if restored).
+    query->setText(QStringLiteral("alpha"));
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    query->setText(QStringLiteral("beta"));
+    query->setText(QStringLiteral("alpha"));
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    // Mode switch while closed must not reuse the previous mode's index.
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    mode(w, 1);
+    source(w)->setFocus();
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    // Source mode: 2/3 -> Esc (editor / search box / closed signal) -> F3 / Shift+F3.
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(source(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+    QCOMPARE(source(w)->textCursor().selectedText(), QStringLiteral("alpha"));
+
+    QTest::keyClick(source(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    QTest::keyClick(source(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("3 / 3"));
+
+    query->setFocus();
+    QTest::keyClick(query, Qt::Key_F3, Qt::ShiftModifier);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(query, Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    // Source mode round-trip mode switch while closed also resets instead of reusing old index.
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QTest::keyClick(source(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    mode(w, 0);
+    mode(w, 1);
+    source(w)->setFocus();
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 3"));
+
+    // Source mode no-result query closes and reopens cleanly without crashing.
+    query->setText(QStringLiteral("missing-source-token"));
+    QTRY_COMPARE(counterText(), QStringLiteral("0 / 0"));
+    QTest::keyClick(query, Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("0 / 0"));
+    QTest::keyClick(source(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClick(source(w), Qt::Key_F3, Qt::ShiftModifier);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("0 / 0"));
+
+    // Source mode document edit while closed prevents using stale index.
+    query->setText(QStringLiteral("alpha"));
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 3"));
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 3"));
+    QCOMPARE(source(w)->textCursor().selectedText(), QStringLiteral("alpha"));
+    emit search->closed();
+    QTRY_VERIFY(!search->isVisible());
+    QTest::keyClicks(source(w), QStringLiteral("X"));
+    QTest::keyClick(source(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QCOMPARE(counterText(), QStringLiteral("1 / 2"));
+
+    // Opening another document clears any saved search resume state.
+    QTest::keyClick(source(w), Qt::Key_Z, Qt::ControlModifier);
+    QTRY_COMPARE(source(w)->markdown(), QString::fromUtf8(original));
+    mode(w, 0);
+    w.openPath(otherPath);
+    waitIdle(w);
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QVERIFY(!search->isVisible());
+    w.openSearchPanel(false);
+    QTRY_VERIFY(search->isVisible());
+    query->setText(QStringLiteral("alpha"));
+    QTRY_COMPARE(counterText(), QStringLiteral("1 / 2"));
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), QStringLiteral("2 / 2"));
+    QTest::keyClick(doc(w), Qt::Key_Escape);
+    QTRY_VERIFY(!search->isVisible());
+    // Document mode edit while closed prevents using stale index.
+    QTest::keyClicks(doc(w), QStringLiteral("X"));
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QTRY_VERIFY(search->isVisible());
+    QVERIFY(counterText().startsWith(QStringLiteral("1 / ")));
+
+    // Verify custom shortcut and IME remain respected after reopening.
+    shortcuts::setOverrides({{shortcuts::id(shortcuts::Action::Bold), QStringLiteral("F3")}});
+    const QString beforeShortcut = counterText();
+    doc(w)->setFocus();
+    QTest::keyClick(doc(w), Qt::Key_F3);
+    QCOMPARE(counterText(), beforeShortcut);
+    shortcuts::setOverrides({});
+
+    query->setFocus();
+    test_helpers::sendPreedit(query, QStringLiteral("ni"), {}, true);
+    QVERIFY(search->isComposing());
+    QTest::keyClick(query, Qt::Key_Escape);
+    QVERIFY(search->isVisible());
+    test_helpers::cancelIme(query, true);
+    QVERIFY(!search->isComposing());
+
+    QCOMPARE(read(path), original);
+  }
+
+  void exportStatusClickOpensExportFolderOnlyWhileActive() {
+    QList<QUrl> opened;
+    setUrlOpenerForTesting([&opened](const QUrl& url) { opened << url; return true; });
+    const auto restore = qScopeGuard([] { setUrlOpenerForTesting({}); });
+
+    const QString dir = files_.filePath(QStringLiteral("export-click"));
+    const QString outDir = dir + QStringLiteral("/exports");
+    QVERIFY(QDir().mkpath(outDir));
+    const QString notePath = dir + QStringLiteral("/note.md");
+    const QString otherPath = dir + QStringLiteral("/other.md");
+    const QString warnPath = dir + QStringLiteral("/warn.md");
+    QVERIFY(test_helpers::writeBytes(notePath, QByteArrayLiteral("# Note\n\nBody\n")));
+    QVERIFY(test_helpers::writeBytes(otherPath, QByteArrayLiteral("# Other\n\n[[note]]\n")));
+    QVERIFY(test_helpers::writeBytes(warnPath, QByteArrayLiteral("# Warn\n\n![missing](missing.png)\n")));
+
+    MainWindow w;
+    w.resize(960, 700);
+    w.openFolder(dir);
+    show(w, notePath);
+    auto* toolbar = w.findChild<Toolbar*>();
+    QVERIFY(toolbar);
+    auto* statusLabel = toolbar->findChild<QLabel*>(QStringLiteral("documentStatusLabel"));
+    QVERIFY(statusLabel);
+    QLabel* nameLabel = nullptr;
+    for (QLabel* label : statusLabel->parentWidget()->findChildren<QLabel*>()) {
+      if (label != statusLabel) { nameLabel = label; break; }
+    }
+    QVERIFY(nameLabel);
+    QTRY_VERIFY_WITH_TIMEOUT(toolbar->backlinksButton()->isVisible(), 3000);
+    const QString initialName = nameLabel->text();
+    const QString initialBacklinks = toolbar->backlinksButton()->text();
+
+    // Not clickable before export.
+    QCOMPARE(statusLabel->cursor().shape(), Qt::ArrowCursor);
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QVERIFY(opened.isEmpty());
+
+    // Clean export: clickable, hover underlined, hint tooltip, preserves name and backlinks.
+    exporting::Job* cleanJob = w.exportTo(0, outDir + QStringLiteral("/note.html"));
+    QVERIFY(cleanJob);
+    QCOMPARE(runExport(cleanJob), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::PointingHandCursor, 3000);
+    QCOMPARE(nameLabel->text(), initialName);
+    QVERIFY(toolbar->backlinksButton()->isVisible());
+    QCOMPARE(toolbar->backlinksButton()->text(), initialBacklinks);
+    QVERIFY(statusLabel->toolTip().contains(ui::tr("点击打开所在文件夹")));
+    QEnterEvent enter(QPointF(2, 2), QPointF(2, 2), QPointF(2, 2));
+    QCoreApplication::sendEvent(statusLabel, &enter);
+    QVERIFY(statusLabel->font().underline());
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(statusLabel, &leave);
+    QVERIFY(!statusLabel->font().underline());
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QCOMPARE(opened.size(), 1);
+    QCOMPARE(opened.first(), QUrl::fromLocalFile(QFileInfo(outDir).absoluteFilePath()));
+
+    // Skipped-image export keeps the exact reasons tooltip while staying clickable.
+    w.openPath(warnPath);
+    waitIdle(w);
+    exporting::Job* warnJob = w.exportTo(0, outDir + QStringLiteral("/warn.html"));
+    QVERIFY(warnJob);
+    QCOMPARE(runExport(warnJob), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::PointingHandCursor, 3000);
+    QVERIFY(statusLabel->toolTip().contains(QStringLiteral("../")));
+    opened.clear();
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QCOMPARE(opened.size(), 1);
+    QCOMPARE(opened.first(), QUrl::fromLocalFile(QFileInfo(outDir).absoluteFilePath()));
+
+    // Failed export clears clickability and does not open any stale folder.
+    exporting::Job* badJob = w.exportTo(0, notePath + QStringLiteral("/bad.html"));
+    QVERIFY(badJob);
+    QVERIFY(!runExport(badJob).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::ArrowCursor, 3000);
+    opened.clear();
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QVERIFY(opened.isEmpty());
+
+    // Switching tabs clears an active export confirmation and its click target.
+    exporting::Job* switchJob = w.exportTo(0, outDir + QStringLiteral("/switch.html"));
+    QVERIFY(switchJob);
+    QCOMPARE(runExport(switchJob), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::PointingHandCursor, 3000);
+    w.openPathInNewTab(otherPath);
+    waitIdle(w);
+    QCOMPARE(statusLabel->cursor().shape(), Qt::ArrowCursor);
+    opened.clear();
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QVERIFY(opened.isEmpty());
+
+    // Deleted export folder shows an error instead of launching the opener.
+    const QString goneDir = dir + QStringLiteral("/gone-exports");
+    QVERIFY(QDir().mkpath(goneDir));
+    exporting::Job* goneJob = w.exportTo(0, goneDir + QStringLiteral("/gone.html"));
+    QVERIFY(goneJob);
+    QCOMPARE(runExport(goneJob), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::PointingHandCursor, 3000);
+    QVERIFY(QDir(goneDir).removeRecursively());
+    const int dialogsBefore = dialogs_;
+    opened.clear();
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QVERIFY(opened.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(dialogs_ > dialogsBefore, 2000);
+
+    // Expiration clears clickability, tooltip, and opener action.
+    exporting::Job* expireJob = w.exportTo(0, outDir + QStringLiteral("/expire.html"));
+    QVERIFY(expireJob);
+    QCOMPARE(runExport(expireJob), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::PointingHandCursor, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(statusLabel->cursor().shape(), Qt::ArrowCursor, 6000);
+    QVERIFY(statusLabel->toolTip().isEmpty());
+    opened.clear();
+    QTest::mouseClick(statusLabel, Qt::LeftButton);
+    QVERIFY(opened.isEmpty());
+  }
 };
 QTEST_MAIN(NativeRegressions)
 #include "regressions.moc"

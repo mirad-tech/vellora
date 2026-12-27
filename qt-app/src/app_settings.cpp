@@ -3,8 +3,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QTemporaryFile>
 
+#include <algorithm>
 #include <string>
 
 #ifdef Q_OS_WIN
@@ -124,6 +126,8 @@ const QString kLastUpdateCheckVersionKey = QStringLiteral("updates/lastCheckedVe
 const QString kTextSizeKey = QStringLiteral("appearance/textSize");
 const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
 const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
+const QString kRememberReadingPositionKey = QStringLiteral("reading/rememberPosition");
+const QString kReadingPositionsGroup = QStringLiteral("readingPositions");
 const QString kLastFileKey = QStringLiteral("session/lastFile");
 const QString kNetworkImagesKey = QStringLiteral("appearance/networkImages");
 const QString kAutoSaveKey = QStringLiteral("editing/autoSave");
@@ -213,6 +217,7 @@ Preferences loadPreferences(const QSettings& settings) {
   if (width == QStringLiteral("narrow")) preferences.readingWidth = ReadingWidth::Narrow;
   else if (width == QStringLiteral("wide")) preferences.readingWidth = ReadingWidth::Wide;
   preferences.restoreLastFile = settings.value(kRestoreLastFileKey, false).toBool();
+  preferences.rememberReadingPosition = settings.value(kRememberReadingPositionKey, true).toBool();
   preferences.showNetworkImages = settings.value(kNetworkImagesKey, false).toBool();
   const QString autoSave = settings.value(kAutoSaveKey).toString();
   if (autoSave == QStringLiteral("off")) preferences.autoSave = AutoSave::Off;
@@ -269,6 +274,8 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
   store(kReadingWidthKey, preferences.readingWidth == defaults.readingWidth,
         preferences.readingWidth == ReadingWidth::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
   store(kRestoreLastFileKey, preferences.restoreLastFile == defaults.restoreLastFile, true);
+  store(kRememberReadingPositionKey,
+        preferences.rememberReadingPosition == defaults.rememberReadingPosition, false);
   store(kNetworkImagesKey, preferences.showNetworkImages == defaults.showNetworkImages, true);
   store(kAutoSaveKey, preferences.autoSave == defaults.autoSave,
         preferences.autoSave == AutoSave::Off ? QStringLiteral("off")
@@ -303,6 +310,10 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
     settings.remove(QStringLiteral("session/tabs"));
     settings.remove(kLastFileKey);
     settings.remove(kLastFileKey + QStringLiteral("Relative"));
+  }
+  // Turning off reading position memory clears all saved history immediately.
+  if (!preferences.rememberReadingPosition) {
+    settings.remove(kReadingPositionsGroup);
   }
   settings.sync();
 }
@@ -373,6 +384,155 @@ bool loadLastViewSource(const QSettings& settings) {
 void saveLastViewSource(QSettings& settings, bool source) {
   if (source) settings.setValue(kLastViewKey, QStringLiteral("source"));
   else settings.remove(kLastViewKey);
+  settings.sync();
+}
+
+namespace {
+QString readingPathKey(const QString& path) {
+  QString clean = QDir::fromNativeSeparators(path);
+#ifdef Q_OS_WIN
+  if (clean.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
+    clean = QStringLiteral("//") + clean.mid(8);
+  else if (clean.startsWith(QStringLiteral("//?/")))
+    clean = clean.mid(4);
+#endif
+  clean = longPath(clean);
+#ifdef Q_OS_WIN
+  clean = clean.toCaseFolded();
+#endif
+  return clean;
+}
+
+qreal clampUnitRounded(qreal value) {
+  return qRound(qBound<qreal>(0.0, value, 1.0) * 10000.0) / 10000.0;
+}
+}  // namespace
+
+QVector<ReadingPosition> loadReadingPositions(QSettings& settings) {
+  QVector<ReadingPosition> positions;
+  const int count = settings.beginReadArray(kReadingPositionsGroup);
+  positions.reserve(qMin(count, kMaxReadingPositions));
+  for (int i = 0; i < count; ++i) {
+    settings.setArrayIndex(i);
+    ReadingPosition entry;
+    entry.path = loadFile(settings, QStringLiteral("path"));
+    if (entry.path.isEmpty()) continue;
+    entry.hasDocument = settings.value(QStringLiteral("hasDocument"), false).toBool();
+    if (entry.hasDocument) {
+      entry.docHeading = qMax(-1, settings.value(QStringLiteral("docHeading"), -1).toInt());
+      entry.docHeadingHash = settings.value(QStringLiteral("docHeadingHash")).toString();
+      entry.docHeadingStart = settings.value(QStringLiteral("docHeadingStart"), -1).toInt();
+      if (entry.docHeadingHash.size() > 32) entry.docHeadingHash.clear();
+      entry.docSegment = qMax(-1, settings.value(QStringLiteral("docSegment"), -1).toInt());
+      entry.docSegmentFraction = clampUnitRounded(settings.value(QStringLiteral("docSegmentFraction"), 0.0).toDouble());
+      entry.docCharOffset = qMax(-1, settings.value(QStringLiteral("docCharOffset"), -1).toInt());
+      const double rawRatio = settings.value(QStringLiteral("docRatio"), -1.0).toDouble();
+      entry.docRatio = rawRatio >= 0.0 ? clampUnitRounded(rawRatio) : -1.0;
+      if (entry.docCharOffset < 0 && entry.docSegment < 0 && entry.docHeading < 0 &&
+          entry.docHeadingHash.isEmpty() && entry.docRatio < 0.0) {
+        entry.hasDocument = false;
+      }
+    }
+    entry.hasSource = settings.value(QStringLiteral("hasSource"), false).toBool();
+    if (entry.hasSource) {
+      entry.sourceOffset = qMax(-1, settings.value(QStringLiteral("sourceOffset"), -1).toInt());
+      entry.sourceHeadingHash = settings.value(QStringLiteral("sourceHeadingHash")).toString();
+      entry.sourceHeadingStart = settings.value(QStringLiteral("sourceHeadingStart"), -1).toInt();
+      const double rawRatio = settings.value(QStringLiteral("sourceRatio"), -1.0).toDouble();
+      entry.sourceRatio = rawRatio >= 0.0 ? clampUnitRounded(rawRatio) : -1.0;
+      if (entry.sourceOffset < 0 && entry.sourceRatio < 0.0) {
+        entry.hasSource = false;
+      }
+    }
+    entry.updatedAt = settings.value(QStringLiteral("updatedAt"), 0).toLongLong();
+    if (entry.hasAny()) positions.append(std::move(entry));
+  }
+  settings.endArray();
+  std::sort(positions.begin(), positions.end(),
+            [](const ReadingPosition& a, const ReadingPosition& b) { return a.updatedAt > b.updatedAt; });
+  if (positions.size() > kMaxReadingPositions) positions.resize(kMaxReadingPositions);
+  return positions;
+}
+
+void saveReadingPositions(QSettings& settings, QVector<ReadingPosition> positions) {
+  QHash<QString, int> seen;
+  QVector<ReadingPosition> cleaned;
+  cleaned.reserve(positions.size());
+  for (ReadingPosition& entry : positions) {
+    if (entry.path.isEmpty() || !entry.hasAny()) continue;
+    if (entry.hasDocument) {
+      entry.docHeading = qMax(-1, entry.docHeading);
+      if (entry.docHeadingHash.size() > 32) entry.docHeadingHash.clear();
+      entry.docSegment = qMax(-1, entry.docSegment);
+      entry.docSegmentFraction = clampUnitRounded(entry.docSegmentFraction);
+      entry.docCharOffset = qMax(-1, entry.docCharOffset);
+      entry.docRatio = entry.docRatio >= 0.0 ? clampUnitRounded(entry.docRatio) : -1.0;
+      if (entry.docCharOffset < 0 && entry.docSegment < 0 && entry.docHeading < 0 &&
+          entry.docHeadingHash.isEmpty() && entry.docRatio < 0.0) {
+        entry.hasDocument = false;
+      }
+    }
+    if (entry.hasSource) {
+      entry.sourceOffset = qMax(-1, entry.sourceOffset);
+      entry.sourceRatio = entry.sourceRatio >= 0.0 ? clampUnitRounded(entry.sourceRatio) : -1.0;
+      if (entry.sourceOffset < 0 && entry.sourceRatio < 0.0) {
+        entry.hasSource = false;
+      }
+    }
+    if (!entry.hasAny()) continue;
+    const QString key = readingPathKey(entry.path);
+    if (key.isEmpty()) continue;
+    const auto existing = seen.constFind(key);
+    if (existing != seen.cend()) {
+      if (entry.updatedAt >= cleaned[*existing].updatedAt) cleaned[*existing] = std::move(entry);
+    } else {
+      seen.insert(key, int(cleaned.size()));
+      cleaned.append(std::move(entry));
+    }
+  }
+  std::sort(cleaned.begin(), cleaned.end(),
+            [](const ReadingPosition& a, const ReadingPosition& b) { return a.updatedAt > b.updatedAt; });
+  if (cleaned.size() > kMaxReadingPositions) cleaned.resize(kMaxReadingPositions);
+
+  settings.remove(kReadingPositionsGroup);
+  if (!cleaned.isEmpty()) {
+    settings.beginWriteArray(kReadingPositionsGroup, int(cleaned.size()));
+    for (int i = 0; i < cleaned.size(); ++i) {
+      const ReadingPosition& entry = cleaned.at(i);
+      settings.setArrayIndex(i);
+      saveFolder(settings, QStringLiteral("path"), entry.path);
+      settings.setValue(QStringLiteral("updatedAt"), entry.updatedAt);
+      if (entry.hasDocument) {
+        settings.setValue(QStringLiteral("hasDocument"), true);
+        if (entry.docHeading >= 0) settings.setValue(QStringLiteral("docHeading"), entry.docHeading);
+        if (!entry.docHeadingHash.isEmpty())
+          settings.setValue(QStringLiteral("docHeadingHash"), entry.docHeadingHash);
+        if (entry.docHeadingStart >= 0)
+          settings.setValue(QStringLiteral("docHeadingStart"), entry.docHeadingStart);
+        if (entry.docSegment >= 0) {
+          settings.setValue(QStringLiteral("docSegment"), entry.docSegment);
+          settings.setValue(QStringLiteral("docSegmentFraction"), entry.docSegmentFraction);
+        }
+        if (entry.docCharOffset >= 0) settings.setValue(QStringLiteral("docCharOffset"), entry.docCharOffset);
+        if (entry.docRatio >= 0.0) settings.setValue(QStringLiteral("docRatio"), entry.docRatio);
+      }
+      if (entry.hasSource) {
+        settings.setValue(QStringLiteral("hasSource"), true);
+        if (entry.sourceOffset >= 0) settings.setValue(QStringLiteral("sourceOffset"), entry.sourceOffset);
+        if (!entry.sourceHeadingHash.isEmpty() && entry.sourceHeadingStart >= 0) {
+          settings.setValue(QStringLiteral("sourceHeadingHash"), entry.sourceHeadingHash);
+          settings.setValue(QStringLiteral("sourceHeadingStart"), entry.sourceHeadingStart);
+        }
+        if (entry.sourceRatio >= 0.0) settings.setValue(QStringLiteral("sourceRatio"), entry.sourceRatio);
+      }
+    }
+    settings.endArray();
+  }
+  settings.sync();
+}
+
+void clearReadingPositions(QSettings& settings) {
+  settings.remove(kReadingPositionsGroup);
   settings.sync();
 }
 

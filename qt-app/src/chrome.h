@@ -201,14 +201,19 @@ class Toolbar : public QWidget {
  public:
   explicit Toolbar(QWidget* parent = nullptr);
   // `statusTip`: the status line's tooltip; without one, an elided status
-  // shows its whole text there.
-  void setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip = {});
+  // shows its whole text there. `statusClickable` enables hovering and
+  // clicking the status label (used while an export confirmation is shown).
+  void setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip = {},
+                       bool statusClickable = false);
   // "· N links" after the status line; 0 hides it.
   void setBacklinkCount(int count);
   int backlinkCount() const { return backlinkCount_; }
+  QLabel* nameLabel() const { return nameLabel_; }
   QToolButton* backlinksButton() const { return backlinksButton_; }
   // Drawn pressed while the backlinks card is open.
   void setBacklinksOpen(bool open);
+  void setDocumentStatsOpen(bool open);
+  bool filterStatusEvent(QEvent* event);
   void setMode(int mode);
   void setBusy(bool busy);
   void setDocumentAvailable(bool available);
@@ -224,6 +229,7 @@ class Toolbar : public QWidget {
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  signals:
   void openRequested();
@@ -232,6 +238,8 @@ class Toolbar : public QWidget {
   void sidebarRequested();
   void settingsRequested();
   void backlinksRequested();
+  void documentStatsRequested();
+  void statusClicked();
   void modeChanged(int mode);
 
  private:
@@ -242,6 +250,11 @@ class Toolbar : public QWidget {
   bool busy_ = false;
   bool documentAvailable_ = false;
   bool statusMuted_ = false;
+  bool namePressed_ = false;
+  QPoint namePressPos_;
+  bool statsOpen_ = false;
+  bool statusClickable_ = false;
+  bool statusHovered_ = false;
   QWidget* identity_ = nullptr;
   QString documentName_;
   QString documentStatus_;

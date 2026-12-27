@@ -1663,6 +1663,9 @@ void SettingsPage::buildInterface() {
   addToggleRow(card, ui::tr("阅读时自动隐藏顶部栏"),
                ui::tr("向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。"),
                "autoHideToggle", &app_settings::Preferences::autoHideToolbar);
+  addToggleRow(card, ui::tr("记住阅读位置"),
+               ui::tr("分别保存源码和文档模式的阅读位置，关闭后停止读写并清除历史。"),
+               "rememberReadingPositionToggle", &app_settings::Preferences::rememberReadingPosition);
 
   card = section(body, layout, ui::tr("启动与语言"));
   addToggleRow(card, ui::tr("启动时打开上次的文件"), QString(),

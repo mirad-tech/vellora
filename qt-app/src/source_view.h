@@ -14,10 +14,14 @@ class SourceView : public QPlainTextEdit {
   void setMarkdown(const QString& text);
   void setExtraSelections(const QList<QTextEdit::ExtraSelection>& selections);
   void revealOffset(int offset);
+  int visibleTopOffset() const;
+  void restoreReadingOffset(int offset, qreal fallbackRatio = -1.0);
   int topInset() const { return topInset_; }
   void restoreTopInset(int inset);
   QString markdown() const { return toPlainText(); }
   QString selectedText() const;
+  // For a selection within one code block, return only its literal content.
+  bool insideCodeBlock(QString* selectedCode = nullptr) const;
   QVector<QRectF> activeSearchMatchRects() const;
   void scrollSearchMatchDown(int pixels);
   bool isComposing() const { return composing_; }
@@ -33,6 +37,7 @@ class SourceView : public QPlainTextEdit {
 
  signals:
   void compositionStateChanged(bool composing);
+  void documentStatsRequested();
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

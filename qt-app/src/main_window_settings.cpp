@@ -22,6 +22,7 @@
 #include "app_settings.h"
 #include "app_update.h"
 #include "chrome.h"
+#include "document_stats.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
 #include "motion.h"
@@ -194,6 +195,7 @@ void MainWindow::openSettings() {
   if (modalOpen_ || compositionActive()) return;
   settingsFocus_ = QApplication::focusWidget();
   if (sideFloating_ && side_->isVisible()) setSidebarVisible(false, false);
+  if (statsPopup_ && statsPopup_->isVisible()) statsPopup_->dismiss();
   // The page takes the document area's place below the top bar. The document
   // widgets are only hidden: their text, undo history, mode, scroll and
   // selection stay exactly as they are, and nothing marks the document changed.
@@ -333,6 +335,11 @@ void MainWindow::applyPreferences(const app_settings::Preferences& preferences) 
   // Turned on with a document open: that is the one to reopen. (At startup
   // nothing is open yet and the stored file stays.)
   if (preferences.restoreLastFile && !previous.restoreLastFile && !documentPath_.isEmpty()) rememberLastFile();
+  if (!preferences.rememberReadingPosition) {
+    readingSaveTimer_.stop();
+    readingPositions_.clear();
+    readingPositionsDirty_ = false;
+  }
   // The language is read once at startup (main.cpp); the settings page says so.
   if (!preferences.autoHideToolbar) {
     setToolbarHidden(false, false);
@@ -504,6 +511,7 @@ bool MainWindow::toolbarAutoHideAllowed() const {
   if (search_->isVisible() || isBusy() || dirty_ || !failure_.isEmpty()) return false;
   if (exportJob_ || !exportStatus_.isEmpty() || settingsPage_ || updateNotice_) return false;
   if (backlinksPopup_ && backlinksPopup_->isVisible()) return false;
+  if (statsPopup_ && statsPopup_->isVisible()) return false;
   return true;
 }
 

@@ -16,6 +16,7 @@
 
 #include "bridge.h"
 #include "chrome.h"
+#include "document_stats.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
 #include "source_view.h"
@@ -692,6 +693,7 @@ void MainWindow::revealPendingWikiTarget(int attempt) {
   }
   const WikiReveal reveal = std::exchange(wikiReveal_, WikiReveal());
   if (documentPath_.isEmpty() || !WikiIndex::samePath(reveal.path, documentPath_)) return;
+  cancelPendingReadingRestore();
   if (!reveal.heading.isEmpty()) {
     revealHeadingNamed(reveal.heading);
     return;
@@ -716,6 +718,7 @@ void MainWindow::revealPendingWikiTarget(int attempt) {
 
 void MainWindow::revealHeadingAt(int index, bool focus) {
   if (index < 0 || index >= headings_.size()) return;
+  cancelPendingReadingRestore();
   if (documentMode_) {
     syncHeadingTopInset();
     documentView_->revealHeading(index);
@@ -790,8 +793,45 @@ void MainWindow::toggleBacklinks(bool selectFirst) {
   if (modalOpen_ || isAsyncBusy() || documentPath_.isEmpty() || toolbar_->backlinkCount() == 0) return;
   const QVector<WikiBacklink> backlinks = wikiIndex_->backlinks(documentPath_);
   if (backlinks.isEmpty()) return;
+  if (statsPopup_ && statsPopup_->isVisible()) statsPopup_->dismiss();
   // An auto-hidden top bar comes back to hold the count the card hangs from.
   revealToolbar();
   backlinksPopup_->setBacklinks(backlinks, wikiIndex_->truncated());
   backlinksPopup_->open(toolbar_->backlinksButton(), selectFirst);
+}
+
+void MainWindow::toggleDocumentStats() {
+  if (!statsPopup_) return;
+  if (statsPopup_->isVisible()) {
+    statsPopup_->dismiss();
+    return;
+  }
+  // A press on the filename that just closed the card must not reopen it.
+  if (statsPopup_->takeClosedByAnchorPress()) return;
+  openDocumentStats();
+}
+
+void MainWindow::openDocumentStats() {
+  if (!statsPopup_ || modalOpen_ || isAsyncBusy() || documentPath_.isEmpty() ||
+      !toolbar_ || !toolbar_->nameLabel() || settingsPage_) {
+    return;
+  }
+  if (backlinksPopup_ && backlinksPopup_->isVisible()) backlinksPopup_->dismiss();
+  doc_stats::DocumentStats stats;
+  const auto range = documentView_->selectionState();
+  stats.hasSelection = documentMode_ ? range.first != range.second : sourceView_->textCursor().hasSelection();
+  if (stats.hasSelection) {
+    QString selection;
+    if (documentMode_) selection = documentView_->selectedStatsText();
+    const bool markdown = !documentMode_ && !sourceView_->insideCodeBlock(&selection);
+    if (markdown) selection = sourceView_->selectedText();
+    stats.selection = doc_stats::calculateSelectionStats(selection, markdown);
+  } else {
+    if (!compositionActive()) collectDraft(false);
+    stats = doc_stats::calculateDocumentStats(currentMarkdown(), headings_.size());
+  }
+  revealToolbar();
+  statsPopup_->setStats(stats);
+  QWidget* returnFocus = documentMode_ ? static_cast<QWidget*>(documentView_) : static_cast<QWidget*>(sourceView_);
+  statsPopup_->open(toolbar_->nameLabel(), returnFocus);
 }
