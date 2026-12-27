@@ -97,8 +97,10 @@ fn a_closing_fence_is_not_taken_for_an_opener() {
 
 #[test]
 fn text_that_is_not_a_formula_keeps_its_bytes() {
-  let export = vellora_md::html::export("<div>\n$$\n- a\n$$\n</div>\n");
-  assert!(format!("{:?}", export.parts).contains("- a"));
+  for source in ["<div>\n$$\n- a\n$$\n</div>\n", "    $$\n    - a\n    $$\n", "```\n$$\n- a\n$$\n```\n"] {
+    assert!(all_sources(source).is_empty(), "{source:?}");
+    assert!(vellora_md::html::export(source).to_html().contains("- a"), "{source:?}");
+  }
 }
 
 #[test]
@@ -131,6 +133,29 @@ fn block_like_lines_stay_inside_quoted_and_listed_formulas() {
       sources[0].contains("+ b") && sources[0].contains("- c") && sources[0].contains("> d"),
       "{sources:?}"
     );
+  }
+}
+
+#[test]
+fn display_math_protects_markers_after_text_and_list_prefixes() {
+  use vellora_md::html::Part;
+  for source in [
+    "- $$\n  a\n  + b\n  $$\n",
+    "$$\na\n+ b\n$$.\n",
+    "see $$a\n+ b\n$$\n",
+    "10. item\n\n    $$\n    a\n    + b\n    $$\n",
+  ] {
+    for marker in ["+ b", "# x"] {
+      let input = source.replace("+ b", marker);
+      let formula = if input.starts_with("see") { "$$a" } else { "$$\na" };
+      assert_eq!(all_sources(&input), [format!("{formula}\n{marker}\n$$")], "{input:?}");
+      assert!(vellora_md::outline::heading_offsets(&input).is_empty(), "{input:?}");
+      let parts = vellora_md::html::export(&input).parts;
+      assert!(
+        parts.iter().any(|part| matches!(part, Part::Math { tex, display: true } if tex.contains(marker))),
+        "{parts:?}"
+      );
+    }
   }
 }
 

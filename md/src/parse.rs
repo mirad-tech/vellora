@@ -141,21 +141,11 @@ fn quote_prefix(line: &str, limit: usize) -> (usize, &str) {
   (depth, rest)
 }
 
-/// Offsets (and original bytes) of the block markers inside display formulas
-/// that start on their own line, in block quotes too.
+/// Offsets (and original bytes) of block markers inside multiline display formulas.
 fn math_marks(body: &str) -> Vec<(usize, u8)> {
   enum State {
     Outside,
-    /// Inside a formula whose `$$` starts its line.
-    Block {
-      depth: usize,
-      marks: Vec<(usize, u8)>,
-    },
-    /// Inside a `$$` opened in the middle of a line: only tracked, so that
-    /// its closing `$$` is not mistaken for an opener.
-    Midline {
-      depth: usize,
-    },
+    Block { depth: usize, marks: Vec<(usize, u8)> },
   }
   let mut found = Vec::new();
   let mut fence: Option<(u8, usize)> = None;
@@ -167,7 +157,7 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
     let full = line.trim_end_matches('\n').trim_end_matches('\r');
     let limit = match &state {
       State::Outside => usize::MAX,
-      State::Block { depth, .. } | State::Midline { depth } => *depth,
+      State::Block { depth, .. } => *depth,
     };
     let (mut depth, mut text) = quote_prefix(full, limit);
     if !matches!(state, State::Outside) && depth < limit {
@@ -202,36 +192,25 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
           }
         }
         if fences > 0 {
-          // One `$$` ending the line closes the formula. Anything else means
-          // this was not the block it looked like.
-          if fences == 1 && rest.trim_end().ends_with("$$") {
+          // Punctuation or prose may follow the closing `$$`.
+          if fences == 1 {
             found.append(marks);
           }
           state = State::Outside;
         }
       }
-      State::Midline { .. } => {
-        if fences % 2 == 1 {
-          state = State::Outside;
-        }
-      }
       State::Outside => {
-        if indent >= 4 {
-          continue;
-        }
         if let Some(mark @ (b'`' | b'~')) = rest.bytes().next() {
           let run = rest.bytes().take_while(|b| *b == mark).count();
-          if run >= 3 {
+          if indent < 4 && run >= 3 {
             fence = Some((mark, run));
             continue;
           }
         }
+        // Text or a list marker may precede `$$`, and list indentation can
+        // exceed three spaces. mask_display_math rejects swaps in actual code.
         if fences % 2 == 1 {
-          state = if rest.starts_with("$$") {
-            State::Block { depth, marks: Vec::new() }
-          } else {
-            State::Midline { depth }
-          };
+          state = State::Block { depth, marks: Vec::new() };
         }
       }
     }
