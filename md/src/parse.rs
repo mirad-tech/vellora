@@ -98,14 +98,35 @@ pub(crate) fn mask_display_math(body: &str) -> String {
   String::from_utf8(out).unwrap_or_else(|_| body.to_string())
 }
 
-/// Unescaped `$$` pairs on a line, outside code spans.
-fn dollar_fences(line: &str) -> usize {
+/// Unescaped `$$` pairs on a line, outside code spans and HTML comments.
+/// `in_math` is whether a `$$` block is open entering the line; `in_comment`
+/// tracks whether an HTML comment spans across lines.
+fn dollar_fences(line: &str, mut in_math: bool, in_comment: &mut bool) -> usize {
   let bytes = line.as_bytes();
   let (mut at, mut count) = (0, 0);
   while at < bytes.len() {
+    if *in_comment {
+      if bytes.get(at..at + 3) == Some(b"-->") {
+        *in_comment = false;
+        at += 3;
+      } else {
+        at += 1;
+      }
+      continue;
+    }
     match bytes[at] {
       b'\\' => at += 2,
-      b'`' => {
+      b'<' if !in_math && bytes.get(at..at + 4) == Some(b"<!--") => {
+        at += 4;
+        if bytes.get(at) == Some(&b'>') {
+          at += 1;
+        } else if bytes.get(at..at + 2) == Some(b"->") {
+          at += 2;
+        } else {
+          *in_comment = true;
+        }
+      }
+      b'`' if !in_math => {
         let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
         let mut end = at + run;
         let mut closed = None;
@@ -121,6 +142,7 @@ fn dollar_fences(line: &str) -> usize {
       }
       b'$' if bytes.get(at + 1) == Some(&b'$') => {
         count += 1;
+        in_math = !in_math;
         at += 2;
       }
       _ => at += 1,
@@ -146,23 +168,44 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
   enum State {
     Outside,
     Block { depth: usize, marks: Vec<(usize, u8)> },
+    InlineComment { depth: usize },
   }
   let mut found = Vec::new();
-  let mut code_blocks = None;
+  let mut literal_blocks = None;
+  let mut skip_until = 0;
   let mut fence: Option<(u8, usize)> = None;
   let mut state = State::Outside;
   let mut offset = 0;
+  // Markdown decides where a block comment ends, including blank lines and
+  // list/quote boundaries. Advance lazily, sharing the indented-code lookup.
+  let mut literal_end = |start: usize, offset: usize| {
+    let blocks = literal_blocks.get_or_insert_with(|| {
+      Parser::new_ext(body, options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+          matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)).then_some(range)
+        })
+        .peekable()
+    });
+    while blocks.peek().is_some_and(|range| range.end <= start) {
+      blocks.next();
+    }
+    blocks.peek().filter(|range| range.start < offset).map(|range| range.end)
+  };
   for line in body.split_inclusive('\n') {
     let start = offset;
     offset += line.len();
+    if start < skip_until {
+      continue;
+    }
     let full = line.trim_end_matches('\n').trim_end_matches('\r');
     let limit = match &state {
       State::Outside => usize::MAX,
-      State::Block { depth, .. } => *depth,
+      State::Block { depth, .. } | State::InlineComment { depth } => *depth,
     };
     let (mut depth, mut text) = quote_prefix(full, limit);
     if !matches!(state, State::Outside) && depth < limit {
-      // The quote that held the formula ended.
+      // The quote that held the formula or HTML comment ended.
       state = State::Outside;
       (depth, text) = quote_prefix(full, usize::MAX);
     }
@@ -179,9 +222,22 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
       state = State::Outside;
       continue;
     }
-    let fences = dollar_fences(rest);
     match &mut state {
+      State::InlineComment { .. } => {
+        let mut in_comment = true;
+        let fences = dollar_fences(rest, false, &mut in_comment);
+        if !in_comment {
+          let literal = (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some();
+          state = if fences % 2 == 1 && !literal {
+            State::Block { depth, marks: Vec::new() }
+          } else {
+            State::Outside
+          };
+        }
+      }
       State::Block { marks, .. } => {
+        let mut in_comment = false;
+        let fences = dollar_fences(rest, true, &mut in_comment);
         let at = start + (full.len() - text.len()) + indent;
         let first = rest.as_bytes()[0];
         if matches!(first, b'+' | b'-' | b'*' | b'>' | b'#' | b'=') {
@@ -193,11 +249,13 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
           }
         }
         if fences > 0 {
-          // Punctuation or prose may follow the closing `$$`.
-          if fences == 1 {
-            found.append(marks);
+          // Punctuation, prose, or another opener may follow the closing `$$`.
+          found.append(marks);
+          if in_comment {
+            state = State::InlineComment { depth };
+          } else if fences % 2 == 1 {
+            state = State::Outside;
           }
-          state = State::Outside;
         }
       }
       State::Outside => {
@@ -208,26 +266,25 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
             continue;
           }
         }
-        if fences % 2 == 1 {
+        if rest.contains("<!--") {
+          if let Some(end) = literal_end(start, offset) {
+            skip_until = end;
+            continue;
+          }
+        }
+        let mut in_comment = false;
+        let fences = dollar_fences(rest, false, &mut in_comment);
+        if fences % 2 == 1 || in_comment {
           // Four spaces can be list indentation or code. Consult the parser
           // only for ambiguous openers, advancing once in source order.
-          if indent >= 4 || rest.starts_with('\t') {
-            let blocks = code_blocks.get_or_insert_with(|| {
-              Parser::new_ext(body, options())
-                .into_offset_iter()
-                .filter_map(|(event, range)| {
-                  matches!(event, Event::Start(Tag::CodeBlock(_))).then_some(range)
-                })
-                .peekable()
-            });
-            while blocks.peek().is_some_and(|range| range.end <= start) {
-              blocks.next();
-            }
-            if blocks.peek().is_some_and(|range| range.start < offset) {
-              continue;
-            }
+          if (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some() {
+            continue;
           }
-          state = State::Block { depth, marks: Vec::new() };
+          state = if in_comment {
+            State::InlineComment { depth }
+          } else {
+            State::Block { depth, marks: Vec::new() }
+          };
         }
       }
     }

@@ -52,12 +52,16 @@ QString displayMathMarkdown(const QTextFormat& format) {
 
 // Mirrors pulldown-cmark: `$` opens math before a non-space character and
 // closes it after one. Next to a formula every such `$` is escaped.
-QString resolveDollars(QString text, bool besideMath) {
+QString resolveDollars(QString text, bool besideMath, bool mathBefore = false, bool mathAfter = false) {
   QVector<int> pending;
   for (int i = 0; i < text.size(); ++i) if (text.at(i) == kPendingDollar) pending.append(i);
   if (pending.isEmpty()) return text;
-  const auto opener = [&](int i) { return i + 1 < text.size() && !text.at(i + 1).isSpace(); };
-  const auto closer = [&](int i) { return i > 0 && !text.at(i - 1).isSpace(); };
+  const auto opener = [&](int i) {
+    return (i + 1 < text.size() && !text.at(i + 1).isSpace()) || (mathAfter && i + 1 == text.size());
+  };
+  const auto closer = [&](int i) {
+    return (i > 0 && !text.at(i - 1).isSpace()) || (mathBefore && i == 0);
+  };
   QVector<bool> escape(pending.size(), false);
   for (int k = 0; k < pending.size(); ++k) {
     const int at = pending.at(k);
@@ -190,7 +194,29 @@ void walkPlanNodes(const QJsonArray& nodes, Fn&& visitor) {
 // - Rust's `md/src/export.rs` instead serializes `vellora_md::Block` ASTs for
 //   `PreservedMarkdown`, Rust-side AST edits, and golden/fidelity verification.
 // ---------------------------------------------------------------------------
-QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
+struct BlockMathPiece {
+  bool isMath = false;
+  QString text;
+  bool standalone = false;
+  QChar firstShown;
+  QChar lastShown;
+};
+
+static bool isBlockMath(const QTextCharFormat& format) {
+  if (!isMathFormat(format) || !format.boolProperty(MathDisplayProperty)) return false;
+  const QString source = format.stringProperty(MathSourceProperty);
+  return (source.isEmpty() ? format.stringProperty(MathTexProperty).trimmed() : source).contains(QLatin1Char('\n'));
+}
+
+static bool hasBlockMath(const QTextBlock& block) {
+  for (auto it = block.begin(); !it.atEnd(); ++it)
+    if (isBlockMath(it.fragment().charFormat())) return true;
+  return false;
+}
+
+static QString serializeInline(const QTextBlock& block,
+                               const QHash<QByteArray, QByteArray>& originalReferenceFingerprints,
+                               QVector<BlockMathPiece>* mathPieces = nullptr) {
   QString out;
   bool besideMath = false;
   QVector<QPair<QString,QTextCharFormat>> runs;
@@ -216,6 +242,15 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
   QJsonObject activeWiki;
   QString wikiText;
   QTextCharFormat wikiFormat;
+  QChar pieceFirst, pieceLast;
+  const auto noteShown = [&](const QString& shown) {
+    if (!mathPieces || shown.isEmpty()) return;
+    const auto normalized = [](QChar c) {
+      return c == QChar::LineSeparator || c == QChar::ParagraphSeparator ? QLatin1Char('\n') : c;
+    };
+    if (pieceFirst.isNull()) pieceFirst = normalized(shown.at(0));
+    pieceLast = normalized(shown.at(shown.size() - 1));
+  };
   const auto flushWiki = [&] {
     if (activeWiki.isEmpty()) return;
     const QString shown = wikiText;
@@ -223,6 +258,7 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
     const QString inner = wikiInnerAsShown(activeWiki.toVariantMap(), shown, inTable);
     QString text = shown.isEmpty() ? QString() : QStringLiteral("[[") + inner + QStringLiteral("]]");
     if (!text.isEmpty()) {
+      noteShown(shown);
       if (wikiFormat.boolProperty(MarkBoldProperty)) text = wrapMark(text, QStringLiteral("**"));
       if (wikiFormat.boolProperty(MarkItalicProperty)) text = wrapMark(text, QStringLiteral("*"));
       if (wikiFormat.boolProperty(MarkStrikeProperty)) text = wrapMark(text, QStringLiteral("~~"));
@@ -236,13 +272,20 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
   QJsonObject activeReference;
   const auto flushReference = [&] {
     if (!activeReference.isEmpty()) {
-      const auto original = originalReferenceFingerprints_.constFind(referenceKey(activeReference, block.blockFormat().intProperty(NodeProperty)));
-      const QString label = original != originalReferenceFingerprints_.cend() && original.value() == QCryptographicHash::hash(currentReferenceFingerprint, QCryptographicHash::Sha256)
+      const auto original = originalReferenceFingerprints.constFind(referenceKey(activeReference, block.blockFormat().intProperty(NodeProperty)));
+      const QString label = original != originalReferenceFingerprints.cend() && original.value() == QCryptographicHash::hash(currentReferenceFingerprint, QCryptographicHash::Sha256)
           ? activeReference.value("textSource").toString() : referenceText;
       out += referenceMarkdown(label, activeReference);
     }
     currentReferenceFingerprint.clear();
     referenceText.clear(); referenceHref.clear(); activeReference = QJsonObject();
+  };
+  const auto flushTextPiece = [&] {
+    if (!mathPieces || out.isEmpty()) return;
+    mathPieces->append({false, out, false, pieceFirst, pieceLast});
+    out.clear();
+    pieceFirst = QChar();
+    pieceLast = QChar();
   };
   for (const auto& run : runs) {
     QString text = run.first;
@@ -260,6 +303,30 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
       continue;
     }
     flushWiki();
+    if (mathPieces && isBlockMath(format)) {
+      flushReference();
+      const QString display = displayMathMarkdown(format);
+      const bool standalone = format.boolProperty(MathScrollableProperty) &&
+          display.startsWith(QStringLiteral("$$\n")) && display.endsWith(QStringLiteral("\n$$"));
+      besideMath = true;
+      for (QChar character : text) {
+        if (character == QChar::ObjectReplacementCharacter) {
+          flushTextPiece();
+          mathPieces->append({true, display, standalone, {}, {}});
+        } else if (character == QChar::LineSeparator) {
+          noteShown(QString(character));
+          out += QStringLiteral("  \n");
+        } else if (character == QChar::ParagraphSeparator) {
+          noteShown(QString(character));
+          out += QLatin1Char('\n');
+        } else {
+          noteShown(QString(character));
+          out += escapedText(QString(character), true);
+        }
+      }
+      continue;
+    }
+    noteShown(run.first);
     const bool code = format.boolProperty(InlineCodeProperty);
     // Visual heading/table weight is not an inline Markdown mark.
     const bool bold = format.boolProperty(MarkBoldProperty);
@@ -322,7 +389,22 @@ QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
   }
   flushReference();
   flushWiki();
+  if (mathPieces) {
+    flushTextPiece();
+    for (int i = 0; i < mathPieces->size(); ++i) {
+      BlockMathPiece& piece = (*mathPieces)[i];
+      if (piece.isMath) continue;
+      const bool mathBefore = i > 0 && mathPieces->at(i - 1).isMath;
+      const bool mathAfter = i + 1 < mathPieces->size() && mathPieces->at(i + 1).isMath;
+      piece.text = resolveDollars(piece.text, besideMath, mathBefore, mathAfter);
+    }
+    return {};
+  }
   return resolveDollars(out, besideMath);
+}
+
+QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
+  return serializeInline(block, originalReferenceFingerprints_);
 }
 
 QString DocumentView::serializeNode(const QJsonObject& node) const {
@@ -394,8 +476,23 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
       const QTextBlockFormat format = block.blockFormat();
       if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id) continue;
       if (!format.hasProperty(TableRowProperty)) {
-        const QString text = inlineMarkdown(block).trimmed();
-        if (!text.isEmpty()) above.append(paragraphMarkdown(text));
+        const QString text = inlineMarkdown(block);
+        if (!text.isEmpty()) {
+          // Encode trailing spaces/tabs so CommonMark does not strip them at
+          // the end of the paragraph before the table.
+          QString out = paragraphMarkdown(text);
+          if (!out.endsWith(QStringLiteral("  \n"))) {
+            int end = out.size();
+            while (end > 0 && (out.at(end - 1) == QLatin1Char(' ') || out.at(end - 1) == QLatin1Char('\t'))) --end;
+            if (end < out.size()) {
+              QString encoded;
+              for (int i = end; i < out.size(); ++i)
+                encoded += out.at(i) == QLatin1Char(' ') ? QStringLiteral("&#32;") : QStringLiteral("&#9;");
+              out.replace(end, out.size() - end, encoded);
+            }
+          }
+          above.append(out);
+        }
         continue;
       }
       const int row = format.intProperty(TableRowProperty), column = format.intProperty(TableColumnProperty);
@@ -515,34 +612,54 @@ QVector<QPair<int, QString>> DocumentView::pendingEdits() const {
 // paragraph with typed text keeps those lines. Joined into one line, a `%`
 // comment in the TeX swallowed the rest of the formula (`Q$$a % note b$$`).
 // An edited formula has no authored source left, so its TeX decides.
-static bool isBlockMath(const QTextCharFormat& format) {
-  if (!isMathFormat(format) || !format.boolProperty(MathDisplayProperty)) return false;
-  const QString source = format.stringProperty(MathSourceProperty);
-  return (source.isEmpty() ? format.stringProperty(MathTexProperty).trimmed() : source).contains(QLatin1Char('\n'));
+static QString protectContinuationLines(const QString& text) {
+  const int nl = text.indexOf(QLatin1Char('\n'));
+  if (nl < 0 || nl + 1 >= text.size()) return text;
+  return text.left(nl + 1) + paragraphMarkdown(text.mid(nl + 1));
 }
-static bool hasBlockMath(const QTextBlock& block) {
-  for (auto it = block.begin(); !it.atEnd(); ++it)
-    if (isBlockMath(it.fragment().charFormat())) return true;
-  return false;
-}
-static QString splitBlockMath(const QTextBlock& block, const QString& text, const QString& separator) {
-  QStringList parts;
-  QString rest = text;
-  for (auto it = block.begin(); !it.atEnd(); ++it) {
-    const QTextCharFormat format = it.fragment().charFormat();
-    if (!isBlockMath(format)) continue;
-    const QString spelled = mathMarkdown(format, false);
-    for (int n = it.fragment().text().count(QChar::ObjectReplacementCharacter); n > 0; --n) {
-      const int at = rest.indexOf(spelled);
-      if (at < 0) break;
-      const QString before = rest.left(at).trimmed();
-      if (!before.isEmpty()) parts << paragraphMarkdown(before);
-      parts << displayMathMarkdown(format);
-      rest = rest.mid(at + spelled.size());
+static QString splitBlockMath(const QTextBlock& block,
+                              const QHash<QByteArray, QByteArray>& originalReferenceFingerprints,
+                              const QString& separator) {
+  QVector<BlockMathPiece> pieces;
+  serializeInline(block, originalReferenceFingerprints, &pieces);
+  QString out;
+  bool prevMath = false;
+  bool prevStandalone = false;
+  QChar prevLastShown;
+  for (const BlockMathPiece& piece : pieces) {
+    if (piece.isMath) {
+      if (!out.isEmpty()) {
+        if (prevMath) {
+          out += separator;
+        } else if (piece.standalone) {
+          const QChar last = prevLastShown.isNull() ? out.at(out.size() - 1) : prevLastShown;
+          if (last != QLatin1Char('\n') && !last.isSpace() && !last.isPunct()) out += separator;
+        }
+      }
+      out += piece.text;
+      prevMath = true;
+      prevStandalone = piece.standalone;
+      prevLastShown = QChar();
+    } else {
+      if (piece.text.isEmpty()) continue;
+      if (!prevMath) {
+        out += out.isEmpty() ? paragraphMarkdown(piece.text) : protectContinuationLines(piece.text);
+      } else {
+        const QChar first = piece.firstShown.isNull() ? piece.text.at(0) : piece.firstShown;
+        const bool separate = prevStandalone && first != QLatin1Char('\n') && !first.isSpace() && !first.isPunct();
+        if (separate) {
+          out += separator;
+          out += paragraphMarkdown(piece.text);
+        } else {
+          out += protectContinuationLines(piece.text);
+        }
+      }
+      prevMath = false;
+      prevStandalone = false;
+      prevLastShown = piece.lastShown;
     }
   }
-  if (!rest.trimmed().isEmpty()) parts << paragraphMarkdown(rest.trimmed());
-  return parts.join(separator);
+  return out;
 }
 
 QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
@@ -556,7 +673,6 @@ QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
     out = QStringLiteral("---");
   } else {
     const QTextFragment only = singleMathFragment(block);
-    const QString text = inlineMarkdown(block);
     const bool inList = format.hasProperty(ListDepthProperty);
     const bool mayHoldFormula = (role == RoleBody || role == RoleListItem) && !format.hasProperty(TableRowProperty);
     if (mayHoldFormula && only.isValid() && only.charFormat().boolProperty(MathDisplayProperty) &&
@@ -565,15 +681,18 @@ QString DocumentView::serializeBlockBody(const QTextBlock& block) const {
     else if (mayHoldFormula && hasBlockMath(block))
       // Inside a list item or a quote the parts stay one paragraph, so a
       // tight list does not turn loose. The caller indents every line.
-      out = splitBlockMath(block, text,
+      out = splitBlockMath(block, originalReferenceFingerprints_,
                            inList || format.intProperty(QuoteDepthProperty) > 0 ? QStringLiteral("\n")
                                                                                 : QStringLiteral("\n\n"));
-    else if (role == RoleHeading)
-      out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
-    else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))
-      out = paragraphMarkdown(text);
-    else
-      out = text;
+    else {
+      const QString text = inlineMarkdown(block);
+      if (role == RoleHeading)
+        out = QString(qBound(1, format.intProperty(HeadingLevelProperty), 6), QLatin1Char('#')) + QLatin1Char(' ') + text;
+      else if (role != RoleImage && !(text.isEmpty() && format.hasProperty(ListDepthProperty)))
+        out = paragraphMarkdown(text);
+      else
+        out = text;
+    }
   }
   if (format.hasProperty(TaskCheckedProperty))
     out.prepend(format.boolProperty(TaskCheckedProperty) ? QStringLiteral("[x] ") : QStringLiteral("[ ] "));

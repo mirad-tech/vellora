@@ -176,3 +176,162 @@ fn quoted_formula_tex_carries_no_quote_markers() {
     assert!(!runs[0].0.contains('>'), "{:?}", runs[0].0);
   }
 }
+
+#[test]
+fn same_line_close_and_open_keep_both_multiline_formulas() {
+  let source = "word $$a\n+ b\n$$ and $$c\n+ d\n$$\n";
+  let doc = parse(source);
+  assert_eq!(doc.segments.len(), 1, "{:?}", doc.segments);
+  let Block::Paragraph(runs) = &doc.segments[0].block else {
+    panic!("expected paragraph, got {:?}", doc.segments[0].block);
+  };
+  let formulas = math_runs(&doc.segments[0].block);
+  assert_eq!(
+    formulas,
+    vec![
+      ("a\n+ b\n".to_string(), true, "$$a\n+ b\n$$".to_string()),
+      ("c\n+ d\n".to_string(), true, "$$c\n+ d\n$$".to_string()),
+    ]
+  );
+  assert!(runs.iter().any(|r| matches!(r, Inline::Text { text, .. } if text == " and ")));
+  assert!(vellora_md::outline::heading_offsets(source).is_empty());
+  let export = vellora_md::html::export(source);
+  assert_eq!(
+    export.parts.iter().filter(|p| matches!(p, vellora_md::html::Part::Math { display: true, .. })).count(),
+    2,
+    "{:?}",
+    export.parts
+  );
+  assert!(!export.to_html().contains("<ul"), "{}", export.to_html());
+
+  let mixed = "word $$a\n+ b\n$$ and $$c$$ and $$d\n+ e\n$$\n";
+  assert_eq!(all_sources(mixed), vec!["$$a\n+ b\n$$", "$$c$$", "$$d\n+ e\n$$"]);
+  let after_close = "word $$a\n+ b\n$$ and $$c$$\n# Title\n- one\n";
+  assert_eq!(all_sources(after_close), vec!["$$a\n+ b\n$$", "$$c$$"]);
+  assert_eq!(vellora_md::outline::heading_offsets(after_close).len(), 1);
+  let html = vellora_md::html::export(after_close).to_html();
+  assert!(html.contains("<h1") && html.contains("<li>one"), "{html}");
+}
+
+#[test]
+fn list_block_comments_do_not_consume_following_math() {
+  for comment in [
+    "- <!--\n\n  $$\n  -->",
+    "1. <!--\n\n   $$\n   -->",
+    "> - <!--\n>\n>   $$\n>   -->",
+    "- <!--\n\n  $$\n  --> $$",
+  ] {
+    let input = format!("{comment}\nword $$a\n+ b\n$$\n");
+    assert_eq!(all_sources(&input), ["$$a\n+ b\n$$"], "{input:?}");
+    let export = vellora_md::html::export(&input);
+    assert!(
+      export.parts.iter().any(|part| matches!(
+        part, vellora_md::html::Part::Math { display: true, tex } if tex == "a\n+ b\n"
+      )),
+      "{input:?}: {:?}",
+      export.parts
+    );
+  }
+}
+
+#[test]
+fn html_comment_dollars_do_not_corrupt_following_math() {
+  for source in [
+    "<!-- $$ -->\nword $$a\n+ b\n$$\n",
+    "<!-->\nword $$a\n+ b\n$$\n",
+    "<!--->\nword $$a\n+ b\n$$\n",
+    "<!--\n$$\n-->\nword $$a\n+ b\n$$\n",
+    "<!--\n\n$$\n\n-->\nword $$a\n+ b\n$$\n",
+    "    <!--\n$$a\n+ b\n$$\n",
+    "> <!--\n\n$$a\n+ b\n$$\n",
+    "`<!-- $$ -->` word $$a\n+ b\n$$\n",
+  ] {
+    let sources = all_sources(source);
+    assert_eq!(sources, vec!["$$a\n+ b\n$$"], "{source:?}");
+    let export = vellora_md::html::export(source);
+    assert!(
+      export
+        .parts
+        .iter()
+        .any(|p| matches!(p, vellora_md::html::Part::Math { tex, display: true } if tex.contains("+ b"))),
+      "{source:?} -> {:?}",
+      export.parts
+    );
+    assert!(!export.to_html().contains("<ul"), "{source:?} -> {}", export.to_html());
+  }
+
+  // Inline HTML comment on the same line, or an HTML comment inside a quote,
+  // falls back to RawSource in the editor model while HTML export keeps the formula.
+  for source in ["word <!-- $$ --> $$a\n+ b\n$$\n", "> <!-- $$ -->\n> word $$a\n> + b\n> $$\n"] {
+    let export = vellora_md::html::export(source);
+    assert!(
+      export
+        .parts
+        .iter()
+        .any(|p| matches!(p, vellora_md::html::Part::Math { tex, display: true } if tex.contains("+ b"))),
+      "{source:?} -> {:?}",
+      export.parts
+    );
+    assert!(!export.to_html().contains("<ul"), "{source:?} -> {}", export.to_html());
+  }
+
+  let commented_only = "<!--\n$$\n+ a\n$$\n-->\n";
+  assert!(all_sources(commented_only).is_empty(), "{commented_only:?}");
+
+  let comment_in_math = "word $$a <!-- x\n+ b\n$$\n";
+  assert_eq!(all_sources(comment_in_math), vec!["$$a <!-- x\n+ b\n$$"]);
+
+  // Unclosed mid-line `<!--` ends at the blank line and must not hide later math.
+  let unclosed_inline = "word <!-- unclosed\n\n$$a\n+ b\n$$\n";
+  assert_eq!(all_sources(unclosed_inline), vec!["$$a\n+ b\n$$"]);
+  assert!(!vellora_md::html::export(unclosed_inline).to_html().contains("<ul"));
+
+  // HTML block type 2 closing line consumes trailing `$$` on that line.
+  let block_comment_single = "<!-- $$ --> $$a\n# Title\n- one\n$$b\n+ c\n$$\n";
+  assert_eq!(all_sources(block_comment_single), vec!["$$b\n+ c\n$$"]);
+  assert_eq!(vellora_md::outline::heading_offsets(block_comment_single).len(), 1);
+  let block_single_export = vellora_md::html::export(block_comment_single);
+  let block_single_html = block_single_export.to_html();
+  assert!(block_single_html.contains("<h1") && block_single_html.contains("<li>one"), "{block_single_html}");
+  assert!(block_single_export
+    .parts
+    .iter()
+    .any(|p| matches!(p, vellora_md::html::Part::Math { tex, display: true } if tex.contains("+ c"))));
+
+  let block_comment_multi = "<!--\n--> $$a\n$$b\n+ c\n$$\n";
+  assert_eq!(all_sources(block_comment_multi), vec!["$$b\n+ c\n$$"]);
+  assert!(!vellora_md::html::export(block_comment_multi).to_html().contains("<ul"));
+
+  // Short inline HTML comments and inline multiline comments close cleanly.
+  for source in
+    ["word <!--> $$a\n+ b\n$$\n", "word <!---> $$a\n+ b\n$$\n", "word <!--\n$$\n--> $$a\n+ b\n$$\n"]
+  {
+    let export = vellora_md::html::export(source);
+    assert!(
+      export
+        .parts
+        .iter()
+        .any(|p| matches!(p, vellora_md::html::Part::Math { tex, display: true } if tex.contains("+ b"))),
+      "{source:?} -> {:?}",
+      export.parts
+    );
+    assert!(!export.to_html().contains("<ul"), "{source:?} -> {}", export.to_html());
+  }
+
+  // Backticks inside multiline display math must not hide the closing `$$`.
+  let backtick_in_math = "$$a\n+ b\n`x $$ and `y\n";
+  assert_eq!(all_sources(backtick_in_math), vec!["$$a\n+ b\n`x $$"]);
+}
+
+#[test]
+fn inline_code_matching_display_math_stays_separate() {
+  let source = "word `$$a b$$` then $$\na\nb\n$$\n";
+  let doc = parse(source);
+  assert_eq!(doc.segments.len(), 1);
+  let Block::Paragraph(runs) = &doc.segments[0].block else { panic!("paragraph") };
+  assert!(runs.iter().any(|r| matches!(r, Inline::Code { text, .. } if text == "$$a b$$")));
+  assert_eq!(
+    math_runs(&doc.segments[0].block),
+    vec![("\na\nb\n".to_string(), true, "$$\na\nb\n$$".to_string())]
+  );
+}
