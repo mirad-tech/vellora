@@ -173,10 +173,8 @@ jobs:
           VELLORA_SCCACHE: '1'
           SCCACHE_DIR: ${{ runner.temp }}\sccache
           SCCACHE_CACHE_SIZE: '1G'
-          # On PRs, build the Windows-sensitive and end-to-end suites here (all 20
-          # cross-platform suites run on Linux x86_64/aarch64 and macOS). Manual
-          # workflow_dispatch builds and runs all 20 suites on Windows too.
-          VELLORA_QT_SUITES: ${{ github.event_name == 'workflow_dispatch' && '' || 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' }}
+          # Only PRs restrict the build. An empty filter builds every suite in build.ps1.
+          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
         run: |
           sccache --zero-stats
           try {
