@@ -148,6 +148,7 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
     Block { depth: usize, marks: Vec<(usize, u8)> },
   }
   let mut found = Vec::new();
+  let mut code_blocks = None;
   let mut fence: Option<(u8, usize)> = None;
   let mut state = State::Outside;
   let mut offset = 0;
@@ -207,9 +208,25 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
             continue;
           }
         }
-        // Text or a list marker may precede `$$`, and list indentation can
-        // exceed three spaces. mask_display_math rejects swaps in actual code.
         if fences % 2 == 1 {
+          // Four spaces can be list indentation or code. Consult the parser
+          // only for ambiguous openers, advancing once in source order.
+          if indent >= 4 || rest.starts_with('\t') {
+            let blocks = code_blocks.get_or_insert_with(|| {
+              Parser::new_ext(body, options())
+                .into_offset_iter()
+                .filter_map(|(event, range)| {
+                  matches!(event, Event::Start(Tag::CodeBlock(_))).then_some(range)
+                })
+                .peekable()
+            });
+            while blocks.peek().is_some_and(|range| range.end <= start) {
+              blocks.next();
+            }
+            if blocks.peek().is_some_and(|range| range.start < offset) {
+              continue;
+            }
+          }
           state = State::Block { depth, marks: Vec::new() };
         }
       }

@@ -104,6 +104,14 @@ fn text_that_is_not_a_formula_keeps_its_bytes() {
 }
 
 #[test]
+fn indented_code_does_not_consume_the_next_math_opener() {
+  for code in ["    $$", "    code $$", "\t$$"] {
+    let input = format!("{code}\n$$a\n+ b\n$$\n");
+    assert_eq!(all_sources(&input), ["$$a\n+ b\n$$"], "{input:?}");
+  }
+}
+
+#[test]
 fn formula_sources_carry_no_container_prefix() {
   let formula = "$$\na\nb\n$$".to_string();
   for source in [
