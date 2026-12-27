@@ -747,6 +747,69 @@ class SerializationRegressions : public QObject {
       QCOMPARE(itemBlocks.at(2).toObject().value("type").toString(), QString("table"));
     }
   }
+  void standaloneMathSeparatesFormattedAdjacentText() {
+    const QString md = QStringLiteral("intro\n\n$$\na % note\nb\n$$\n");
+    {
+      DocumentView view; load(view, md); QVERIFY(view.revealText("intro"));
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      insert(view, "bold");
+      QVERIFY(view.revealText("bold"));
+      QTest::keyClick(&view, Qt::Key_B, Qt::ControlModifier);
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("intro\n\n$$\na % note\nb\n$$\n\n**bold**\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 3);
+      QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
+      QStringList sources;
+      for (const auto& value : blocks.at(1).toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+      QCOMPARE(paragraphText(blocks.at(2).toObject()), QStringLiteral("bold"));
+    }
+    {
+      DocumentView view; load(view, md); QVERIFY(view.revealText("intro"));
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      insert(view, "lead");
+      QVERIFY(view.revealText("lead"));
+      QTest::keyClick(&view, Qt::Key_B, Qt::ControlModifier);
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("intro\n\n**lead**\n\n$$\na % note\nb\n$$\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 3);
+      QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
+      QCOMPARE(paragraphText(blocks.at(1).toObject()), QStringLiteral("lead"));
+      QStringList sources;
+      for (const auto& value : blocks.at(2).toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+    }
+    {
+      DocumentView view; load(view, md); QVERIFY(view.revealText("intro"));
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      insert(view, ".");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("intro\n\n$$\na % note\nb\n$$.\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 2);
+      QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
+      QStringList sources;
+      for (const auto& value : blocks.at(1).toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+      QCOMPARE(paragraphText(blocks.at(1).toObject()), QStringLiteral("."));
+    }
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"

@@ -198,6 +198,8 @@ struct BlockMathPiece {
   bool isMath = false;
   QString text;
   bool standalone = false;
+  QChar firstShown;
+  QChar lastShown;
 };
 
 static bool isBlockMath(const QTextCharFormat& format) {
@@ -240,6 +242,15 @@ static QString serializeInline(const QTextBlock& block,
   QJsonObject activeWiki;
   QString wikiText;
   QTextCharFormat wikiFormat;
+  QChar pieceFirst, pieceLast;
+  const auto noteShown = [&](const QString& shown) {
+    if (!mathPieces || shown.isEmpty()) return;
+    const auto normalized = [](QChar c) {
+      return c == QChar::LineSeparator || c == QChar::ParagraphSeparator ? QLatin1Char('\n') : c;
+    };
+    if (pieceFirst.isNull()) pieceFirst = normalized(shown.at(0));
+    pieceLast = normalized(shown.at(shown.size() - 1));
+  };
   const auto flushWiki = [&] {
     if (activeWiki.isEmpty()) return;
     const QString shown = wikiText;
@@ -247,6 +258,7 @@ static QString serializeInline(const QTextBlock& block,
     const QString inner = wikiInnerAsShown(activeWiki.toVariantMap(), shown, inTable);
     QString text = shown.isEmpty() ? QString() : QStringLiteral("[[") + inner + QStringLiteral("]]");
     if (!text.isEmpty()) {
+      noteShown(shown);
       if (wikiFormat.boolProperty(MarkBoldProperty)) text = wrapMark(text, QStringLiteral("**"));
       if (wikiFormat.boolProperty(MarkItalicProperty)) text = wrapMark(text, QStringLiteral("*"));
       if (wikiFormat.boolProperty(MarkStrikeProperty)) text = wrapMark(text, QStringLiteral("~~"));
@@ -270,8 +282,10 @@ static QString serializeInline(const QTextBlock& block,
   };
   const auto flushTextPiece = [&] {
     if (!mathPieces || out.isEmpty()) return;
-    mathPieces->append({false, out, false});
+    mathPieces->append({false, out, false, pieceFirst, pieceLast});
     out.clear();
+    pieceFirst = QChar();
+    pieceLast = QChar();
   };
   for (const auto& run : runs) {
     QString text = run.first;
@@ -298,17 +312,21 @@ static QString serializeInline(const QTextBlock& block,
       for (QChar character : text) {
         if (character == QChar::ObjectReplacementCharacter) {
           flushTextPiece();
-          mathPieces->append({true, display, standalone});
+          mathPieces->append({true, display, standalone, {}, {}});
         } else if (character == QChar::LineSeparator) {
+          noteShown(QString(character));
           out += QStringLiteral("  \n");
         } else if (character == QChar::ParagraphSeparator) {
+          noteShown(QString(character));
           out += QLatin1Char('\n');
         } else {
+          noteShown(QString(character));
           out += escapedText(QString(character), true);
         }
       }
       continue;
     }
+    noteShown(run.first);
     const bool code = format.boolProperty(InlineCodeProperty);
     // Visual heading/table weight is not an inline Markdown mark.
     const bool bold = format.boolProperty(MarkBoldProperty);
@@ -607,25 +625,27 @@ static QString splitBlockMath(const QTextBlock& block,
   QString out;
   bool prevMath = false;
   bool prevStandalone = false;
+  QChar prevLastShown;
   for (const BlockMathPiece& piece : pieces) {
     if (piece.isMath) {
       if (!out.isEmpty()) {
         if (prevMath) {
           out += separator;
         } else if (piece.standalone) {
-          const QChar last = out.at(out.size() - 1);
+          const QChar last = prevLastShown.isNull() ? out.at(out.size() - 1) : prevLastShown;
           if (last != QLatin1Char('\n') && !last.isSpace() && !last.isPunct()) out += separator;
         }
       }
       out += piece.text;
       prevMath = true;
       prevStandalone = piece.standalone;
+      prevLastShown = QChar();
     } else {
       if (piece.text.isEmpty()) continue;
       if (!prevMath) {
         out += out.isEmpty() ? paragraphMarkdown(piece.text) : protectContinuationLines(piece.text);
       } else {
-        const QChar first = piece.text.at(0);
+        const QChar first = piece.firstShown.isNull() ? piece.text.at(0) : piece.firstShown;
         const bool separate = prevStandalone && first != QLatin1Char('\n') && !first.isSpace() && !first.isPunct();
         if (separate) {
           out += separator;
@@ -636,6 +656,7 @@ static QString splitBlockMath(const QTextBlock& block,
       }
       prevMath = false;
       prevStandalone = false;
+      prevLastShown = piece.lastShown;
     }
   }
   return out;
