@@ -801,18 +801,17 @@ void MainWindow::toggleBacklinks(bool selectFirst) {
 }
 
 void MainWindow::toggleDocumentStats() {
-  if (!statsPopup_) return;
-  if (statsPopup_->isVisible()) {
+  if (statsPopup_ && statsPopup_->isVisible()) {
     statsPopup_->dismiss();
     return;
   }
   // A press on the filename that just closed the card must not reopen it.
-  if (statsPopup_->takeClosedByAnchorPress()) return;
+  if (statsPopup_ && statsPopup_->takeClosedByAnchorPress()) return;
   openDocumentStats();
 }
 
 void MainWindow::openDocumentStats() {
-  if (!statsPopup_ || modalOpen_ || isAsyncBusy() || documentPath_.isEmpty() ||
+  if (modalOpen_ || isAsyncBusy() || documentPath_.isEmpty() ||
       !toolbar_ || !toolbar_->nameLabel() || settingsPage_) {
     return;
   }
@@ -831,6 +830,13 @@ void MainWindow::openDocumentStats() {
     stats = doc_stats::calculateDocumentStats(currentMarkdown(), headings_.size());
   }
   revealToolbar();
+  if (!statsPopup_) {
+    statsPopup_ = new DocumentStatsPopup(this);
+    connect(statsPopup_, &DocumentStatsPopup::visibilityChanged, this, [this](bool open) {
+      toolbar_->setDocumentStatsOpen(open);
+      updateToolbarAutoHide();
+    });
+  }
   statsPopup_->setStats(stats);
   QWidget* returnFocus = documentMode_ ? static_cast<QWidget*>(documentView_) : static_cast<QWidget*>(sourceView_);
   statsPopup_->open(toolbar_->nameLabel(), returnFocus);

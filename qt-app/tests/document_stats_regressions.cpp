@@ -27,6 +27,10 @@ class DocumentStatsRegressions : public QObject {
 
   static Toolbar* toolbar(MainWindow& w) { return w.findChild<Toolbar*>(); }
 
+  static bool waitForStats(MainWindow& w) {
+    return QTest::qWaitFor([&] { return w.statsPopup() && w.statsPopup()->isVisible(); }, 2000);
+  }
+
   static QLabel* statusLabel(MainWindow& w) {
     Toolbar* bar = toolbar(w);
     if (!bar) return nullptr;
@@ -162,7 +166,7 @@ class DocumentStatsRegressions : public QObject {
     // No open document: clicking the filename does not open stats.
     QTest::mouseClick(name, Qt::LeftButton);
     QCoreApplication::processEvents();
-    QVERIFY(!w.statsPopup()->isVisible());
+    QVERIFY(!w.statsPopup());
 
     const QString path = writeFixture(QStringLiteral("entry.md"), "# 标题\n\n你好 world\n");
     test_helpers::openWindowDoc(w, path, QSize(820, 720), false, 30, true);
@@ -172,7 +176,7 @@ class DocumentStatsRegressions : public QObject {
     QVERIFY(status);
     QTest::mouseClick(status, Qt::LeftButton);
     QCoreApplication::processEvents();
-    QVERIFY(!w.statsPopup()->isVisible());
+    QVERIFY(!w.statsPopup());
 
     // A drag gesture exceeding startDragDistance does not open stats.
     const QPoint start(qMin(4, name->width() / 2), name->height() / 2);
@@ -187,11 +191,11 @@ class DocumentStatsRegressions : public QObject {
     QCoreApplication::sendEvent(name, &move);
     QCoreApplication::sendEvent(name, &release);
     QCoreApplication::processEvents();
-    QVERIFY(!w.statsPopup()->isVisible());
+    QVERIFY(!w.statsPopup());
 
     // Clicking the filename opens the popup.
     QTest::mouseClick(name, Qt::LeftButton);
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QCOMPARE(w.statsPopup()->stats().headingCount, 1);
     QCOMPARE(w.statsPopup()->stats().cjkChars, 4);
     QCOMPARE(w.statsPopup()->stats().englishWords, 1);
@@ -220,7 +224,7 @@ class DocumentStatsRegressions : public QObject {
     QVERIFY(!beforeText.isEmpty());
 
     QVERIFY(triggerContextStats(doc->viewport(), doc->viewport()->rect().center()));
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
 
     // Selection is preserved verbatim.
     QCOMPARE(doc->selectionState(), beforeSelection);
@@ -259,7 +263,7 @@ class DocumentStatsRegressions : public QObject {
     const bool selectAllRedo = doc->document()->isRedoAvailable();
 
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QCOMPARE(doc->selectionState(), selectAllState);
     QCOMPARE(doc->pendingEdits(), selectAllPending);
     QCOMPARE(doc->document()->isUndoAvailable(), selectAllUndo);
@@ -292,7 +296,7 @@ class DocumentStatsRegressions : public QObject {
 
     const auto partialState = doc->selectionState();
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QCOMPARE(doc->selectionState(), partialState);
     QCOMPARE(doc->pendingEdits(), selectAllPending);
     QCOMPARE(doc->document()->isUndoAvailable(), selectAllUndo);
@@ -313,7 +317,7 @@ class DocumentStatsRegressions : public QObject {
     QCOMPARE(doc->selectedText(), QStringLiteral("你好 hello"));
     QCOMPARE(doc->selectedStatsText(), QStringLiteral("你好 hello"));
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QVERIFY(w.statsPopup()->stats().hasSelection);
     QCOMPARE(w.statsPopup()->stats().selection.cjkChars, 2);
     QCOMPARE(w.statsPopup()->stats().selection.englishWords, 1);
@@ -362,7 +366,7 @@ class DocumentStatsRegressions : public QObject {
     const bool beforeRedo = doc->document()->isRedoAvailable();
 
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QCOMPARE(doc->selectionState(), beforeSelection);
     QCOMPARE(doc->pendingEdits(), beforePending);
     QCOMPARE(doc->document()->isUndoAvailable(), beforeUndo);
@@ -393,7 +397,7 @@ class DocumentStatsRegressions : public QObject {
     test_helpers::openWindowDoc(w, path, QSize(820, 720), false, 30, true);
     auto verify = [&] {
       w.openDocumentStats();
-      QVERIFY(w.statsPopup()->isVisible());
+      QVERIFY(w.statsPopup() && w.statsPopup()->isVisible());
       const auto& stats = w.statsPopup()->stats();
       QVERIFY(stats.hasSelection);
       QCOMPARE(stats.selection.cjkChars, 2);
@@ -445,7 +449,7 @@ class DocumentStatsRegressions : public QObject {
     test_helpers::openWindowDoc(w, path, QSize(820, 720), false, 30, true);
     auto verify = [&](int words, int chars) {
       w.openDocumentStats();
-      QVERIFY(w.statsPopup()->isVisible());
+      QVERIFY(w.statsPopup() && w.statsPopup()->isVisible());
       const auto& stats = w.statsPopup()->stats();
       QVERIFY(stats.hasSelection);
       QCOMPARE(stats.selection.cjkChars, 2);
@@ -508,7 +512,7 @@ class DocumentStatsRegressions : public QObject {
 
     const QString beforeSelected = src->selectedText();
     QVERIFY(triggerContextStats(src->viewport(), src->viewport()->rect().center()));
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
 
     // Selection is preserved.
     QCOMPARE(src->textCursor().selectionStart(), selStart);
@@ -554,7 +558,7 @@ class DocumentStatsRegressions : public QObject {
 
     // Open stats immediately without waiting for save or debounce timer.
     QTest::mouseClick(toolbar(w)->nameLabel(), Qt::LeftButton);
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QCOMPARE(w.statsPopup()->stats().cjkChars, 2);
     QCOMPARE(w.statsPopup()->stats().englishWords, 1);
     QVERIFY(w.statsPopup()->stats().fileBytes > QByteArray("开始\n").size());
@@ -569,13 +573,13 @@ class DocumentStatsRegressions : public QObject {
 
     // Esc closes the popup.
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     QTest::keyClick(w.statsPopup(), Qt::Key_Escape);
     QVERIFY(QTest::qWaitFor([&] { return !w.statsPopup()->isVisible(); }, 2000));
 
     // Clicking outside the popup closes it.
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     const QPoint outside = w.currentDocumentView()->viewport()->rect().bottomRight() - QPoint(24, 24);
     QMouseEvent press(QEvent::MouseButtonPress, outside,
                       w.currentDocumentView()->viewport()->mapToGlobal(outside),
@@ -585,7 +589,7 @@ class DocumentStatsRegressions : public QObject {
 
     // Opening settings dismisses the popup.
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     w.openSettings();
     QVERIFY(QTest::qWaitFor([&] { return !w.statsPopup()->isVisible(); }, 2000));
     w.closeSettings();
@@ -594,7 +598,7 @@ class DocumentStatsRegressions : public QObject {
     w.openPathInNewTab(path2);
     test_helpers::waitIdle(w, 20);
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     w.activateTab(0);
     QVERIFY(QTest::qWaitFor([&] { return !w.statsPopup()->isVisible(); }, 2000));
   }
@@ -606,7 +610,7 @@ class DocumentStatsRegressions : public QObject {
 
     test_helpers::setTestColorScheme(Qt::ColorScheme::Dark);
     w.openDocumentStats();
-    QVERIFY(QTest::qWaitFor([&] { return w.statsPopup()->isVisible(); }, 2000));
+    QVERIFY(waitForStats(w));
     const QRect windowBounds(w.mapToGlobal(QPoint(0, 0)), w.size());
     const QRect cardBounds = w.statsPopup()->cardGeometry();
     QVERIFY(windowBounds.contains(cardBounds));

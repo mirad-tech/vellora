@@ -395,11 +395,6 @@ void MainWindow::buildUi() {
     updateToolbarAutoHide();
   });
   connect(toolbar_, &Toolbar::backlinksRequested, this, [this] { closeSettings(); toggleBacklinks(false); });
-  statsPopup_ = new DocumentStatsPopup(this);
-  connect(statsPopup_, &DocumentStatsPopup::visibilityChanged, this, [this](bool open) {
-    toolbar_->setDocumentStatsOpen(open);
-    updateToolbarAutoHide();
-  });
   connect(toolbar_, &Toolbar::documentStatsRequested, this, [this] { closeSettings(); toggleDocumentStats(); });
   // Changes other programs make to the folder: looked for when Vellora comes
   // back to the front, and every 15 seconds while it is there.
