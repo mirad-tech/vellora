@@ -214,9 +214,32 @@ fn same_line_close_and_open_keep_both_multiline_formulas() {
 }
 
 #[test]
+fn list_block_comments_do_not_consume_following_math() {
+  for comment in [
+    "- <!--\n\n  $$\n  -->",
+    "1. <!--\n\n   $$\n   -->",
+    "> - <!--\n>\n>   $$\n>   -->",
+    "- <!--\n\n  $$\n  --> $$",
+  ] {
+    let input = format!("{comment}\nword $$a\n+ b\n$$\n");
+    assert_eq!(all_sources(&input), ["$$a\n+ b\n$$"], "{input:?}");
+    let export = vellora_md::html::export(&input);
+    assert!(
+      export.parts.iter().any(|part| matches!(
+        part, vellora_md::html::Part::Math { display: true, tex } if tex == "a\n+ b\n"
+      )),
+      "{input:?}: {:?}",
+      export.parts
+    );
+  }
+}
+
+#[test]
 fn html_comment_dollars_do_not_corrupt_following_math() {
   for source in [
     "<!-- $$ -->\nword $$a\n+ b\n$$\n",
+    "<!-->\nword $$a\n+ b\n$$\n",
+    "<!--->\nword $$a\n+ b\n$$\n",
     "<!--\n$$\n-->\nword $$a\n+ b\n$$\n",
     "<!--\n\n$$\n\n-->\nword $$a\n+ b\n$$\n",
     "    <!--\n$$a\n+ b\n$$\n",

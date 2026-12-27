@@ -584,6 +584,20 @@ class SerializationRegressions : public QObject {
     QVERIFY2(hasParagraph, qPrintable(saved));
     QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
   }
+  void listBlockCommentBeforeMathSurvivesEdit() {
+    const QString md = QStringLiteral("- <!--\n\n  $$\n  -->\nword $$a\n+ b\n$$\n");
+    DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+    const QString saved = save(md, view);
+    QCOMPARE(saved, QString(md).replace("word", "wordZ"));
+    const auto blocks = test_helpers::planBlocks(saved);
+    QVERIFY(!blocks.isEmpty());
+    const auto paragraph = blocks.last().toObject();
+    QCOMPARE(paragraphText(paragraph), QStringLiteral("wordZ "));
+    const auto runs = paragraph.value("runs").toArray();
+    QCOMPARE(runs.size(), 2);
+    QCOMPARE(runs.last().toObject().value("source").toString(), QStringLiteral("$$a\n+ b\n$$"));
+  }
   void displayMathTrailingPunctuationStaysAttached_data() {
     QTest::addColumn<QString>("markdown");
     QTest::addColumn<QString>("anchor");

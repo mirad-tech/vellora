@@ -168,37 +168,40 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
   enum State {
     Outside,
     Block { depth: usize, marks: Vec<(usize, u8)> },
-    Comment { depth: usize, block: bool },
+    InlineComment { depth: usize },
   }
   let mut found = Vec::new();
-  let mut code_blocks = None;
+  let mut literal_blocks = None;
+  let mut skip_until = 0;
   let mut fence: Option<(u8, usize)> = None;
   let mut state = State::Outside;
   let mut offset = 0;
-  let is_code_line =
-    |code_blocks: &mut Option<std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>>,
-     start: usize,
-     offset: usize| {
-      let blocks = code_blocks.get_or_insert_with(|| {
-        Parser::new_ext(body, options())
-          .into_offset_iter()
-          .filter_map(|(event, range)| matches!(event, Event::Start(Tag::CodeBlock(_))).then_some(range))
-          .collect::<Vec<_>>()
-          .into_iter()
-          .peekable()
-      });
-      while blocks.peek().is_some_and(|range| range.end <= start) {
-        blocks.next();
-      }
-      blocks.peek().is_some_and(|range| range.start < offset)
-    };
+  // Markdown decides where a block comment ends, including blank lines and
+  // list/quote boundaries. Advance lazily, sharing the indented-code lookup.
+  let mut literal_end = |start: usize, offset: usize| {
+    let blocks = literal_blocks.get_or_insert_with(|| {
+      Parser::new_ext(body, options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+          matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)).then_some(range)
+        })
+        .peekable()
+    });
+    while blocks.peek().is_some_and(|range| range.end <= start) {
+      blocks.next();
+    }
+    blocks.peek().filter(|range| range.start < offset).map(|range| range.end)
+  };
   for line in body.split_inclusive('\n') {
     let start = offset;
     offset += line.len();
+    if start < skip_until {
+      continue;
+    }
     let full = line.trim_end_matches('\n').trim_end_matches('\r');
     let limit = match &state {
       State::Outside => usize::MAX,
-      State::Block { depth, .. } | State::Comment { depth, .. } => *depth,
+      State::Block { depth, .. } | State::InlineComment { depth } => *depth,
     };
     let (mut depth, mut text) = quote_prefix(full, limit);
     if !matches!(state, State::Outside) && depth < limit {
@@ -216,24 +219,16 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
       continue;
     }
     if rest.trim().is_empty() {
-      if !matches!(state, State::Comment { block: true, .. }) {
-        state = State::Outside;
-      }
+      state = State::Outside;
       continue;
     }
     match &mut state {
-      State::Comment { block: true, .. } => {
-        if rest.contains("-->") {
-          state = State::Outside;
-        }
-      }
-      State::Comment { block: false, .. } => {
+      State::InlineComment { .. } => {
         let mut in_comment = true;
         let fences = dollar_fences(rest, false, &mut in_comment);
         if !in_comment {
-          let is_code =
-            (indent >= 4 || rest.starts_with('\t')) && is_code_line(&mut code_blocks, start, offset);
-          state = if fences % 2 == 1 && !is_code {
+          let literal = (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some();
+          state = if fences % 2 == 1 && !literal {
             State::Block { depth, marks: Vec::new() }
           } else {
             State::Outside
@@ -257,7 +252,7 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
           // Punctuation, prose, or another opener may follow the closing `$$`.
           found.append(marks);
           if in_comment {
-            state = State::Comment { depth, block: false };
+            state = State::InlineComment { depth };
           } else if fences % 2 == 1 {
             state = State::Outside;
           }
@@ -271,25 +266,22 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
             continue;
           }
         }
-        if rest.starts_with("<!--") {
-          if (indent >= 4 || rest.starts_with('\t')) && is_code_line(&mut code_blocks, start, offset) {
+        if rest.contains("<!--") {
+          if let Some(end) = literal_end(start, offset) {
+            skip_until = end;
             continue;
           }
-          if !rest.contains("-->") {
-            state = State::Comment { depth, block: true };
-          }
-          continue;
         }
         let mut in_comment = false;
         let fences = dollar_fences(rest, false, &mut in_comment);
         if fences % 2 == 1 || in_comment {
           // Four spaces can be list indentation or code. Consult the parser
           // only for ambiguous openers, advancing once in source order.
-          if (indent >= 4 || rest.starts_with('\t')) && is_code_line(&mut code_blocks, start, offset) {
+          if (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some() {
             continue;
           }
           state = if in_comment {
-            State::Comment { depth, block: false }
+            State::InlineComment { depth }
           } else {
             State::Block { depth, marks: Vec::new() }
           };
