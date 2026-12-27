@@ -459,6 +459,294 @@ class SerializationRegressions : public QObject {
     DocumentView view; load(view, QStringLiteral("$") + tex + QStringLiteral("$\n"));
     view.resize(400, 300); view.grab();
   }
+  void inlineCodeMatchingDisplayMathSurvivesEdit() {
+    {
+      const QString md = QStringLiteral("word `$$a b$$` then $$\na\nb\n$$\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("wordZ `$$a b$$` then $$\na\nb\n$$\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QCOMPARE(blocks.first().toObject().value("type").toString(), QString("paragraph"));
+      const auto runs = blocks.first().toObject().value("runs").toArray();
+      QStringList kinds;
+      int mathCount = 0;
+      QString codeText, mathSource;
+      for (const auto& value : runs) {
+        const auto run = value.toObject();
+        const QString kind = run.value("kind").toString();
+        kinds << kind;
+        if (kind == "code") codeText = run.value("text").toString();
+        if (kind == "math") { ++mathCount; mathSource = run.value("source").toString(); }
+      }
+      QCOMPARE(codeText, QStringLiteral("$$a b$$"));
+      QCOMPARE(mathCount, 1);
+      QCOMPARE(mathSource, QStringLiteral("$$\na\nb\n$$"));
+      QVERIFY2(kinds.indexOf("code") < kinds.indexOf("math"), qPrintable(kinds.join(',')));
+    }
+    {
+      const QString md = QStringLiteral("word $$a b$$ then $$\na\nb\n$$\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+      const QString saved = save(md, view);
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QStringList sources;
+      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$a b$$"), QStringLiteral("$$\na\nb\n$$")}));
+      QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("wordZ  then "));
+    }
+    {
+      const QString md = QStringLiteral("a $$\nx\ny\n$$ b $$\nx\ny\n$$ c\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("a"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("aZ $$\nx\ny\n$$ b $$\nx\ny\n$$ c\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QStringList sources;
+      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$\nx\ny\n$$"), QStringLiteral("$$\nx\ny\n$$")}));
+      QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("aZ  b  c"));
+    }
+    {
+      const QString md = QStringLiteral("word $$a\n+ b\n$$\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Right);
+      insert(view, "$");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("word \\$$$a\n+ b\n$$\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QStringList sources;
+      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("word $"));
+    }
+  }
+  void adjacentMultilineDisplayMathSurvivesEdit() {
+    const QString md = QStringLiteral("word $$a\n+ b\n$$ and $$c\n+ d\n$$\n");
+    DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+    const QString saved = save(md, view);
+    QVERIFY2(!saved.contains("\\$"), qPrintable(saved));
+    const auto blocks = test_helpers::planBlocks(saved);
+    QCOMPARE(blocks.size(), 1);
+    QCOMPARE(blocks.first().toObject().value("type").toString(), QString("paragraph"));
+    QStringList sources;
+    for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
+      const auto run = value.toObject();
+      if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+    }
+    QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$"), QStringLiteral("$$c\n+ d\n$$")}));
+    QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("wordZ  and "));
+  }
+  void htmlCommentWithDollarsDoesNotBreakFollowingMath_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("comment");
+    QTest::newRow("single-line") << QString("<!-- $$ -->\nword $$a\n+ b\n$$\n") << QString("<!-- $$ -->");
+    QTest::newRow("multi-line") << QString("<!--\n$$\n-->\nword $$a\n+ b\n$$\n") << QString("<!--\n$$\n-->");
+  }
+  void htmlCommentWithDollarsDoesNotBreakFollowingMath() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, comment);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText("word"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+    const QString saved = save(markdown, view);
+    QVERIFY2(saved.contains(comment), qPrintable(saved));
+    QVERIFY2(!saved.contains("\\$"), qPrintable(saved));
+    const auto blocks = test_helpers::planBlocks(saved);
+    QStringList sources;
+    bool hasParagraph = false;
+    for (const auto& b : blocks) {
+      const auto obj = b.toObject();
+      QVERIFY2(obj.value("type").toString() != "list", qPrintable(saved));
+      if (obj.value("type").toString() == "paragraph") {
+        hasParagraph = true;
+        QCOMPARE(paragraphText(obj), QStringLiteral("wordZ "));
+        for (const auto& value : obj.value("runs").toArray()) {
+          const auto run = value.toObject();
+          if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+        }
+      }
+    }
+    QVERIFY2(hasParagraph, qPrintable(saved));
+    QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+  }
+  void displayMathTrailingPunctuationStaysAttached_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("anchor");
+    QTest::addColumn<QString>("expected");
+    QTest::addColumn<QString>("expectedSource");
+    QTest::addColumn<QString>("expectedText");
+    QTest::newRow("en-period") << QString("word $$a\n+ b\n$$.\n") << QString("word") << QString("wordZ $$a\n+ b\n$$.\n")
+                               << QString("$$a\n+ b\n$$") << QString("wordZ .");
+    QTest::newRow("zh-period") << QString("word $$a\n+ b\n$$。\n") << QString("word") << QString("wordZ $$a\n+ b\n$$。\n")
+                               << QString("$$a\n+ b\n$$") << QString("wordZ 。");
+    QTest::newRow("zh-comma-tail") << QString("word $$a\n+ b\n$$，说明。\n") << QString("word")
+                                   << QString("wordZ $$a\n+ b\n$$，说明。\n") << QString("$$a\n+ b\n$$")
+                                   << QString("wordZ ，说明。");
+    QTest::newRow("en-comma-tail") << QString("word $$a\n+ b\n$$, next.\n") << QString("word")
+                                   << QString("wordZ $$a\n+ b\n$$, next.\n") << QString("$$a\n+ b\n$$")
+                                   << QString("wordZ , next.");
+    QTest::newRow("softbreak-before") << QString("word\n$$a\n+ b\n$$.\n") << QString("word")
+                                      << QString("wordZ\n$$a\n+ b\n$$.\n") << QString("$$a\n+ b\n$$")
+                                      << QString("wordZ.");
+    QTest::newRow("zh-no-space") << QString("公式$$a\n+ b\n$$。\n") << QString("公式")
+                                 << QString("公式Z$$a\n+ b\n$$。\n") << QString("$$a\n+ b\n$$")
+                                 << QString("公式Z。");
+    QTest::newRow("zh-no-space-after") << QString("word $$a\n+ b\n$$的说明\n") << QString("word")
+                                       << QString("wordZ $$a\n+ b\n$$的说明\n") << QString("$$a\n+ b\n$$")
+                                       << QString("wordZ 的说明");
+    QTest::newRow("zh-no-space-block-form") << QString("公式$$\na\n+ b\n$$。\n") << QString("公式")
+                                            << QString("公式Z$$\na\n+ b\n$$。\n") << QString("$$\na\n+ b\n$$")
+                                            << QString("公式Z。");
+    QTest::newRow("symbol-adjacent") << QString("word `code`$$a\n+ b\n$$+1\n") << QString("word")
+                                     << QString("wordZ `code`$$a\n+ b\n$$+1\n") << QString("$$a\n+ b\n$$")
+                                     << QString("wordZ code+1");
+  }
+  void displayMathTrailingPunctuationStaysAttached() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, anchor);
+    QFETCH(QString, expected);
+    QFETCH(QString, expectedSource);
+    QFETCH(QString, expectedText);
+    DocumentView view; load(view, markdown); QVERIFY(view.revealText(anchor));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+    const QString saved = save(markdown, view);
+    QCOMPARE(saved, expected);
+    const auto blocks = test_helpers::planBlocks(saved);
+    QCOMPARE(blocks.size(), 1);
+    const auto para = blocks.first().toObject();
+    QCOMPARE(para.value("type").toString(), QString("paragraph"));
+    QStringList sources;
+    for (const auto& value : para.value("runs").toArray()) {
+      const auto run = value.toObject();
+      if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+    }
+    QCOMPARE(sources, (QStringList{expectedSource}));
+    QCOMPARE(paragraphText(para), expectedText);
+  }
+  void displayMathTrailingPunctuationInContainersAndStandalone() {
+    {
+      const QString md = QStringLiteral("> word $$a\n> + b\n> $$.\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("> wordZ $$a\n> + b\n> $$.\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QCOMPARE(blocks.first().toObject().value("type").toString(), QString("quote"));
+      const auto inner = blocks.first().toObject().value("blocks").toArray();
+      QCOMPARE(inner.size(), 1);
+      QCOMPARE(inner.first().toObject().value("type").toString(), QString("paragraph"));
+      QStringList sources;
+      for (const auto& value : inner.first().toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(paragraphText(inner.first().toObject()), QStringLiteral("wordZ ."));
+    }
+    {
+      const QString md = QStringLiteral("- word $$a\n  + b\n  $$.\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("word"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "Z");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("- wordZ $$a\n  + b\n  $$.\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QCOMPARE(blocks.first().toObject().value("type").toString(), QString("list"));
+      const auto items = blocks.first().toObject().value("items").toArray();
+      QCOMPARE(items.size(), 1);
+      const auto itemBlocks = items.first().toArray();
+      QCOMPARE(itemBlocks.size(), 1);
+      QCOMPARE(itemBlocks.first().toObject().value("type").toString(), QString("paragraph"));
+      QStringList sources;
+      for (const auto& value : itemBlocks.first().toObject().value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(paragraphText(itemBlocks.first().toObject()), QStringLiteral("wordZ ."));
+    }
+    {
+      const QString md = QStringLiteral("$$\na\n+ b\n$$.\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("."));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "!");
+      const QString saved = save(md, view);
+      QCOMPARE(saved, QStringLiteral("$$\na\n+ b\n$$.!\n"));
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      const auto para = blocks.first().toObject();
+      QCOMPARE(para.value("type").toString(), QString("paragraph"));
+      QStringList sources;
+      for (const auto& value : para.value("runs").toArray()) {
+        const auto run = value.toObject();
+        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+      }
+      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na\n+ b\n$$")}));
+      QCOMPARE(paragraphText(para), QStringLiteral(".!"));
+    }
+  }
+  void tableCarrierParagraphPreservesOuterSpaces() {
+    {
+      const QString md = QStringLiteral("| a |\n|---|\n| 1 |\n\ntail\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("tail"));
+      QTest::keyClick(&view, Qt::Key_Home, Qt::ControlModifier);
+      insert(view, "  Z  ");
+      const QString saved = save(md, view);
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 3);
+      QCOMPARE(blocks.at(0).toObject().value("type").toString(), QString("paragraph"));
+      QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("  Z  "));
+      QCOMPARE(blocks.at(1).toObject().value("type").toString(), QString("table"));
+      QCOMPARE(blocks.at(2).toObject().value("type").toString(), QString("paragraph"));
+      QCOMPARE(paragraphText(blocks.at(2).toObject()), QStringLiteral("tail"));
+    }
+    {
+      const QString md = QStringLiteral("| a |\n|---|\n| 1 |\n\ntail\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("tail"));
+      QTest::keyClick(&view, Qt::Key_Right); insert(view, "X");
+      const QString saved = save(md, view);
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 2);
+      QCOMPARE(blocks.at(0).toObject().value("type").toString(), QString("table"));
+      QCOMPARE(blocks.at(1).toObject().value("type").toString(), QString("paragraph"));
+      QCOMPARE(paragraphText(blocks.at(1).toObject()), QStringLiteral("tailX"));
+    }
+    {
+      const QString md = QStringLiteral("- item\n\n  | a |\n  |---|\n  | 1 |\n");
+      DocumentView view; load(view, md); QVERIFY(view.revealText("item"));
+      QTest::keyClick(&view, Qt::Key_Right);
+      QTest::keyClick(&view, Qt::Key_Down);
+      insert(view, "  Z  ");
+      const QString saved = save(md, view);
+      const auto blocks = test_helpers::planBlocks(saved);
+      QCOMPARE(blocks.size(), 1);
+      QCOMPARE(blocks.first().toObject().value("type").toString(), QString("list"));
+      const auto items = blocks.first().toObject().value("items").toArray();
+      QCOMPARE(items.size(), 1);
+      const auto itemBlocks = items.first().toArray();
+      QCOMPARE(itemBlocks.size(), 3);
+      QCOMPARE(itemBlocks.at(0).toObject().value("type").toString(), QString("paragraph"));
+      QCOMPARE(paragraphText(itemBlocks.at(0).toObject()), QStringLiteral("item"));
+      QCOMPARE(itemBlocks.at(1).toObject().value("type").toString(), QString("paragraph"));
+      QCOMPARE(paragraphText(itemBlocks.at(1).toObject()), QStringLiteral("  Z  "));
+      QCOMPARE(itemBlocks.at(2).toObject().value("type").toString(), QString("table"));
+    }
+  }
 };
 QTEST_MAIN(SerializationRegressions)
 #include "serialization_regressions.moc"
