@@ -592,9 +592,10 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 ::view-transition-new(root){z-index:2}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
+<link rel="stylesheet" href="experience.css">
 </head>
 <body>
-<header id="top"><div class="bar">
+<header id="top"><div id="progress"></div><div class="bar">
   <a class="brand" href="./"><img src="assets/icon.png" alt="">Vellora <span class="crumb" data-zh="文档" data-en="Docs">文档</span></a>
   <button type="button" class="sbtn-open" id="sk-open" aria-label="搜索 / Search">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3.2-3.2"/></svg>
@@ -628,7 +629,8 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
       <button type="button" class="chip" id="copy-link"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.6.6M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.6-.6"/></svg><span data-zh="复制链接" data-en="Copy link">复制链接</span></button>
       <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.6.2 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-28</span>
     </div>
-    <p class="intro" data-zh="以下交互演示（含更新弹窗）展示的是 0.6.1 版界面。点击演示窗口，试试 F6 或 Ctrl+F。刷新页面即可还原。" data-en="The interactive demos below, including the What’s New dialog, show version 0.6.1. Click a demo and try F6 or Ctrl+F. Reload the page to reset it.">以下交互演示（含更新弹窗）展示的是 0.6.1 版界面。点击演示窗口，试试 F6 或 Ctrl+F。刷新页面即可还原。</p>
+    <p class="intro" data-zh="以下为 0.6.2 功能模拟。点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。" data-en="Explore simulated 0.6.2 features. Click a demo and try F6 or Ctrl+F. Each demo can be reset independently.">以下为 0.6.2 功能模拟。点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。</p>
+    <a id="resume" hidden></a>
     <div id="sections"></div>
     <div class="noresult" id="noresult"></div>
   </div></main>
@@ -658,6 +660,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
    视觉以 0.5.1 Linux 版真实截图为准，配色与尺寸取自
    qt-app/src/theme.h、shortcuts.h、chrome.cpp、export.cpp。
    ============================================================ */
+function motionBehavior(){return matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth';}
 (function(){
 'use strict';
 var root=document.documentElement;
@@ -986,9 +989,14 @@ function App(host,opt){
   this.themeMode='system';
   this.s={scale:'std',width:'std',lineSpacing:'std',cjkIndent:true,autosave:'pause',pause:3,external:'ask',view:'doc',openTarget:'current',trash:true,confirmMove:true,tabWidth:2,srcWrap:true,paper:'A4',margin:'std',pngScale:2,embedImages:true,printLight:true,netImages:false,autoHide:false,reopen:false,checkStartup:false};
   this.keys={}; var self=this; ACTIONS.forEach(function(a){ self.keys[a[1]]=a[4]; });
+  this.s.remember=true;
   this.build();
 }
 App.prototype.t=function(zh,en){ return this.lang==='en'?en:zh; };
+App.prototype.destroy=function(){
+  clearInterval(this.expT); clearTimeout(this.saveT); clearTimeout(this.failT);
+  instances=instances.filter(function(a){return a!==this;},this);
+};
 App.prototype.build=function(){
   var o=this.o, self=this;
   this.notes=(o.notes&&o.notes(this.lang))||sampleNotes(this.lang);
@@ -1009,6 +1017,7 @@ App.prototype.build=function(){
   this.sideTab=o.sideTab||'files';
   this.applyReading();
   this.wireToolbar(); this.wireKeys(); this.wirePage();
+  this.wireStats();
   this.renderSide();
   var start=o.note; if(typeof start==='string'&&start[0]==='@') start=(this.notes[+start.slice(1)]||this.notes[0]).name;
   if(o.tabs) o.tabs(this.lang).forEach(function(nm){ self.open(nm,true,true); });
@@ -1062,8 +1071,18 @@ App.prototype.updateTitle=function(){
 };
 App.prototype.fail=function(text){ var self=this; this.status={text:text}; this.updateTitle(); clearTimeout(this.failT); this.failT=setTimeout(function(){ if(self.status&&self.status.text===text){ self.status=null; self.updateTitle(); } },4000); };
 App.prototype.segSync=function(){ var m=this.mode; this.tb.querySelectorAll('.aseg button').forEach(function(b){ b.classList.toggle('on',b.dataset.m===m); }); };
+App.prototype.rememberPosition=function(){
+  if(!this.cur||!this.s.remember) return;
+  var pos=this.cur._positions||(this.cur._positions={});
+  pos[this.mode]=this.page.scrollTop;
+};
+App.prototype.restorePosition=function(){
+  var pos=this.cur&&this.cur._positions;
+  this.page.scrollTop=pos&&pos[this.mode]||0;
+};
 App.prototype.open=function(name,first,newTab){
   var n=this.note(name); if(!n) return;
+  this.rememberPosition();
   this.closePops(); this.closeFind();
   var at=this.tabs.indexOf(this.cur), prev=this.cur;
   /* 已经开着就切过去；Ctrl+点击、固定的标签或设置为新标签时开新标签，否则在当前标签打开 */
@@ -1084,7 +1103,7 @@ App.prototype.open=function(name,first,newTab){
   if(!first){ var want=this.s.view==='src'?'src':this.s.view==='doc'?'doc':this.mode; if(want!==this.mode){ this.mode=want; this.segSync(); } }
   this.renderDoc();
   this.updateTitle(); this.renderSide();
-  this.page.scrollTop=0;
+  this.restorePosition();
 };
 /* 后退 / 前进：每个标签各有一份记录 */
 App.prototype.goHist=function(d){
@@ -1126,7 +1145,13 @@ App.prototype.renderTabs=function(){
     bar.appendChild(tab);
   });
   if(this.tabs.length){ var lb=el('<button class="tlist" title="'+t('全部标签','All Tabs')+'">'+I.chevD+'</button>'); lb.onclick=function(){ self.tabList(lb); }; bar.appendChild(lb); }
-  var on=bar.querySelector('.tab.on'); if(on&&on.scrollIntoView) on.scrollIntoView({block:'nearest',inline:'nearest'});
+  // A lazy demo can be below the fold. Only move its own tab strip.
+  var on=bar.querySelector('.tab.on');
+  if(on){
+    var tab=on.getBoundingClientRect(), bounds=bar.getBoundingClientRect();
+    if(tab.left<bounds.left) bar.scrollLeft+=tab.left-bounds.left;
+    else if(tab.right>bounds.right-32) bar.scrollLeft+=tab.right-bounds.right+32;
+  }
 };
 /* 通用菜单：[文字, 提示, 动作, 不可用, 悬停说明]，null 是分隔线 */
 App.prototype.menu=function(x,y,items,width){
@@ -1177,7 +1202,7 @@ App.prototype.reveal=function(n){
   if(n.folder) this.folders.forEach(function(f){ if(f.name===n.folder) f.collapsed=false; });
   this.renderSide();
   var row=[].filter.call(this.side.querySelectorAll('.row'),function(x){ return x._note===n; })[0];
-  if(row){ row.scrollIntoView({block:'nearest'}); row.focus({preventScroll:true}); this.focusRow=row; if(row.animate) row.animate([{background:'var(--a-pressed)'},{background:'transparent'}],{duration:1200,easing:'cubic-bezier(.165,.84,.44,1)'}); }
+  if(row){ row.scrollIntoView({block:'nearest'}); row.focus({preventScroll:true}); this.focusRow=row; if(row.animate&&motionBehavior()==='smooth') row.animate([{background:'var(--a-pressed)'},{background:'transparent'}],{duration:1200,easing:'cubic-bezier(.165,.84,.44,1)'}); }
   return true;
 };
 App.prototype.closeTab=function(n,done){
@@ -1191,7 +1216,7 @@ App.prototype.closeTab=function(n,done){
     } else self.renderTabs();
     if(done) done();
   }
-  /* 有未保存更改的标签先切过去再问（与 0.6.1 一致）；自动保存开着时直接保存 */
+  /* 有未保存更改的标签先切过去再问（与 0.6.2 一致）；自动保存开着时直接保存 */
   if(n!==this.cur&&n._dirty){ this.open(n.name); }
   if(n===this.cur&&this.dirty){
     this.syncFromDoc();
@@ -1234,8 +1259,9 @@ App.prototype.syncFromDoc=function(){ if(this.cur&&this.mode==='doc'&&this.md&&t
 App.prototype.setMode=function(m){
   if(this.mode===m) return; if(this.settingsOpen) this.closeSettings();
   this.syncFromDoc(); this.closeFind(); this.closePops();
-  this.mode=m; this.tb.querySelectorAll('.aseg button').forEach(function(b){ b.classList.toggle('on',b.dataset.m===m); });
-  var st=this.page.scrollTop; this.renderDoc(); this.page.scrollTop=st; this.renderSide();
+  this.rememberPosition();
+  this.mode=m; this.segSync();
+  this.renderDoc(); this.restorePosition(); this.renderSide();
 };
 App.prototype.markDirty=function(){
   var self=this; this.dirty=true; this.status=null; this.updateTitle(); this.renderSideOutline&&this.renderSide();
@@ -1302,9 +1328,49 @@ App.prototype.missingDialog=function(){
     {label:t('继续编辑','Keep Editing')},
     {label:t('在原位置重新创建','Recreate File'),primary:true,run:function(){ n._missing=false; self.commitSave(); self.renderSide(); }}]);
 };
+App.prototype.wireStats=function(){
+  var self=this, t=this.t.bind(this), fn=this.tb.querySelector('.fn');
+  function selection(){
+    var s=getSelection();
+    return s&&self.page.contains(s.anchorNode)&&self.page.contains(s.focusNode)?s.toString():'';
+  }
+  function stats(selected){
+    if(!self.cur) return;
+    var raw=self.cur.md, text=selected||self.page.innerText;
+    var cjk=(text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)||[]).length;
+    var words=(text.match(/[a-z]+(?:['-][a-z]+)*/gi)||[]).length;
+    var minutes=cjk/300+words/200;
+    var rows=[
+      t('中文字数','CJK characters')+': '+cjk,
+      t('英文单词','English words')+': '+words,
+      t('预计阅读时间','Reading time')+': '+(minutes>0&&minutes<1?'<1':Math.ceil(minutes))+t(' 分钟',' min'),
+      t('字符数','Characters')+': '+Array.from(text).length
+    ];
+    if(!selected) rows.push(t('标题','Headings')+': '+(raw.match(/^#{1,6} /gm)||[]).length,
+      t('任务','Tasks')+': '+(raw.match(/^\s*[-*+] \[x\]/gim)||[]).length+'/'+(raw.match(/^\s*[-*+] \[[ x]\]/gim)||[]).length,
+      'UTF-8: '+new TextEncoder().encode(raw).length+' B');
+    self.dialog(selected?t('选区统计','Selection stats'):t('文档统计','Document stats'),rows.join('\n'),[{label:t('关闭','Close'),primary:true}]);
+  }
+  fn.tabIndex=0; fn.setAttribute('role','button'); fn.title=t('文档统计','Document stats');
+  fn.onmousedown=function(e){e.preventDefault();};
+  fn.onclick=function(){stats(selection());};
+  fn.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();fn.click();}};
+  this.page.oncontextmenu=function(e){
+    var formula=e.target.closest('[data-tex]'), selected=selection();
+    if(!formula&&!self.cur) return;
+    e.preventDefault();
+    var items=[[t('文档统计','Document stats'),'',function(){stats(selected);}]];
+    if(formula) items.unshift([t('复制 LaTeX','Copy LaTeX'),'',async function(){
+      try{await navigator.clipboard.writeText(formula.dataset.tex);self.toast(t('已复制 LaTeX','LaTeX copied'));}
+      catch(err){self.dialog('LaTeX',formula.dataset.tex,[{label:t('关闭','Close'),primary:true}]);}
+    }]);
+    self.menu(e.clientX,e.clientY,items);
+  };
+};
 App.prototype.toast=function(text,ms){
   var old=this.app.querySelector('.toast'); if(old) old.remove();
-  var tt=el('<div class="toast">'+esc(text)+'</div>'); this.app.appendChild(tt); setTimeout(function(){ tt.remove(); },ms||2600);
+  var tt=el('<div class="toast" role="status">'+esc(text)+'</div>'); this.app.appendChild(tt); setTimeout(function(){ tt.remove(); },ms||2600);
+  return tt;
 };
 App.prototype.dialog=function(title,text,buttons,opts){
   var self=this; this.closePops();
@@ -1312,7 +1378,7 @@ App.prototype.dialog=function(title,text,buttons,opts){
   var acts=sc.querySelector('.acts');
   buttons.forEach(function(b,i){ var bt=el('<button class="'+(b.primary?'pbtn':'sbtn')+(b.danger?' pbtn danger':'')+'">'+esc(b.label)+'</button>'); bt.onclick=function(){ sc.remove(); self.app.focus({preventScroll:true}); if(b.run) b.run(); }; acts.appendChild(bt); });
   sc.addEventListener('mousedown',function(e){ if(e.target===sc&&!(opts&&opts.sticky)){ sc.remove(); } });
-  this.app.appendChild(sc); var pb=acts.querySelector('.pbtn'); if(pb) pb.focus({preventScroll:true});
+  this.app.appendChild(sc); var pb=acts.querySelector('.pbtn'); if(pb&&!this.initializing) pb.focus({preventScroll:true});
   this.dlgEl=sc;
 };
 App.prototype.closePops=function(){ this.app.querySelectorAll('.pop').forEach(function(p){ p.remove(); }); this.comp=null; };
@@ -1323,7 +1389,7 @@ App.prototype.restart=function(){
   this.closePops(); this.closeFind(); if(this.settingsOpen) this.closeSettings(); this.syncFromDoc();
   function go(){
     var tabs=self.tabs.slice(), active=self.cur, last=self.mode;
-    self.app.animate&&self.app.animate([{opacity:1},{opacity:.25},{opacity:1}],{duration:500,easing:'cubic-bezier(.165,.84,.44,1)'});
+    motionBehavior()==='smooth'&&self.app.animate&&self.app.animate([{opacity:1},{opacity:.25},{opacity:1}],{duration:500,easing:'cubic-bezier(.165,.84,.44,1)'});
     tabs.forEach(function(n){ n._dirty=false; delete n._hist; }); self.closed=[]; self.dirty=false; self.status=null;
     if(!self.s.reopen||!active){ tabs.forEach(function(n){ n._pinned=false; }); self.tabs=[]; self.cur=null; self.md=null; self.page.innerHTML=''; self.updateTitle(); self.renderSide();
       self.toast(t('演示：已重新启动，没有打开上次的文件。','Demo: restarted without reopening the last file.')); return; }
@@ -1394,6 +1460,16 @@ App.prototype.wireKeys=function(){
   this.app.addEventListener('keydown',function(e){
     if(e.key==='Control'||e.key==='Meta') self.app.classList.add('ctrl');
     if(self.recording) return;
+    if(e.key==='F3'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&self.cur&&self.mode==='doc'&&!self.settingsOpen){
+      e.preventDefault();
+      if(!self.find){
+        self.openFind(false);
+        if(!self.lastQuery) return;
+        self.find.querySelector('.q').value=self.lastQuery;
+        self.search(self.lastQuery); self.hi=self.lastHit;
+      }
+      self.step(e.shiftKey?-1:1); return;
+    }
     if(self.comp && self.compKey(e)) return;
     if(e.key==='Escape'){
       if(self.app.querySelector('.scrim')){ self.app.querySelector('.scrim').remove(); e.preventDefault(); return; }
@@ -1515,7 +1591,7 @@ App.prototype.openUrl=function(href){
 };
 App.prototype.scrollToHeading=function(h,slug){
   if(!this.md||!h) return; var hs=this.md.querySelectorAll('h1,h2,h3,h4'), key=h.trim().toLowerCase();
-  for(var i=0;i<hs.length;i++){ var tx=hs[i].textContent.trim().toLowerCase(); if(tx===key||(slug&&tx.replace(/\s+/g,'-')===key)){ this.page.scrollTo({top:hs[i].offsetTop-16,behavior:'smooth'}); return; } }
+  for(var i=0;i<hs.length;i++){ var tx=hs[i].textContent.trim().toLowerCase(); if(tx===key||(slug&&tx.replace(/\s+/g,'-')===key)){ this.page.scrollTo({top:hs[i].offsetTop-16,behavior:motionBehavior()}); return; } }
 };
 App.prototype.switchTo=function(name,after,newTab){
   var self=this, t=this.t.bind(this);
@@ -1661,7 +1737,7 @@ App.prototype.renderSide=function(){
     s.insertAdjacentHTML('beforeend','<div class="tree outline"></div>');
     var o=s.querySelector('.outline'), md=this.cur?this.cur.md:'';
     (md.match(/^#{1,6} .*$/gm)||[]).forEach(function(h,i){ var lv=Math.min(3,h.match(/^#+/)[0].length), txt=h.replace(/^#+ /,'').replace(/\[\[([^\]|]+)\|?([^\]]*)\]\]/g,function(a,b,c){return c||b;});
-      var r=el('<div class="row l'+lv+'" data-i="'+i+'">'+esc(txt)+'</div>'); r.onclick=function(){ if(self.mode!=='doc') return; var hs=self.md.querySelectorAll('h1,h2,h3,h4'); if(hs[i]) self.page.scrollTo({top:hs[i].offsetTop-12,behavior:'smooth'}); }; o.appendChild(r); });
+      var r=el('<div class="row l'+lv+'" data-i="'+i+'">'+esc(txt)+'</div>'); r.onclick=function(){ if(self.mode!=='doc') return; var hs=self.md.querySelectorAll('h1,h2,h3,h4'); if(hs[i]) self.page.scrollTo({top:hs[i].offsetTop-12,behavior:motionBehavior()}); }; o.appendChild(r); });
     if(!o.children.length) o.innerHTML='<div class="row" style="color:var(--a-faint)">'+t('没有标题','No headings')+'</div>';
     this.markOutline();
   }
@@ -1804,13 +1880,19 @@ App.prototype.openFind=function(withReplace){
   f.querySelector('.tg-r').onclick=function(){ self.setReplace(f.querySelector('.rrow').hidden); };
   f.querySelector('.r1').onclick=function(){ self.replaceOne(); }; f.querySelector('.ra').onclick=function(){ self.replaceAll(); };
   this.setReplace(!!withReplace);
-  q.focus({preventScroll:true}); if(q.value) this.search(q.value); else this.updateCount();
+  if(!this.initializing) q.focus({preventScroll:true});
+  if(q.value) this.search(q.value); else this.updateCount();
 };
 App.prototype.setReplace=function(on){
   var f=this.find; f.querySelector('.rrow').hidden=!on; f.querySelector('.r1').hidden=!on; f.querySelector('.ra').hidden=!on; f.querySelector('.rule').hidden=!on;
   f.querySelector('.tg-r').innerHTML=on?I.chevD:I.chevR; f.querySelector('.tg-r').title=on?this.t('收起替换','Hide Replace'):this.t('展开替换','Show Replace');
 };
-App.prototype.closeFind=function(){ if(!this.find) return; this.unmark(); this.find.remove(); this.find=null; this.tb.querySelector('.b-find').classList.remove('on'); };
+App.prototype.closeFind=function(){
+  if(!this.find) return;
+  this.lastQuery=this.find.querySelector('.q').value; this.lastHit=this.hi||0;
+  this.unmark(); this.find.remove(); this.find=null; this.tb.querySelector('.b-find').classList.remove('on');
+  this.app.focus({preventScroll:true});
+};
 App.prototype.unmark=function(){ if(!this.md) return; this.md.querySelectorAll('mark.hit').forEach(function(m){ m.replaceWith(document.createTextNode(m.textContent)); }); this.md.normalize(); this.hits=[]; };
 App.prototype.search=function(q){
   this.unmark(); this.hits=[]; this.hi=0; if(this.find) this.find.querySelector('.fb').textContent='';
@@ -1831,7 +1913,7 @@ App.prototype.step=function(d){
   this.hi=(this.hi+d+this.hits.length)%this.hits.length;
   this.hits.forEach(function(m,i){ m.classList.toggle('cur',i===this.hi); },this);
   var m=this.hits[this.hi], pr=this.page.getBoundingClientRect(), r=m.getBoundingClientRect();
-  if(r.top<pr.top+60||r.bottom>pr.bottom-20) this.page.scrollTo({top:this.page.scrollTop+r.top-pr.top-pr.height/3,behavior:'smooth'});
+  if(r.top<pr.top+60||r.bottom>pr.bottom-20) this.page.scrollTo({top:this.page.scrollTop+r.top-pr.top-pr.height/3,behavior:motionBehavior()});
   this.updateCount();
 };
 App.prototype.updateCount=function(){ if(!this.find) return; var n=this.hits?this.hits.length:0, q=this.find.querySelector('.q').value; this.find.querySelector('.cnt').textContent=n?(this.hi+1)+' / '+n:(q?'0 / 0':''); };
@@ -1859,7 +1941,11 @@ App.prototype.runExport=function(fmt){
   clearInterval(this.expT);
   this.expT=setInterval(function(){ p=Math.min(100,p+7+Math.round(Math.random()*12));
     self.status={text:self.lang==='en'?'Exporting '+fmt+'… '+p+'%':'正在导出 '+fmt+'… '+p+'%'}; self.updateTitle();
-    if(p>=100){ clearInterval(self.expT); self.status=null; self.updateTitle(); self.toast(self.lang==='en'?'Exported to ~/docs/'+file:'已导出到 ~/docs/'+file);
+    if(p>=100){ clearInterval(self.expT); self.status=null; self.updateTitle();
+      var done=self.toast(self.t('已导出 · 打开所在文件夹','Exported · Show in folder'),5000);
+      done.tabIndex=0; done.setAttribute('role','button');
+      done.onclick=function(){done.remove();self.dialog(self.t('模拟文件夹','Simulated folder'),'~/docs/'+file,[{label:self.t('关闭','Close'),primary:true}]);};
+      done.onkeydown=function(e){if(e.key==='Enter'||e.key===' ') done.click();};
       if(fmt==='HTML'&&self.o.onExport) self.o.onExport(serialize(self.md||document.createElement('div')),self); }
   },110);
 };
@@ -1873,7 +1959,7 @@ App.prototype.openSettings=function(cat){
   var set=el('<div class="set"><nav aria-label="'+t('设置分类','Settings Categories')+'"><div class="back">'+I.back+'<b style="font-size:15px;color:var(--a-text);font-weight:600;margin-left:6px">'+t('设置','Settings')+'</b></div></nav><div class="pane"></div></div>');
   var nav=set.querySelector('nav');
   cats.forEach(function(c){ var r=el('<div class="row" data-c="'+c[0]+'">'+c[1]+'<span>'+c[2]+'</span></div>'); r.onclick=function(){ self.showCat(c[0]); }; nav.appendChild(r); });
-  nav.insertAdjacentHTML('beforeend','<div style="position:absolute;bottom:0;left:0;width:200px;padding:12px 18px;box-shadow:inset -1px 1px 0 var(--a-border)"><div class="rs" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.1</div></div>');
+  nav.insertAdjacentHTML('beforeend','<div style="position:absolute;bottom:0;left:0;width:200px;padding:12px 18px;box-shadow:inset -1px 1px 0 var(--a-border)"><div class="rs" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.2</div></div>');
   nav.style.position='relative';
   nav.querySelector('.back').onclick=function(){ self.closeSettings(); };
   nav.querySelector('.rs').onclick=function(){ self.dialog(t('恢复默认设置','Reset All Settings'),t('所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。','All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.'),[{label:t('取消','Cancel')},{label:t('恢复默认','Restore Defaults'),primary:true,run:function(){ var fresh=new App(document.createElement('div'),{}); instances.pop(); self.s=fresh.s; self.keys=fresh.keys; self.themeMode='system'; self.langMode='system'; self.lang=siteLang(); self.applyTheme(); self.applyReading(); self.rebuildChrome(); self.openSettings(self.cat); }}]); };
@@ -1923,17 +2009,18 @@ App.prototype.showCat=function(c){
       '<div class="card">'+opt(t('显示网络图片','Show network images'),t('从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。','Loads web images, such as badges. Off sends no requests.'),tg('netImages',s.netImages))+
       opt(t('阅读时自动隐藏顶部栏','Auto-hide top bar while reading'),t('向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。','Hides as you scroll down; shows when you scroll up, point at the top or press Alt.'),tg('autoHide',s.autoHide))+'</div>'+
       label(t('启动与语言','Startup and language'))+'<div class="card">'+opt(t('启动时打开上次的文件','Reopen last file at startup'),'',tg('reopen',s.reopen))+
+      opt(t('记住阅读位置','Remember reading positions'),t('关闭会清除记录。','Turning this off clears saved positions.'),tg('remember',s.remember))+
       opt(t('界面语言','Interface language'),'',dd('langMode',this.langMode,[['system',t('跟随系统','System')],['zh','简体中文'],['en','English']]))+'</div></div>';
   } else if(c==='shortcuts'){
     h=head(t('快捷键','Shortcuts'),t('点击快捷键即可修改。按 Esc 取消，按 Backspace 清除。','Click a shortcut to change it. Esc cancels, Backspace clears.'))+
       '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:14px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border);color:var(--a-faint)">'+I.search+'<input class="ks" placeholder="'+t('搜索操作或按键','Search shortcuts')+'" style="flex:1;border:0;background:transparent;color:var(--a-text);font:13px var(--a-ui);outline:none"></div><button class="sbtn rsk">'+t('全部恢复默认','Reset All')+'</button></div><div class="klist"></div></div>';
   } else if(c==='updates'){
     h=head(t('更新','Updates'),t('从 GitHub Releases 获取新版本。','Get new versions from GitHub Releases.'))+
-      '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.6.1</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
+      '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.6.2</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
       opt(t('启动时自动检查更新','Check for updates at startup'),t('只在有新版本时提示，不会自动下载或安装。','Only tells you about new versions. Never downloads or installs.'),tg('checkStartup',s.checkStartup))+'</div></div>';
   } else if(c==='about'){
     h=head(t('关于','About'),t('版本、设置保存位置和项目链接。','Version, where settings are kept, and project links.'))+
-      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora 0.6.1</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
+      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora 0.6.2</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
       '<div class="opt wn" style="cursor:pointer"><div class="l"><b>'+t('更新内容','What’s new')+'</b></div>'+I.chevR+'</div>'+
       '<div class="opt" style="display:block;padding:12px 0"><b style="font-weight:400;font-size:13.5px">'+t('设置保存位置','Settings stored in')+'</b><div style="margin-top:8px;font:12px var(--a-mono);color:var(--a-muted);background:var(--a-surface);box-shadow:0 0 0 1px var(--a-border);border-radius:8px;padding:7px 10px">~/.config/Vellora Contributors/Vellora.conf</div></div></div>'+
       label(t('链接','Links'))+'<div class="card">'+[[t('项目主页','Project page'),'https://github.com/mirad-tech/vellora'],[t('问题反馈','Feedback'),'https://github.com/mirad-tech/vellora/issues'],[t('许可证 (MIT)','License (MIT)'),'https://github.com/mirad-tech/vellora/blob/main/LICENSE']].map(function(x){ return '<a class="opt" href="'+x[1]+'" target="_blank" rel="noopener" style="min-height:44px;color:inherit;text-decoration:none"><div class="l"><b>'+x[0]+'</b></div>'+I.ext+'</a>'; }).join('')+'</div></div>';
@@ -1944,7 +2031,12 @@ App.prototype.showCat=function(c){
   pane.querySelectorAll('select.dd').forEach(function(x){ x.onchange=function(){ var k=x.dataset.s, v=x.value;
     if(k==='langMode'){ self.langMode=v; self.lang=v==='system'?siteLang():v; self.rebuildChrome(); self.openSettings('interface'); return; }
     s[k]=(k==='pause'||k==='tabWidth'||k==='pngScale')?+v:v; self.applyReading(); self.showCat(c); }; });
-  pane.querySelectorAll('button.tg').forEach(function(x){ x.onclick=function(){ s[x.dataset.s]=!s[x.dataset.s]; if(x.dataset.s==='autoHide'&&!s.autoHide) self.tb.classList.remove('hidden'); self.applyReading(); self.showCat(c); }; });
+  pane.querySelectorAll('button.tg').forEach(function(x){ x.onclick=function(){
+    s[x.dataset.s]=!s[x.dataset.s];
+    if(x.dataset.s==='remember'&&!s.remember) self.notes.forEach(function(n){delete n._positions;});
+    if(x.dataset.s==='autoHide'&&!s.autoHide) self.tb.classList.remove('hidden');
+    self.applyReading(); self.showCat(c);
+  }; });
   if(c==='appearance'){ var sc={small:14,std:16,large:18,larger:20}[s.scale], w={narrow:680,std:800,wide:960}[s.width]; pane.querySelector('.pvm').textContent=sc+' px  •  '+w+' px';
     var pt=pane.querySelector('.pvt'); pt.style.fontSize=sc+'px'; pt.style.lineHeight=(28*sc/16*{compact:24/28,std:1,relaxed:32/28}[s.lineSpacing])+'px'; pt.style.textIndent=s.cjkIndent?'2em':'0'; pt.style.width=Math.round(w*0.5)+'px'; pt.textContent=t('Vellora 是一个原生的 Markdown 编辑器：用简单的符号就能写出标题、列表、表格和链接，打开就是排版好的文档，直接在上面编辑。','Vellora is a native Markdown editor: simple symbols give you headings, lists, tables and links, and it opens as a formatted document you edit in place.'); if(self.lang==='en') pt.style.textIndent='0'; }
   if(c==='shortcuts') this.renderKeys('');
@@ -1997,7 +2089,7 @@ App.prototype.wireUpdate=function(pane){
   function show(){
     if(stage==='idle'){ st.textContent='● '+t('尚未检查','Not checked yet'); btn.textContent=t('检查更新','Check for Updates'); bar.hidden=true; }
     if(stage==='checking'){ st.textContent=t('正在检查…','Checking…'); btn.disabled=true; }
-    if(stage==='found'){ st.innerHTML='<span style="color:var(--a-accent)">●</span> '+(self.lang==='en'?'New version: 0.6.2':'有新版本：0.6.2'); btn.disabled=false; btn.textContent=t('下载并安装','Download and Install'); btn.className='pbtn ubt'; }
+    if(stage==='found'){ st.innerHTML='<span style="color:var(--a-accent)">●</span> '+t('发现新版本（模拟）','Update available (demo)'); btn.disabled=false; btn.textContent=t('下载并安装','Download and Install'); btn.className='pbtn ubt'; }
     if(stage==='dl'){ btn.disabled=true; bar.hidden=false; }
     if(stage==='ready'){ st.textContent=t('新版本已下载并通过校验，重新启动 Vellora 即可完成更新。','The new version is downloaded and verified. Restart Vellora to finish updating.'); bar.hidden=true; btn.disabled=false; btn.textContent=t('重新启动并更新','Restart and Update'); btn.className='pbtn ubt'; }
   }
@@ -2010,19 +2102,56 @@ App.prototype.wireUpdate=function(pane){
 };
 App.prototype.whatsNew=function(){
   var en=this.lang==='en';
-  var items=en?[['Smoother motion','The interface now moves on springs and runs smoother on high-refresh screens.'],['Open backlinks in a new tab','Ctrl+click a backlink to open it in a new tab.'],['Tab and outline fixes','Fixes tabs closing by mistake and headings hidden under the top bar after a jump.']]
-    :[['更顺滑的动效','界面改用弹簧动效，高刷新率屏幕上更流畅。'],['反向链接在新标签页打开','Ctrl+点击反向链接，在新标签页打开。'],['标签页与大纲修复','修复点击标签误关、跳转后标题被顶部栏遮挡等问题。']];
-  var sc=el('<div class="scrim"><div class="dlg" style="width:min(420px,calc(100% - 32px))"><div style="font-size:12px;color:var(--a-muted)">'+(en?'What’s new in Vellora 0.6.1':'Vellora 0.6.1 更新内容')+'</div><h4 style="font-size:17px;margin:6px 0 14px">'+(en?'Smoother motion, steadier tabs':'动效更顺滑，标签页更稳')+'</h4>'+
-    items.map(function(x){ return '<div style="padding:9px 0;box-shadow:inset 0 1px 0 var(--a-border)"><b style="font-size:13.5px;font-weight:600">'+esc(x[0])+'</b><div style="font-size:13px;color:var(--a-muted);margin-top:2px;line-height:1.55">'+esc(x[1])+'</div></div>'; }).join('')+
+  var notes={
+  "zh": {
+    "title": "从上次读到的地方继续",
+    "items": [
+      {
+        "title": "记住阅读位置",
+        "description": "重新打开文件时，文档和源码模式各自回到上次的位置。"
+      },
+      {
+        "title": "查看字数",
+        "description": "点击顶部文件名查看全文统计。选中文字后再点，只统计选区。"
+      },
+      {
+        "title": "保护未保存的草稿",
+        "description": "修复切换页面时丢失公式编辑、关闭标签时误关其他草稿的问题。"
+      }
+    ],
+    "extra": "还可以右键复制公式的 LaTeX 源码。修复了导出 HTML 后深色图片丢失的问题。"
+  },
+  "en": {
+    "title": "Pick up where you left off",
+    "items": [
+      {
+        "title": "Remember your reading position",
+        "description": "Document and Source views each remember where you left off when you reopen a file."
+      },
+      {
+        "title": "Check your word count",
+        "description": "Click the filename at the top for document stats. Select text first to count just that selection."
+      },
+      {
+        "title": "Protect unsaved drafts",
+        "description": "Fixed lost formula edits during navigation and a bug that could close the wrong draft."
+      }
+    ],
+    "extra": "Right-click a formula to copy its LaTeX. Dark-mode images now load correctly in HTML exports."
+  }
+}[en?'en':'zh'];
+  var sc=el('<div class="scrim"><div class="dlg release-notes"><small>'+(en?'What’s new in Vellora 0.6.2':'Vellora 0.6.2 更新内容')+'</small><h4>'+esc(notes.title)+'</h4>'+
+    notes.items.map(function(x){return '<b>'+esc(x.title)+'</b><p>'+esc(x.description)+'</p>';}).join('')+
+    '<p>'+esc(notes.extra)+'</p>'+
     '<div class="acts"><button class="sbtn">'+(en?'View full release notes':'查看完整更新日志')+'</button><button class="pbtn">'+(en?'Close':'知道了')+'</button></div></div></div>');
-  sc.querySelectorAll('button').forEach(function(b,i){ b.onclick=function(){ if(i===0) window.open('https://github.com/mirad-tech/vellora/releases','_blank','noopener'); sc.remove(); }; });
+  sc.querySelectorAll('button').forEach(function(b,i){ b.onclick=function(){ if(i===0) window.open('https://github.com/mirad-tech/vellora/releases/tag/v0.6.2','_blank','noopener'); sc.remove(); }; });
   sc.addEventListener('mousedown',function(e){ if(e.target===sc) sc.remove(); });
   this.app.appendChild(sc);
 };
 App.prototype.applyTheme=function(){ this.app.classList.toggle('force-dark',this.themeMode==='dark'); this.app.classList.toggle('force-light',this.themeMode==='light'); };
 App.prototype.rebuildChrome=function(){
   var wasSet=this.settingsOpen, cat=this.cat; this.syncFromDoc();
-  var old=this.tb; var nt=el(this.toolbarHtml()); old.replaceWith(nt); this.tb=nt; this.wireToolbar();
+  var old=this.tb; var nt=el(this.toolbarHtml()); old.replaceWith(nt); this.tb=nt; this.wireToolbar(); this.wireStats();
   this.tb.querySelector('.aseg button[data-m="'+this.mode+'"]').classList.add('on'); if(this.mode!=='doc') this.tb.querySelector('.aseg button[data-m="doc"]').classList.remove('on');
   this.tb.querySelector('.b-side').classList.toggle('on',!this.side.classList.contains('closed'));
   if(wasSet){ this.settingsOpen=false; this.setEl.remove(); }
@@ -2080,10 +2209,27 @@ var G=[
  ['look','外观与设置','Appearance and settings'],
  ['ship','导出与更新','Export and updates']
 ];
-function delay(f){ return function(app){ setTimeout(function(){ f(app); },60); }; }
+function delay(f){
+  return function(app){
+    setTimeout(function(){
+      if(!app.app.isConnected) return;
+      app.initializing=true;
+      try{f(app);}finally{app.initializing=false;}
+    },60);
+  };
+}
 var F=[
  {id:'overview',g:'start',zh:['界面概览','打开就是排好版的文档。左边是文件树和大纲，上面是顶部栏：打开、文件名与引用数、文档 / 源码切换、保存、查找、侧边栏和设置。',['默认不联网，不需要注册。','Windows、Linux 可用，macOS 为预览版。','C++ / Qt 6 界面加 Rust 内核，打开大文件也快。']],en:['Interface at a glance','Files open as formatted documents. The sidebar holds the file tree and outline; the top bar has Open, the file name and link count, the Doc / Source switch, Save, Find, the sidebar and Settings.',['Offline by default, no sign-up.','Windows and Linux; macOS is a preview.','A C++ / Qt 6 interface on a Rust core, fast with large files.']],
   keys:['open','save','settings'],src:['qt-app/src/chrome.cpp','qt-app/src/theme.h'],app:{side:true,h:520},kw:'toolbar 顶部栏 窗口 主界面 sidebar'},
+ {id:'reading',g:'start',tag:'0.6.2',
+  zh:['记住阅读位置','最近 100 个文件各自记住文档和源码模式下的阅读位置，重新打开也能接着读。',['在「设置 → 界面」关闭「记住阅读位置」会清除记录。']],
+  en:['Remember reading positions','Document and Source views remember separate positions for the last 100 files, even after reopening.',['Turn off Remember reading positions in Settings → Interface to clear the history.']],
+  src:['qt-app/src/main_window_tabs.cpp'],app:{h:360,tabs:function(l){return l==='en'?['Welcome','Chapter 3']:['欢迎使用','第三章'];}},
+  try:['向下滚动，再切换标签或视图，回来看看。','Scroll down, switch tabs or views, then return.'],kw:'阅读进度 恢复位置 续读 resume scroll position'},
+ {id:'stats',g:'start',tag:'0.6.2',
+  zh:['文档统计与选区统计','点击顶部文件名或右键选择「文档统计」，查看字数、字符数、预计阅读时间、标题数、任务进度和 UTF-8 大小。',['先选中文字再点击，只统计选区。演示按示例文本估算。']],
+  en:['Document and selection stats','Click the filename or right-click and choose Document stats for word count, characters, reading time, headings, tasks and UTF-8 size.',['Select text first to count just the selection. The demo estimates counts from sample text.']],
+  src:['qt-app/src/document_stats.cpp'],app:{h:440},try:['选中一段文字，点击顶部文件名。','Select a paragraph, then click the filename.'],kw:'字数统计 选中字数 字符统计 word count statistics'},
  {id:'modes',g:'start',zh:['文档与源码','同一份文件有两种看法：文档视图直接排版编辑，源码视图显示原始 Markdown。按 F6 或点顶部中间的切换随时换，两边的修改互相同步。',["设置 → 编辑 → 默认查看方式，可以让文档默认以源码打开，或者记住上次用的视图。"]],en:['Document and source','One file, two views: the document view edits the formatted page, the source view shows the raw Markdown. Press F6 or use the switch at the top; edits carry over both ways.',["Settings → Editing → Default view can open documents as source, or remember the view you used last."]],
   keys:['toggleMode'],src:['qt-app/src/source_view.cpp','qt-app/src/main_window.cpp'],app:{h:420},try:['点顶部的「源码」，或点一下窗口再按 F6。','Click Source at the top, or click the window and press F6.'],kw:'F6 source markdown 源码模式 预览 preview'},
 
@@ -2101,8 +2247,8 @@ var F=[
   src:['qt-app/src/document_view.cpp'],app:{h:360,notes:NOTES.tables},kw:'table 表格 gfm'},
  {id:'code',g:'edit',zh:['代码块与高亮','代码块是 12px 圆角的浅灰底，用等宽字体。高亮只用字重和灰度，不抢正文的颜色：关键字和函数加粗，字符串变灰，注释灰色斜体。',['支持 C/C++、Python、Rust、Java、Go、JavaScript / TypeScript、Bash、JSON 等。','兼容 Rust 原生字符串、Java 文本块和 C++ 宏。']],en:['Code blocks and highlighting','Code blocks sit on a light grey card with 12px corners in a monospace font. Highlighting uses only weight and grey, never colour: keywords and calls are bold, strings grey, comments grey italic.',['C/C++, Python, Rust, Java, Go, JavaScript / TypeScript, Bash, JSON and more.','Handles Rust raw strings, Java text blocks and C++ macros.']],
   keys:['codeBlock'],src:['qt-app/src/code_highlight.cpp'],app:{h:460,notes:NOTES.code},tag:'0.5.1',kw:'code highlight syntax 代码 高亮 rust python java go cpp'},
- {id:'math',g:'edit',zh:['数学公式','`$…$` 行内公式和 `$$…$$` 块级公式直接渲染。超长公式最多缩放到 75%，剩下的部分拖动或 Shift + 滚轮横向浏览。',['导出 PDF 时宽公式会缩放到页宽，不会被裁掉。']],en:['Maths','Inline `$…$` and display `$$…$$` formulas render in place. Long formulas shrink to 75% at most and scroll sideways by dragging or Shift-scrolling.',['In PDF export, wide formulas are scaled to the page width instead of clipped.']],
-  keys:['math'],src:['qt-app/src/math_render.cpp'],app:{h:440,notes:NOTES.math},tag:'0.5.1',try:['在最长的公式上按住拖动。','Drag across the longest formula.'],kw:'math latex tex formula 公式 数学'},
+ {id:'math',g:'edit',zh:['数学公式','右键点击公式，选择「复制 LaTeX」即可复制公式源码（不含定界符）。`$…$` 行内公式和 `$$…$$` 块级公式直接渲染。超长公式最多缩放到 75%，剩下的部分拖动或 Shift + 滚轮横向浏览。',['导出 PDF 时宽公式会缩放到页宽，不会被裁掉。']],en:['Maths','Right-click a formula and choose Copy LaTeX to copy its source without delimiters. Inline `$…$` and display `$$…$$` formulas render in place. Long formulas shrink to 75% at most and scroll sideways by dragging or Shift-scrolling.',['In PDF export, wide formulas are scaled to the page width instead of clipped.']],
+  keys:['math'],src:['qt-app/src/math_render.cpp'],app:{h:440,notes:NOTES.math},tag:'0.5.1',try:['在最长的公式上按住拖动。','Drag across the longest formula.'],kw:'复制公式 copy formula math latex tex formula 公式 数学'},
  {id:"mathedit",g:"edit",zh:["编辑公式","点一下公式，下面会打开 LaTeX 输入框，边输入边预览；花括号不配对、\\begin 与 \\end 不配对这类错误直接用红字提示。行内公式按回车完成，块级公式按 Ctrl+Enter 完成，Esc 放弃修改。",["按 Ctrl+Shift+M 插入公式：在空行上插入块级公式，在文字中间插入行内公式。", "把公式清空再完成，就会删掉这个公式。", "不支持 \\newcommand 这类自定义命令。"]],en:["Editing formulas","Click a formula and a LaTeX box opens below it with a live preview; mistakes such as unbalanced braces or an unmatched \\begin and \\end show in red. Enter finishes an inline formula, Ctrl+Enter finishes a display formula, and Esc discards the change.",["Ctrl+Shift+M inserts a formula: a display formula on an empty line, an inline one inside text.", "Clear a formula and finish to delete it.", "Custom commands such as \\newcommand aren’t supported."]],
   keys:['math'],src:['qt-app/src/document_view_math.cpp','qt-app/src/math_render.cpp'],app:{h:440,notes:NOTES.mathedit},try:['点行内公式，把 c^2 改成 c^3，按回车；再输入一个多余的 { 看提示。','Click the inline formula, change c^2 to c^3 and press Enter; then type an extra { to see the warning.'],kw:'formula latex math edit insert 公式 编辑 插入 latex'},
  {id:'callout',g:'edit',zh:['Callout 提示块','GitHub / Obsidian 写法的 `> [!NOTE]` 显示成带图标的彩色卡片，共 NOTE、TIP、IMPORTANT、WARNING、CAUTION 五种。`[!TYPE]` 后面的文字会成为自定义标题。',['点击标题行会露出原始标记，方便改类型。','导出 HTML、PDF、PNG 时保持同样的样式。']],en:['Callouts','GitHub / Obsidian-style `> [!NOTE]` blocks become tinted cards with icons: NOTE, TIP, IMPORTANT, WARNING and CAUTION. Text after `[!TYPE]` becomes a custom title.',['Click the title line to reveal the marker and change the type.','HTML, PDF and PNG exports keep the same look.']],
@@ -2146,7 +2292,7 @@ var F=[
 
  {id:"mdlinks",g:"links",zh:["普通链接与外部链接","用 [文字](地址) 写的链接同样按住 Ctrl 点击打开：指向 .md 文件的在 Vellora 里打开，#标题 跳到本文那一节，http 和 https 链接先弹出安全提示，确认后用系统浏览器打开。",["javascript:、data:、file: 这类链接会被拦下，不会打开。", "指向其他文件（比如 PDF）的链接不会打开，顶部会提示只能打开 Markdown 链接或安全外部链接。", "系统没有默认浏览器、打不开链接时，可以一键复制链接。"]],en:["Markdown and web links","Links written as [text](address) open with Ctrl-click too: a .md file opens in Vellora, #heading jumps to that section, and http or https links show a security notice first, then open in your browser.",["Links such as javascript:, data: and file: are blocked and never opened.", "Links to other files, such as a PDF, don’t open; the top bar says only Markdown links or safe web links can be opened.", "If the system can’t open a link because no default browser is set, you can copy it in one click."]],
   src:['core/src/link_access.rs','qt-app/src/main_window.cpp','qt-app/src/chrome.cpp'],app:{h:460,notes:NOTES.mdlinks},sim:[['没有默认浏览器','No default browser',function(a){ a.s.noBrowser=!a.s.noBrowser; },function(a){ return a.s.noBrowser; }]],try:['按住 Ctrl 依次点每一条链接。','Ctrl-click each link in turn.'],kw:'link external url browser http https security unsafe markdown link 链接 外部链接 浏览器 安全提示'},
- {id:'find',g:'find',zh:['查找','Ctrl+F 打开查找面板，输入时实时高亮所有匹配，当前项用深色标出，右侧显示「第几个 / 共几个」。回车或箭头跳到下一个，Shift+回车上一个。',[]],en:['Find','Ctrl+F opens the find panel. Every match highlights as you type, the current one in a darker colour, with “n / total” beside it. Enter or the arrows go to the next one, Shift+Enter the previous.',[]],
+ {id:'find',g:'find',zh:['查找','关闭查找框后，按 `F3` 查找下一处，按 `Shift+F3` 返回上一处。Ctrl+F 打开查找面板，输入时实时高亮所有匹配，当前项用深色标出，右侧显示「第几个 / 共几个」。回车或箭头跳到下一个，Shift+回车上一个。',[]],en:['Find','After closing Find, use `F3` for the next match and `Shift+F3` for the previous one. Ctrl+F opens the find panel. Every match highlights as you type, the current one in a darker colour, with “n / total” beside it. Enter or the arrows go to the next one, Shift+Enter the previous.',[]],
   keys:['find'],src:['qt-app/src/chrome.cpp'],app:{h:420,notes:NOTES.callout,init:delay(function(a){ a.openFind(false); var q=a.find.querySelector('.q'); q.value=a.lang==='en'?'the':'的'; a.search(q.value); })},try:['在查找框里换个词，按回车跳转。','Type another word and press Enter.'],kw:'find search 查找 搜索 ctrl+f'},
  {id:'replace',g:'find',zh:['替换','Ctrl+H 或点查找框左边的箭头展开替换。可以逐个「替换」，也可以「全部替换」，结果显示「已替换 n 处」。',[]],en:['Replace','Ctrl+H, or the arrow at the left of the find box, opens Replace. Replace one at a time or Replace All; you’ll see “n replaced”.',[]],
   keys:['replace'],src:['qt-app/src/chrome.cpp'],app:{h:420,init:delay(function(a){ a.openFind(true); var q=a.find.querySelector('.q'); q.value=a.lang==='en'?'Markdown':'文档'; a.find.querySelector('.rp').value=a.lang==='en'?'notes':'笔记'; a.search(q.value); })},try:['点「全部替换」。','Click Replace All.'],kw:'replace 替换 全部替换 ctrl+h'},
@@ -2160,7 +2306,7 @@ var F=[
  {id:'language',g:'look',zh:['界面语言','默认跟随系统：系统是中文（简体或繁体）时显示简体中文，其他语言显示英文。也可以在设置 → 界面里固定。',['安装程序按 Windows 显示语言选择中文或英文。']],en:['Interface language','Follows the system by default: Chinese (Simplified or Traditional) gets Simplified Chinese, anything else English. You can pin it in Settings → Interface.',['The installer picks Chinese or English from the Windows display language.']],
   src:['qt-app/src/ui_language.cpp','qt-app/translations/'],app:{h:440,init:delay(function(a){ a.openSettings('interface'); })},try:['把「界面语言」改成另一种。','Switch the Interface language.'],kw:'language english chinese 语言 英文 中文 i18n'},
 
- {id:'export',g:'ship',zh:['导出 HTML、PDF 与 PNG','Ctrl+Shift+E 把当前文档导出成 HTML、PDF 或 PNG 长图，排版和配色与阅读视图一致：callout、代码高亮、公式、双链都保留，同一文档内的 `[[#标题]]` 在 PDF 里是可点的内部跳转。',["深色主题导出的 HTML 打印时可以换成浅色。", "HTML 可以内嵌本地图片；PDF 可选 A4 或 Letter 纸张和三种页边距。", "PNG 是整篇文档的一张长图，默认按 2 倍清晰度渲染，可在设置里改成 1× 或 3×；文档太长时会提示改用 PDF 或 HTML。", "这些选项都在设置 → 编辑 → 导出。"]],en:['Export HTML, PDF and PNG','Ctrl+Shift+E exports the document as HTML, PDF or one long PNG with the reading view’s layout and colours: callouts, highlighting, maths and wiki links carry over, and `[[#heading]]` becomes a clickable jump in the PDF.',["HTML exported from the dark theme can print in light colours.", "HTML can embed local images; PDF offers A4 or Letter paper and three margin sizes.", "PNG is one long image of the whole document, rendered at 2× by default and 1× or 3× in Settings; a document too long for one image gets a prompt to export PDF or HTML instead.", "All of these are in Settings → Editing → Export."]],
+ {id:'export',g:'ship',zh:['导出 HTML、PDF 与 PNG','点击导出成功提示打开所在文件夹。HTML 导出保留深色和响应式图片。PDF 和 PNG 会短暂等待网络图片，缺图时给出提示。Ctrl+Shift+E 把当前文档导出成 HTML、PDF 或 PNG 长图，排版和配色与阅读视图一致：callout、代码高亮、公式、双链都保留，同一文档内的 `[[#标题]]` 在 PDF 里是可点的内部跳转。',["深色主题导出的 HTML 打印时可以换成浅色。", "HTML 可以内嵌本地图片；PDF 可选 A4 或 Letter 纸张和三种页边距。", "PNG 是整篇文档的一张长图，默认按 2 倍清晰度渲染，可在设置里改成 1× 或 3×；文档太长时会提示改用 PDF 或 HTML。", "这些选项都在设置 → 编辑 → 导出。"]],en:['Export HTML, PDF and PNG','Click the export confirmation to open the destination folder. HTML preserves dark-mode and responsive images. PDF and PNG wait briefly for remote images and warn if any are missing. Ctrl+Shift+E exports the document as HTML, PDF or one long PNG with the reading view’s layout and colours: callouts, highlighting, maths and wiki links carry over, and `[[#heading]]` becomes a clickable jump in the PDF.',["HTML exported from the dark theme can print in light colours.", "HTML can embed local images; PDF offers A4 or Letter paper and three margin sizes.", "PNG is one long image of the whole document, rendered at 2× by default and 1× or 3× in Settings; a document too long for one image gets a prompt to export PDF or HTML instead.", "All of these are in Settings → Editing → Export."]],
   keys:['export'],src:['qt-app/src/export.cpp','md/src/html.rs'],app:{h:420,notes:NOTES.callout,init:delay(function(a){ a.exportMenu(); })},try:['选「导出为 PDF…」，看文件名下的进度。','Pick “Export as PDF…” and watch the progress.'],kw:'export html pdf png image print 导出 图片 长图 打印'},
  {id:'update',g:'ship',zh:['应用内更新','安装版和 AppImage 可以在设置 → 更新里检查新版本、下载、校验 SHA256，重新启动就完成更新；便携版和 macOS 会打开发布页。默认不自动检查。',[]],en:['In-app updates','The installer and AppImage builds check, download and verify SHA256 in Settings → Updates, then finish on restart. Portable and macOS builds open the releases page. No automatic checks by default.',[]],
   src:['qt-app/src/app_update.cpp','qt-app/src/update_check.cpp'],app:{h:400,init:delay(function(a){ a.openSettings('updates'); })},try:['点「检查更新」走一遍流程（演示数据）。','Click Check for Updates to walk through it (demo data).'],kw:'update upgrade sha256 更新 升级 检查更新'},
@@ -2174,19 +2320,18 @@ if(isMac) F.forEach(function(f){ if(f.id!=='history') return; var m=function(x){
 
 /* ---------- 便携版演示：设置写到哪里 ---------- */
 function portableDemo(host){
-  var app=new window.VelloraApp(document.createElement('div'),{}); var t=app.t.bind(app); window._pv=1;
+  var t=function(zh,en){return L()==='en'?en:zh;};
   var has=true, writable=true;
   function draw(){
     var files=[['vellora.exe','12.4 MB'],['Qt6Core.dll','6.1 MB'],['Qt6Gui.dll','8.3 MB'],['Qt6Widgets.dll','6.0 MB'],['platforms','']].concat(has?[['portable.txt','1 KB']]:[]).concat(has&&writable?[['Vellora.ini','2 KB']]:[]);
     var where=!has?t('注册表（安装版行为）','Registry (installed behaviour)'):writable?t('同一文件夹的 Vellora.ini','Vellora.ini in this folder'):'HKEY_CURRENT_USER\\Software\\Vellora Contributors\\Vellora';
-    host.innerHTML='<div class="app" style="--h:392px"><div class="tb" style="height:44px"><b style="font-weight:600;font-size:13.5px;padding:0 6px">D:\\Tools\\Vellora-0.5.1-portable-x64</b><div class="right"><button class="tbtn tp" style="font-size:13px">'+(has?t('删掉 portable.txt','Remove portable.txt'):t('放回 portable.txt','Restore portable.txt'))+'</button><button class="tbtn tw" style="font-size:13px"'+(has?'':' disabled')+'>'+(writable?t('设为只读','Make read-only'):t('恢复可写','Make writable'))+'</button></div></div>'+
+    host.innerHTML='<div class="app" style="--h:392px"><div class="tb" style="height:44px"><b style="font-weight:600;font-size:13.5px;padding:0 6px">D:\\Tools\\Vellora-0.6.2-portable-x64</b><div class="right"><button class="tbtn tp" style="font-size:13px">'+(has?t('删掉 portable.txt','Remove portable.txt'):t('放回 portable.txt','Restore portable.txt'))+'</button><button class="tbtn tw" style="font-size:13px"'+(has?'':' disabled')+'>'+(writable?t('设为只读','Make read-only'):t('恢复可写','Make writable'))+'</button></div></div>'+
       '<div class="body"><div class="page" style="padding:10px 14px;user-select:none">'+files.map(function(f){ return '<div class="row" style="height:32px">'+(f[1]?window.VelloraKit.I.file:window.VelloraKit.I.folder)+'<span style="flex:1">'+f[0]+'</span><span style="color:var(--a-faint);font-size:12.5px">'+f[1]+'</span></div>'; }).join('')+
       '<div class="card" style="margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border)"><div style="font-size:12px;color:var(--a-muted)">'+t('设置保存位置','Settings stored in')+'</div><div style="font:12.5px var(--a-mono);margin-top:4px">'+where+'</div></div></div></div></div>';
     host.querySelector('.tp').onclick=function(){ has=!has; draw(); };
     host.querySelector('.tw').onclick=function(){ writable=!writable; draw(); };
   }
   draw();
-  document.addEventListener('vellora:lang',function(){ if(host.isConnected){ app.lang=L(); draw(); } });
 }
 
 /* ---------- 渲染页面 ---------- */
@@ -2212,6 +2357,40 @@ function build(){
     h+='</section>';
   });
   secEl.innerHTML=h;
+  var articles=Array.from(secEl.querySelectorAll('article'));
+  articles.forEach(function(art,i){
+    var demo=art.querySelector('.demo'), st=demo.querySelector('.stage');
+    var actions=document.createElement('div'); actions.className='demo-actions';
+    function button(label,run){
+      var b=document.createElement('button'); b.type='button'; b.textContent=label;
+      b.onclick=run; actions.appendChild(b);
+    }
+    button(l==='en'?'Reset':'重置',function(){
+      if(st._app){
+        st._app.destroy();
+      }
+      st._app=null; st.replaceChildren(); mount(st);
+    });
+    button(l==='en'?'Expand':'放大',function(){
+      mount(st);
+      var dlg=document.createElement('dialog'), close=document.createElement('button');
+      dlg.className='demo zoom'; dlg.setAttribute('aria-label',art.querySelector('h3').textContent);
+      close.textContent=l==='en'?'Close':'关闭'; close.onclick=function(){dlg.close();};
+      demo.style.minHeight=demo.offsetHeight+'px';
+      dlg.append(close,st); document.body.appendChild(dlg);
+      dlg.onclose=function(){demo.prepend(st);demo.style.minHeight='';dlg.remove();};
+      dlg.showModal();
+    });
+    demo.querySelector('.spec').prepend(actions);
+    var links=document.createElement('div'); links.className='neighbors';
+    [-1,1].forEach(function(dir){
+      var other=articles[i+dir]; if(!other) return;
+      var a=document.createElement('a'); a.href='#'+other.id;
+      a.textContent=(dir<0?'← ':'')+other.querySelector('h3').firstChild.textContent+(dir>0?' →':'');
+      links.appendChild(a);
+    });
+    art.appendChild(links);
+  });
   secEl.querySelectorAll('[data-sim]').forEach(function(b){ b.onclick=function(){
     var art=b.closest('.feat'), f=F.filter(function(x){ return x.id===art.dataset.id; })[0], st=art.querySelector('.stage');
     if(!st._app) mount(st); var app=st._app; if(!app) return;
@@ -2224,7 +2403,7 @@ function build(){
       F.filter(function(f){return f.g===g[0];}).map(function(f){ return '<a href="#'+f.id+'" data-id="'+f.id+'">'+esc(f[l][0])+'</a>'; }).join('')+'</div></div></div>'; });
   navEl.innerHTML=n;
   navEl.querySelectorAll('.gh').forEach(function(b){ b.onclick=function(){ var g=b.parentNode; g.classList.toggle('open'); groupOpen[g.dataset.g]=g.classList.contains('open'); }; });
-  navEl.querySelectorAll('.gl a').forEach(function(a){ a.onclick=function(){ document.body.classList.remove('nav-open'); }; });
+  navEl.querySelectorAll('.gl a').forEach(function(a){ a.onclick=function(){ menu(false); }; });
   observe();
   spy();
 }
@@ -2237,7 +2416,7 @@ function observe(){
 }
 function mount(st){
   var f=F.filter(function(x){return x.id===st.dataset.demo;})[0]; if(!f||st._app) return;
-  if(f.custom==='portable'){ portableDemo(st); return; }
+  if(f.custom==='portable'){ if(!st.querySelector('.app')) portableDemo(st); return; }
   st._app=new window.VelloraApp(st,f.app);
   var art=st.closest('.feat'); if(art) simState(art,f);
 }
@@ -2246,13 +2425,36 @@ function simState(art,f){ if(!f.sim) return; var app=art.querySelector('.stage')
   art.querySelectorAll('[data-sim]').forEach(function(b){ var x=f.sim[+b.dataset.sim]; if(x[3]){ var on=!!x[3](app); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on); } }); }
 /* 滚动跟随：左侧高亮 + 右侧本节目录 */
 var spyRaf=0, curG=null;
+var lastSection='', resume=document.getElementById('resume');
+function resumeLink(){
+  var id;
+  try{id=localStorage.getItem('vellora-doc-section');}catch(e){}
+  var f=F.find(function(x){return x.id===id;});
+  if(!f) return;
+  resume.href='#'+f.id; resume.hidden=false;
+  resume.textContent=(L()==='en'?'Continue reading: ':'继续阅读：')+f[L()][0]+' →';
+}
 function spy(){
   cancelAnimationFrame(spyRaf);
   spyRaf=requestAnimationFrame(function(){
     var arts=[].slice.call(secEl.querySelectorAll('.feat:not(.hidden-by-q)')), y=110, cur=arts[0];
     arts.forEach(function(a){ if(a.getBoundingClientRect().top<=y+120) cur=a; });
     if(!cur) return;
-    navEl.querySelectorAll('.gl a').forEach(function(a){ a.classList.toggle('on',a.dataset.id===cur.dataset.id); });
+    document.getElementById('progress').style.transform='scaleX('+Math.min(1,scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight))+')';
+    if(scrollY>240&&cur.id!==lastSection){
+      lastSection=cur.id;
+      try{localStorage.setItem('vellora-doc-section',cur.id);}catch(e){}
+    }
+    var previous=navEl.querySelector('.gl a.on');
+    var active=navEl.querySelector('.gl a[data-id="'+cur.dataset.id+'"]');
+    if(previous!==active){
+      if(previous){previous.classList.remove('on');previous.removeAttribute('aria-current');}
+      active.classList.add('on');active.setAttribute('aria-current','location');
+      if(previous&&active.offsetHeight&&previous.offsetHeight&&motionBehavior()==='smooth'){
+        var movement=previous.getBoundingClientRect().top-active.getBoundingClientRect().top;
+        if(Math.abs(movement)<120) active.animate([{translate:'0 '+movement+'px',opacity:.5},{translate:'0 0',opacity:1}],{duration:180,easing:'ease-out'});
+      }
+    }
     var na=navEl.querySelector('.gl a.on'); if(na){ var nr=na.getBoundingClientRect(), br=navEl.getBoundingClientRect(); if(nr.top<br.top+40||nr.bottom>br.bottom-40) navEl.scrollTop+=nr.top-br.top-br.height/2+nr.height/2; }
     var g=cur.closest('.grp').dataset.g;
     if(g!==curG){ curG=g; tocEl.innerHTML=F.filter(function(f){return f.g===g;}).map(function(f){ return '<li><a href="#'+f.id+'" data-id="'+f.id+'">'+esc(f[L()][0])+'</a></li>'; }).join(''); }
@@ -2305,8 +2507,8 @@ function skClose(){ sk.classList.remove('on'); }
 function go(id){
   skClose(); var t=document.getElementById(id); if(!t) return;
   var g=t.closest('.grp').dataset.g; var gn=navEl.querySelector('.g[data-g="'+g+'"]'); if(gn) gn.classList.add('open');
-  t.scrollIntoView({behavior:'smooth',block:'start'}); try{ history.replaceState(null,'','#'+id); }catch(x){}
-  t.animate&&t.animate([{background:'var(--ink-bg)'},{background:'transparent'}],{duration:1600,easing:'cubic-bezier(.165,.84,.44,1)'});
+  t.scrollIntoView({behavior:motionBehavior(),block:'start'}); try{ history.replaceState(null,'','#'+id); }catch(x){}
+  motionBehavior()==='smooth'&&t.animate&&t.animate([{background:'var(--ink-bg)'},{background:'transparent'}],{duration:1600,easing:'cubic-bezier(.165,.84,.44,1)'});
 }
 document.getElementById('sk-open').onclick=skOpen;
 skq.addEventListener('input',function(){ skSel=0; skRender(); });
@@ -2326,6 +2528,7 @@ document.addEventListener('keydown',function(e){
 /* ---------- 语言、主题、其他 ---------- */
 function applyLang(l,first){
   root.lang=l==='en'?'en':'zh-CN';
+  resumeLink();
   document.querySelectorAll('[data-zh]').forEach(function(e){ e.textContent=e.getAttribute('data-'+l); });
   document.title=l==='en'?'Features — Vellora docs':'功能文档 — Vellora';
   document.querySelector('meta[name="description"]').content=l==='en'?'Every Vellora feature, each with a live demo rebuilt from the real interface.':'Vellora 的全部功能，每个功能都配有照真实界面复刻的可交互演示。';
@@ -2358,11 +2561,29 @@ document.getElementById('theme-btn').onclick=function(e){
   var next=window.velloraThemeFor(nextMode);
   function apply(){ window.velloraSetMode(nextMode); }
   if(next===root.dataset.theme){ apply(); return; }
-  if(!document.startViewTransition||still){ apply(); return; }
+  if(!document.startViewTransition||still){
+      if(!still) root.classList.add('theme-fade');
+      apply(); setTimeout(function(){root.classList.remove('theme-fade');},250); return;
+    }
   var r=b.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2, R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
-  document.startViewTransition(apply).ready.then(function(){ root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},{duration:600,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'}); });
+  document.startViewTransition(apply).ready.then(function(){ root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},{duration:400,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'}); });
 };
-document.getElementById('menu-btn').onclick=function(){ document.body.classList.toggle('nav-open'); };
+var menuButton=document.getElementById('menu-btn');
+function menu(open){
+  document.body.classList.toggle('nav-open',open);
+  menuButton.setAttribute('aria-expanded',String(open));
+  navEl.inert=!open&&menuButton.offsetWidth>0;
+}
+menuButton.setAttribute('aria-controls','nav');
+menuButton.onclick=function(){menu(!document.body.classList.contains('nav-open'));};
+menu(false);
+addEventListener('resize',function(){menu(document.body.classList.contains('nav-open')&&menuButton.offsetWidth>0);});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&document.body.classList.contains('nav-open')){menu(false);menuButton.focus();}
+});
+document.addEventListener('click',function(e){
+  if(document.body.classList.contains('nav-open')&&!e.target.closest('#nav,#menu-btn')) menu(false);
+});
 document.getElementById('copy-link').onclick=function(e){ var b=e.currentTarget, s=b.querySelector('span'); try{ navigator.clipboard.writeText(location.href); }catch(x){} var o=s.textContent; s.textContent=L()==='en'?'Copied':'已复制'; b.classList.add('ok'); setTimeout(function(){ s.textContent=o; b.classList.remove('ok'); },1400); };
 if(isMac) document.querySelectorAll('kbd.mod').forEach(function(k){ k.textContent='⌘'; });
 
@@ -2396,7 +2617,7 @@ document.addEventListener('click',function(e){
   if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey) return;
   var a=e.target.closest&&e.target.closest('a[href^="#"]'); if(!a) return;
   var id=decodeURIComponent(a.getAttribute('href').slice(1)), t=id?document.getElementById(id):null;
-  e.preventDefault(); if(!id){ scrollTo({top:0,behavior:'smooth'}); return; } if(!t) return;
+  e.preventDefault(); if(!id){ scrollTo({top:0,behavior:motionBehavior()}); return; } if(!t) return;
   t.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});
   try{ history.replaceState(null,'','#'+id); }catch(x){}
   document.body.classList.remove('nav-open'); if(document.getElementById('sk').classList.contains('on')) skClose();

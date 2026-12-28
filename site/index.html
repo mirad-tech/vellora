@@ -529,7 +529,7 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 .js .tour-bar{display:block}
 .tour-bar i{position:absolute;left:0;top:0;width:2px;height:30px;border-radius:2px;background:var(--warm);transition:transform var(--d-sheet) var(--e-out)}
 .tstep{padding:18px 0;border-radius:12px}
-.js .tstep{min-height:52vh;padding:0;display:flex;flex-direction:column;justify-content:center}
+.js .tstep{min-height:42vh;padding:0;display:flex;flex-direction:column;justify-content:center}
 .tstep h3{font-size:20px;font-weight:600;letter-spacing:-.01em;margin-bottom:8px}
 .tstep p{margin:0;color:var(--muted);font-size:15px;line-height:1.65;max-width:400px}
 .js .tstep{opacity:.4;cursor:pointer;transition:opacity var(--d-sheet) var(--e-out),background var(--d-sheet) var(--e-out),box-shadow var(--d-sheet) var(--e-out)}
@@ -586,8 +586,8 @@ kbd:not(.down){transition:transform var(--d-base) var(--e-overshoot),box-shadow 
 .hero h1{--h1g:linear-gradient(180deg,var(--text) 35%,color-mix(in srgb,var(--text) 52%,var(--bg)))}
 .hero h1.split{background:none}
 .hero h1.split .ch{display:inline-block;white-space:pre;background:var(--h1g);-webkit-background-clip:text;background-clip:text;color:transparent}
-@keyframes blurin{from{opacity:0;transform:translateY(.28em);filter:blur(8px)}to{opacity:1;transform:none;filter:none}}
-.hero h1.blurin .ch{animation:blurin .7s var(--e-enter) both;animation-delay:calc(var(--i) * 32ms + 80ms)}
+@keyframes blurin{from{opacity:0;transform:translateY(.2em);filter:blur(3px)}to{opacity:1;transform:none;filter:none}}
+.hero h1.blurin .ch{animation:blurin .55s var(--e-enter) both;animation-delay:calc(var(--i) * 18ms + 100ms)}
 @keyframes pillset{from{scale:.92}to{scale:1}}
 .js .pill.in{animation:pillset var(--d-slow) var(--e-out) both}
 .btn.primary{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out),box-shadow var(--d-base) var(--e-out),transform var(--d-slow) var(--e-overshoot),translate var(--d-sheet) var(--e-out)}
@@ -636,6 +636,7 @@ footer nav a:hover{translate:0 -1px}
 ::view-transition-new(root){z-index:2}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
+<link rel="stylesheet" href="experience.css">
 </head>
 <body>
 <header id="top"><div class="wrap">
@@ -658,6 +659,16 @@ footer nav a:hover{translate:0 -1px}
     <button type="button" data-lang="en" lang="en" aria-label="English" aria-pressed="false">EN</button>
   </div>
   <a class="btn primary sm hide-sm" href="#download" data-zh="下载" data-en="Download">下载</a>
+  <details class="compact-nav">
+    <summary aria-label="菜单 / Menu">☰</summary>
+    <nav>
+      <a href="#features" data-zh="功能" data-en="Features">功能</a>
+      <a href="#keys" data-zh="快捷键" data-en="Shortcuts">快捷键</a>
+      <a href="#shots" data-zh="截图" data-en="Screenshots">截图</a>
+      <a href="docs.html" data-zh="功能文档" data-en="Docs">功能文档</a>
+      <a href="#download" data-zh="下载" data-en="Download">下载</a>
+    </nav>
+  </details>
 </div></header>
 
 <main>
@@ -713,6 +724,11 @@ footer nav a:hover{translate:0 -1px}
     </div>
     <div class="tour-view" aria-hidden="true"><div class="tour-stick"><div class="tour-win"></div><div class="tour-dots"><i></i><i></i><i></i><i></i><i></i></div></div></div>
   </div>
+  <div class="demo-links">
+    <a href="docs.html#reading" data-zh="试试阅读位置记忆 →" data-en="Resume reading →">试试阅读位置记忆 →</a>
+    <a href="docs.html#stats" data-zh="查看全文与选区统计 →" data-en="Count words in a selection →">查看全文与选区统计 →</a>
+    <a href="docs.html#math" data-zh="复制公式 LaTeX →" data-en="Copy LaTeX →">复制公式 LaTeX →</a>
+  </div>
   <div class="bento">
     <div class="card wide"><div class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h3l7-7-3-3-7 7z"/><path d="M8.5 4.5l3 3"/></svg></div>
       <h3 data-zh="所见即所得" data-en="Edit in place">所见即所得</h3>
@@ -746,6 +762,7 @@ footer nav a:hover{translate:0 -1px}
     <h2 data-reveal style="--d:.05s" data-zh="手不离键盘" data-en="Built for the keyboard">手不离键盘</h2>
     <p class="sub" data-reveal style="--d:.1s" data-zh="常用操作都有快捷键，也可以在设置里改成你习惯的组合。点一下试试。" data-en="Every common action has a shortcut, and you can remap them in Settings. Click one to try it.">常用操作都有快捷键，也可以在设置里改成你习惯的组合。点一下试试。</p>
   </div>
+  <div class="demo-links"><a href="docs.html#find"><kbd>F3</kbd> / <kbd>Shift+F3</kbd> <span data-zh="下一处 / 上一处 →" data-en="Next / previous match →">下一处 / 上一处 →</span></a></div>
   <div class="kb" data-reveal>
     <div class="keys" id="kb-keys">
       <button type="button" class="key" data-act="source"><span data-zh="切换文档 / 源码" data-en="Document / source">切换文档 / 源码</span><span><kbd>F6</kbd></span></button>
@@ -857,6 +874,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       <div class="row">
         <a class="btn primary" data-asset="-x86_64\.AppImage$" href="https://github.com/mirad-tech/vellora/releases/download/v0.6.2/Vellora-0.6.2-x86_64.AppImage">x86_64</a>
         <a class="btn soft" data-asset="-aarch64\.AppImage$" href="https://github.com/mirad-tech/vellora/releases/download/v0.6.2/Vellora-0.6.2-aarch64.AppImage">ARM64</a>
+        <a class="btn soft" data-asset="-x86_64\.flatpak$" href="https://github.com/mirad-tech/vellora/releases/download/v0.6.2/Vellora-0.6.2-x86_64.flatpak">Flatpak x64</a>
       </div>
     </div>
   </div>
@@ -988,6 +1006,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   /* 只在画面可见、没被暂停时播放 */
   var userPaused=false, camIn=true, pauseBtn=document.getElementById('cam-pause'), capEl=document.getElementById('cam-cap');
   function camSync(){
+    if(still) return;
     if(win.classList.contains('playing')&&!userPaused&&camIn){ var p=vid.play(); if(p&&p.catch) p.catch(function(){ vid.controls=true; }); }
     else vid.pause();
   }
@@ -1023,7 +1042,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     if('IntersectionObserver' in window) new IntersectionObserver(function(es){ camIn=es[es.length-1].isIntersecting; camSync(); },{threshold:.2}).observe(win);
     document.addEventListener('vellora:lang',media);
     document.addEventListener('vellora:theme',media);
-    if(still){ win.classList.add('playing'); vid.controls=true; }
+    if(still){ win.classList.add('playing'); vid.controls=true; vid.loop=false; }
     else {
       // 进度 0：镜头区顶部到视口 90% 处；进度 1：镜头区底部到视口底部
       var tick=false;
@@ -1097,7 +1116,16 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   /* ---------- 3. 快捷键：键帽按下回弹，小窗口即时演示；F6、Ctrl+\\ 也可直接按 ---------- */
   var mini=document.getElementById('kb-mini'), keyBtns=[].slice.call(document.querySelectorAll('#kb-keys .key'));
   var STATES=['s-source','s-find','s-tab','s-side','s-bold','s-italic','s-replace','s-settings','s-close'];
-  var kbTimers=[], kbIdx=0, kbAuto=true, kbVisible=false, kbCycle=null, userCur=null, kbResume=null;
+  var kbTimers=[], kbIdx=0, kbAuto=!still, kbVisible=false, kbCycle=null, userCur=null;
+  var replay=document.createElement('button');
+  replay.className='btn soft sm'; replay.hidden=true;
+  replay.dataset.zh='重新播放'; replay.dataset.en='Replay';
+  replay.textContent=replay.dataset[lang()];
+  document.querySelector('.kb').after(replay);
+  replay.onclick=function(){
+    kbReset(); kbIdx=0; userCur=null; kbAuto=true; replay.hidden=true;
+    if(still) press(keyBtns[0]); else kbNext();
+  };
   function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; }
   function later(f,ms){ kbTimers.push(setTimeout(f,ms)); }
   function miniReset(m){
@@ -1135,14 +1163,19 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       }
       if(act==='reopen'){ flipTabs(mini,function(){ mini.classList.remove('s-tab','s-close'); },mini.querySelector('.tabs .t1')); return; }
       mini.classList.add('s-'+act);
+      if(act==='tab'&&!still){
+        var current=mini.querySelector('.tabs .t2'), previous=mini.querySelector('.tabs .t1');
+        current.animate([{boxShadow:'inset 0 -2px var(--warm)',transform:'translateX(-6px)'},{transform:'none'}],{duration:240});
+        previous.animate([{opacity:.6},{opacity:1}],{duration:240});
+      }
       if(act==='source'){ mini.querySelector('.m-doc').classList.remove('a'); mini.querySelector('.m-src').classList.add('a'); }
       if(act==='bold'||act==='italic') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
     },kbds.length*110+80);
   }
   function kbNext(){ if(!kbAuto||!kbVisible) return; press(keyBtns[kbIdx%4]); kbIdx++; }
-  /* 用户操作：暂停自动演示 8 秒；再点同一个键复原 */
+  /* 用户操作后保留当前状态，直到主动重播。 */
   function userAct(b){
-    kbAuto=false; clearTimeout(kbResume); kbResume=setTimeout(function(){ kbAuto=true; userCur=null; },8000);
+    kbAuto=false; replay.hidden=false;
     if(b&&b===userCur){ userCur=null; kbReset(); return; }
     if(!b){ userCur=null; kbReset(); return; }
     userCur=b; press(b); var i=keyBtns.indexOf(b); kbIdx=i<4?i+1:0;
@@ -1181,13 +1214,16 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     var next=window.velloraThemeFor(nextMode);
     function apply(){ window.velloraSetMode(nextMode); }
     if(next===root.dataset.theme){ apply(); return; }
-    if(!document.startViewTransition||still){ apply(); return; }
+    if(!document.startViewTransition||still){
+      if(!still) root.classList.add('theme-fade');
+      apply(); setTimeout(function(){root.classList.remove('theme-fade');},250); return;
+    }
     var r=tbtn.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
     var R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
     var vt=document.startViewTransition(apply);
     vt.ready.then(function(){
       root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},
-        {duration:600,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'});
+        {duration:400,easing:'cubic-bezier(.22,1,.36,1)',pseudoElement:'::view-transition-new(root)'});
     });
   });
 
@@ -1232,7 +1268,11 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       var k=steps[i].dataset.s; MAP[k].forEach(function(c){ tm.classList.add(c); });
       if(k==='edit') tT.push(setTimeout(function(){ tm.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },500));
       if(k==='find') tT.push(setTimeout(function(){ tm.classList.add('s-replace'); },900));
-      if(dir&&!still&&tm.animate) tm.querySelector('.page').animate([{opacity:.35,transform:'translateY('+(dir*10)+'px)'},{opacity:1,transform:'none'}],{duration:300,easing:EASE_OUT});
+      if(dir&&!still&&tm.animate){
+        var page=tm.querySelector('.page');
+        page.getAnimations().forEach(function(a){a.cancel();});
+        page.animate([{opacity:.55,transform:'translateY('+(dir*8)+'px)'},{opacity:1,transform:'none'}],{duration:240,easing:EASE_OUT});
+      }
     }
     steps.forEach(function(st,i){
       st.tabIndex=0; st.setAttribute('role','button');
@@ -1349,24 +1389,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   }
 })();
 </script>
-<script>
-/* Keep the version and download links on the newest release without a redeploy.
-   The links above point at the release that was current when the page was last
-   edited; if the API is unreachable they still work. */
-(function(){
-  fetch('https://api.github.com/repos/mirad-tech/vellora/releases/latest',{headers:{Accept:'application/vnd.github+json'}})
-    .then(function(r){ if(!r.ok) throw 0; return r.json(); })
-    .then(function(rel){
-      var v=(rel.tag_name||'').replace(/^v/,''); if(!v) return;
-      document.querySelectorAll('.ver').forEach(function(e){ e.textContent=v; });
-      document.querySelectorAll('a[data-asset]').forEach(function(a){
-        var re=new RegExp(a.getAttribute('data-asset'));
-        var hit=(rel.assets||[]).filter(function(x){ return re.test(x.name); })[0];
-        if(hit) a.href=hit.browser_download_url;
-      });
-    }).catch(function(){});
-})();
-</script>
+<script src="downloads.js"></script>
 <script>
 /* Hero：按实录视频还原的 Vellora 窗口（1120×720 逻辑像素，等比缩放到页面宽度）。
    图标取自软件源码的描边路径。F6 或「文档 / 源码」切换：分段滑块平移，内容每一块从另一视图里
@@ -1444,7 +1467,12 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   function page(){ return st.querySelector('.a-page'); }
   function layers(){ return {doc:st.querySelector('.a-doc'),src:st.querySelector('.a-src')}; }
   /* 1120×720 的窗口整体缩放到页面宽度 */
-  function fit(){ scale=win.clientWidth/1120; st.style.transform='scale('+scale+')'; win.style.height=(720*scale)+'px'; }
+  function fit(){
+    var compact=win.clientWidth<780;
+    scale=compact?1:win.clientWidth/1120;
+    st.style.transform='scale('+scale+')';
+    win.style.height=(compact?390:720*scale)+'px';
+  }
   function seg(){
     var g=st.querySelector('.a-seg'); g.classList.toggle('src',src);
     g.querySelectorAll('button').forEach(function(b){ b.setAttribute('aria-pressed',(b.dataset.m==='src')===src?'true':'false'); });
@@ -1457,6 +1485,11 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   function set(toSrc,animate){
     if(toSrc===src) return;
     if(!animate||still||!canAnim){ src=toSrc; show(); return; }
+    if(win.clientWidth<780){
+      src=toSrc; show();
+      page().animate([{opacity:.5},{opacity:1}],{duration:160});
+      return;
+    }
     var l=layers(), from=toSrc?l.doc:l.src, to=toSrc?l.src:l.doc, first={}, pg=page();
     [].forEach.call(pg.querySelectorAll('.bk'),function(b){
       var lay=b.parentNode, vis=lay.classList.contains('off')?0:+getComputedStyle(lay).opacity;
@@ -1479,10 +1512,20 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     Promise.all(mine.map(function(a){ return a.finished; })).then(function(){ show(); },function(){});
   }
   function stopAuto(){ auto=false; clearTimeout(autoT); }
+  st.addEventListener('pointerdown',stopAuto);
+  st.addEventListener('focusin',stopAuto);
+  var again=document.createElement('button');
+  again.className='btn soft sm'; again.dataset.zh='重播模式切换'; again.dataset.en='Replay view switch';
+  again.textContent=again.dataset[L()]; win.after(again);
+  again.onclick=function(){
+    stopAuto(); set(true,false);
+    autoT=setTimeout(function(){set(false,true);},800);
+  };
   st.addEventListener('click',function(e){
     var b=e.target.closest('.a-seg button'); if(b){ stopAuto(); set(b.dataset.m==='src',true); return; }
     var cb=e.target.closest('.cb'); if(!cb||src) return; stopAuto();
     var i=+cb.dataset.i, on=!tasks[i]; tasks[i]=on; cb.setAttribute('aria-checked',on);
+    if(!still&&cb.animate) cb.animate([{scale:'.82'},{scale:'1.18'},{scale:'1'}],{duration:260});
     var line=st.querySelector('.a-src [data-k="t'+i+'"]'); line.textContent=line.textContent.replace(/^- \[[ x]\]/,'- ['+(on?'x':' ')+']');
   });
   st.addEventListener('keydown',function(e){ if((e.key===' '||e.key==='Enter')&&e.target.classList.contains('cb')){ e.preventDefault(); e.target.click(); } });
