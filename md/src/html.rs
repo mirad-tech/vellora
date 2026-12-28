@@ -37,6 +37,8 @@ pub enum Part {
   Image { src: String, alt: String, title: String },
   /// A whole `src` attribute of a sanitized HTML image. Keep the other attributes intact.
   ImageSource(String),
+  /// One `srcset` attribute, in candidate order (URL, optional descriptor).
+  ImageSourceSet(Vec<(String, String)>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,6 +64,20 @@ impl HtmlExport {
         Part::ImageSource(src) => {
           out.push_str(" src=\"");
           escape_html(&mut out, src);
+          out.push('"');
+        }
+        Part::ImageSourceSet(candidates) => {
+          out.push_str(" srcset=\"");
+          for (i, (url, descriptor)) in candidates.iter().enumerate() {
+            if i > 0 {
+              out.push_str(", ");
+            }
+            escape_html(&mut out, url);
+            if !descriptor.is_empty() {
+              out.push(' ');
+              escape_html(&mut out, descriptor);
+            }
+          }
           out.push('"');
         }
         Part::Math { tex, display } => {
@@ -821,6 +837,27 @@ fn is_image_source_attribute(name: &str) -> bool {
   matches!(name, "src" | "srcset" | "poster" | "lowsrc" | "dynsrc" | "background")
 }
 
+// HTML collects a URL up to ASCII whitespace. Only trailing commas or a
+// comma after the descriptor separate candidates; data URLs contain commas.
+fn image_candidates(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+  let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
+  std::iter::from_fn(move || {
+    rest = rest.trim_start_matches(|c| space(c) || c == ',');
+    if rest.is_empty() {
+      return None;
+    }
+    let end = rest.find(space).unwrap_or(rest.len());
+    let token = &rest[..end];
+    rest = &rest[end..];
+    if token.ends_with(',') {
+      return Some((token.trim_end_matches(','), ""));
+    }
+    let (descriptor, tail) = rest.split_once(',').unwrap_or((rest, ""));
+    rest = tail;
+    Some((token, descriptor.trim_matches(space)))
+  })
+}
+
 /// Whether an attribute survives: no event handlers, no inline documents, and
 /// only safe targets in the attributes that name one.
 fn keep_attribute(name: &str, value: &str) -> bool {
@@ -832,10 +869,7 @@ fn keep_attribute(name: &str, value: &str) -> bool {
     return false;
   }
   match name {
-    _ if is_image_source_attribute(name) && name != "srcset" => safe_image_source(value),
-    "srcset" => {
-      value.split(',').all(|candidate| candidate.split_whitespace().next().is_none_or(safe_image_source))
-    }
+    _ if is_image_source_attribute(name) => safe_image_source(value),
     "href" | "xlink:href" | "action" | "formaction" | "cite" | "longdesc" | "ping" | "data" | "codebase"
     | "usemap" | "manifest" => safe_link(value),
     "style" => safe_style(value),
@@ -1018,6 +1052,24 @@ fn clean_html_with(
           let mut blocked = false;
           for attr in &tag.attrs {
             let key: &str = &attr.name.local;
+            if key == "srcset" {
+              if matches!(name, "source" | "img") {
+                let mut candidates = Vec::new();
+                for (url, descriptor) in image_candidates(&attr.value) {
+                  if safe_image_source(url) {
+                    candidates.push((url.to_owned(), descriptor.to_owned()));
+                  } else {
+                    blocked = true;
+                  }
+                }
+                if !candidates.is_empty() {
+                  let mut parts = self.specials.borrow_mut();
+                  out.push_str(&format!("{OPEN}{}{CLOSE}", parts.len()));
+                  parts.push(Part::ImageSourceSet(candidates));
+                }
+              }
+              continue;
+            }
             if !keep_attribute(key, &attr.value) {
               blocked |= is_image_source_attribute(key);
               continue;

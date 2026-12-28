@@ -63,6 +63,28 @@ fn raw_image_sources_are_exported_without_losing_attributes() {
 }
 
 #[test]
+fn responsive_images_keep_candidates_and_filter_unsafe_urls() {
+  let doc = export(concat!(
+    "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png, dark@2.png 2x\">",
+    "<img srcset=\"data:image/png;base64,AA== 1x, file:///bad.png 2x, a&amp;b.png 3x\" src=\"light.png\"></picture>",
+  ));
+  assert_eq!(doc.blocked_images, 1);
+  let sets: Vec<_> = doc
+    .parts
+    .iter()
+    .filter_map(|part| match part {
+      Part::ImageSourceSet(set) => Some(set),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(sets.len(), 2);
+  assert_eq!(sets[0], &[("dark.png".into(), "".into()), ("dark@2.png".into(), "2x".into())]);
+  assert_eq!(sets[1], &[("data:image/png;base64,AA==".into(), "1x".into()), ("a&b.png".into(), "3x".into())]);
+  assert!(doc.to_html().contains("srcset=\"data:image/png;base64,AA== 1x, a&amp;b.png 3x\""));
+  assert!(!export("<img srcset=\"javascript:bad 1x\">").to_html().contains("srcset="));
+}
+
+#[test]
 fn raw_html() {
   let html = snapshot(
     "raw_html",
