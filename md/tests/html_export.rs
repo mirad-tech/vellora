@@ -48,6 +48,21 @@ fn footnotes() {
 }
 
 #[test]
+fn raw_image_sources_are_exported_without_losing_attributes() {
+  let doc = export("<div><img width=\"32\" src=\"a&amp;b.png\"></div>\n\ninline <img src=\"b.png\">");
+  let sources: Vec<_> = doc
+    .parts
+    .iter()
+    .filter_map(|part| match part {
+      Part::ImageSource(src) => Some(src.as_str()),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(sources, ["a&b.png", "b.png"]);
+  assert!(doc.to_html().contains("<img width=\"32\" src=\"a&amp;b.png\">"));
+}
+
+#[test]
 fn raw_html() {
   let html = snapshot(
     "raw_html",

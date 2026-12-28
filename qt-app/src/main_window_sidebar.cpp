@@ -595,12 +595,13 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   if (!removed.isEmpty()) index->removePath(removed);
   index->removePath(path);
   index->refresh();
-  // The shown tab's file went: with other tabs open, its tab goes too.
+  // Remove clean siblings before selecting a replacement for the shown tab.
+  closeDeletedTabs(removed.isEmpty() ? path : removed);
   if (result.value("closedSession").toBool()) {
     if (tabCount() > 1) dropShownTab();
     else closeDeletedDocument();
   }
-  closeDeletedTabs(removed.isEmpty() ? path : removed);
+  rememberLastFile();
   return result;
 }
 

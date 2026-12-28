@@ -326,6 +326,169 @@ class TabRegressions : public QObject {
     }
     QTest::mouseRelease(&strip, Qt::LeftButton, Qt::NoModifier, move);
   }
+  void historyProtectsPendingFormulaAndSurvivesFailedOpen() {
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "alpha\n");
+    const QString b = write(dir + "/b.md", "beta $x$\n");
+    const QString c = write(dir + "/c.md", "gamma\n");
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    w.openPath(b); waitIdle(w);
+    auto* doc = view(w);
+    QVERIFY(doc->editMathAt(doc->document()->toPlainText().indexOf(QChar::ObjectReplacementCharacter)));
+    doc->setMathEditorText("x+17");
+    answer_ = "继续编辑";
+    w.goBack(); waitIdle(w);
+    QCOMPARE(dialogs_.size(), 1);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), b));
+    answer_ = "保存并切换";
+    w.goBack(); waitIdle(w);
+    QVERIFY(read(b).contains("x+17"));
+    w.goForward(); waitIdle(w);
+    w.openPath(c); waitIdle(w);
+    w.goBack(); waitIdle(w);
+    answer_ = "知道了";
+    w.openPath(dir + "/missing.md"); waitIdle(w);
+    w.goForward(); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+    w.goBack(); waitIdle(w);
+    w.goBack(); waitIdle(w);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), a));
+  }
+
+  void saveAsDuringCloseKeepsOtherDrafts_data() {
+    QTest::addColumn<bool>("exitWindow");
+    QTest::newRow("close-tab") << false;
+    QTest::newRow("exit-window") << true;
+  }
+  void saveAsDuringCloseKeepsOtherDrafts() {
+    QFETCH(bool, exitWindow);
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "alpha\n");
+    const QString b = write(dir + "/b.md", "beta\n");
+    const QString c = write(dir + "/c.md", "gamma\n");
+    MainWindow w; start(w);
+    w.openPath(a); waitIdle(w);
+    w.openPathInNewTab(b); waitIdle(w);
+    type(w, "beta", " first");
+    w.openPathInNewTab(c); waitIdle(w);
+    type(w, "gamma", " important");
+    if (exitWindow) w.openPathInNewTab(write(dir + "/d.md", "delta\n"));
+    else w.activateTab(1);
+    waitIdle(w);
+    QVERIFY(QFile::remove(b));
+    w.saveAsPathHook = [&] { return a; };
+    if (exitWindow) {
+      answer_ = "保存并退出|另存为…";
+      QVERIFY(w.close());
+      QCOMPARE(dialogs_.size(), 3);
+    } else {
+      answer_ = "保存并关闭|另存为…";
+      w.closeTab(1); waitIdle(w);
+      QCOMPARE(w.tabCount(), 1);
+      QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+      QVERIFY(w.tabDirty(0));
+      key(w, Qt::Key_S, Qt::ControlModifier);
+    }
+    QCOMPARE(read(a), QString("beta first\n"));
+    QCOMPARE(read(c), QString("gamma important\n"));
+  }
+
+  void multiplePinsAndDeletingSiblingTabs() {
+    const QString dir = folder();
+    const QString sub = dir + "/sub";
+    QVERIFY(QDir().mkdir(sub));
+    const QString a = write(sub + "/a.md", "alpha\n");
+    const QString b = write(sub + "/b.md", "beta\n");
+    const QString c = write(dir + "/c.md", "gamma\n");
+    MainWindow w; start(w);
+    w.openFolder(dir);
+    w.openPath(a); waitIdle(w); w.pinTab(0, true);
+    w.openPath(b); waitIdle(w); w.pinTab(1, true);
+    w.activateTab(0); waitIdle(w);
+    w.openPath(dir + "/missing.md"); waitIdle(w);
+    QCOMPARE(w.currentTab(), 0);
+    w.openPath(c); waitIdle(w);
+    QVERIFY(w.tabPinned(0) && w.tabPinned(1) && !w.tabPinned(2));
+    w.activateTab(0); waitIdle(w);
+    answer_ = "删除";
+    w.deletePath(sub); waitIdle(w);
+    QVERIFY(!QFileInfo::exists(sub));
+    QCOMPARE(w.tabCount(), 1);
+    QVERIFY(FileTreePanel::samePath(w.documentPath(), c));
+  }
+
+  void linkedFolderUsesOneTabAndHighlightsTheSameRow() {
+    const QString dir = folder();
+    const QString real = dir + "/real", alias = dir + "/alias";
+    QVERIFY(QDir().mkpath(real + "/sub"));
+    const QString file = write(real + "/sub/a.md", "alpha\n");
+#ifdef Q_OS_WIN
+    if (QProcess::execute("cmd.exe", {"/d", "/c", "mklink", "/J", QDir::toNativeSeparators(alias),
+                                      QDir::toNativeSeparators(real)}) != 0) QSKIP("Junctions unavailable");
+#else
+    if (!QFile::link(real, alias)) QSKIP("Symlinks unavailable");
+#endif
+    MainWindow w; start(w);
+    w.openFolder(alias);
+    w.openPath(file); waitIdle(w);
+    type(w, "alpha", " draft");
+    w.openPath(alias + "/sub/a.md"); waitIdle(w);
+    QVERIFY(dialogs_.isEmpty());
+    QCOMPARE(w.tabCount(), 1);
+    QVERIFY(w.tabDirty(0));
+    auto* panel = w.findChild<FileTreePanel*>();
+    QVERIFY(panel);
+    QVERIFY(FileTreePanel::samePath(panel->rootPath(), alias));
+    QTRY_VERIFY(panel->indexForPath(file).isValid());
+    QTRY_VERIFY(panel->isCurrentIndex(panel->indexForPath(file)));
+    QTRY_VERIFY(panel->isExpandedIndex(panel->indexForPath(real + "/sub")));
+    QVERIFY(panel->isCurrentDirty());
+    w.openPathInNewTab(write(real + "/b.md", "beta\n")); waitIdle(w);
+    w.openPathInNewTab(alias + "/sub/a.md"); waitIdle(w);
+    QCOMPARE(w.tabCount(), 2);
+    QCOMPARE(w.currentTab(), 0);
+    QVERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QCOMPARE(read(file), QString("alpha draft\n"));
+  }
+
+  void declinedDiskContentBelongsToOneFileOnly() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString dir = folder();
+    const QString a = write(dir + "/a.md", "alpha\n");
+    const QString b = write(dir + "/b.md", "beta\n");
+    MainWindow w; w.restoreWorkspace(); start(w);
+    w.openPath(a); waitIdle(w);
+    answer_ = "保留当前内容";
+    write(a, "shared\n");
+    QTRY_COMPARE(dialogs_.size(), 1);
+    w.openPath(b); waitIdle(w);
+    write(b, "shared\n");
+    QTRY_COMPARE(dialogs_.size(), 2);
+    write(b, "");
+    QTRY_COMPARE(dialogs_.size(), 3);
+  }
+
+  void rememberViewFollowsActivatedTab() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString dir = folder();
+    MainWindow w; w.restoreWorkspace(); start(w);
+    auto p = w.preferences();
+    p.defaultView = app_settings::DefaultView::Remember;
+    w.setPreferences(p);
+    w.openPath(write(dir + "/a.md", "alpha\n")); waitIdle(w);
+    w.openPathInNewTab(write(dir + "/b.md", "beta\n")); waitIdle(w);
+    w.showSourceMode(); waitIdle(w);
+    QVERIFY(w.currentSourceView()->isVisible());
+    w.activateTab(0); waitIdle(w);
+    QVERIFY(view(w));
+    w.openPath(write(dir + "/c.md", "gamma\n")); waitIdle(w);
+    QVERIFY(view(w));
+  }
+
   void aCleanDocumentIsReplacedInPlace() {
     const QString dir = folder();
     const QString a = write(dir + "/a.md", "# A\n\nalpha\n");

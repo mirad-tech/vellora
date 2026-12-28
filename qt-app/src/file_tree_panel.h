@@ -49,6 +49,7 @@ class FileTreePanel : public QFrame {
   // to the long names the Rust core reports. It touches the filesystem, so
   // only entry points that take an outside path call it, never painting.
   static QString expandedPath(const QString& path);
+  static QString canonicalExisting(const QString& normal);
   static bool samePath(const QString& a, const QString& b);
   // True when `child` is strictly inside `parent`.
   static bool isInside(const QString& child, const QString& parent);
@@ -151,6 +152,7 @@ class FileTreePanel : public QFrame {
   void releaseModel();
   void replaceTreeModel(QAbstractItemModel* model);
   void resolveRoot();
+  QString modelPath(const QString& path) const;
   void requestDelete(const QString& path);
   void restoreExpanded();
   void expandAncestors(const QString& path);

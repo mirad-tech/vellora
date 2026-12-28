@@ -155,7 +155,8 @@ function Build-QtProjects([object[]]$Projects, [int]$Concurrency = $SuiteJobs) {
         if (Test-Path -LiteralPath $log) { Write-Host ([IO.File]::ReadAllText($log, [Console]::OutputEncoding)) }
         if ($r.Process.ExitCode -ne 0) { $failed.Add("$($r.Project.Pro): $($r.Process.ExitCode)") }
       }
-      $running = @($running | Where-Object { !$_.Process.HasExited })
+      # Remove only the snapshot whose exit codes were collected above.
+      $running = @($running | Where-Object { $_ -notin $done })
     }
   }
   if ($failed.Count) { throw ("Qt build failed: " + ($failed -join '; ')) }
@@ -286,7 +287,7 @@ if ($Test) {
         elseif (Test-Path -LiteralPath $runLog) { Get-Content -LiteralPath $runLog }
         if ($r.Process.ExitCode -ne 0) { $failedSuites.Add("$($r.Suite.Project): $($r.Process.ExitCode)") }
       }
-      $runningTests = @($runningTests | Where-Object { !$_.Process.HasExited })
+      $runningTests = @($runningTests | Where-Object { $_ -notin $doneTests })
     }
     foreach ($suite in $serialSuites) {
       $output = Join-Path $BuildRoot $suite.Output

@@ -261,6 +261,20 @@ void DocumentView::finishComposition() {
   }
 }
 
+// The marker is a painted control backed by a leading text fragment. Never
+// insert into or before that fragment. Keep range selections intact.
+static void skipListMarker(QTextCursor& cursor, bool backwards = false) {
+  if (cursor.hasSelection() || cursor.isNull()) return;
+  const auto first = cursor.block().begin();
+  if (first.atEnd()) return;
+  const auto marker = first.fragment();
+  if (!marker.isValid() || !marker.charFormat().boolProperty(ListMarkerProperty)) return;
+  const int end = marker.position() + marker.length();
+  if (cursor.position() >= end) return;
+  cursor.setPosition(backwards && marker.position() > contentStartPosition(cursor.document())
+                         ? marker.position() - 1 : end);
+}
+
 void DocumentView::finishCaretAction() {
   resetCaretBlink();
   ensureCaretVisible();
@@ -1400,6 +1414,7 @@ void DocumentView::moveCursor(QTextCursor::MoveOperation operation, QTextCursor:
     next.setPosition(operation == QTextCursor::Left ? next.selectionStart() : next.selectionEnd());
   } else next.movePosition(operation, mode);
   clampToContent(next, document_);
+  skipListMarker(next, operation == QTextCursor::Left || operation == QTextCursor::PreviousCharacter);
   cursor_ = next;
   finishCaretAction();
 }
@@ -1649,6 +1664,7 @@ bool DocumentView::removeSelectionForEdit(QTextCursor& range) {
 void DocumentView::insertTyped(const QString& text) {
   if (text.isEmpty()) return;
   clampToContent(cursor_, document_);
+  skipListMarker(cursor_);
   if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) return;
   const bool inlineNewlines = cursor_.blockFormat().intProperty(RoleProperty) == RoleCode ||
       cursor_.blockFormat().intProperty(RoleProperty) == RoleTable;
@@ -1857,6 +1873,7 @@ void DocumentView::deleteForward() {
 }
 
 void DocumentView::splitBlockAtCursor() {
+  skipListMarker(cursor_);
   if (prepareSelectionEdit(cursor_) == SelectionEdit::Refused) return;
   if (replacesBlockStructure(cursor_) && protectNestedStructure(cursor_)) return;
   if (cursor_.blockFormat().intProperty(RoleProperty) != RoleCode &&

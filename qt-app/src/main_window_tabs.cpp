@@ -133,7 +133,10 @@ MainWindow::DocumentTab* MainWindow::makeTab() {
   tab->documentRestored = false;
   tab->skipReadingRestore = false;
   DocumentTab* raw = tab.get();
-  tabs_.insert(tabs_.begin() + activeTab_ + 1, std::move(tab));
+  int at = activeTab_ + 1;
+  previousTabId_ = tabs_[activeTab_]->id;
+  while (at < int(tabs_.size()) && tabs_[at]->pinned) ++at;
+  tabs_.insert(tabs_.begin() + at, std::move(tab));
   return raw;
 }
 
@@ -244,6 +247,7 @@ void MainWindow::enterTab(int index, bool parked) {
 
 void MainWindow::afterTabSwitch() {
   QScopedValueRollback<bool> applying(applying_, true);
+  if (!documentPath_.isEmpty() && !restoringTabs_) rememberLastView(!documentMode_);
   // [[ completes in the shown tab's views, whichever tab made them last.
   wikiCompleter_->setActive(documentView_, sourceView_);
   toolbar_->setMode(documentMode_ ? kModeDocument : kModeSource);
@@ -282,11 +286,24 @@ void MainWindow::afterTabSwitch() {
   if (!documentPath_.isEmpty()) externalChangeTimer_.start();
 }
 
+int MainWindow::indexForTabId(quint64 id) const {
+  for (int i = 0; i < tabCount(); ++i)
+    if (tabs_[i]->id == id) return i;
+  return -1;
+}
+
 int MainWindow::tabIndexOf(const QString& path) const {
   if (path.isEmpty()) return -1;
   for (int i = 0; i < int(tabs_.size()); ++i) {
     const QString open = i == activeTab_ ? documentPath_ : tabs_[i]->documentPath;
     if (!open.isEmpty() && FileTreePanel::samePath(open, path)) return i;
+  }
+  // The core returns canonical paths. Resolve the incoming spelling too,
+  // before opening it could replace a parked tab's save baseline.
+  const QString real = FileTreePanel::canonicalExisting(FileTreePanel::normalizedPath(path));
+  if (!real.isEmpty() && !FileTreePanel::samePath(real, path)) {
+    for (int i = 0; i < tabCount(); ++i)
+      if (FileTreePanel::samePath(tabPath(i), real)) return i;
   }
   return -1;
 }
@@ -360,7 +377,7 @@ void MainWindow::dropFailedNewTab() {
   DocumentView* document = gone.documentView;
   SourceView* source = gone.sourceView;
   tabs_.erase(tabs_.begin() + failed);
-  enterTab(qMax(0, failed - 1), true);
+  enterTab(qMax(0, indexForTabId(previousTabId_)), true);
   document->deleteLater();
   source->deleteLater();
 }
@@ -374,9 +391,13 @@ void MainWindow::closeTab(int index) {
     if (index != activeTab_) return;
   }
   if (index == activeTab_) {
+    const quint64 id = tabs_[index]->id;
     if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。关闭前要保存吗？"), ui::tr("保存并关闭"),
                               ui::tr("不保存")))
       return;
+    // Save As can remove a clean tab to our left.
+    index = indexForTabId(id);
+    if (index < 0 || index != activeTab_) return;
   }
   const QString path = tabPath(index);
   if (!path.isEmpty()) {
@@ -427,13 +448,16 @@ void MainWindow::closeTab(int index) {
 }
 
 void MainWindow::closeTabs(QVector<int> indexes) {
-  // From the right, so earlier indexes stay valid; a cancelled prompt stops.
+  // Save As can remove another tab. Resolve each ID again after each prompt.
   std::sort(indexes.begin(), indexes.end(), std::greater<int>());
-  for (const int index : std::as_const(indexes)) {
-    const int before = int(tabs_.size());
-    const QString path = tabPath(index);
+  QVector<quint64> ids;
+  for (int index : std::as_const(indexes)) ids << tabs_[index]->id;
+  for (quint64 id : std::as_const(ids)) {
+    const int index = indexForTabId(id);
+    if (index < 0) continue;
     closeTab(index);
-    if (int(tabs_.size()) == before && tabPath(index) == path && !path.isEmpty()) return;
+    const int remaining = indexForTabId(id);
+    if (remaining >= 0 && !tabPath(remaining).isEmpty()) return;
   }
 }
 
@@ -482,17 +506,14 @@ void MainWindow::navigateHistory(int delta) {
   if (!tabSwitchAllowed() || documentPath_.isEmpty()) return;
   DocumentTab& tab = *tabs_[activeTab_];
   QStringList& from = delta < 0 ? tab.back : tab.forward;
-  QStringList& to = delta < 0 ? tab.forward : tab.back;
   while (!from.isEmpty() && !QFileInfo::exists(from.last())) from.removeLast();
   if (from.isEmpty()) return;
   const QString path = from.last();
   // Elsewhere in another tab: that tab is shown instead.
   const int existing = tabIndexOf(path);
   if (existing >= 0 && existing != activeTab_) { from.removeLast(); activateTab(existing); return; }
-  if (dirty_) {
-    // History moves within the tab, so its unsaved changes must go first.
-    if (!confirmSwitch()) return;
-  }
+  // An inline formula may be the only edit and isn't in dirty_ yet.
+  if (!confirmSwitch()) return;
   // The stacks change once the document is shown (commitHistoryStep): an open
   // that fails leaves them as they were.
   historyStep_ = HistoryStep{tabs_[activeTab_].get(), delta, path, documentPath_};
@@ -506,6 +527,12 @@ void MainWindow::commitHistoryStep() {
   const auto it = std::find_if(tabs_.begin(), tabs_.end(), [&](const auto& tab) { return tab.get() == step.tab; });
   if (it == tabs_.end()) return;
   DocumentTab& tab = **it;
+  if (step.delta == 0) {
+    tab.back.append(step.previous);
+    while (tab.back.size() > 50) tab.back.removeFirst();
+    tab.forward.clear();
+    return;
+  }
   QStringList& from = step.delta < 0 ? tab.back : tab.forward;
   QStringList& to = step.delta < 0 ? tab.forward : tab.back;
   if (!from.isEmpty() && FileTreePanel::samePath(from.last(), step.path)) from.removeLast();
@@ -514,10 +541,7 @@ void MainWindow::commitHistoryStep() {
 
 void MainWindow::noteHistory(const QString& next) {
   if (navigating_ || newTabPending_ || opensInNewTab() || documentPath_.isEmpty() || FileTreePanel::samePath(next, documentPath_)) return;
-  DocumentTab& tab = *tabs_[activeTab_];
-  tab.back.append(documentPath_);
-  while (tab.back.size() > 50) tab.back.removeFirst();
-  tab.forward.clear();
+  historyStep_ = HistoryStep{tabs_[activeTab_].get(), 0, next, documentPath_};
 }
 
 void MainWindow::refreshTabStrip() {
@@ -619,11 +643,14 @@ bool MainWindow::confirmCloseAllTabs() {
   // The tab shown when closing began was asked about by the caller; the others
   // in turn, shown. Nothing saves on its own meanwhile: an answer of "don't
   // save" must not be undone by auto-save when the tab is left.
-  const DocumentTab* asked = tabs_[activeTab_].get();
+  QVector<quint64> pending;
+  for (int i = 0; i < tabCount(); ++i)
+    if (i != activeTab_ && tabDirty(i)) pending << tabs_[i]->id;
   QScopedValueRollback<bool> closing(closingWindow_, true);
   autoSaveTimer_.stop();
-  for (int i = 0; i < int(tabs_.size()); ++i) {
-    if (tabs_[i].get() == asked || !tabDirty(i)) continue;
+  for (quint64 id : std::as_const(pending)) {
+    const int i = indexForTabId(id);
+    if (i < 0 || !tabDirty(i)) continue;
     activateTab(i);
     if (activeTab_ != i) return false;
     autoSaveTimer_.stop();
@@ -678,6 +705,19 @@ void MainWindow::retargetInactiveTabs(const QJsonArray& parked, const QString& f
     tab.documentView->setDocumentPath(moved);
   }
   follow(closedTabs_);
+  // A former occupant of the destination must not supply the moved note's history.
+  if (!FileTreePanel::samePath(from, to)) {
+    readingPositionsDirty_ |= readingPositions_.removeIf([&](const auto& entry) {
+      return !movedPath(entry.path, to, from).isEmpty();
+    }) > 0;
+  }
+  for (auto& entry : readingPositions_) {
+    const QString moved = movedPath(entry.path, from, to);
+    if (moved.isEmpty()) continue;
+    entry.path = moved;
+    readingPositionsDirty_ = true;
+  }
+  flushReadingPositions();
   refreshTabStrip();
 }
 

@@ -16,6 +16,8 @@
 
 #include <QByteArray>
 #include <QObject>
+#include <QSet>
+#include <QTimer>
 #include <QString>
 #include <QVector>
 
@@ -61,8 +63,7 @@ class Job : public QObject {
   bool isRunning() const { return running_; }
   // PDF: pages written so far.
   int pageCount() const;
-  // HTML: images left out of the file, as unsafe or unsupported sources (such
-  // as a C:/ path) or, with embedding on, local images that could not be read.
+  // HTML: rejected or unreadable images. PDF/PNG: unavailable network images.
   int skippedImages() const { return skippedImages_; }
 
  signals:
@@ -75,6 +76,7 @@ class Job : public QObject {
   struct Pdf;
   struct Png;
   void schedule();
+  bool waitForImages(const QSet<QString>& pending);
   void step();
   bool stepHtml();
   bool stepPdf();
@@ -92,6 +94,9 @@ class Job : public QObject {
   Options options_;
   int percent_ = 0;
   int skippedImages_ = 0;
+  QSet<QString> waitingFor_;
+  QTimer imageDeadline_;
+  bool imageBudgetExpired_ = false;
   bool running_ = false;
   bool scheduled_ = false;
   std::unique_ptr<Html> html_;

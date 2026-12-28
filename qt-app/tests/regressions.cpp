@@ -1,6 +1,9 @@
 #include <QtWidgets>
 #include <QtTest>
 #include <QLocalSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QNetworkProxy>
 #include <QDeadlineTimer>
 #include <QCryptographicHash>
 #include <QSemaphore>
@@ -15,6 +18,7 @@
 #include "chrome.h"
 #include "test_helpers.h"
 #include "document_view.h"
+#include "remote_images.h"
 #include "export.h"
 #include "main_window.h"
 #include "shortcuts.h"
@@ -1737,6 +1741,92 @@ class NativeRegressions : public QObject {
     QVERIFY(kept.contains(QStringLiteral("print-color-adjust: exact")));
   }
 
+  void listHomeKeepsTaskMarkerFirst() {
+    const QString path = fixture("- [ ] First\n- [ ] Second\n");
+    MainWindow w; show(w, path);
+    auto* v = doc(w);
+    QVERIFY(v->revealText("First"));
+    QTest::keyClick(v, Qt::Key_Right);
+    QTest::keyClick(v, Qt::Key_Home);
+    QTest::keyClicks(v, "XYZ");
+    auto block = v->document()->find("First").block();
+    QVERIFY(block.text().endsWith("XYZFirst"));
+    QVERIFY(!block.text().startsWith("XYZ"));
+    QTest::keyClick(v, Qt::Key_Home);
+    QTest::keyClick(v, Qt::Key_Return);
+    QTest::keyClicks(v, "New");
+    QVERIFY(v->document()->find("First").block().text().endsWith("NewXYZFirst"));
+    QTest::keyClick(v, Qt::Key_S, Qt::ControlModifier);
+    waitIdle(w);
+    QVERIFY(read(path).contains("- [ ] NewXYZFirst"));
+  }
+
+  void exportWaitsForDelayedNetworkImages() {
+    const bool before = remote_images::enabled();
+    const auto proxy = QNetworkProxy::applicationProxy();
+    const auto reset = qScopeGuard([&] {
+      remote_images::setEnabled(before);
+      remote_images::Store::instance().reset();
+      QNetworkProxy::setApplicationProxy(proxy);
+    });
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    remote_images::setEnabled(true);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QImage image(80, 80, QImage::Format_RGB32);
+    image.fill(QColor("#ef107c"));
+    QByteArray png;
+    QBuffer buffer(&png);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(image.save(&buffer, "PNG"));
+    int replies = 0;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      auto* socket = server.nextPendingConnection();
+      QTimer::singleShot(150, socket, [&, socket] {
+        socket->readAll();
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: " +
+                      QByteArray::number(png.size()) + "\r\n\r\n" + png);
+        socket->disconnectFromHost();
+        ++replies;
+      });
+    });
+    for (auto format : {exporting::Format::Pdf, exporting::Format::Png}) {
+      const QString md = QString("![test](http://127.0.0.1:%1/%2.png)\n").arg(server.serverPort()).arg(int(format));
+      const QString path = fixture(md.toUtf8());
+      const QString target = exporting::defaultTarget(path, format);
+      exporting::Job job(format, md, path, target, {});
+      QCOMPARE(runExport(&job), QString());
+      QCOMPARE(job.skippedImages(), 0);
+      if (format == exporting::Format::Pdf) QVERIFY(read(target).contains("/Subtype /Image"));
+      else {
+        const QImage result(target);
+        QVERIFY(!result.isNull());
+        bool pink = false;
+        for (int y = 0; y < result.height() && !pink; y += 5)
+          for (int x = 0; x < result.width() && !pink; x += 5)
+            pink = result.pixelColor(x, y) == image.pixelColor(0, 0);
+        QVERIFY(pink);
+      }
+    }
+    QCOMPARE(replies, 2);
+  }
+
+  void exportCountsUnloadedNetworkImages() {
+    const bool before = remote_images::enabled();
+    const auto reset = qScopeGuard([before] { remote_images::setEnabled(before); remote_images::Store::instance().reset(); });
+    remote_images::setEnabled(true);
+    const QString url = "https://example.invalid/pink.png";
+    // A cached empty result exercises the unavailable branch without a network request.
+    remote_images::Store::instance().setBytesForTest(url, {});
+    const QString md = "![direct](" + url + ")\n";
+    const QString path = fixture(md.toUtf8());
+    for (auto format : {exporting::Format::Pdf, exporting::Format::Png}) {
+      exporting::Job job(format, md, path, exporting::defaultTarget(path, format), {});
+      QCOMPARE(runExport(&job), QString());
+      QCOMPARE(job.skippedImages(), 1);
+    }
+  }
+
   void exportHtmlRelativeImagesStayPortableAndContained() {
     const QString base = files_.filePath(QStringLiteral("export-rel"));
     const QString dir = base + "/docdir";
@@ -1766,6 +1856,15 @@ class NativeRegressions : public QObject {
     const QString embHtml = QString::fromUtf8(read(sub + "/emb.html"));
     QVERIFY(!embHtml.contains(QStringLiteral("missing.png")));
     QVERIFY(embHtml.contains(QStringLiteral("<img alt=\"missing\" />")));
+    const QString raw = "<div><img width=\"32\" src=\"ok.png\"><img src=\"../outside.png\"></div>";
+    exporting::Job rawLinked(exporting::Format::Html, raw, path, sub + "/raw.html", linked);
+    QCOMPARE(runExport(&rawLinked), QString());
+    QCOMPARE(rawLinked.skippedImages(), 1);
+    QVERIFY(read(sub + "/raw.html").contains("width=\"32\" src=\"../ok.png\""));
+    exporting::Job rawEmbedded(exporting::Format::Html, raw, path, sub + "/raw-emb.html", {});
+    QCOMPARE(runExport(&rawEmbedded), QString());
+    QCOMPARE(rawEmbedded.skippedImages(), 1);
+    QVERIFY(read(sub + "/raw-emb.html").contains("width=\"32\" src=\"data:image/png;base64,"));
   }
 
   void pdfHeadingKeepsOnlyTheFirstLineWithIt() {
@@ -2541,6 +2640,24 @@ class NativeRegressions : public QObject {
     QTest::keyClick(view->findChild<QPlainTextEdit*>(), Qt::Key_S, Qt::ControlModifier);
     QTRY_COMPARE(QString::fromUtf8(read(path)), QStringLiteral("公式 $c^2$ 结尾\n"));
     QVERIFY(!view->mathEditorOpen());
+  }
+
+  void previousAfterReplacingLastMatch() {
+    for (bool inSource : {false, true}) {
+      MainWindow w;
+      show(w, fixture("apple apple apple\n"));
+      if (inSource) { w.showSourceMode(); waitIdle(w); }
+      w.openSearchPanel(true);
+      auto* panel = w.findChild<SearchPanel*>();
+      const auto fields = panel->findChildren<QLineEdit*>();
+      fields.at(0)->setText("apple");
+      fields.at(1)->setText("orange");
+      QTest::keyClick(fields.at(0), Qt::Key_F3, Qt::ShiftModifier);
+      emit panel->replaceRequested();
+      QTest::keyClick(fields.at(0), Qt::Key_F3, Qt::ShiftModifier);
+      if (inSource) QCOMPARE(source(w)->textCursor().selectionStart(), 6);
+      else QCOMPARE(doc(w)->searchActiveIndex(), 1);
+    }
   }
 
   void findNextAndPreviousWithF3RespectCustomShortcutsAndIme() {

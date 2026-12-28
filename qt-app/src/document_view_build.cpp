@@ -264,6 +264,8 @@ void insertInvisibleAnchorText(QTextCursor& target) {
 
 void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
   resetDocumentState();
+  unavailableRemoteImages_ = 0;
+  pendingRemoteImages_.clear();
   // Follows Settings > Text size; blocks set their own fonts from the same scale.
   document_->setDefaultFont(theme::bodyFont(kBody));
   setAccessibleName(ui::tr("文档编辑器"));
@@ -487,6 +489,11 @@ struct DocumentView::BuildContext {
       alt.setProperty(RemoteImageProperty, true);
       const QSize size = readImageSize(remote_images::Store::instance().bytes(src), true);
       if (size.isValid()) view.imageSizes_.insert(key, size);
+      else if (remote_images::enabled()) {
+        ++view.unavailableRemoteImages_;
+        if (view.exportWidth_ > 0 && remote_images::Store::instance().pending(src))
+          view.pendingRemoteImages_.insert(src.trimmed());
+      }
     }
     // The UI label is painted only: one image occupies one cursor position,
     // exactly like a successfully decoded image, including IME and search.
@@ -781,6 +788,8 @@ struct DocumentView::BuildContext {
       surface.align = block.value(QStringLiteral("align")).toString();
       surface.plan = withDefaultAlignment(block.value(QStringLiteral("preview")).toObject(), surface.align);
       surface.preview->setPlan(surface.plan, view.documentPath_);
+      view.unavailableRemoteImages_ += surface.preview->unavailableRemoteImages();
+      view.pendingRemoteImages_.unite(surface.preview->pendingRemoteImages());
       QObject::connect(surface.preview, &DocumentView::linkActivated, &view,
                        &DocumentView::linkActivated);
       QObject::connect(surface.preview, &DocumentView::sourceEditRequested, &view,

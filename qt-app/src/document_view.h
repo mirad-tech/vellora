@@ -128,6 +128,8 @@ class DocumentView : public QAbstractScrollArea {
   // By value: a caller that std::moves its only reference lets the parsed plan
   // be freed before the document is laid out, instead of after.
   void setPlan(QJsonObject plan, const QString& documentPath);
+  int unavailableRemoteImages() const { return unavailableRemoteImages_; }
+  const QSet<QString>& pendingRemoteImages() const { return pendingRemoteImages_; }
   // Rebases image and link resolution after the open file, or a folder that
   // contains it, was renamed in place. The document, undo history, selection
   // and image caches stay: cache keys are identities only, and every read
@@ -379,6 +381,8 @@ class DocumentView : public QAbstractScrollArea {
   };
   QHash<int, RawSurface> rawSurfaces_;
   bool previewMode_ = false;
+  int unavailableRemoteImages_ = 0;
+  QSet<QString> pendingRemoteImages_;
   bool readOnly_ = false;
   void clearRawSurfaces();
   void layoutRawSurfaces();

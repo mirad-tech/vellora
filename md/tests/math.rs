@@ -104,6 +104,14 @@ fn text_that_is_not_a_formula_keeps_its_bytes() {
 }
 
 #[test]
+fn code_boundaries_do_not_absorb_following_display_math() {
+  for prefix in ["> ```\n> code\n\n", "```inline code```\n\n", "- ```\n  $$\n  ```\n\n"] {
+    let input = format!("{prefix}$$a\n+ b\n$$\n");
+    assert_eq!(all_sources(&input), ["$$a\n+ b\n$$"], "{input:?}");
+  }
+}
+
+#[test]
 fn indented_code_does_not_consume_the_next_math_opener() {
   for code in ["    $$", "    code $$", "\t$$"] {
     let input = format!("{code}\n$$a\n+ b\n$$\n");

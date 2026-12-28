@@ -330,12 +330,31 @@ static int quotePrefix(QStringView line, int limit, int& depth) {
   return pos;
 }
 
+// Width of a list marker and its padding, relative to its parent container.
+static int listPadding(QStringView line) {
+  if (line.isEmpty()) return 0;
+  int n = 0;
+  if (line.front() == '-' || line.front() == '+' || line.front() == '*') {
+    n = 1;
+  } else {
+    while (n < line.size() && n < 9 && line[n] >= '0' && line[n] <= '9') ++n;
+    if (!n || n == line.size() || (line[n] != '.' && line[n] != ')')) return 0;
+    ++n;
+  }
+  if (n == line.size()) return n + 1;
+  if (line[n] != ' ' && line[n] != '\t') return 0;
+  int end = n;
+  while (end < line.size() && line[end] == ' ') ++end;
+  return end == n || end - n > 4 ? n + 1 : end;
+}
+
 bool SourceView::insideCodeBlock(QString* selectedCode) const {
   const QTextCursor cursor = textCursor();
   const int start = cursor.selectionStart();
   const int last = qMax(start, cursor.selectionEnd() - 1);
   QString fence;
   int depth = 0, fenceIndent = 0;
+  QList<int> listIndents;
   bool indented = false, canIndent = true;
   QString literal;
   for (auto block = document()->begin(); block.isValid() && block.position() <= last; block = block.next()) {
@@ -346,14 +365,28 @@ bool SourceView::insideCodeBlock(QString* selectedCode) const {
     if (quotes != depth) {
       if (block.position() > start) return false;
       fence.clear();
+      listIndents.clear();
       indented = false;
       canIndent = true;
       depth = quotes;
     }
-    const auto line = QStringView(text).mid(prefix);
+    auto line = QStringView(text).mid(prefix);
+    if (!listIndents.isEmpty() && !line.trimmed().isEmpty()) {
+      int indent = 0;
+      while (indent < line.size() && line[indent] == ' ') ++indent;
+      while (!listIndents.isEmpty() && listIndents.last() > indent) {
+        listIndents.removeLast();
+        fence.clear();
+        indented = false;
+      }
+      if (!listIndents.isEmpty()) {
+        prefix += listIndents.last();
+        line = line.mid(listIndents.last());
+      }
+    }
     int spaces = 0;
     while (spaces < line.size() && spaces < 4 && line[spaces] == ' ') ++spaces;
-    const auto body = line.mid(spaces);
+    auto body = line.mid(spaces);
     if (!fence.isEmpty()) {
       const auto marker = body.trimmed();
       if (spaces < 4 && body.startsWith(fence) && marker.count(fence.front()) == marker.size()) {
@@ -370,12 +403,27 @@ bool SourceView::insideCodeBlock(QString* selectedCode) const {
       prefix += spaces;
     } else {
       // Fence lines and mixed selections go through the Markdown parser.
-      if (selected) return false;
+      if (selected) {
+        // A whole continuation line, parsed alone, would look like indented code.
+        if (selectedCode && !listIndents.isEmpty() && start >= block.position() &&
+            last < block.position() + text.size() && start < block.position() + prefix)
+          *selectedCode = text.mid(prefix, qMax(0, cursor.selectionEnd() - block.position() - prefix));
+        return false;
+      }
       indented = false;
       canIndent = body.trimmed().isEmpty();
+      if (spaces < 4) {
+        const int padding = listPadding(body);
+        if (padding) {
+          listIndents.append(listIndents.value(listIndents.size() - 1) + spaces + padding);
+          body = body.mid(qMin(padding, int(body.size())));
+          spaces = 0;
+        }
+      }
       if (spaces < 4 && (body.startsWith(u"```") || body.startsWith(u"~~~"))) {
         int length = 3;
         while (length < body.size() && body[length] == body.front()) ++length;
+        if (body.front() == '`' && body.mid(length).contains('`')) continue;
         fence = body.left(length).toString();
         fenceIndent = spaces;
       }

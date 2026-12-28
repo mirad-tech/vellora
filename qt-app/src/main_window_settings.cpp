@@ -133,7 +133,8 @@ std::optional<QString> MainWindow::changedDiskText() const {
   bool ok = false;
   const QString disk = diskText(documentPath_, &ok);
   // Gone, unreadable, unchanged, or already declined: nothing to act on.
-  if (!ok || disk == comparableText(savedMarkdown_) || disk == declinedDiskContent_) return std::nullopt;
+  if (!ok || disk == comparableText(savedMarkdown_) || (declinedDiskContent_ && disk == *declinedDiskContent_))
+    return std::nullopt;
   return disk;
 }
 
@@ -147,7 +148,8 @@ void MainWindow::checkExternalChange() {
   // Saving replaces the file, which can drop it from the watcher: watch again.
   watchDocument();
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return;
-  if (isBusy()) {
+  // An open formula owns an uncommitted draft that collectDraft(false) cannot see.
+  if (isBusy() || (documentMode_ && documentView_->mathEditorOpen())) {
     externalChangeTimer_.start(500);
     return;
   }
@@ -173,7 +175,7 @@ void MainWindow::checkExternalChange() {
 
 void MainWindow::reloadFromDisk() {
   if (documentPath_.isEmpty() || isAsyncBusy()) return;
-  declinedDiskContent_.clear();
+  declinedDiskContent_.reset();
   autoSaveTimer_.stop();
   const QString path = documentPath_;
   // The file changed elsewhere: its links and headings in the index too.
@@ -275,12 +277,18 @@ void MainWindow::closeSettings() {
 }
 
 void MainWindow::setPreferences(const app_settings::Preferences& preferences) {
+  const bool rememberNow = preferences_.defaultView != app_settings::DefaultView::Remember &&
+                           preferences.defaultView == app_settings::DefaultView::Remember;
   applyPreferences(preferences);
   if (settingsPage_ && settingsPage_->preferences() != preferences)
     settingsPage_->setPreferences(preferences);
   if (!settingsEnabled_) return;
   const auto settings = app_settings::open();
   app_settings::savePreferences(*settings, preferences_);
+  if (rememberNow && !documentPath_.isEmpty()) {
+    lastViewSource_ = !documentMode_;
+    app_settings::saveLastViewSource(*settings, lastViewSource_);
+  }
 }
 
 void MainWindow::applyPreferences(const app_settings::Preferences& preferences) {
@@ -492,6 +500,10 @@ void MainWindow::startUpdateDownload() {
 
 void MainWindow::restartToUpdate() {
   if (downloadedUpdate_.isEmpty()) return;
+  if (exportJob_ || busy_ || isAsyncBusy()) {
+    showError(exportJob_ ? ui::tr("正在导出，请等当前导出完成。") : ui::tr("当前文档正在处理中，请稍后再试。"));
+    return;
+  }
   // closeEvent asks about unsaved changes first, then installs.
   installOnClose_ = true;
   close();

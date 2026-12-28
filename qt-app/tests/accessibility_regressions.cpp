@@ -549,6 +549,17 @@ class AccessibilityRegressions : public QObject {
     QVERIFY(first->rect().contains(tables.first()->rect())); QVERIFY(root->editableTextInterface()); QVERIFY(!view.hasPendingEdits());
   }
 
+  void insertingBulletKeepsOneAccessibleList() {
+    DocumentView view; load(view, "- First\n- Second\n- Third\n");
+    auto* root = interface(view);
+    root->textInterface()->setCursorPosition(find(view, "First") + 5);
+    QTest::keyClick(&view, Qt::Key_Return);
+    QTest::keyClicks(&view, "Extra");
+    const auto lists = semanticChildren(root, QAccessible::List);
+    QCOMPARE(lists.size(), 1);
+    QCOMPARE(lists.first()->childCount(), 4);
+  }
+
   void listEditsReparentUndoAndInvalidate() {
     DocumentView view; load(view, "- First\n- Second\n");
     auto* root = interface(view); auto* list = semanticChildren(root, QAccessible::List).first();

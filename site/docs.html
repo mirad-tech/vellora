@@ -2266,7 +2266,17 @@ addEventListener('scroll',spy,{passive:true});
 /* ---------- 搜索（Ctrl K） ---------- */
 var sk=document.getElementById('sk'), skq=document.getElementById('sk-q'), skr=document.getElementById('sk-res'), skSel=0, skList=[];
 function norm(s){ return String(s).toLowerCase(); }
-function hl(text,terms){ var s=esc(text); terms.forEach(function(t){ if(!t) return; var re=new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi'); s=s.replace(re,function(m){ return '<mark>'+m+'</mark>'; }); }); return s; }
+function hl(text,terms){
+  var words=terms.filter(Boolean).sort(function(a,b){return b.length-a.length;});
+  if(!words.length) return esc(text);
+  var re=new RegExp(words.map(function(t){return t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}).join('|'),'gi');
+  var out='', pos=0, m;
+  while((m=re.exec(text))!==null){
+    out+=esc(text.slice(pos,m.index))+'<mark>'+esc(m[0])+'</mark>';
+    pos=re.lastIndex;
+  }
+  return out+esc(text.slice(pos));
+}
 function searchAll(q){
   var terms=norm(q).split(/\s+/).filter(Boolean); if(!terms.length) return F.map(function(f){ return {f:f,score:0}; });
   var out=[];

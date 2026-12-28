@@ -427,6 +427,29 @@ class DocumentStatsRegressions : public QObject {
     QVERIFY(!w.tabDirty(0));
   }
 
+  void sourceListContinuationIsProse() {
+    const QString path = writeFixture("continuation.md",
+        "1. First\n\n    prose `skip` $x$ end\n\n       code `literal` end\n\n"
+        "```inline code```\n\nlast `skip` $x$ end\n");
+    MainWindow w;
+    test_helpers::openWindowDoc(w, path, QSize(820, 720), false, 30, true);
+    w.showSourceMode();
+    test_helpers::waitIdle(w, 50);
+    auto* src = w.currentSourceView();
+    for (const QString& line : QStringList{"prose `skip` $x$ end", "    prose `skip` $x$ end",
+                                            "code `literal` end", "last `skip` $x$ end"}) {
+      auto cursor = src->document()->find(line);
+      QVERIFY(!cursor.isNull());
+      src->setTextCursor(cursor);
+      const bool code = line.startsWith("code");
+      QCOMPARE(src->insideCodeBlock(), code);
+      w.openDocumentStats();
+      QVERIFY(waitForStats(w));
+      QCOMPARE(w.statsPopup()->stats().selection.englishWords, code ? 3 : 2);
+      w.statsPopup()->dismiss();
+    }
+  }
+
   void codeSelectionWithContainers_data() {
     QTest::addColumn<QString>("prefix");
     QTest::addColumn<QString>("fence");

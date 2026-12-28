@@ -5,6 +5,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QUrl>
 
 namespace remote_images {
@@ -78,6 +79,7 @@ void Store::request(const QString& url) {
   connect(reply, &QNetworkReply::downloadProgress, this, tooLarge);
   connect(reply, &QNetworkReply::finished, this, [this, reply, url] {
     pending_.remove(url);
+    const auto notify = qScopeGuard([this, url] { emit settled(url); });
     if (!reply) return;
     reply->deleteLater();
     // The option may have been turned off while this was downloading.

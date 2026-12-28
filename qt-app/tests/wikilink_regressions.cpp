@@ -428,6 +428,23 @@ class WikilinkRegressions : public QObject {
     QCOMPARE(test_helpers::windowDraft(w), QStringLiteral("a [[t2]] b\n"));
   }
 
+  void unsafeMarkdownRenameKeepsBothEditorsAndDiskIntact() {
+    for (bool source : {false, true}) {
+      const QString root = folder();
+      const QString target = write(root + "/target.md", "x\n");
+      const QString linker = write(root + "/linker.md", "see [[target]]\n");
+      MainWindow w;
+      test_helpers::openWindowDoc(w, linker, {}, source);
+      QVERIFY(waitIndex(w));
+      QJsonObject result;
+      const auto dialogs = answering(w, {"更新链接", "知道了"}, [&] { result = w.renameWithLinks(target, "$x$.md"); });
+      QVERIFY(result.value("ok").toBool());
+      QCOMPARE(dialogs.size(), 2);
+      QCOMPARE(read(linker), QString("see [[target]]\n"));
+      QCOMPARE(source ? w.currentSourceView()->toPlainText() : test_helpers::windowDraft(w), read(linker));
+    }
+  }
+
   void sourceModeRenameRewritesTheEditorText() {
     const QString root = folder();
     const QString target = write(root + QStringLiteral("/target.md"), "x\n");

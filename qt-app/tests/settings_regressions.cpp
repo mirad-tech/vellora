@@ -3285,6 +3285,54 @@ class SettingsRegressions : public QObject {
 
   // -------------------------------------------------------------- reading positions
 
+  void externalReloadAcceptsEmptyFiles() {
+    const QString path = files_.filePath("empty-external.md");
+    write(path, "nonempty\n");
+    MainWindow w; w.restoreWorkspace();
+    auto p = w.preferences();
+    p.externalChange = app_settings::ExternalChange::Reload;
+    w.setPreferences(p);
+    w.show(); w.openPath(path); waitIdle(w);
+    QVERIFY(w.currentDocumentView()->document()->toPlainText().contains("nonempty"));
+    write(path, "");
+    QTRY_VERIFY(!w.currentDocumentView()->document()->toPlainText().contains("nonempty"));
+    waitIdle(w);
+    QCOMPARE(test_helpers::windowDraft(w), QString());
+  }
+
+  void busyCloseKeepsSettingsVisible() {
+    MainWindow w; w.show(); w.openPath(guide_); waitIdle(w);
+    QVERIFY(w.exportTo(0, files_.filePath("busy.html")));
+    w.openSettings();
+    QVERIFY(w.settingsPage());
+    QVERIFY(!w.close());
+    QVERIFY(w.settingsPage());
+    QTRY_VERIFY(!w.exportJob());
+  }
+
+  void externalReloadWaitsForPendingFormula() {
+    const QString path = files_.filePath("external-formula.md");
+    write(path, "Initial $x$ here\n");
+    MainWindow w;
+    w.restoreWorkspace();
+    auto preferences = w.preferences();
+    preferences.externalChange = app_settings::ExternalChange::Reload;
+    w.setPreferences(preferences);
+    w.show();
+    w.openPath(path);
+    waitIdle(w);
+    auto* doc = w.currentDocumentView();
+    QVERIFY(doc->editMathAt(doc->document()->toPlainText().indexOf(QChar::ObjectReplacementCharacter)));
+    doc->setMathEditorText("x+17");
+    write(path, "External $x$ here\n");
+    QTest::qWait(1100);
+    QVERIFY(doc->mathEditorOpen());
+    QVERIFY(doc->document()->toPlainText().contains("Initial"));
+    // Cancelling the edit leaves a clean draft; the pending reload must still run.
+    doc->commitMathEditor(false);
+    QTRY_VERIFY_WITH_TIMEOUT(doc->document()->toPlainText().contains("External"), 5000);
+  }
+
   void readingPositionDefaultsOnAndRestoresAcrossCloseAndWindows() {
     QVERIFY(Preferences().rememberReadingPosition);
     const QByteArray marker("UNIQUE_BODY_MARKER_42");
@@ -3463,6 +3511,39 @@ class SettingsRegressions : public QObject {
     }
   }
 
+  void readingPositionAfterEditingHeadingsWithHiddenOutline() {
+    const QString path = files_.filePath("edited-headings.md");
+    write(path, buildLongMarkdown(30));
+    const QString target = "Section 15 paragraph 2";
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.resize(900, 700);
+      w.show();
+      w.openPath(path, true);
+      waitIdle(w);
+      auto* source = w.currentSourceView();
+      source->moveCursor(QTextCursor::Start);
+      source->insertPlainText("# Intro\n\nIntroduction.\n\n");
+      QTest::keyClick(source, Qt::Key_S, Qt::ControlModifier);
+      waitIdle(w);
+      QTest::keyClick(source, Qt::Key_F6);
+      waitIdle(w);
+      auto* doc = w.currentDocumentView();
+      const auto paragraph = doc->document()->find(target);
+      QVERIFY(!paragraph.isNull());
+      doc->setScrollValue(qRound(doc->document()->documentLayout()->blockBoundingRect(paragraph.block()).top()) + 40);
+      QVERIFY(w.close());
+    }
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(path);
+    waitIdle(w);
+    auto* doc = w.currentDocumentView();
+    QVERIFY(doc->document()->findBlock(doc->readingPositionAnchor().charOffset).text().startsWith(target));
+  }
+
   void readingPositionLinkJumpTakesPrecedence() {
     const QString folder = files_.filePath(QStringLiteral("rp_wiki"));
     QVERIFY(QDir().mkpath(folder));
@@ -3491,6 +3572,13 @@ class SettingsRegressions : public QObject {
     w2.show();
     w2.openFolder(folder);
     QTRY_VERIFY_WITH_TIMEOUT(w2.wikiIndex() && w2.wikiIndex()->ready(), 5000);
+    w2.openPath(indexPath);
+    waitIdle(w2);
+    emit w2.currentDocumentView()->linkActivated(QStringLiteral("vellora-wikilink:target"));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        FileTreePanel::samePath(w2.documentPath(), targetPath) && !w2.isAsyncBusy() && !w2.hasPendingWikiReveal(),
+        5000);
+    QVERIFY(w2.currentDocumentView()->currentHeadingIndex() >= 7);
     w2.openPath(indexPath);
     waitIdle(w2);
     emit w2.currentDocumentView()->linkActivated(QStringLiteral("vellora-wikilink:target#Section 2"));
@@ -3596,6 +3684,38 @@ class SettingsRegressions : public QObject {
     for (const auto& entry : loaded) {
       QVERIFY(entry.docSegment >= 20);
     }
+  }
+
+  void readingPositionFollowsRenamedFileAndFolder() {
+    const QString folder = files_.filePath("old-folder");
+    const QString old = folder + "/old.md";
+    const QString next = files_.filePath("new-folder/new.md");
+    write(old, buildLongMarkdown(20));
+    const QString other = files_.filePath("other.md");
+    write(other, "Other\n");
+    {
+      MainWindow w;
+      w.restoreWorkspace();
+      w.show();
+      w.openPath(old);
+      waitIdle(w);
+      w.currentDocumentView()->setScrollValue(1200);
+      w.openPath(other);
+      waitIdle(w);
+      QVERIFY(w.renameEntry(old, "new.md").value("ok").toBool());
+      QVERIFY(w.renameEntry(folder, "new-folder").value("ok").toBool());
+      QVERIFY(w.close());
+    }
+    write(old, buildLongMarkdown(20));
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(next);
+    waitIdle(w);
+    QVERIFY(w.currentDocumentView()->scrollValue() > 1000);
+    w.openPath(old);
+    waitIdle(w);
+    QCOMPARE(w.currentDocumentView()->scrollValue(), 0);
   }
 
   void readingPositionMultiTabAndRestartRestore() {

@@ -566,6 +566,13 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave, 
   }
   // Already open in a tab: that tab is shown.
   const int existing = tabIndexOf(path);
+  if (existing == activeTab_ && !FileTreePanel::samePath(path, documentPath_)) {
+    // An alias of the shown document is already on screen. Reopening it
+    // would replace the draft and the session baseline.
+    focusActiveView();
+    notifyIfAsyncIdle();
+    return;
+  }
   if (existing >= 0 && existing != activeTab_) {
     activateTab(existing);
     notifyIfAsyncIdle();
@@ -669,6 +676,7 @@ void MainWindow::runWorker(bool& busyFlag, std::function<QJsonObject()> work,
 void MainWindow::startOpenFile(const QString& path, bool sourceMode) {
   // Already open in another tab: that tab is shown instead.
   if (const int tab = tabIndexOf(path); tab >= 0 && tab != activeTab_) {
+    historyStep_.reset();
     newTabPending_ = false;
     activateTab(tab);
     return;
@@ -677,8 +685,6 @@ void MainWindow::startOpenFile(const QString& path, bool sourceMode) {
 }
 
 void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourceMode) {
-  // Only an open started by Back/Forward moves that tab's history.
-  if (!navigating_) historyStep_.reset();
   if (std::exchange(newTabPending_, false) && !documentPath_.isEmpty() && !beginNewTabForOpen()) {
     // The shown tab could not be left (its auto-save failed): nothing opens.
     notifyIfAsyncIdle();
@@ -709,6 +715,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
   toolbar_->repaint();
 }
 void MainWindow::resetSessionState() {
+  declinedDiskContent_.reset();
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
   ++session_;
@@ -1025,7 +1032,10 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       runAsyncPlan(markdown, [this, markdown, documentSelection, applyDocumentSwitch](QJsonObject result) {
         documentBaselineMarkdown_ = markdown;
         documentViewMarkdown_ = markdown;
+        // The hidden outline may still describe the pre-edit heading order.
+        const auto outline = result.value("plan").toObject().value("outline");
         applyDocumentPlan(result, markdown);
+        refreshOutline(QJsonObject{{"outline", outline}});
         heap_trim::releaseSoon(this);
         documentView_->restoreSelectionState(documentSelection);
         applyDocumentSwitch();
@@ -1103,6 +1113,7 @@ bool MainWindow::save(QString conflictToken) {
         wikiIndexFor(path)->updateFile(path);
       } else {
         savedMarkdown_ = content;
+        declinedDiskContent_.reset();
         savedFeedback_ = true;
         wikiIndexFor(path)->updateFile(path);
         pruneFreshFiles(documentPath_);
@@ -1233,7 +1244,7 @@ bool MainWindow::saveTo(const QString& target) {
   documentPath_ = document.value("path").toString(path);
   documentName_ = document.value("name").toString(QFileInfo(path).fileName());
   savedMarkdown_ = document.value("content").toString();
-  declinedDiskContent_.clear();
+  declinedDiskContent_.reset();
   failure_.clear();
   documentView_->setDocumentPath(documentPath_);
   collectDraft(false);
@@ -1387,7 +1398,9 @@ exporting::Job* MainWindow::exportTo(int format, const QString& target) {
     exportStatus_ = !ok ? QString()
         : skipped > 0 ? ui::tr("已导出到 %1（%n 张图片未导出）", skipped).arg(exported)
                       : ui::tr("已导出到 %1").arg(exported);
-    exportStatusTip_ = ok && skipped > 0
+    exportStatusTip_ = ok && skipped > 0 && job->format() != exporting::Format::Html
+        ? ui::tr("部分网络图片尚未加载或加载失败。请在文档视图中确认图片已显示，再重新导出。")
+        : ok && skipped > 0
         ? ui::tr("有 %n 张图片未导出：只有文档所在文件夹内能找到的本地图片和安全的网络图片会写入导出文件；"
                  "../ 等文档目录之外的路径、绝对路径、不安全的来源和找不到的文件都会被跳过。",
                  skipped)
@@ -1576,13 +1589,15 @@ void MainWindow::navigateSearch(int delta) {
   }
   const int current = resumeIndex >= 0 ? resumeIndex
                                      : (documentMode_ ? documentView_->searchActiveIndex() : sourceSearchIndex_);
+  // Replacing the last match leaves no active result. Start at the nearest end.
+  const int target = current < 0 ? (delta < 0 ? -1 : 0) : current + delta;
   if (documentMode_) {
     if (documentView_->searchMatchCount() > 0)
-      documentView_->focusSearchResult(current + delta);
+      documentView_->focusSearchResult(target);
     search_->setCounter(documentView_->searchActiveIndex() + 1, documentView_->searchMatchCount());
     avoidSearchPanel();
   } else {
-    showSourceMatch(current + delta);
+    showSourceMatch(target);
   }
 }
 
@@ -1886,7 +1901,7 @@ void MainWindow::recordCurrentReadingPosition() {
         entry.docHeading = anchor.heading;
         entry.docHeadingStart = anchor.headingStart;
         entry.docHeadingHash =
-            (anchor.heading >= 0 && anchor.heading < headings_.size())
+            (outlineSynced_ && anchor.heading >= 0 && anchor.heading < headings_.size())
                 ? readingHeadingHash(headings_[anchor.heading].toObject().value(QStringLiteral("id")).toString())
                 : QString();
         entry.docSegment = anchor.segment;
@@ -2149,8 +2164,8 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
 
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-  if (settingsPage_) closeSettings();
   if(modalOpen_||busy_||isAsyncBusy()||exportJob_){event->ignore();return;}
+  if (settingsPage_) closeSettings();
   if(compositionActive()) {
     event->ignore();
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}

@@ -29,6 +29,7 @@
 #include "code_highlight.h"
 #include "document_view.h"
 #include "math_render.h"
+#include "remote_images.h"
 #include "theme.h"
 #include "ui_text.h"
 #include "wiki_index.h"
@@ -532,7 +533,27 @@ Job::Job(Format format, const QString& markdown, const QString& documentPath, co
       markdown_(markdown),
       documentPath_(documentPath),
       target_(target),
-      options_(options) {}
+      options_(options) {
+  imageDeadline_.setSingleShot(true);
+  connect(&imageDeadline_, &QTimer::timeout, this, [this] {
+    imageBudgetExpired_ = true;
+    if (waitingFor_.isEmpty()) return;
+    waitingFor_.clear();
+    schedule();
+  });
+  connect(&remote_images::Store::instance(), &remote_images::Store::settled, this, [this](const QString& url) {
+    if (waitingFor_.remove(url) && waitingFor_.isEmpty()) schedule();
+  });
+}
+
+// Retry the same slice once its images have settled. Share one five-second
+// budget across the entire export, even for many slow or unavailable hosts.
+bool Job::waitForImages(const QSet<QString>& pending) {
+  if (pending.isEmpty() || imageBudgetExpired_) return false;
+  if (!imageDeadline_.isActive()) imageDeadline_.start(5000);
+  waitingFor_ = pending;
+  return true;
+}
 
 Job::~Job() {
   cancel();
@@ -582,6 +603,10 @@ bool Job::commitTarget(const QByteArray& bytes) {
 
 void Job::start() {
   if (running_) return;
+  skippedImages_ = 0;
+  imageDeadline_.stop();
+  imageBudgetExpired_ = false;
+  waitingFor_.clear();
   running_ = true;
   setPercent(0);
   const QString refusal = targetRefusal(format_, documentPath_, target_);
@@ -616,6 +641,8 @@ void Job::start() {
 
 void Job::cancel() {
   running_ = false;
+  imageDeadline_.stop();
+  waitingFor_.clear();
   if (pdf_ && pdf_->painter && pdf_->painter->isActive()) pdf_->painter->end();
   if (pdf_ && pdf_->parse) pdf_->parse->disconnect(this);
   if (html_ && html_->parse) html_->parse->disconnect(this);
@@ -762,7 +789,11 @@ bool Job::stepHtml() {
           }
         }
       }
-      h.body += imageHtml(written, alt, title);
+      if (part.value(QStringLiteral("attribute")).toBool()) {
+        if (!written.isEmpty()) h.body += QStringLiteral(" src=\"%1\"").arg(escaped(written));
+      } else {
+        h.body += imageHtml(written, alt, title);
+      }
     }
   }
   setPercent(5 + int(90.0 * h.next / qMax<qsizetype>(1, h.parts.size())));
@@ -894,6 +925,11 @@ bool Job::stepPdf() {
     view.setAttribute(Qt::WA_DontShowOnScreen, true);
     view.setExportWidth(p.width);
     view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
+    if (waitForImages(view.pendingRemoteImages())) {
+      --p.nextChunk;
+      return false;
+    }
+    skippedImages_ += view.unavailableRemoteImages();
     const QVector<DocumentView::ExportHeading> headings =
         view.prepareExport(
             [&p](int segment) {
@@ -1019,6 +1055,11 @@ bool Job::stepPng() {
     view.setAttribute(Qt::WA_DontShowOnScreen, true);
     view.setExportWidth(p.contentWidth);
     view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
+    if (waitForImages(view.pendingRemoteImages())) {
+      --p.nextChunk;
+      return false;
+    }
+    skippedImages_ += view.unavailableRemoteImages();
     const qreal sliceHeight = view.exportHeight();
     if (sliceHeight <= 0.5) continue;
     const qreal gap = p.totalHeight > 0 ? 16.0 : 0.0;
