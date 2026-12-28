@@ -1,0 +1,24 @@
+name: Clean merged PR caches
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Run only trusted commands from the base branch; never check out PR code.
+      - name: Delete caches scoped to this PR's merge ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          gh cache delete --repo "$GITHUB_REPOSITORY" --all \
+            --ref "refs/pull/$PR_NUMBER/merge" --succeed-on-no-caches
