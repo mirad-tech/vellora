@@ -1867,6 +1867,43 @@ class NativeRegressions : public QObject {
     QVERIFY(read(sub + "/raw-emb.html").contains("width=\"32\" src=\"data:image/png;base64,"));
   }
 
+  void exportHtmlResponsiveImages() {
+    const QString dir = files_.filePath("responsive/doc");
+    const QString sub = dir + "/out";
+    QVERIFY(QDir().mkpath(sub));
+    QImage image(4, 4, QImage::Format_RGB32);
+    image.fill(Qt::black);
+    QVERIFY(image.save(dir + "/dark.png"));
+    QVERIFY(image.save(dir + "/../outside.png"));
+    image.fill(Qt::white);
+    QVERIFY(image.save(dir + "/light.png"));
+    const QString path = dir + "/doc.md";
+    const QString md = "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\">"
+                       "<img src=\"light.png\" srcset=\"light.png 480w, ../outside.png 640w, dark.png 960w\" "
+                       "sizes=\"100vw\"></picture>\n\n<img srcset=\"missing.png 1x, dark.png 2x\">";
+    QVERIFY(test_helpers::writeBytes(path, md.toUtf8()));
+    exporting::Options linked;
+    linked.embedImages = false;
+    exporting::Job links(exporting::Format::Html, md, path, sub + "/linked.html", linked);
+    QCOMPARE(runExport(&links), QString());
+    QCOMPARE(links.skippedImages(), 1);
+    const auto html = read(sub + "/linked.html");
+    QVERIFY(html.contains("media=\"(prefers-color-scheme: dark)\" srcset=\"../dark.png\""));
+    QVERIFY(html.contains("srcset=\"../light.png 480w, ../dark.png 960w\" sizes=\"100vw\""));
+    QVERIFY(html.contains("srcset=\"../missing.png 1x, ../dark.png 2x\""));
+    QVERIFY(!html.contains("outside.png"));
+    exporting::Job embed(exporting::Format::Html, md, path, sub + "/embed.html", {});
+    QCOMPARE(runExport(&embed), QString());
+    QCOMPARE(embed.skippedImages(), 2);
+    const auto embedded = read(sub + "/embed.html");
+    const auto dark = QByteArray("data:image/png;base64,") + read(dir + "/dark.png").toBase64();
+    const auto light = QByteArray("data:image/png;base64,") + read(dir + "/light.png").toBase64();
+    QVERIFY(embedded.contains("srcset=\"" + dark + "\""));
+    QVERIFY(embedded.contains("srcset=\"" + light + " 480w, " + dark + " 960w\""));
+    QVERIFY(embedded.contains("srcset=\"" + dark + " 2x\""));
+    QVERIFY(!embedded.contains(".png"));
+  }
+
   void pdfHeadingKeepsOnlyTheFirstLineWithIt() {
     // A heading holds on to the first line after it, not the whole block:
     // a long paragraph may still break across pages after its first line.

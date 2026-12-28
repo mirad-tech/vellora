@@ -734,12 +734,10 @@ bool Job::stepHtml() {
           ? QStringLiteral("<span class=\"math-source\">%1</span>").arg(escaped(fence + tex + fence))
           : QStringLiteral("<span class=\"%1\">%2</span>")
                 .arg(display ? QStringLiteral("math-display") : QStringLiteral("math-inline"), svg);
-    } else if (part.contains(QStringLiteral("image"))) {
-      const QString src = part.value(QStringLiteral("image")).toString();
-      const QString alt = part.value(QStringLiteral("alt")).toString();
-      const QString title = part.value(QStringLiteral("title")).toString();
-      QString written = src;
-      if (!src.isEmpty() && !isRemoteOrInline(src) && !src.trimmed().startsWith(QLatin1Char('#'))) {
+    } else if (part.contains(QStringLiteral("image")) || part.contains(QStringLiteral("srcset"))) {
+      const auto imageUrl = [this, &h](const QString& src) {
+        if (src.isEmpty() || isRemoteOrInline(src) || src.trimmed().startsWith(QLatin1Char('#'))) return src;
+        QString written = src;
         if (options_.embedImages) {
           const bridge::ImageReadResult image = bridge::readImage(documentPath_, src);
           if (image.ok() && image.size > 0) {
@@ -788,11 +786,27 @@ bool Job::stepHtml() {
             }
           }
         }
+        return written;
+      };
+      if (part.contains(QStringLiteral("srcset"))) {
+        QStringList candidates;
+        for (const auto& entry : part.value(QStringLiteral("srcset")).toArray()) {
+          const auto pair = entry.toArray();
+          const QString url = imageUrl(pair.at(0).toString());
+          if (url.isEmpty()) continue;
+          const QString descriptor = pair.at(1).toString();
+          candidates.append(descriptor.isEmpty() ? url : url + QLatin1Char(' ') + descriptor);
+        }
+        if (!candidates.isEmpty())
+          h.body += QStringLiteral(" srcset=\"%1\"").arg(escaped(candidates.join(QStringLiteral(", "))));
+        continue;
       }
+      const QString written = imageUrl(part.value(QStringLiteral("image")).toString());
       if (part.value(QStringLiteral("attribute")).toBool()) {
         if (!written.isEmpty()) h.body += QStringLiteral(" src=\"%1\"").arg(escaped(written));
       } else {
-        h.body += imageHtml(written, alt, title);
+        h.body += imageHtml(written, part.value(QStringLiteral("alt")).toString(),
+                           part.value(QStringLiteral("title")).toString());
       }
     }
   }

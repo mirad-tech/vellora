@@ -351,6 +351,7 @@ pub(crate) fn export_html_json(export: &vellora_md::html::HtmlExport) -> String 
       Part::Code { text, language } => json!({ "code": text, "language": language }),
       Part::Image { src, alt, title } => json!({ "image": src, "alt": alt, "title": title }),
       Part::ImageSource(src) => json!({ "image": src, "attribute": true }),
+      Part::ImageSourceSet(candidates) => json!({ "srcset": candidates }),
     };
     out.push_str(&value.to_string());
   }
