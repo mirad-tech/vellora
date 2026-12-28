@@ -146,6 +146,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
+          retention-days: 1
           path: |
             dist/Vellora-Setup-*.exe
             dist/Vellora-*-portable-x64.zip
@@ -231,6 +232,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
+          retention-days: 1
           path: |
             dist/*.AppImage
             dist/*.AppImage.zsync
@@ -283,6 +285,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-flatpak-x86_64
+          retention-days: 1
           path: dist/*.flatpak
           if-no-files-found: error
 
@@ -345,6 +348,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
+          retention-days: 1
           path: dist/*.dmg
           if-no-files-found: error
 

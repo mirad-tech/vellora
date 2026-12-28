@@ -41,6 +41,7 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+          retention-days: 1
 
       - name: Deploy
         id: deployment

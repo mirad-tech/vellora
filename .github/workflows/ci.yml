@@ -221,7 +221,7 @@ jobs:
           name: vellora-windows-app
           path: target/memory-app
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
       - name: Upload test binaries for sharded execution
         uses: actions/upload-artifact@v4
@@ -357,6 +357,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-windows-installer
+          retention-days: 3
           path: |
             dist/Vellora-Setup-*.exe
             dist/Vellora-*-portable-x64.zip
@@ -522,6 +523,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-linux-${{ matrix.arch }}-appimage
+          retention-days: 3
           path: dist/*.AppImage
           if-no-files-found: error
 
@@ -716,6 +718,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-macos-window-screenshots
+          retention-days: 7
           path: shots/*.png
           if-no-files-found: warn
 
@@ -812,6 +815,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-macos-dmg
+          retention-days: 3
           path: dist/*.dmg
           if-no-files-found: error
 
@@ -820,6 +824,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-macos-screenshots
+          retention-days: 7
           path: shots/*.png
           if-no-files-found: warn
 
@@ -902,6 +907,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vellora-macos-smoke-${{ matrix.os }}${{ matrix.dark && '-dark' || '' }}
+          retention-days: 7
           path: shots/*.png
           if-no-files-found: warn
 
@@ -1003,6 +1009,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: memory-results-linux
+          retention-days: 30
           path: memory-*.json
           if-no-files-found: ignore
 
@@ -1104,6 +1111,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: memory-results-windows
+          retention-days: 30
           path: memory-*.json
           if-no-files-found: ignore
 
