@@ -433,7 +433,7 @@ class MainWindow : public QMainWindow {
   QFileSystemWatcher* documentWatcher_ = nullptr;
   QTimer externalChangeTimer_;
   // Disk content the user chose to keep their version over; not asked again.
-  QString declinedDiskContent_;
+  std::optional<QString> declinedDiskContent_;
   bool externalPromptOpen_ = false;
   QString autoSavePausedPath_;
   quint64 autoSavePausedSession_ = 0;
@@ -607,6 +607,8 @@ class MainWindow : public QMainWindow {
   QStringList closedTabs_;
   // A new tab made for an open still running: closed again if the open fails.
   bool openingNewTab_ = false;
+  quint64 previousTabId_ = 0;
+  int indexForTabId(quint64 id) const;
   bool newTabPending_ = false;
   // Set while a tab replaces its document from history (no new history entry).
   bool navigating_ = false;
@@ -633,7 +635,7 @@ class MainWindow : public QMainWindow {
   // Remembers the shown document in the tab's history before it is replaced.
   void noteHistory(const QString& next);
   void closeTabs(QVector<int> indexes);
-  // A Back/Forward open under way: the history moves only once it succeeds.
+  // A pending open: -1/+1 for Back/Forward, 0 for a new destination.
   struct HistoryStep {
     const DocumentTab* tab = nullptr;
     int delta = 0;

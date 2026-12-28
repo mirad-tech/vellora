@@ -897,7 +897,7 @@ void AccessibleDocumentView::ensureSemantics() const {
           const int number = format.intProperty(QTextFormat::UserProperty + 14);
           const int quoteDepth = format.intProperty(QTextFormat::UserProperty + 23);
           const bool sameList = !lists.isEmpty() && lists.last().depth == depth && lists.last().ordered == ordered
-            && lists.last().quoteDepth == quoteDepth && lists.last().lastNumber + 1 == number;
+            && lists.last().quoteDepth == quoteDepth && (!ordered || lists.last().lastNumber + 1 == number);
           if (!sameList) {
             if (!lists.isEmpty() && lists.last().depth == depth) lists.removeLast();
             const auto parent = lists.isEmpty() || !lists.last().item ? 0 : QAccessible::uniqueId(lists.last().item);

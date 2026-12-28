@@ -330,6 +330,32 @@ class FileTreeView final : public QTreeView {
 
 QString FileTreePanel::normalizedPath(QString path) { return WikiIndex::normalizedPath(std::move(path)); }
 
+QString FileTreePanel::canonicalExisting(const QString& normal) {
+  if (normal.isEmpty()) return {};
+#ifdef Q_OS_WIN
+  // QFileInfo does not always follow NTFS junctions. Match Rust's canonicalize.
+  const std::wstring native = QDir::toNativeSeparators(normal).toStdWString();
+  const HANDLE handle = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (handle != INVALID_HANDLE_VALUE) {
+    QString resolved;
+    const DWORD needed = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed > 0) {
+      std::wstring buffer(needed, L'\0');
+      const DWORD written =
+          GetFinalPathNameByHandleW(handle, buffer.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+      if (written > 0 && written < needed) {
+        buffer.resize(written);
+        resolved = normalizedPath(QString::fromStdWString(buffer));
+      }
+    }
+    CloseHandle(handle);
+    if (!resolved.isEmpty()) return resolved;
+  }
+#endif
+  return normalizedPath(QFileInfo(normal).canonicalFilePath());
+}
+
 QString FileTreePanel::expandedPath(const QString& path) {
   const QString normal = normalizedPath(path);
 #ifdef Q_OS_WIN
@@ -710,8 +736,16 @@ void FileTreePanel::replaceTreeModel(QAbstractItemModel* model) {
 
 void FileTreePanel::resolveRoot() {
   // Read once here: never while painting or on every keystroke.
-  const QString resolved = rootPath_.isEmpty() ? QString() : normalizedPath(QFileInfo(rootPath_).canonicalFilePath());
+  const QString resolved = canonicalExisting(rootPath_);
   rootResolved_ = samePath(resolved, rootPath_) ? QString() : resolved;
+}
+
+QString FileTreePanel::modelPath(const QString& path) const {
+  const QString normal = normalizedPath(path);
+  if (rootResolved_.isEmpty() || isInside(normal, rootPath_) || samePath(normal, rootPath_)) return normal;
+  if (samePath(normal, rootResolved_)) return rootPath_;
+  if (!isInside(normal, rootResolved_)) return normal;
+  return QDir(rootPath_).filePath(normal.mid(rootResolved_.size() + (rootResolved_.endsWith('/') ? 0 : 1)));
 }
 
 void FileTreePanel::requestDelete(const QString& path) {
@@ -778,7 +812,7 @@ void FileTreePanel::rebuildModel() {
   restoreExpanded();
   // Returning from a suspended listing keeps the user's scroll place unless
   // another file was explicitly revealed meanwhile.
-  if (revealPending_.isEmpty() && pendingScroll_ < 0 && isInside(currentFile_, rootPath_))
+  if (revealPending_.isEmpty() && pendingScroll_ < 0 && isUnderRoot(currentFile_))
     revealPending_ = currentFile_;
   applyReveal();
 }
@@ -831,8 +865,8 @@ void FileTreePanel::suspendWatching() {
 }
 
 void FileTreePanel::resumeWatching(const QString& renamedFrom, const QString& renamedTo) {
-  const QString from = expandedPath(renamedFrom);
-  const QString to = expandedPath(renamedTo);
+  const QString from = modelPath(expandedPath(renamedFrom));
+  const QString to = modelPath(expandedPath(renamedTo));
   if (!from.isEmpty() && !to.isEmpty()) {
     const auto rebase = [&](const QString& path) {
       if (samePath(path, from)) return to;
@@ -854,7 +888,7 @@ void FileTreePanel::resumeWatching(const QString& renamedFrom, const QString& re
 
 QModelIndex FileTreePanel::indexForPath(const QString& path) const {
   if (!model_ || !proxy_) return {};
-  const QString normal = normalizedPath(path);
+  const QString normal = modelPath(path);
   if (samePath(normal, rootPath_)) return tree_->rootIndex();
   if (!isInside(normal, rootPath_)) return {};
   return proxy_->mapFromSource(model_->index(normal));
@@ -872,7 +906,7 @@ bool FileTreePanel::isDirectory(const QModelIndex& index) const {
 bool FileTreePanel::isExpandedIndex(const QModelIndex& index) const { return tree_->isExpanded(index); }
 
 bool FileTreePanel::isCurrentIndex(const QModelIndex& index) const {
-  return !currentFile_.isEmpty() && samePath(pathForIndex(index), currentFile_);
+  return !currentFile_.isEmpty() && samePath(pathForIndex(index), modelPath(currentFile_));
 }
 
 QStringList FileTreePanel::visibleChildNames(const QString& directory) const {
@@ -887,7 +921,7 @@ QStringList FileTreePanel::visibleChildNames(const QString& directory) const {
 
 void FileTreePanel::expandAncestors(const QString& path) {
   QStringList chain;
-  for (QString folder = QFileInfo(normalizedPath(path)).absolutePath(); isInside(folder, rootPath_);
+  for (QString folder = QFileInfo(modelPath(path)).absolutePath(); isInside(folder, rootPath_);
        folder = QFileInfo(folder).absolutePath()) {
     chain.prepend(folder);
   }
@@ -1472,7 +1506,7 @@ namespace {
 enum class Relation { None, Same, Inside, Contains };
 
 Relation relationOf(const QString& root, const QString& rootResolved, const QString& existing) {
-  const QString existingResolved = FileTreePanel::normalizedPath(QFileInfo(existing).canonicalFilePath());
+  const QString existingResolved = FileTreePanel::canonicalExisting(existing);
   const auto same = [](const QString& a, const QString& b) { return !a.isEmpty() && FileTreePanel::samePath(a, b); };
   if (same(root, existing) || same(rootResolved, existingResolved)) return Relation::Same;
   if (FileTreePanel::isInside(root, existing) ||
@@ -1488,7 +1522,7 @@ Relation relationOf(const QString& root, const QString& rootResolved, const QStr
 RootsPanel::AddResult RootsPanel::addRoot(const QString& path, bool remembered, QString* other) {
   const QString root = FileTreePanel::expandedPath(path);
   if (root.isEmpty() || !QFileInfo(root).isDir()) return AddResult::Missing;
-  const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+  const QString resolved = FileTreePanel::canonicalExisting(root);
   // Read only first: nothing is removed unless the folder is then added.
   QList<FileTreePanel*> givingWay;
   for (FileTreePanel* panel : std::as_const(panels_)) {
@@ -1573,7 +1607,7 @@ void RootsPanel::setRoots(const QStringList& roots) {
     const QString root = FileTreePanel::expandedPath(path);
     if (root.isEmpty() || !QFileInfo(root).isDir()) continue;
     // Saved by hand or by another version: the same rules as adding one.
-    const QString resolved = FileTreePanel::normalizedPath(QFileInfo(root).canonicalFilePath());
+    const QString resolved = FileTreePanel::canonicalExisting(root);
     const bool clash = std::any_of(panels_.cbegin(), panels_.cend(), [&](const FileTreePanel* panel) {
       return relationOf(root, resolved, panel->rootPath()) != Relation::None;
     });

@@ -35,6 +35,8 @@ pub enum Part {
   Code { text: String, language: String },
   /// A Markdown image. `src` is the destination as authored.
   Image { src: String, alt: String, title: String },
+  /// A whole `src` attribute of a sanitized HTML image. Keep the other attributes intact.
+  ImageSource(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,6 +59,11 @@ impl HtmlExport {
     for part in &self.parts {
       match part {
         Part::Html(html) => out.push_str(html),
+        Part::ImageSource(src) => {
+          out.push_str(" src=\"");
+          escape_html(&mut out, src);
+          out.push('"');
+        }
         Part::Math { tex, display } => {
           out.push_str(if *display {
             "<span class=\"math math-display\">"
@@ -393,7 +400,8 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
   while index < raw_events.len() {
     if !html_block.is_empty() && !matches!(raw_events[index].0, Event::Html(_)) {
       events.push(Event::Html(
-        clean_html(&std::mem::take(&mut html_block), Some(&mut ids), &mut blocked_images).into(),
+        clean_html(&std::mem::take(&mut html_block), Some(&mut ids), &mut blocked_images, &mut specials)
+          .into(),
       ));
     }
     if matches!(raw_events[index].0, Event::Start(Tag::BlockQuote(_))) {
@@ -464,7 +472,7 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
         if let Some(CalloutState::InTitle { has_custom, .. }) = callout.as_mut() {
           *has_custom = true;
         }
-        events.push(Event::InlineHtml(clean_html(&raw, None, &mut blocked_images).into()))
+        events.push(Event::InlineHtml(clean_html(&raw, None, &mut blocked_images, &mut specials).into()))
       }
       Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
         if let Some(CalloutState::InTitle { has_custom, inline_depth, .. }) = callout.as_mut() {
@@ -639,7 +647,8 @@ pub fn export_with_outline(source: &str, outline: &[(String, String)]) -> HtmlEx
   }
 
   if !html_block.is_empty() {
-    events.push(Event::Html(clean_html(&html_block, Some(&mut ids), &mut blocked_images).into()));
+    events
+      .push(Event::Html(clean_html(&html_block, Some(&mut ids), &mut blocked_images, &mut specials).into()));
   }
 
   let mut html = String::with_capacity(body.len() + body.len() / 2);
@@ -845,9 +854,15 @@ fn keep_attribute(name: &str, value: &str) -> bool {
 /// of a `<script>`, `<style>` or other tag the preview drops is left out with
 /// its tags when the block shows anything else. A block of nothing but such
 /// tags is shown as its source, as the reading view shows it.
-fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usize) -> String {
+fn clean_html(
+  raw: &str,
+  ids: Option<&mut HeadingIds>,
+  blocked_images: &mut usize,
+  specials: &mut Vec<Part>,
+) -> String {
   let mut probe_images = 0;
-  let (probe, dropped) = clean_html_with(raw, None, &mut probe_images, true);
+  let base = specials.len();
+  let (probe, dropped) = clean_html_with(raw, None, &mut probe_images, true, specials);
   // With nothing dropped, suppressing changed nothing; a block left empty by
   // dropping is shown as its source instead.
   let suppress = !dropped || shows_something(&probe);
@@ -856,7 +871,10 @@ fn clean_html(raw: &str, ids: Option<&mut HeadingIds>, blocked_images: &mut usiz
       *blocked_images += probe_images;
       probe
     }
-    ids => clean_html_with(raw, ids, blocked_images, suppress).0,
+    ids => {
+      specials.truncate(base);
+      clean_html_with(raw, ids, blocked_images, suppress, specials).0
+    }
   }
 }
 
@@ -879,6 +897,7 @@ fn clean_html_with(
   ids: Option<&mut HeadingIds>,
   blocked_images: &mut usize,
   suppress: bool,
+  specials: &mut Vec<Part>,
 ) -> (String, bool) {
   use html5ever::tokenizer::states::RawKind;
   use html5ever::tokenizer::{
@@ -895,6 +914,7 @@ fn clean_html_with(
     authored_id: Option<String>,
   }
   struct Cleaner<'s, 'o> {
+    specials: RefCell<&'s mut Vec<Part>>,
     out: RefCell<String>,
     ids: RefCell<Option<&'s mut HeadingIds<'o>>>,
     heading: RefCell<Option<Heading>>,
@@ -1005,6 +1025,12 @@ fn clean_html_with(
             if key == "id" && authored_id.is_none() {
               authored_id = Some(attr.value.to_string());
             }
+            if name == "img" && key == "src" && !attr.value.is_empty() {
+              let mut parts = self.specials.borrow_mut();
+              out.push_str(&format!("{OPEN}{}{CLOSE}", parts.len()));
+              parts.push(Part::ImageSource(attr.value.to_string()));
+              continue;
+            }
             out.push(' ');
             out.push_str(key);
             out.push_str("=\"");
@@ -1049,6 +1075,7 @@ fn clean_html_with(
   }
 
   let cleaner = Cleaner {
+    specials: RefCell::new(specials),
     out: RefCell::new(String::with_capacity(raw.len() + 16)),
     ids: RefCell::new(ids),
     heading: RefCell::new(None),

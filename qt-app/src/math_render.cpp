@@ -633,22 +633,31 @@ QString rewriteColor(const QString& s) {
     int at = nameEnd;
     QString color;
     if (!takeGroup(s, at, &color)) { out += s.mid(i, nameEnd - i); i = nameEnd; continue; }
-    int end = at, depth = 0;
+    int end = at, depth = 0, environments = 0, delimiters = 0;
     while (end < s.size()) {
       const QChar c = s.at(end);
       if (c == QLatin1Char('\\')) {
         const int next = commandEnd(s, end);
         const QString name = s.mid(end, next - end);
-        if (depth == 0 && (name == QLatin1String("\\\\") || name == QLatin1String("\\end") ||
-                           name == QLatin1String("\\right") || name == QLatin1String("\\middle") ||
-                           name == QLatin1String("\\cr")))
-          break;
+        if (depth == 0) {
+          if (name == QLatin1String("\\begin")) ++environments;
+          else if (name == QLatin1String("\\end")) {
+            if (!environments) break;
+            --environments;
+          } else if (name == QLatin1String("\\left")) ++delimiters;
+          else if (name == QLatin1String("\\right")) {
+            if (!delimiters) break;
+            --delimiters;
+          } else if (!environments && !delimiters &&
+                     (name == QLatin1String("\\\\") || name == QLatin1String("\\middle") ||
+                      name == QLatin1String("\\cr"))) break;
+        }
         end = next;
         continue;
       }
       if (c == QLatin1Char('{')) ++depth;
       else if (c == QLatin1Char('}') && depth-- == 0) break;
-      else if (c == QLatin1Char('&') && depth == 0) break;
+      else if (c == QLatin1Char('&') && !depth && !environments && !delimiters) break;
       ++end;
     }
     const QString rest = s.mid(at, end - at);

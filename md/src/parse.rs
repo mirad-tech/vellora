@@ -173,11 +173,10 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
   let mut found = Vec::new();
   let mut literal_blocks = None;
   let mut skip_until = 0;
-  let mut fence: Option<(u8, usize)> = None;
   let mut state = State::Outside;
   let mut offset = 0;
-  // Markdown decides where a block comment ends, including blank lines and
-  // list/quote boundaries. Advance lazily, sharing the indented-code lookup.
+  // Let Markdown decide where code and HTML end, including list/quote boundaries.
+  // Advance lazily only when a candidate opener needs disambiguation.
   let mut literal_end = |start: usize, offset: usize| {
     let blocks = literal_blocks.get_or_insert_with(|| {
       Parser::new_ext(body, options())
@@ -211,13 +210,6 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
     }
     let rest = text.trim_start_matches(' ');
     let indent = text.len() - rest.len();
-    if let Some((mark, len)) = fence {
-      let run = rest.bytes().take_while(|b| *b == mark).count();
-      if run >= len && rest[run..].trim().is_empty() {
-        fence = None;
-      }
-      continue;
-    }
     if rest.trim().is_empty() {
       state = State::Outside;
       continue;
@@ -227,8 +219,7 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
         let mut in_comment = true;
         let fences = dollar_fences(rest, false, &mut in_comment);
         if !in_comment {
-          let literal = (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some();
-          state = if fences % 2 == 1 && !literal {
+          state = if fences % 2 == 1 && literal_end(start, offset).is_none() {
             State::Block { depth, marks: Vec::new() }
           } else {
             State::Outside
@@ -259,13 +250,6 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
         }
       }
       State::Outside => {
-        if let Some(mark @ (b'`' | b'~')) = rest.bytes().next() {
-          let run = rest.bytes().take_while(|b| *b == mark).count();
-          if indent < 4 && run >= 3 {
-            fence = Some((mark, run));
-            continue;
-          }
-        }
         if rest.contains("<!--") {
           if let Some(end) = literal_end(start, offset) {
             skip_until = end;
@@ -275,9 +259,8 @@ fn math_marks(body: &str) -> Vec<(usize, u8)> {
         let mut in_comment = false;
         let fences = dollar_fences(rest, false, &mut in_comment);
         if fences % 2 == 1 || in_comment {
-          // Four spaces can be list indentation or code. Consult the parser
-          // only for ambiguous openers, advancing once in source order.
-          if (indent >= 4 || rest.starts_with('\t')) && literal_end(start, offset).is_some() {
+          if let Some(end) = literal_end(start, offset) {
+            skip_until = end;
             continue;
           }
           state = if in_comment {

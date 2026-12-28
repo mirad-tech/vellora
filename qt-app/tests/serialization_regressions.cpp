@@ -204,6 +204,12 @@ class SerializationRegressions : public QObject {
     QCOMPARE(blocks.first().toObject().value("type").toString(), QStringLiteral("table"));
   }
   void mathRenderHandlesTagColorBoldAndCancel() {
+    const QString matrix = R"(\begin{pmatrix}a&b\\c&d\end{pmatrix})";
+    const QString colored = "\\color{red}" + matrix;
+    QCOMPARE(math_render::normalized(colored), "\\textcolor{red}{" + matrix + "}");
+    const auto size = math_render::measure(colored, true, 30);
+    QVERIFY(size.ok && size.width > 30);
+    QCOMPARE(size.width, math_render::measure(matrix, true, 30).width);
     // `\color` as a switch colors the rest of its group, cell or line.
     QCOMPARE(math_render::normalized(QStringLiteral("{\\color{red} x + y} = z")),
              QStringLiteral("{\\textcolor{red}{ x + y}} = z"));
@@ -714,6 +720,21 @@ class SerializationRegressions : public QObject {
       QCOMPARE(paragraphText(para), QStringLiteral(".!"));
     }
   }
+  void tableCarrierPreservesDisplayFormulaLines() {
+    const QString md = "| a |\n|---|\n| 1 |\n\ntail\n";
+    DocumentView view; load(view, md); QVERIFY(view.revealText("tail"));
+    QTest::keyClick(&view, Qt::Key_Home, Qt::ControlModifier);
+    QVERIFY(view.insertMath());
+    QVERIFY(view.mathEditorOpen());
+    view.setMathEditorText("a % note\nb");
+    view.commitMathEditor(true);
+    const QString saved = save(md, view);
+    QVERIFY2(saved.startsWith("$$\na % note\nb\n$$\n\n| a |"), qPrintable(saved));
+    const auto blocks = test_helpers::planBlocks(saved);
+    QCOMPARE(blocks.size(), 3);
+    QCOMPARE(blocks.at(1).toObject().value("type").toString(), QString("table"));
+  }
+
   void tableCarrierParagraphPreservesOuterSpaces() {
     {
       const QString md = QStringLiteral("| a |\n|---|\n| 1 |\n\ntail\n");

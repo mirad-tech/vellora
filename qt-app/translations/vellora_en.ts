@@ -325,6 +325,18 @@ Move anyway?</translation>
         <translation>The document is busy. Try renaming again in a moment.</translation>
     </message>
     <message>
+        <source>当前文档正在处理中，请稍后再试。</source>
+        <translation>The document is busy. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>无法安全更新双链，请手动检查。</source>
+        <translation>Wiki links couldn't be updated safely. Please check them manually.</translation>
+    </message>
+    <message>
+        <source>部分网络图片尚未加载或加载失败。请在文档视图中确认图片已显示，再重新导出。</source>
+        <translation>Some network images are still loading or failed to load. Check that they appear in document view before exporting again.</translation>
+    </message>
+    <message>
         <source>恢复默认</source>
         <translation>Restore Defaults</translation>
     </message>

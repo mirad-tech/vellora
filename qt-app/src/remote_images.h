@@ -32,6 +32,7 @@ class Store : public QObject {
   // The downloaded bytes, or empty. While enabled, an address not tried yet
   // starts downloading and loaded() follows once it arrives.
   QByteArray bytes(const QString& url);
+  bool pending(const QString& url) const { return pending_.contains(url.trimmed()); }
   // Forget failures and cached images (the user turned the option back on).
   void reset();
 
@@ -41,6 +42,7 @@ class Store : public QObject {
 
  signals:
   void loaded(const QString& url);
+  void settled(const QString& url);
 
  private:
   Store();

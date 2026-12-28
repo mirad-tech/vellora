@@ -24,12 +24,6 @@
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-
-#include <string>
-#endif
-
 namespace {
 // Replaces only the part of `editor` that differs from `text`, as one undo
 // step, so the caret and the rest of the undo history stay where they were.
@@ -172,40 +166,13 @@ QString retargetLink(const WikiIndex& before, const WikiIndex& after, const QVec
   return chosen;
 }
 
-QString canonicalExisting(const QString& normal) {
-  if (normal.isEmpty()) return {};
-#ifdef Q_OS_WIN
-  // QFileInfo::canonicalFilePath() does not always follow NTFS junctions on
-  // Windows; GetFinalPathNameByHandleW matches Rust's std::fs::canonicalize().
-  const std::wstring native = QDir::toNativeSeparators(normal).toStdWString();
-  const HANDLE handle = CreateFileW(native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-  if (handle != INVALID_HANDLE_VALUE) {
-    QString resolved;
-    const DWORD needed = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (needed > 0) {
-      std::wstring buffer(needed, L'\0');
-      const DWORD written =
-          GetFinalPathNameByHandleW(handle, buffer.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-      if (written > 0 && written < needed) {
-        buffer.resize(written);
-        resolved = WikiIndex::normalizedPath(QString::fromStdWString(buffer));
-      }
-    }
-    CloseHandle(handle);
-    if (!resolved.isEmpty()) return resolved;
-  }
-#endif
-  return WikiIndex::normalizedPath(QFileInfo(normal).canonicalFilePath());
-}
-
 // Resolves symbolic links / junctions on `path`. When `path` no longer exists
 // (after a move or delete), resolves the nearest existing ancestor and puts
 // the remaining relative segments back.
 QString resolvedPath(const QString& path) {
   const QString normal = WikiIndex::normalizedPath(path);
   if (normal.isEmpty()) return {};
-  const QString direct = canonicalExisting(normal);
+  const QString direct = FileTreePanel::canonicalExisting(normal);
   if (!direct.isEmpty()) return direct;
   QString cursor = normal;
   QStringList tail;
@@ -216,7 +183,7 @@ QString resolvedPath(const QString& path) {
     const QString name = info.fileName();
     if (!name.isEmpty()) tail.prepend(name);
     cursor = parent;
-    const QString canonical = canonicalExisting(cursor);
+    const QString canonical = FileTreePanel::canonicalExisting(cursor);
     if (!canonical.isEmpty()) {
       if (tail.isEmpty()) return canonical;
       const QString joined = tail.join(QLatin1Char('/'));
@@ -451,9 +418,18 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   // A document outside the opened folder is not one of its notes: the
   // confirmation never listed it, so it is neither changed nor saved.
   if (!plan.index || !plan.index->isInside(plan.document)) return 0;
-  collectDraft(false);
+  if (!collectDraft()) return -1;
   const bool wasDirty = dirty_;
   const QString from = plan.document;
+  // Validate against the complete Markdown, including surrounding syntax,
+  // before changing any spans in either editor. Reject the file as a unit.
+  const QString text = documentMode_ ? draftMarkdown_ : sourceView_->toPlainText();
+  const auto links = WikiIndex::linksFrom(bridge::wikiScan(text));
+  const QJsonArray edits = buildLinkEdits(links, [&](const QString& note) { return plan.retarget(note, from); });
+  if (edits.isEmpty()) return 0;
+  const QJsonObject rewritten = bridge::wikiRewrite(text, edits);
+  if (!rewritten.value("ok").toBool() || rewritten.value("rejected").toInt() || rewritten.value("skipped").toInt())
+    return -1;
   int changed = 0;
   if (documentMode_) {
     changed = documentView_->retargetWikiLinks([&](const QString& label) {
@@ -461,18 +437,10 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
       return note.isEmpty() ? QString() : plan.retarget(note, from);
     });
   } else {
-    const QString text = sourceView_->toPlainText();
-    const QVector<WikiLinkRef> links = WikiIndex::linksFrom(bridge::wikiScan(text));
-    const QJsonArray edits = buildLinkEdits(links, [&](const QString& note) { return plan.retarget(note, from); });
-    if (!edits.isEmpty()) {
-      const QJsonObject rewritten = bridge::wikiRewrite(text, edits);
-      changed = rewritten.value("changed").toInt();
-      if (changed > 0) {
-        const QString content = rewritten.value("content").toString();
-        // Link by link, so the caret and undo history stay; the whole changed
-        // stretch only if the texts cannot be lined up.
-        if (!replaceWikiLinks(sourceView_, text, content, links)) replaceChangedText(sourceView_, content);
-      }
+    changed = rewritten.value("changed").toInt();
+    if (changed > 0) {
+      const QString content = rewritten.value("content").toString();
+      if (!replaceWikiLinks(sourceView_, text, content, links)) replaceChangedText(sourceView_, content);
     }
   }
   if (changed == 0) return 0;
@@ -524,7 +492,8 @@ void MainWindow::applyWikiRename(const WikiRename& plan) {
     failures << ui::tr("%1：%2").arg(folderRelative(file, plan.index), why);
     if (plan.index) plan.index->updateFile(file);
   }
-  retargetOpenDocument(plan);
+  if (retargetOpenDocument(plan) < 0)
+    failures << ui::tr("%1：%2").arg(folderRelative(documentPath_, plan.index), ui::tr("无法安全更新双链，请手动检查。"));
   if (!failures.isEmpty()) {
     ask(ui::tr("部分链接没有更新"),
         ui::tr("这些文件里的链接没有更新，仍是原来的名称：") + QStringLiteral("\n\n") + failures.join(QLatin1Char('\n')),
@@ -640,14 +609,15 @@ void MainWindow::openWikiLink(const QString& label) {
   // Open in another tab: shown there.
   if (const int tab = tabIndexOf(target); tab >= 0 && tab != activeTab_) {
     activateTab(tab);
-    if (activeTab_ == tab) {
+    if (activeTab_ == tab && !heading.isEmpty()) {
       wikiReveal_ = WikiReveal{documentPath_, heading, -1, -1, 0, QString()};
       revealPendingWikiTarget();
     }
     return;
   }
   afterConfirmedSwitch([this, target, heading](quint64) {
-    wikiReveal_ = WikiReveal{target, heading, -1, -1, 0, QString()};
+    // Only explicit destinations take precedence over saved reading positions.
+    if (!heading.isEmpty()) wikiReveal_ = WikiReveal{target, heading, -1, -1, 0, QString()};
     noteHistory(target);
     startOpenFile(target, openSourceByDefault());
   });
@@ -823,7 +793,7 @@ void MainWindow::openDocumentStats() {
     QString selection;
     if (documentMode_) selection = documentView_->selectedStatsText();
     const bool markdown = !documentMode_ && !sourceView_->insideCodeBlock(&selection);
-    if (markdown) selection = sourceView_->selectedText();
+    if (markdown && selection.isNull()) selection = sourceView_->selectedText();
     stats.selection = doc_stats::calculateSelectionStats(selection, markdown);
   } else {
     if (!compositionActive()) collectDraft(false);

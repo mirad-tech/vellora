@@ -476,11 +476,11 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
       const QTextBlockFormat format = block.blockFormat();
       if (!format.hasProperty(NodeProperty) || format.intProperty(NodeProperty) != id) continue;
       if (!format.hasProperty(TableRowProperty)) {
-        const QString text = inlineMarkdown(block);
-        if (!text.isEmpty()) {
+        // The carrier is a paragraph, not a cell: keep display TeX on its own lines.
+        if (!block.text().isEmpty()) {
           // Encode trailing spaces/tabs so CommonMark does not strip them at
           // the end of the paragraph before the table.
-          QString out = paragraphMarkdown(text);
+          QString out = serializeBlockBody(block);
           if (!out.endsWith(QStringLiteral("  \n"))) {
             int end = out.size();
             while (end > 0 && (out.at(end - 1) == QLatin1Char(' ') || out.at(end - 1) == QLatin1Char('\t'))) --end;
