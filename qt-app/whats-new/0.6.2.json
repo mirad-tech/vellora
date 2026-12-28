@@ -1,0 +1,38 @@
+{
+  "zh": {
+    "title": "从上次读到的地方继续",
+    "items": [
+      {
+        "title": "记住阅读位置",
+        "description": "重新打开文件时，文档和源码模式各自回到上次的位置。"
+      },
+      {
+        "title": "查看字数",
+        "description": "点击顶部文件名查看全文统计。选中文字后再点，只统计选区。"
+      },
+      {
+        "title": "保护未保存的草稿",
+        "description": "修复切换页面时丢失公式编辑、关闭标签时误关其他草稿的问题。"
+      }
+    ],
+    "extra": "还可以右键复制公式的 LaTeX 源码。修复了导出 HTML 后深色图片丢失的问题。"
+  },
+  "en": {
+    "title": "Pick up where you left off",
+    "items": [
+      {
+        "title": "Remember your reading position",
+        "description": "Document and Source views each remember where you left off when you reopen a file."
+      },
+      {
+        "title": "Check your word count",
+        "description": "Click the filename at the top for document stats. Select text first to count just that selection."
+      },
+      {
+        "title": "Protect unsaved drafts",
+        "description": "Fixed lost formula edits during navigation and a bug that could close the wrong draft."
+      }
+    ],
+    "extra": "Right-click a formula to copy its LaTeX. Dark-mode images now load correctly in HTML exports."
+  }
+}
