@@ -8,13 +8,13 @@ labels: bug
 <!-- 安全问题请不要在这里提交，见 SECURITY.md。 / For security issues, see SECURITY.md instead. -->
 
 **版本 / Version**
-<!-- 例如 / e.g. 0.1.8 -->
+<!-- 设置 → 关于 里可以看到，例如 / See Settings → About, e.g. 0.6.2 -->
 
 **系统 / OS**
-<!-- 例如 / e.g. Windows 11 24H2, Ubuntu 24.04 -->
+<!-- 例如 / e.g. Windows 11 24H2, Ubuntu 24.04, macOS 15 -->
 
 **安装方式 / Package**
-<!-- 安装版、便携版、AppImage 或自行编译 / Installer, portable zip, AppImage, or built from source -->
+<!-- 安装版、便携版、AppImage、Flatpak 离线包、macOS dmg 或自行编译 / Installer, portable zip, AppImage, offline Flatpak, macOS dmg, or built from source -->
 
 **问题描述 / What happened**
 
