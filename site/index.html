@@ -128,110 +128,23 @@ header .wrap{display:flex;align-items:center;height:56px;gap:4px}
 @keyframes drift{to{translate:40px -30px}}
 
 /* 首屏 */
-.hero{text-align:center;padding-top:128px;position:relative}
+.hero{max-width:1168px;text-align:center;padding-top:128px;position:relative}
 .pill{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 6px 0 12px;border-radius:999px;font-size:13px;color:var(--muted);
   background:color-mix(in srgb,var(--raised) 70%,transparent);box-shadow:inset 0 0 0 1px var(--border),var(--shadow-sm);backdrop-filter:blur(8px);transition:box-shadow var(--d-base) var(--e-out),color var(--d-base) var(--e-out)}
 .pill:hover{color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong),var(--shadow-sm)}
 .pill .dot{width:6px;height:6px;border-radius:50%;background:var(--warm);box-shadow:0 0 0 3px color-mix(in srgb,var(--warm) 22%,transparent)}
 .pill .go{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--hover)}
 .pill .go svg{width:12px;height:12px}
-.hero h1{font-family:var(--serif);font-weight:400;font-size:clamp(40px,7.2vw,76px);line-height:1.04;letter-spacing:-.025em;margin:26px auto 18px;max-width:900px;
+.hero > h1{font-family:var(--serif);font-weight:400;font-size:clamp(40px,7.2vw,76px);line-height:1.04;letter-spacing:-.025em;margin:26px auto 18px;max-width:900px;
   background:linear-gradient(180deg,var(--text) 35%,color-mix(in srgb,var(--text) 52%,var(--bg)));-webkit-background-clip:text;background-clip:text;color:transparent}
-.hero p{text-wrap:balance}
-@media (min-width:761px){.hero .lead{word-break:keep-all}}
-.hero .lead{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:600px;margin:0 auto;line-height:1.55}
+.hero > p{text-wrap:balance}
+@media (min-width:761px){.hero > .lead{word-break:keep-all}}
+.hero > .lead{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:600px;margin:0 auto;line-height:1.55}
 .cta{display:flex;gap:10px;justify-content:center;margin:32px 0 14px;flex-wrap:wrap}
 
-/* ===== Hero：按实录视频 1:1 还原的 Vellora 窗口（1120×720，整体等比缩放） ===== */
 .vwin{display:none}
-.js .vwin{display:block;position:relative;width:min(1000px,calc(100vw - 48px));margin:44px auto 0;text-align:left;border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px var(--edge),var(--shadow-xl);
-  --a-bg:#f9f9f7;--a-surface:#fcfcfb;--a-raised:#ffffff;--a-popover:#ffffff;--a-text:#0b0b0b;--a-muted:#52514e;--a-faint:#898781;--a-disabled:#b6b5b2;
-  --a-border:rgba(11,11,11,.102);--a-strong:rgba(11,11,11,.2);--a-hover:rgba(11,11,11,.051);--a-pressed:rgba(11,11,11,.102);--a-code:#f3f3f0;--a-track:rgba(0,0,0,.059)}
-:root[data-theme="dark"] .vwin{--a-bg:#0b0b0b;--a-surface:#151515;--a-raised:#1a1a19;--a-popover:#2c2c2a;--a-text:#ededeb;--a-muted:#c3c2b7;--a-faint:#898781;--a-disabled:#5c5b57;
-  --a-border:rgba(237,237,235,.102);--a-strong:rgba(237,237,235,.2);--a-hover:rgba(237,237,235,.051);--a-pressed:rgba(237,237,235,.102);--a-code:#20201f;--a-track:rgba(255,255,255,.078)}
-.vstage{--a-sans:"Segoe UI Variable Text","Segoe UI Variable","Segoe UI",-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Microsoft YaHei UI","Noto Sans","Noto Sans CJK SC",sans-serif;
-  --a-mono:"Cascadia Code",Consolas,Menlo,"JetBrains Mono","DejaVu Sans Mono","Noto Sans Mono","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",monospace;
-  position:absolute;left:0;top:0;width:1120px;height:720px;transform-origin:0 0;background:var(--a-bg);color:var(--a-text);font:13px/1.35 var(--a-sans);overflow:hidden}
-.vstage svg{display:block;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.vstage button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
-/* 工具栏 52px */
-.a-tb{position:absolute;left:0;right:0;top:0;height:52px;box-shadow:inset 0 -1px 0 var(--a-border)}
-.a-tb .b{position:absolute;top:10px;height:32px;display:flex;align-items:center;justify-content:center;gap:4px;border-radius:8px;color:var(--a-muted)}
-.a-tb .b svg{width:16px;height:16px}
-.a-open{left:12px;width:64px;font-size:13px;color:var(--a-text)!important}
-.a-open svg{color:var(--a-muted)}
-.a-name{position:absolute;left:88px;top:10px;line-height:17.5px}
-.a-name b{display:block;font-weight:500;font-size:13px;color:var(--a-text)}
-.a-name small{display:block;font-size:12px;color:var(--a-muted)}
-.a-seg{position:absolute;left:504px;top:10px;width:112px;height:32px;border-radius:16px;background:var(--a-track);display:flex}
-.a-seg i{position:absolute;top:2px;left:2px;width:54px;height:28px;border-radius:14px;background:var(--a-popover);box-shadow:0 0 0 .5px var(--a-border),0 1px 2px rgba(0,0,0,.08);transition:transform var(--d-base) var(--e-out)}
-.a-seg button{position:relative;flex:1;height:32px;font-size:13px;color:var(--a-muted);cursor:pointer;border-radius:16px;transition:color var(--d-base) var(--e-out)}
-.a-seg button[aria-pressed="true"]{color:var(--a-text);font-weight:500}
-.a-seg button:focus-visible{box-shadow:0 0 0 2px var(--accent)}
-.a-seg.src i{transform:translateX(54px)}
-.a-save{left:932px;width:72px;color:var(--a-disabled)!important;font-weight:500}
-.a-find{left:1004px;width:32px}
-.a-side{left:1040px;width:32px;background:var(--a-pressed);color:var(--a-text)!important}
-.a-gear{left:1076px;width:32px}
-/* 侧栏 232px */
-.a-sb{position:absolute;left:0;top:52px;width:232px;bottom:0;box-shadow:inset -1px 0 0 var(--a-border)}
-.a-sbh{position:absolute;left:11px;top:12px;display:flex;gap:4px}
-.a-sbh span{height:24px;padding:0 14px;display:flex;align-items:center;border-radius:6px;color:var(--a-muted)}
-.a-sbh span.on{background:var(--a-pressed);color:var(--a-text)}
-.a-sbx{position:absolute;left:196px;top:14px;color:var(--a-muted)}
-.a-sbx{width:26px;height:26px;display:grid;place-items:center;left:192px;top:11px}
-.a-sbx svg,.a-fh svg{width:14px;height:14px}
-.a-fh{position:absolute;left:16px;right:12px;top:48px;height:24px;display:flex;align-items:center;color:var(--a-muted)}
-.a-fh em{font-style:normal;margin-right:auto}
-.a-fh svg{margin:0 5px 0 6px}
-.a-tree{position:absolute;left:0;right:0;top:81px;list-style:none;margin:0;padding:0}
-.a-tree li{position:relative;height:30px;display:flex;align-items:center;white-space:nowrap}
-.a-tree .dir{padding-left:6px;font-weight:600;margin-bottom:5px}
-.a-tree .dir .ch{width:18px;height:18px;color:var(--a-muted)}
-.a-tree .dir .ch path{fill:currentColor;stroke-width:1}
-.a-tree .dir .ic{width:18px;height:18px;margin:0 6px 0 2px;color:var(--a-muted)}
-.a-tree .f{padding-left:40px}
-.a-tree .f .ic{width:16px;height:16px;margin-right:6px;color:var(--a-faint)}
-.a-tree .f.on::before{content:"";position:absolute;left:22px;right:7px;top:1px;bottom:1px;border-radius:8px;background:var(--a-pressed)}
-.a-tree .f>*{position:relative}
-.a-tree .x{color:var(--a-faint)}
-.a-tree .gap{height:11px}
-/* 标签栏 38px */
-.a-tabs{position:absolute;left:232px;right:0;top:52px;height:38px;box-shadow:inset 0 -1px 0 var(--a-border)}
-.a-tab{position:absolute;left:8.5px;top:5px;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;border-radius:8px;background:var(--a-surface);box-shadow:inset 0 0 0 1px var(--a-border);font-size:13px}
-.a-tab svg{width:14px;height:14px;color:var(--a-muted)}
-.a-list{position:absolute;right:8px;top:9px;color:var(--a-muted)}
-.a-list svg{width:16px;height:16px}
-/* 正文区 */
-.a-page{position:absolute;left:232px;right:0;top:90px;bottom:0;background:var(--a-surface);overflow:hidden}
-.a-page .ly{position:absolute;left:72px;right:56px;top:0}
-.a-page .ly.off{opacity:0;visibility:hidden;pointer-events:none}
-.a-doc{padding-top:31.5px;font-size:16px;line-height:28px}
-.a-doc .bk{margin:0}
-.a-doc .h1{font-size:30px;line-height:39px;font-weight:600}
-.a-doc .p.bk{margin-top:18.5px;text-indent:2em}
-.a-doc .h2.bk{font-size:24px;line-height:31.2px;font-weight:600;margin-top:30.4px}
-.a-doc .h2.n2{margin-top:37px}
-.a-sc{position:absolute;right:2px;top:2px;width:4px;height:376px;border-radius:2px;background:var(--a-strong);opacity:.8}
-.a-doc .t.bk{display:flex;align-items:center;margin-top:4.5px}
-.a-doc .h2+.t.bk{margin-top:17.4px}
-.a-doc .cb{width:14px;height:14px;flex:none;margin:0 6px 0 4px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--a-strong);background:var(--a-surface);cursor:pointer;position:relative}
-.a-doc .cb[aria-checked="true"]{background:var(--a-text);box-shadow:none}
-.a-doc .cb[aria-checked="true"]::after{content:"";position:absolute;left:4.7px;top:2px;width:3.2px;height:6.8px;border:solid var(--a-surface);border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
-.a-doc .cb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.a-doc .q.bk{position:relative;margin-top:15.5px;padding-left:18px;color:var(--a-muted)}
-.a-doc .q::before{content:"";position:absolute;left:0;top:-2.5px;bottom:-3.5px;width:2px;background:var(--a-strong)}
-.a-doc table.bk{margin-top:27.4px;border-collapse:separate;border-spacing:0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--a-border);overflow:hidden}
-.a-doc td,.a-doc th{height:42px;padding:0 10px;text-align:left;font-weight:400;border-right:1px solid var(--a-border);border-bottom:1px solid var(--a-border)}
-.a-doc th{font-weight:600;background:var(--a-code)}
-.a-doc tr>:last-child{border-right:0}
-.a-doc .code.bk{margin-top:16px;padding:12px 16px;border-radius:8px;background:var(--a-code);font:14px/23.8px var(--a-mono);white-space:pre}
-
-.a-doc .p2.bk{text-indent:2em;margin-top:12px}
-:root[lang="en"] .a-doc .p.bk,:root[lang="en"] .a-doc .p2.bk{text-indent:0}
-.a-src{padding-top:23px;font:14px/23.8px var(--a-mono);white-space:pre-wrap}
-.a-src .bk{margin:0 0 23.8px}
-.a-src .bk.tt{margin-bottom:0}
+.js .vwin{display:block;width:100%;margin:44px auto 0;text-align:left;border-radius:12px;overflow:hidden}
+#vwin .app{height:clamp(410px,62vw,720px);box-shadow:none}
 .vhint{display:none}
 .js .vhint{display:block;margin:12px 0 0;text-align:center;font-size:13px;color:var(--faint)}
 .vhint kbd{font:11.5px var(--mono);padding:1px 6px;border-radius:5px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--border-strong),0 1px 0 var(--border-strong);color:var(--muted)}
@@ -254,17 +167,17 @@ section{padding:136px 0 0;position:relative}
 .eyebrow{display:inline-flex;align-items:center;gap:8px;font:500 12px/1 var(--sans);color:var(--muted);letter-spacing:.06em;margin-bottom:16px}
 .eyebrow::before{content:"";width:16px;height:1px;background:linear-gradient(90deg,transparent,var(--warm))}
 .head{text-align:center}
-h2{font-family:var(--serif);font-weight:400;font-size:clamp(30px,4.4vw,48px);line-height:1.1;letter-spacing:-.02em;
+h2:not(.app *){font-family:var(--serif);font-weight:400;font-size:clamp(30px,4.4vw,48px);line-height:1.1;letter-spacing:-.02em;
   background:linear-gradient(180deg,var(--text) 40%,color-mix(in srgb,var(--text) 58%,var(--bg)));-webkit-background-clip:text;background-clip:text;color:transparent}
 .sub{color:var(--muted);margin:14px auto 0;max-width:540px;font-size:16px}
 .divider{height:1px;max-width:1120px;margin:0 auto;background:linear-gradient(90deg,transparent,var(--border-strong),transparent)}
 
 /* 功能：便当格卡片，鼠标处有聚光 */
 .bento{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:56px}
-.card{position:relative;border-radius:18px;padding:26px;background:color-mix(in srgb,var(--raised) 70%,transparent);box-shadow:inset 0 0 0 1px var(--border);overflow:hidden;isolation:isolate}
-.card::before{content:"";position:absolute;inset:0;z-index:-1;opacity:0;transition:opacity var(--d-sheet) var(--e-out);
+.bento .card{position:relative;border-radius:18px;padding:26px;background:color-mix(in srgb,var(--raised) 70%,transparent);box-shadow:inset 0 0 0 1px var(--border);overflow:hidden;isolation:isolate}
+.bento .card::before{content:"";position:absolute;inset:0;z-index:-1;opacity:0;transition:opacity var(--d-sheet) var(--e-out);
   background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),color-mix(in srgb,var(--warm) 10%,transparent),transparent 60%)}
-.card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;opacity:0;transition:opacity var(--d-sheet) var(--e-out);
+.bento .card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;opacity:0;transition:opacity var(--d-sheet) var(--e-out);
   background:radial-gradient(260px circle at var(--mx,50%) var(--my,50%),var(--edge-hi),transparent 70%);
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
 .card:hover::before,.card:hover::after{opacity:1}
@@ -280,12 +193,12 @@ h2{font-family:var(--serif);font-weight:400;font-size:clamp(30px,4.4vw,48px);lin
 .duo .src b{color:var(--warm);font-weight:500}
 .duo .arrow{color:var(--faint)}
 .duo .arrow svg{width:18px;height:18px}
-.duo .doc h4{font-family:var(--serif);font-weight:400;font-size:19px;margin:0 0 6px}
+.duo .doc h4{font-family:var(--sans);font-weight:600;font-size:19px;margin:0 0 6px}
 .duo .doc .t{display:flex;align-items:center;gap:8px;color:var(--text)}
 .duo .doc .t i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1.2px var(--border-strong);flex:none}
 .duo .doc .t.done i{background:var(--primary);box-shadow:none;position:relative}
 .duo .doc .t.done i::after{content:"";position:absolute;left:4.5px;top:2px;width:3px;height:6.5px;border:solid var(--primary-fg);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
-.duo .doc .t.done span{color:var(--faint);text-decoration:line-through}
+.duo .doc .t.done i{background:var(--muted)}
 .duo .doc code{font:12px var(--mono);background:var(--code);padding:1px 5px;border-radius:4px}
 html[lang="en"] .zh-only,html:not([lang="en"]) .en-only{display:none!important}
 .caret{display:inline-block;width:1.5px;height:1em;background:var(--accent);vertical-align:-2px;margin-left:1px;animation:blink 1.1s steps(1) infinite}
@@ -393,69 +306,10 @@ footer nav{display:flex;gap:2px;margin-right:-10px}
 .kb .keys{grid-template-columns:1fr 1fr;margin:0}
 .kb .key{cursor:pointer;text-align:left;border:0;font:inherit;font-size:14px}
 .kb .key.on{color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong)}
+#kb-mini,.tour-win{min-width:0}
+#kb-mini .app,.tour-win .app{height:clamp(360px,40vw,430px)}
 kbd{transition:transform var(--d-snap) var(--e-out),box-shadow var(--d-snap) var(--e-out),background var(--d-snap) var(--e-out)}
 kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-strong),inset 0 0 0 var(--border);background:var(--hover)}
-.mini{position:relative;border-radius:14px;overflow:hidden;background:var(--surface);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);height:320px;display:flex;flex-direction:column}
-.mini .tb{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;box-shadow:0 1px 0 var(--border);font-size:12px;color:var(--faint);flex:none}
-.mini .tb .dots{display:flex;gap:6px}
-.mini .tb .dots i{width:9px;height:9px;border-radius:50%;background:var(--border-strong)}
-.mini .tb .mode{margin-left:auto;display:flex;padding:2px;border-radius:7px;background:var(--hover)}
-.mini .tb .mode span{padding:3px 8px;border-radius:5px;font-size:11px}
-.mini .tb .mode span.a{background:var(--raised);color:var(--text);box-shadow:0 0 0 .5px var(--border)}
-.mini .tb .fn{position:relative;display:inline-grid}
-.mini .tb .fn>span{grid-area:1/1;transition:opacity var(--d-base) var(--e-out)}
-.mini .tb .fn .t2,.mini.s-tab .tb .fn .t1{opacity:0}
-.mini.s-tab .tb .fn .t2{opacity:1}
-.mini .col{flex:1;min-width:0;display:flex;flex-direction:column}
-.mini .col .page{flex:1}
-.mini .tabs{display:flex;gap:2px;height:30px;padding:0 8px;align-items:flex-end;box-shadow:0 1px 0 var(--border);flex:none;font-size:11.5px;color:var(--faint);overflow:hidden}
-.mini .tabs .tab{padding:5px 12px;border-radius:7px 7px 0 0;white-space:nowrap;transition:background var(--d-base) var(--e-out),color var(--d-base) var(--e-out)}
-.mini .tabs .t1,.mini.s-tab .tabs .t2{background:var(--raised);color:var(--text);box-shadow:0 0 0 1px var(--border)}
-.mini.s-tab .tabs .t1{background:transparent;color:var(--faint);box-shadow:none}
-.mini .body{position:relative;flex:1;display:flex;min-height:0}
-.mini .side{width:0;overflow:hidden;flex:none;transition:width var(--d-sheet) var(--e-out);box-shadow:1px 0 0 var(--border);background:color-mix(in srgb,var(--code) 40%,transparent)}
-.mini .side ul{list-style:none;margin:0;padding:12px 10px;width:150px;font-size:12px;color:var(--muted)}
-.mini .side li{padding:4px 8px 4px 22px;border-radius:6px;white-space:nowrap;transition:background var(--d-base) var(--e-out),color var(--d-base) var(--e-out)}
-.mini .side li.dir{padding-left:8px;color:var(--text);font-weight:600;margin-top:4px}
-.mini .side li.dir:first-child{margin-top:0}
-.mini .side li.t1,.mini.s-tab .side li.t2{background:var(--hover);color:var(--text)}
-.mini.s-tab .side li.t1{background:transparent;color:var(--muted)}
-.mini.s-side .side{width:150px}
-.mini .page{position:relative;flex:1;min-width:0}
-.mini .doc,.mini .src{position:absolute;inset:0;padding:22px 26px;transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
-.mini .doc h4{font-family:var(--serif);font-weight:400;font-size:22px;margin:0 0 10px}
-.mini .doc p{margin:0 0 10px;font-size:14px;line-height:1.75;color:var(--text)}
-.mini .src{font:12.5px/1.9 var(--mono);color:var(--muted);white-space:pre-wrap;opacity:0;transform:translateY(4px);pointer-events:none}
-.mini .src .mk{color:var(--warm)}
-.mini .doc2{position:absolute;inset:0;padding:22px 26px;opacity:0;transform:translateX(8px);pointer-events:none;transition:opacity var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
-.mini .doc2 h4{font-family:var(--serif);font-weight:400;font-size:22px;margin:0 0 10px}
-.mini .doc2 p{margin:0 0 10px;font-size:14px;line-height:1.75;color:var(--text)}
-.mini.s-tab .doc{opacity:0;transform:translateX(-8px)}
-.mini.s-tab .doc2{opacity:1;transform:none}
-.mini.s-source .doc{opacity:0;transform:translateY(-4px)}
-.mini.s-source .src{opacity:1;transform:none}
-.mini .w{border-radius:3px;transition:background var(--d-base) var(--e-out),box-shadow var(--d-base) var(--e-out)}
-.mini.s-bold .w.sel,.mini.s-italic .w.sel{background:var(--pressed)}
-.mini.s-bold .w.sel.fx{font-weight:700;background:transparent}
-.mini.s-italic .w.sel.fx{font-style:italic;font-family:var(--serif);background:transparent}
-.mini .w.hit{transition:background var(--d-base) var(--e-out)}
-.mini.s-find .w.hit,.mini.s-replace .w.hit{background:var(--pressed)}
-.mini.s-find .w.hit.cur,.mini.s-replace .w.hit.cur{background:var(--primary);color:var(--primary-fg)}
-.mini .findbar{position:absolute;top:10px;right:12px;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--raised);box-shadow:0 0 0 1px var(--edge),var(--shadow-lg);transform:translateY(-12px);opacity:0;pointer-events:none;transition:opacity var(--d-base) var(--e-out),transform var(--d-base) var(--e-out);z-index:3}
-.mini .findbar .f{display:flex;align-items:center;gap:8px;width:220px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);font-size:12px;color:var(--text)}
-.mini .findbar .f em{margin-left:auto;font-style:normal;color:var(--faint);font-size:11px}
-.mini .findbar .r{display:none}
-.mini.s-find .findbar,.mini.s-replace .findbar{opacity:1;transform:none}
-.mini.s-replace .findbar .r{display:flex}
-.mini .sheet{position:absolute;inset:0;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(4px);opacity:0;pointer-events:none;transition:opacity var(--d-base) var(--e-out);z-index:4}
-.mini .sheet .in{width:260px;padding:16px;border-radius:14px;background:var(--raised);box-shadow:0 0 0 1px var(--edge),var(--shadow-xl);font-size:12px;color:var(--muted);transform:scale(.96);transition:transform var(--d-sheet) var(--e-overshoot)}
-.mini .sheet .in b{display:block;color:var(--text);font-size:14px;margin-bottom:10px}
-.mini .sheet .row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;box-shadow:0 1px 0 var(--border)}
-.mini .sheet .row:last-child{box-shadow:none}
-.mini .sheet .tg{width:26px;height:15px;border-radius:999px;background:var(--primary);position:relative}
-.mini .sheet .tg::after{content:"";position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:var(--primary-fg)}
-.mini.s-settings .sheet{opacity:1}
-.mini.s-settings .sheet .in{transform:none}
 
 /* 功能卡片：悬停浮起 + 错落进场 */
 .bento .card{transition:transform var(--d-sheet) var(--e-out),box-shadow var(--d-sheet) var(--e-out)}
@@ -540,15 +394,6 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 .tour-dots{display:flex;gap:7px;justify-content:center;margin-top:16px}
 .tour-dots i{width:5px;height:5px;border-radius:50%;background:var(--border-strong);transition:background var(--d-sheet) var(--e-out),transform var(--d-sheet) var(--e-out)}
 .tour-dots i.on{background:var(--text);transform:scale(1.3)}
-.tour-mini{color:var(--text);transition:background-color var(--d-sheet) var(--e-out),color var(--d-sheet) var(--e-out)}
-.tour-mini .side .ol{display:none}
-.tour-mini.s-outline .side ul:not(.ol){display:none}
-.tour-mini.s-outline .side .ol{display:block}
-.tour-mini .side .ol li{padding-left:8px}
-.tour-mini .side .ol li.lv2{padding-left:20px}
-.tour-mini .side .ol li:first-child{background:var(--hover);color:var(--text)}
-.tour-mini.s-flip{--bg:#121211;--surface:#1e1e1c;--raised:#1a1a19;--text:#ededeb;--muted:#a3a29e;--faint:#908f8a;--primary:#ededeb;--primary-fg:#181817;--accent:#6cb0f5;--code:#292926;--border:rgba(240,240,236,.09);--border-strong:rgba(240,240,236,.20);--hover:rgba(240,240,236,.06);--pressed:rgba(240,240,236,.11);--edge:rgba(255,255,255,.07);--edge-hi:rgba(255,255,255,.22)}
-:root[data-theme="dark"] .tour-mini.s-flip{--bg:#f9f9f7;--surface:#fcfcfb;--raised:#ffffff;--text:#0b0b0b;--muted:#52514e;--faint:#6b6a66;--primary:#0b0b0b;--primary-fg:#fcfcfb;--accent:#184f95;--code:#f3f3f0;--border:rgba(11,11,11,.10);--border-strong:rgba(11,11,11,.20);--hover:rgba(11,11,11,.05);--pressed:rgba(11,11,11,.09);--edge:rgba(11,11,11,.10);--edge-hi:rgba(11,11,11,.22)}
 @media (max-width:860px){
   .tour{grid-template-columns:1fr;gap:20px}
   .tour-view{order:-1}
@@ -557,7 +402,6 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
   .tour-steps{padding:0;display:grid;gap:8px}
   .tstep,.js .tstep{min-height:0;padding:14px 16px;box-shadow:inset 0 0 0 1px var(--border)}
   .js .tstep:not(.on) p{display:none}
-  .tour .mini{height:260px}
   .js .tstep{opacity:.6}
   .js .tstep.on{opacity:1;box-shadow:inset 0 0 0 1px var(--border-strong);background:color-mix(in srgb,var(--raised) 70%,transparent)}
   .tstep h3{font-size:16px;margin-bottom:4px}
@@ -565,7 +409,6 @@ kbd.down{transform:translateY(2px);box-shadow:inset 0 0 0 1px var(--border-stron
 }
 /* 快捷键：键帽松开时轻微回弹；关闭标签 */
 kbd:not(.down){transition:transform var(--d-base) var(--e-overshoot),box-shadow var(--d-base) var(--e-out),background var(--d-base) var(--e-out)}
-.mini.s-close .tabs .t1{display:none}
 .kb-hint{margin:16px 0 0;font-size:13px;color:var(--faint)}
 /* 功能卡片：图标的小动作（静止时内容完整） */
 .card .ico svg *{transition:transform var(--d-sheet) var(--e-out),opacity var(--d-sheet) var(--e-out)}
@@ -583,11 +426,11 @@ kbd:not(.down){transition:transform var(--d-base) var(--e-overshoot),box-shadow 
 .card:hover .i-cjk .ind{opacity:1}
 .card:hover .i-cjk .full{opacity:0}
 /* Hero：标题逐字由模糊变清晰；版本徽标落定；下载按钮磁吸 */
-.hero h1{--h1g:linear-gradient(180deg,var(--text) 35%,color-mix(in srgb,var(--text) 52%,var(--bg)))}
-.hero h1.split{background:none}
-.hero h1.split .ch{display:inline-block;white-space:pre;background:var(--h1g);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero > h1{--h1g:linear-gradient(180deg,var(--text) 35%,color-mix(in srgb,var(--text) 52%,var(--bg)))}
+.hero > h1.split{background:none}
+.hero > h1.split .ch{display:inline-block;white-space:pre;background:var(--h1g);-webkit-background-clip:text;background-clip:text;color:transparent}
 @keyframes blurin{from{opacity:0;transform:translateY(.2em);filter:blur(3px)}to{opacity:1;transform:none;filter:none}}
-.hero h1.blurin .ch{animation:blurin .55s var(--e-enter) both;animation-delay:calc(var(--i) * 18ms + 100ms)}
+.hero > h1.blurin .ch{animation:blurin .55s var(--e-enter) both;animation-delay:calc(var(--i) * 18ms + 100ms)}
 @keyframes pillset{from{scale:.92}to{scale:1}}
 .js .pill.in{animation:pillset var(--d-slow) var(--e-out) both}
 .btn.primary{transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out),box-shadow var(--d-base) var(--e-out),transform var(--d-slow) var(--e-overshoot),translate var(--d-sheet) var(--e-out)}
@@ -617,7 +460,7 @@ footer nav a:hover{translate:0 -1px}
 .totop.show{opacity:1;visibility:visible;transform:none;transition-delay:0s}
 .totop:hover{box-shadow:0 0 0 1px var(--border-strong),var(--shadow-lg)}
 .totop svg{width:16px;height:16px}
-@media (prefers-reduced-motion:reduce){.hero h1.split .ch{opacity:1;filter:none;transform:none}}
+@media (prefers-reduced-motion:reduce){.hero > h1.split .ch{opacity:1;filter:none;transform:none}}
 
 /* ===== 共用动效：index.html 与 docs.html 两页保持完全一致，改一处要同步另一处 =====
    时长 5 档 + 缓动曲线取自 openclaudeui（cds-theme.css，MIT） */
@@ -636,6 +479,7 @@ footer nav a:hover{translate:0 -1px}
 ::view-transition-new(root){z-index:2}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
+<link rel="stylesheet" href="demo.css">
 <link rel="stylesheet" href="experience.css">
 </head>
 <body>
@@ -688,7 +532,7 @@ footer nav a:hover{translate:0 -1px}
     <a class="btn soft" href="https://github.com/mirad-tech/vellora"><span data-zh="查看源码" data-en="View source">查看源码</span><svg class="arr" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a>
   </div>
   <div class="meta" data-reveal style="--d:.22s"><span data-zh="Windows、Linux · macOS 预览版 · MIT 开源" data-en="Windows, Linux · macOS preview · MIT licensed">Windows、Linux · macOS 预览版 · MIT 开源</span></div>
-  <div class="vwin" id="vwin" data-reveal style="--d:.28s"><div class="vstage" id="vstage"></div></div>
+  <div class="vwin" id="vwin" data-reveal style="--d:.28s"></div>
   <p class="vhint"><span data-zh="按" data-en="Press">按</span> <kbd>F6</kbd> <span data-zh="或点「源码」切换，和软件里一样" data-en="or click Source to switch, just like in the app">或点「源码」切换，和软件里一样</span></p>
 </div>
 
@@ -722,7 +566,7 @@ footer nav a:hover{translate:0 -1px}
       <div class="tstep" data-s="find"><h3 data-zh="搜索替换" data-en="Find and replace">搜索替换</h3><p data-zh="Ctrl+F 高亮所有匹配，Ctrl+H 一步替换，撤销也只要一下。" data-en="Ctrl+F highlights every match, Ctrl+H replaces them in one step, and undo is one key away.">Ctrl+F 高亮所有匹配，Ctrl+H 一步替换，撤销也只要一下。</p></div>
       <div class="tstep" data-s="theme"><h3 data-zh="浅色与深色" data-en="Light and dark">浅色与深色</h3><p data-zh="主题跟随系统切换，也可以在设置里固定一种。" data-en="The theme follows your system, or you can pick one in Settings.">主题跟随系统切换，也可以在设置里固定一种。</p></div>
     </div>
-    <div class="tour-view" aria-hidden="true"><div class="tour-stick"><div class="tour-win"></div><div class="tour-dots"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+    <div class="tour-view" aria-hidden="true"><div class="tour-stick"><div class="tour-win" inert></div><div class="tour-dots"><i></i><i></i><i></i><i></i><i></i></div></div></div>
   </div>
   <div class="demo-links">
     <a href="docs.html#reading" data-zh="试试阅读位置记忆 →" data-en="Resume reading →">试试阅读位置记忆 →</a>
@@ -776,45 +620,7 @@ footer nav a:hover{translate:0 -1px}
       <button type="button" class="key" data-act="close"><span data-zh="关闭标签" data-en="Close tab">关闭标签</span><span><kbd class="mod">Ctrl</kbd><kbd>W</kbd></span></button>
       <button type="button" class="key" data-act="reopen"><span data-zh="重新打开标签" data-en="Reopen tab">重新打开标签</span><span><kbd class="mod">Ctrl</kbd><kbd aria-label="Shift">⇧</kbd><kbd>T</kbd></span></button>
     </div>
-    <div class="mini" id="kb-mini" aria-hidden="true">
-      <div class="tb"><span class="dots"><i></i><i></i><i></i></span><span class="fn"><span class="t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span><span class="t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</span></span>
-        <span class="mode"><span class="m-doc a" data-zh="文档" data-en="Doc">文档</span><span class="m-src" data-zh="源码" data-en="Source">源码</span></span></div>
-      <div class="body">
-        <div class="side"><ul><li class="dir" data-zh="文稿" data-en="Writing">文稿</li><li class="t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</li><li class="t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</li><li class="dir" data-zh="博客" data-en="Blog">博客</li><li data-zh="年终总结.md" data-en="year-in-review.md">年终总结.md</li><li data-zh="草稿箱.md" data-en="drafts.md">草稿箱.md</li></ul></div>
-        <div class="col">
-        <div class="tabs"><span class="tab t1" data-zh="读书笔记.md" data-en="notes.md">读书笔记.md</span><span class="tab t2" data-zh="第三章.md" data-en="chapter-3.md">第三章.md</span><span class="tab" data-zh="年终总结.md" data-en="year-in-review.md">年终总结.md</span></div>
-        <div class="page">
-          <div class="doc zh-only"><h4>读书笔记</h4>
-            <p>Vellora 把 <span class="w hit cur">Markdown</span> 排成<span class="w sel">干净的文档</span>，源码随时可以切换。</p>
-            <p>搜索 <span class="w hit">Markdown</span> 会高亮所有匹配，替换也只要一步。</p></div>
-          <div class="doc en-only"><h4>Reading notes</h4>
-            <p>Vellora turns <span class="w hit cur">Markdown</span> into a <span class="w sel">clean document</span>, with source one key away.</p>
-            <p>Search for <span class="w hit">Markdown</span> to highlight every match, and replace in one step.</p></div>
-          <div class="doc2 zh-only"><h4>第三章 · 回到海边</h4>
-            <p>那年夏天，我们沿着海岸线走了三天。</p>
-            <p>傍晚的风把潮水推上来，又慢慢退回去。</p></div>
-          <div class="doc2 en-only"><h4>Chapter three · Back to the coast</h4>
-            <p>That summer we walked the coastline for three days.</p>
-            <p>In the evening the wind pushed the tide in, then let it slowly fall back.</p></div>
-          <div class="src zh-only"><span class="mk">#</span> 读书笔记
-
-Vellora 把 Markdown 排成<span class="mk">**</span>干净的文档<span class="mk">**</span>，源码随时可以切换。
-
-搜索 Markdown 会高亮所有匹配，替换也只要一步。</div>
-          <div class="src en-only"><span class="mk">#</span> Reading notes
-
-Vellora turns Markdown into a <span class="mk">**</span>clean document<span class="mk">**</span>, with source one key away.
-
-Search for Markdown to highlight every match, and replace in one step.</div>
-          <div class="findbar"><div class="f"><span>Markdown</span><em>1 / 2</em></div><div class="f r"><span data-zh="Markdown 文档" data-en="Markdown docs">Markdown 文档</span><em data-zh="全部替换" data-en="Replace all">全部替换</em></div></div>
-        </div>
-        </div>
-        <div class="sheet"><div class="in"><b data-zh="设置" data-en="Settings">设置</b>
-          <div class="row"><span data-zh="主题" data-en="Theme">主题</span><span data-zh="跟随系统" data-en="System">跟随系统</span></div>
-          <div class="row"><span data-zh="字号" data-en="Font size">字号</span><span>16 px</span></div>
-          <div class="row"><span data-zh="首行缩进" data-en="First-line indent">首行缩进</span><span class="tg"></span></div></div></div>
-      </div>
-    </div>
+    <div id="kb-mini" inert></div>
   </div>
   <p class="kb-hint" data-zh="再点一次或按 Esc 复原。F6 和侧边栏快捷键也可以直接在键盘上按。" data-en="Click again or press Esc to reset. F6 and the sidebar shortcut also work from your keyboard.">再点一次或按 Esc 复原。F6 和侧边栏快捷键也可以直接在键盘上按。</p>
 </div></section>
@@ -979,6 +785,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   });
 })();
 </script>
+<script src="demo.js"></script>
 <script>
 /* 新动效（原生 JS，无依赖）：滚动镜头、所见即所得打字、快捷键演示、主题扩散、卡片进场、下载卡 */
 (function(){
@@ -991,6 +798,50 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   function clamp(x){ return x<0?0:x>1?1:x; }
   function lerp(a,b,t){ return a+(b-a)*t; }
   function ease(t){ return 1-Math.pow(1-t,3); }
+
+  /* 首屏直接使用功能文档的编辑器。自动切换只播放一次，交互后不再接管视图。 */
+  function writing(l){ return l==='en'?'Writing':'文稿'; }
+  function welcome(l){
+    return l==='en'?[
+      {name:'Welcome',md:'# Welcome to Vellora\n\nDocuments open fully rendered. To change something, click and type, right where you read it. No switching between source and preview.\n\n## Writing checklist\n\n- [x] Tidy up reading notes\n- [x] Add a table to chapter three\n- [ ] Send the first draft by Friday\n\n> Good writing is mostly rewriting.\n\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n| Toggle source mode | F6 |\n| Find | Ctrl+F |\n| Next tab | Ctrl+Tab |\n| Sidebar | Ctrl+\\ |\n| Settings | Ctrl+, |\n\n## Code block\n\n```python\ndef greet(name):\n    return f"Hello, {name}"\n```\n\n## Next\n\nAdd the folders you use most to the sidebar, and keep the documents you compare open side by side in tabs.\n'},
+      {name:'Chapter three',md:'# Chapter three · Back to the coast\n\nThat summer we walked the coastline for three days.\n\nIn the evening the wind pushed the tide in, then let it slowly fall back.\n'},
+      {name:'Reading notes',md:'# Reading notes\n\n## Excerpts\n\nGood writing is mostly rewriting.\n'}
+    ]:[
+      {name:'欢迎使用',md:'# 欢迎使用 Vellora\n\n打开就是排版好的文档。想改哪里，直接点进去改，不用在源码和预览之间来回切。\n\n## 写作清单\n\n- [x] 整理读书笔记\n- [x] 给第三章补一张表格\n- [ ] 周五前交初稿\n\n> 文章不是写出来的，是改出来的。\n\n## 常用快捷键\n\n| 操作 | 快捷键 |\n|---|---|\n| 切换源码模式 | F6 |\n| 搜索 | Ctrl+F |\n| 下一个标签 | Ctrl+Tab |\n| 侧栏 | Ctrl+\\ |\n| 设置 | Ctrl+, |\n\n## 代码块\n\n```python\ndef greet(name):\n    return f"你好，{name}"\n```\n\n## 下一步\n\n把常用的几个文件夹都加到侧边栏，用标签页同时开着要对照的文档。\n'},
+      {name:'第三章',md:'# 第三章 · 回到海边\n\n那年夏天，我们沿着海岸线走了三天。\n\n傍晚的风把潮水推上来，又慢慢退回去。\n'},
+      {name:'读书笔记',md:'# 读书笔记\n\n## 摘录\n\n好文章是改出来的。\n'}
+    ];
+  }
+  var hero=document.getElementById('vwin');
+  var editor=new VelloraApp(hero,{notes:welcome,rootName:writing,side:'docked',animateMode:true});
+  var autoTimer, autoView;
+  function stopAuto(){
+    if(autoView) autoView.disconnect();
+    clearTimeout(autoTimer);
+  }
+  function playSwitch(){
+    stopAuto();
+    if(!editor.cur) editor.reopenTab();
+    if(editor.settingsOpen) editor.closeSettings();
+    editor.setMode('src');
+    autoTimer=setTimeout(function(){ editor.setMode('doc'); },900);
+  }
+  if(!still){
+    autoView=new IntersectionObserver(function(entries){
+      if(entries[0].intersectionRatio>=.35) playSwitch();
+    },{threshold:.35});
+    autoView.observe(hero);
+  }
+  ['pointerdown','focusin','keydown','wheel'].forEach(function(type){ hero.addEventListener(type,stopAuto); });
+  document.addEventListener('vellora:lang',stopAuto);
+  var again=document.createElement('button');
+  again.className='btn soft sm'; again.dataset.zh='重播模式切换'; again.dataset.en='Replay view switch';
+  again.textContent=again.dataset[lang()]; again.onclick=playSwitch; hero.after(again);
+  addEventListener('keydown',function(e){
+    if(e.defaultPrevented||e.key!=='F6'||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||hero.contains(e.target)) return;
+    var r=hero.getBoundingClientRect(); if(r.bottom<0||r.top>innerHeight) return;
+    e.preventDefault(); stopAuto(); editor.act('toggleMode');
+  });
 
   /* ---------- 1. 首屏滚动镜头 ---------- */
   var cam=document.getElementById('cam'), win=document.getElementById('camwin');
@@ -1113,9 +964,45 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     document.addEventListener('vellora:lang',function(){ if(liveStarted) liveLoop(); });
   }
 
-  /* ---------- 3. 快捷键：键帽按下回弹，小窗口即时演示；F6、Ctrl+\\ 也可直接按 ---------- */
+  /* 导览和快捷键由外部控件驱动，不能在自动播放时夺走页面焦点。 */
+  function preview(host,action){
+    if(host._app) host._app.destroy();
+    host._app=new VelloraApp(host,{
+      rootName:writing,roots:true,
+      notes:function(l){
+        var notes=welcome(l), en=l==='en';
+        var phrase=en?'clean document':'干净的文档';
+        var mark=action==='italic'?'*':action==='bold'||action==='edit'?'**':'';
+        var text=mark+phrase+mark;
+        notes[2].md=en?'# Reading notes\n\nVellora turns Markdown into a '+text+', with source one key away.\n\n## Find and replace\n\nSearch for Markdown to highlight every match, and replace in one step.\n':
+          '# 读书笔记\n\nVellora 把 Markdown 排成'+text+'，源码随时可以切换。\n\n## 搜索与替换\n\n搜索 Markdown 会高亮所有匹配，替换也只要一步。\n';
+        return [notes[2],notes[1]];
+      },
+      tabs:function(l){return l==='en'?['Reading notes','Chapter three','Year in review']:['读书笔记','第三章','年终总结'];},
+      init:function(a){
+        a.initializing=true;
+        if(action==='source') a.setMode('src');
+        if(action==='tab'||action==='tabs') a.stepTab(1);
+        if(action==='close'||action==='reopen') a.closeTab(a.cur);
+        if(action==='reopen') a.reopenTab();
+        if(action==='outline'){ a.sideTab='outline'; a.renderSide(); }
+        if(action==='side'||action==='tabs'||action==='outline') a.toggleSide(true);
+        if(action==='settings') a.openSettings();
+        if(action==='theme'){ a.themeMode=theme()==='dark'?'light':'dark'; a.applyTheme(); }
+        if(action==='find'||action==='replace'){
+          a.openFind(action==='replace'||host.classList.contains('tour-win'));
+          a.find.querySelector('.q').value='Markdown';
+          a.find.querySelector('.rp').value=a.t('Markdown 文档','Markdown docs');
+          a.search('Markdown');
+        }
+        a.initializing=false;
+        if(!still) fade(a.body,200);
+      }
+    });
+  }
+  /* ---------- 3. 快捷键 ---------- */
   var mini=document.getElementById('kb-mini'), keyBtns=[].slice.call(document.querySelectorAll('#kb-keys .key'));
-  var STATES=['s-source','s-find','s-tab','s-side','s-bold','s-italic','s-replace','s-settings','s-close'];
+  if(!still) preview(mini,'');
   var kbTimers=[], kbIdx=0, kbAuto=!still, kbVisible=false, kbCycle=null, userCur=null;
   var replay=document.createElement('button');
   replay.className='btn soft sm'; replay.hidden=true;
@@ -1126,51 +1013,18 @@ Search for Markdown to highlight every match, and replace in one step.</div>
     kbReset(); kbIdx=0; userCur=null; kbAuto=true; replay.hidden=true;
     if(still) press(keyBtns[0]); else kbNext();
   };
-  function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; }
+  function kbClear(){ kbTimers.forEach(clearTimeout); kbTimers=[]; keyBtns.forEach(function(b){ b.querySelectorAll('kbd.down').forEach(function(k){ k.classList.remove('down'); }); }); }
   function later(f,ms){ kbTimers.push(setTimeout(f,ms)); }
-  function miniReset(m){
-    STATES.forEach(function(s){ m.classList.remove(s); });
-    m.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
-    m.querySelector('.m-doc').classList.add('a'); m.querySelector('.m-src').classList.remove('a');
-  }
-  /* 标签关闭/重开：邻居用 FLIP 让位（只动 transform） */
-  function flipTabs(m,mutate,enter){
-    var tabs=[].slice.call(m.querySelectorAll('.tabs .tab')), before=tabs.map(function(t){ return t.getBoundingClientRect().left; });
-    mutate();
-    if(still||!tabs[0].animate) return;
-    tabs.forEach(function(t,i){
-      if(!t.offsetParent) return;
-      if(t===enter){ t.animate([{opacity:0,transform:'scale(.92)'},{opacity:1,transform:'none'}],{duration:220,easing:EASE_OUT}); return; }
-      var dx=before[i]-t.getBoundingClientRect().left;
-      if(dx) t.animate([{transform:'translateX('+dx+'px)'},{transform:'none'}],{duration:300,easing:EASE_OUT});
-    });
-  }
-  function kbReset(){ kbClear(); keyBtns.forEach(function(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false'); }); miniReset(mini); }
+  function kbReset(){ kbClear(); keyBtns.forEach(function(b){ b.classList.remove('on'); b.setAttribute('aria-pressed','false'); }); preview(mini,''); }
   function press(btn){
     kbClear();
     var act=btn.dataset.act;
     keyBtns.forEach(function(b){ b.classList.toggle('on',b===btn); b.setAttribute('aria-pressed',b===btn?'true':'false'); });
-    miniReset(mini);
-    if(act==='reopen') mini.classList.add('s-tab','s-close');
     var kbds=[].slice.call(btn.querySelectorAll('kbd'));
     kbds.forEach(function(k,i){ later(function(){ k.classList.add('down'); },i*110); });
     later(function(){ kbds.forEach(function(k){ k.classList.remove('down'); }); },kbds.length*110+220);
-    later(function(){
-      if(act==='close'){
-        var t1=mini.querySelector('.tabs .t1'), go=function(){ flipTabs(mini,function(){ mini.classList.add('s-tab','s-close'); }); };
-        if(still||!t1.animate) go(); else t1.animate([{opacity:1},{opacity:0,transform:'scale(.92)'}],{duration:150,easing:EASE_OUT}).onfinish=go;
-        return;
-      }
-      if(act==='reopen'){ flipTabs(mini,function(){ mini.classList.remove('s-tab','s-close'); },mini.querySelector('.tabs .t1')); return; }
-      mini.classList.add('s-'+act);
-      if(act==='tab'&&!still){
-        var current=mini.querySelector('.tabs .t2'), previous=mini.querySelector('.tabs .t1');
-        current.animate([{boxShadow:'inset 0 -2px var(--warm)',transform:'translateX(-6px)'},{transform:'none'}],{duration:240});
-        previous.animate([{opacity:.6},{opacity:1}],{duration:240});
-      }
-      if(act==='source'){ mini.querySelector('.m-doc').classList.remove('a'); mini.querySelector('.m-src').classList.add('a'); }
-      if(act==='bold'||act==='italic') later(function(){ mini.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },380);
-    },kbds.length*110+80);
+    if(still) preview(mini,act);
+    else later(function(){ preview(mini,act); },kbds.length*110+80);
   }
   function kbNext(){ if(!kbAuto||!kbVisible) return; press(keyBtns[kbIdx%4]); kbIdx++; }
   /* 用户操作后保留当前状态，直到主动重播。 */
@@ -1248,31 +1102,17 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   /* ---------- 7. 功能区：滚动驱动演示（桌面左边文案滚动、右边窗口粘性；手机点选） ---------- */
   var tour=document.getElementById('tour');
   if(tour&&mini){
-    var tm=mini.cloneNode(true); tm.removeAttribute('id'); tm.classList.add('tour-mini'); miniReset(tm);
-    var ol=document.createElement('ul'); ol.className='ol';
-    [['读书笔记','Reading notes',0],['干净的文档','Clean documents',1],['搜索与替换','Find and replace',1],['第三章 · 回到海边','Chapter three',0],['那年夏天','That summer',1]].forEach(function(o){
-      var li=document.createElement('li'); li.setAttribute('data-zh',o[0]); li.setAttribute('data-en',o[1]); li.textContent=o[lang()==='en'?1:0]; if(o[2]) li.className='lv2'; ol.appendChild(li); });
-    tm.querySelector('.side').appendChild(ol);
-    tour.querySelector('.tour-win').appendChild(tm);
+    var tm=tour.querySelector(".tour-win");
     var steps=[].slice.call(tour.querySelectorAll('.tstep')), tdots=[].slice.call(tour.querySelectorAll('.tour-dots i')), tbar=tour.querySelector('.tour-bar i');
-    var MAP={edit:['s-bold'],tabs:['s-side','s-tab'],outline:['s-side','s-outline'],find:['s-find'],theme:['s-flip']};
-    var TS=STATES.concat(['s-outline','s-flip']), tIdx=-1, tT=[], wide=matchMedia('(min-width:861px)');
+    var tIdx=-1, wide=matchMedia('(min-width:861px)');
     function tBar(){ if(tIdx<0||!tbar) return; var h=steps[tIdx].querySelector('h3'); tbar.style.transform='translateY('+(h.offsetTop+(h.offsetHeight-30)/2)+'px)'; }
     function tGo(i){
       if(i===tIdx) return;
-      var dir=tIdx<0?0:(i>tIdx?1:-1); tIdx=i; tT.forEach(clearTimeout); tT=[];
+      tIdx=i;
       steps.forEach(function(st,j){ st.classList.toggle('on',j===i); if(j===i) st.setAttribute('aria-current','step'); else st.removeAttribute('aria-current'); });
       tdots.forEach(function(d,j){ d.classList.toggle('on',j===i); });
       tBar();
-      TS.forEach(function(c){ tm.classList.remove(c); }); tm.querySelectorAll('.w.sel').forEach(function(w){ w.classList.remove('fx'); });
-      var k=steps[i].dataset.s; MAP[k].forEach(function(c){ tm.classList.add(c); });
-      if(k==='edit') tT.push(setTimeout(function(){ tm.querySelectorAll('.w.sel').forEach(function(w){ w.classList.add('fx'); }); },500));
-      if(k==='find') tT.push(setTimeout(function(){ tm.classList.add('s-replace'); },900));
-      if(dir&&!still&&tm.animate){
-        var page=tm.querySelector('.page');
-        page.getAnimations().forEach(function(a){a.cancel();});
-        page.animate([{opacity:.55,transform:'translateY('+(dir*8)+'px)'},{opacity:1,transform:'none'}],{duration:240,easing:EASE_OUT});
-      }
+      preview(tm,steps[i].dataset.s);
     }
     steps.forEach(function(st,i){
       st.tabIndex=0; st.setAttribute('role','button');
@@ -1280,6 +1120,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
       st.addEventListener('keydown',function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); tGo(i); } });
     });
     tGo(0);
+    document.addEventListener('vellora:theme',function(){ if(steps[tIdx].dataset.s==='theme') preview(tm,'theme'); });
     /* 桌面：离视口中线最近的那一段即当前项。用滚动 + rAF 直接量，不依赖 IntersectionObserver 的 rootMargin
        （上下 -50% 会把观察带压成 0 高，一项都不触发）；快速滚动一帧只落一次 */
     var tRaf=0;
@@ -1298,7 +1139,7 @@ Search for Markdown to highlight every match, and replace in one step.</div>
   }
 
   /* ---------- 8. Hero：标题逐字由模糊变清晰（只播一次），下载按钮轻微吸附 ---------- */
-  var h1=document.querySelector('.hero h1');
+  var h1=document.querySelector('.hero > h1');
   function splitH1(anim){
     if(!h1) return;
     var txt=h1.textContent, parts=lang()==='en'?txt.split(/(\s+)/):Array.from(txt), n=0;
@@ -1390,161 +1231,5 @@ Search for Markdown to highlight every match, and replace in one step.</div>
 })();
 </script>
 <script src="downloads.js"></script>
-<script>
-/* Hero：按实录视频还原的 Vellora 窗口（1120×720 逻辑像素，等比缩放到页面宽度）。
-   图标取自软件源码的描边路径。F6 或「文档 / 源码」切换：分段滑块平移，内容每一块从另一视图里
-   对应的位置滑到新位置并交叉淡入（220ms，只动 transform / opacity），中途再切从当前画面反向。
-   自动演示：先显示源码，进入视口约 1 秒后切到文档，只播一次。 */
-(function(){
-  var root=document.documentElement, win=document.getElementById('vwin'), st=document.getElementById('vstage');
-  if(!win||!st) return;
-  var still=matchMedia('(prefers-reduced-motion: reduce)').matches, canAnim=!!st.animate;
-  var src=!still, auto=!still, autoT=0, DUR=220, EASE='cubic-bezier(.22,1,.36,1)', scale=1, tasks=null, lastLang='';
-  function svg(body,v){ return '<svg viewBox="0 0 '+(v||20)+' '+(v||20)+'">'+body+'</svg>'; }
-  var I={
-    open:"<path d='M2.5 6V4.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V8M3.5 16.5h12l2-8h-12l-2 8-1-10'/>",
-    save:"<path d='M5 3.5h8.5l3 3v8.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5Z'/><path d='M7 3.5v4h5.5v-4M7 16.5v-5h6v5'/>",
-    find:"<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>",
-    side:"<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>",
-    gear:"<circle cx='10' cy='10' r='2.5'/><path d='M8.31 2.69h3.38l-.05 1.95 2.18 1.26 1.67-1.01 1.68 2.92-1.71.93v2.52l1.71.93-1.68 2.92-1.67-1.01-2.18 1.26.05 1.95H8.31l.05-1.95-2.18-1.26-1.67 1.01-1.68-2.92 1.71-.93V8.74l-1.71-.93 1.68-2.92 1.67 1.01 2.18-1.26Z'/>",
-    close:"<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>",
-    tabx:"<path d='M6 6l8 8M14 6l-8 8'/>",
-    list:"<path d='M5.5 8l4.5 4.5L14.5 8'/>",
-    newdir:"<path d='M2.5 5.5a1 1 0 0 1 1-1h4l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z'/><path d='M10 9v5M7.5 11.5h5'/>",
-    fold:"<path d='M6 8l4-4 4 4M6 16l4-4 4 4'/>",
-    chev:"<path d='M5.5 7.5l4.5 5 4.5-5z'/>",
-    dir:"<path d='M2.5 15V5.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V9'/><path d='M2.5 15.5 5 9.5h13l-2.5 6Z'/>",
-    file:"<path d='M5.5 2.5h6l4 4v10a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1Z'/><path d='M11.5 2.5v4h4'/>"
-  };
-  var T={
-    zh:{open:'打开',file:'欢迎使用',kind:'Markdown 文档',doc:'文档',src:'源码',save:'保存',files:'文件',outline:'大纲',folders:'文件夹',
-      tree:[['文稿',['第三章','读书笔记','欢迎使用']],['博客',['草稿箱','年终总结']]],sel:'欢迎使用',
-      h1:'欢迎使用 Vellora',p:'打开就是排版好的文档。想改哪里，直接点进去改，不用在源码和预览之间来回切。',h2:'写作清单',
-      t:[[1,'整理读书笔记'],[1,'给第三章补一张表格'],[0,'周五前交初稿']],q:'文章不是写出来的，是改出来的。',
-      h2b:'常用快捷键',th:['操作','快捷键'],rows:[['切换源码模式','F6'],['搜索','Ctrl+F'],['下一个标签','Ctrl+Tab'],['侧栏','Ctrl+\\'],['设置','Ctrl+,']],
-      h2c:'代码块',code:'def greet(name):\n    return f"你好，{name}"',h2d:'下一步',p2:'把常用的几个文件夹都加到侧边栏，用标签页同时开着要对照的文档。',view:'视图'},
-    en:{open:'Open',file:'Welcome',kind:'Markdown document',doc:'Doc',src:'Source',save:'Save',files:'Files',outline:'Outline',folders:'Folders',
-      tree:[['Writing',['Chapter three','Reading notes','Welcome']],['Blog',['Drafts','Year in review']]],sel:'Welcome',
-      h1:'Welcome to Vellora',p:'Documents open fully rendered. To change something, click and type, right where you read it. No switching between source and preview.',h2:'Writing checklist',
-      t:[[1,'Tidy up reading notes'],[1,'Add a table to chapter three'],[0,'Send the first draft by Friday']],q:'Good writing is mostly rewriting.',
-      h2b:'Shortcuts',th:['Action','Shortcut'],rows:[['Toggle source mode','F6'],['Find','Ctrl+F'],['Next tab','Ctrl+Tab'],['Sidebar','Ctrl+\\'],['Settings','Ctrl+,']],
-      h2c:'Code block',code:'def greet(name):\n    return f"Hello, {name}"',h2d:'Next',p2:'Add the folders you use most to the sidebar, and keep the documents you compare open side by side in tabs.',view:'View'}
-  };
-  function esc(x){ return String(x).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
-  function L(){ return root.lang==='en'?'en':'zh'; }
-  function build(){
-    var n=T[L()]; if(lastLang!==L()||!tasks){ tasks=n.t.map(function(t){ return !!t[0]; }); lastLang=L(); }
-    var h='';
-    h+='<div class="a-tb" aria-hidden="true"><span class="b a-open">'+svg(I.open)+esc(n.open)+'</span>'
-      +'<span class="a-name"><b>'+esc(n.file)+'.md</b><small>'+esc(n.kind)+'</small></span>'
-      +'<span class="b a-save">'+svg(I.save)+esc(n.save)+'</span><span class="b a-find">'+svg(I.find)+'</span><span class="b a-side">'+svg(I.side)+'</span><span class="b a-gear">'+svg(I.gear)+'</span></div>';
-    h+='<div class="a-seg" role="group" aria-label="'+esc(n.view)+'"><i></i><button type="button" data-m="doc">'+esc(n.doc)+'</button><button type="button" data-m="src">'+esc(n.src)+'</button></div>';
-    h+='<div class="a-sb" aria-hidden="true"><div class="a-sbh"><span class="on">'+esc(n.files)+'</span><span>'+esc(n.outline)+'</span></div><span class="a-sbx">'+svg(I.close)+'</span>'
-      +'<div class="a-fh"><em>'+esc(n.folders)+'</em>'+svg(I.newdir)+svg(I.fold)+'</div><ul class="a-tree">';
-    n.tree.forEach(function(d,k){
-      if(k) h+='<li class="gap"></li>';
-      h+='<li class="dir"><span class="ch">'+svg(I.chev)+'</span><span class="ic">'+svg(I.dir)+'</span>'+esc(d[0])+'</li>';
-      d[1].forEach(function(f){ h+='<li class="f'+(f===n.sel?' on':'')+'"><span class="ic">'+svg(I.file)+'</span><span>'+esc(f)+'<span class="x">.md</span></span></li>'; });
-    });
-    h+='</ul></div>';
-    h+='<div class="a-tabs" aria-hidden="true"><span class="a-tab">'+esc(n.file)+'.md'+svg(I.tabx)+'</span><span class="a-list">'+svg(I.list)+'</span></div>';
-    var d='<div class="ly a-doc">', s='<div class="ly a-src">';
-    d+='<div class="bk h1" data-k="h1">'+esc(n.h1)+'</div><div class="bk p" data-k="p">'+esc(n.p)+'</div><div class="bk h2" data-k="h2">'+esc(n.h2)+'</div>';
-    s+='<div class="bk" data-k="h1"># '+esc(n.h1)+'</div><div class="bk" data-k="p">'+esc(n.p)+'</div><div class="bk" data-k="h2">## '+esc(n.h2)+'</div>';
-    n.t.forEach(function(t,i){
-      d+='<div class="bk t" data-k="t'+i+'"><span class="cb" role="checkbox" tabindex="-1" aria-checked="'+tasks[i]+'" data-i="'+i+'" aria-label="'+esc(t[1])+'"></span>'+esc(t[1])+'</div>';
-      s+='<div class="bk'+(i<n.t.length-1?' tt':'')+'" data-k="t'+i+'">- ['+(tasks[i]?'x':' ')+'] '+esc(t[1])+'</div>';
-    });
-    d+='<div class="bk q" data-k="q">'+esc(n.q)+'</div><div class="bk h2 n2" data-k="h2b">'+esc(n.h2b)+'</div>';
-    s+='<div class="bk" data-k="q">&gt; '+esc(n.q)+'</div><div class="bk" data-k="h2b">## '+esc(n.h2b)+'</div>';
-    d+='<table class="bk" data-k="tb"><tr><th>'+esc(n.th[0])+'</th><th>'+esc(n.th[1])+'</th></tr>'+n.rows.map(function(r){ return '<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td></tr>'; }).join('')+'</table>';
-    s+='<div class="bk" data-k="tb">| '+esc(n.th[0])+' | '+esc(n.th[1])+' |\n|---|---|\n'+n.rows.map(function(r){ return '| '+esc(r[0])+' | '+esc(r[1])+' |'; }).join('\n')+'</div>';
-    d+='<div class="bk h2" data-k="h2c">'+esc(n.h2c)+'</div><div class="bk code" data-k="code">'+esc(n.code)+'</div><div class="bk h2" data-k="h2d">'+esc(n.h2d)+'</div><div class="bk p2" data-k="p2">'+esc(n.p2)+'</div></div>';
-    s+='<div class="bk" data-k="h2c">## '+esc(n.h2c)+'</div><div class="bk" data-k="code">```python\n'+esc(n.code)+'\n```</div><div class="bk" data-k="h2d">## '+esc(n.h2d)+'</div><div class="bk" data-k="p2">'+esc(n.p2)+'</div></div>';
-    h+='<div class="a-page" id="a-page" aria-label="'+(L()==='en'?'Document':'文档')+'">'+d+s+'<span class="a-sc"></span></div>';
-    st.innerHTML=h; fit(); show();
-  }
-  function page(){ return st.querySelector('.a-page'); }
-  function layers(){ return {doc:st.querySelector('.a-doc'),src:st.querySelector('.a-src')}; }
-  /* 1120×720 的窗口整体缩放到页面宽度 */
-  function fit(){
-    var compact=win.clientWidth<780;
-    scale=compact?1:win.clientWidth/1120;
-    st.style.transform='scale('+scale+')';
-    win.style.height=(compact?390:720*scale)+'px';
-  }
-  function seg(){
-    var g=st.querySelector('.a-seg'); g.classList.toggle('src',src);
-    g.querySelectorAll('button').forEach(function(b){ b.setAttribute('aria-pressed',(b.dataset.m==='src')===src?'true':'false'); });
-  }
-  function show(){
-    var l=layers(); page().getAnimations({subtree:true}).forEach(function(a){ a.cancel(); });
-    (src?l.src:l.doc).classList.remove('off'); (src?l.doc:l.src).classList.add('off'); seg();
-    l.doc.querySelectorAll('.cb').forEach(function(c){ c.tabIndex=src?-1:0; });
-  }
-  function set(toSrc,animate){
-    if(toSrc===src) return;
-    if(!animate||still||!canAnim){ src=toSrc; show(); return; }
-    if(win.clientWidth<780){
-      src=toSrc; show();
-      page().animate([{opacity:.5},{opacity:1}],{duration:160});
-      return;
-    }
-    var l=layers(), from=toSrc?l.doc:l.src, to=toSrc?l.src:l.doc, first={}, pg=page();
-    [].forEach.call(pg.querySelectorAll('.bk'),function(b){
-      var lay=b.parentNode, vis=lay.classList.contains('off')?0:+getComputedStyle(lay).opacity;
-      first[(lay===l.doc?'d':'s')+b.dataset.k]={r:b.getBoundingClientRect(),o:+getComputedStyle(b).opacity*vis};
-    });
-    pg.getAnimations({subtree:true}).forEach(function(a){ a.cancel(); });
-    src=toSrc; from.classList.remove('off'); to.classList.remove('off'); seg();
-    var fk=from===l.doc?'d':'s', tk=to===l.doc?'d':'s', k1=1/scale;
-    [].forEach.call(to.querySelectorAll('.bk'),function(b){
-      var k=b.dataset.k, a=first[fk+k], me=first[tk+k], r=b.getBoundingClientRect(), dx=0, dy=0, o0=me?me.o:0;
-      if(me&&me.o>.02){ dx=me.r.left-r.left; dy=me.r.top-r.top; } else if(a){ dx=(a.r.left-r.left)*.35; dy=a.r.top-r.top; }
-      b.animate([{opacity:o0,transform:'translate('+dx*k1+'px,'+dy*k1+'px)'},{opacity:1,transform:'none'}],{duration:DUR,easing:EASE});
-    });
-    [].forEach.call(from.querySelectorAll('.bk'),function(b){
-      var k=b.dataset.k, me=first[fk+k], t=to.querySelector('[data-k="'+k+'"]'), r=b.getBoundingClientRect(), tr=t?t.getBoundingClientRect():r;
-      var o0=me?me.o:1, dx0=me?me.r.left-r.left:0, dy0=me?me.r.top-r.top:0;
-      b.animate([{opacity:o0,transform:'translate('+dx0*k1+'px,'+dy0*k1+'px)'},{opacity:0,transform:'translate('+(tr.left-r.left)*.35*k1+'px,'+(tr.top-r.top)*k1+'px)'}],{duration:DUR*.7,easing:EASE,fill:'forwards'});
-    });
-    var mine=pg.getAnimations({subtree:true});
-    Promise.all(mine.map(function(a){ return a.finished; })).then(function(){ show(); },function(){});
-  }
-  function stopAuto(){ auto=false; clearTimeout(autoT); }
-  st.addEventListener('pointerdown',stopAuto);
-  st.addEventListener('focusin',stopAuto);
-  var again=document.createElement('button');
-  again.className='btn soft sm'; again.dataset.zh='重播模式切换'; again.dataset.en='Replay view switch';
-  again.textContent=again.dataset[L()]; win.after(again);
-  again.onclick=function(){
-    stopAuto(); set(true,false);
-    autoT=setTimeout(function(){set(false,true);},800);
-  };
-  st.addEventListener('click',function(e){
-    var b=e.target.closest('.a-seg button'); if(b){ stopAuto(); set(b.dataset.m==='src',true); return; }
-    var cb=e.target.closest('.cb'); if(!cb||src) return; stopAuto();
-    var i=+cb.dataset.i, on=!tasks[i]; tasks[i]=on; cb.setAttribute('aria-checked',on);
-    if(!still&&cb.animate) cb.animate([{scale:'.82'},{scale:'1.18'},{scale:'1'}],{duration:260});
-    var line=st.querySelector('.a-src [data-k="t'+i+'"]'); line.textContent=line.textContent.replace(/^- \[[ x]\]/,'- ['+(on?'x':' ')+']');
-  });
-  st.addEventListener('keydown',function(e){ if((e.key===' '||e.key==='Enter')&&e.target.classList.contains('cb')){ e.preventDefault(); e.target.click(); } });
-  addEventListener('keydown',function(e){
-    if(e.key!=='F6'||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey) return;
-    var r=win.getBoundingClientRect(); if(r.bottom<0||r.top>innerHeight) return;
-    e.preventDefault(); stopAuto(); set(!src,true);
-  });
-  build();
-  if(auto){
-    var io=new IntersectionObserver(function(es){ es.forEach(function(e){
-      if(e.isIntersecting&&e.intersectionRatio>=.5){ if(auto&&!autoT) autoT=setTimeout(function(){ if(auto){ auto=false; set(false,true); } },1000); }
-      else if(!e.isIntersecting&&auto&&autoT){ stopAuto(); set(false,false); }
-    }); },{threshold:[0,.5]});
-    io.observe(win);
-  }
-  document.addEventListener('vellora:lang',function(){ build(); });
-  addEventListener('resize',fit);
-})();
-</script>
 </body>
 </html>
