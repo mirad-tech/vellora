@@ -16,7 +16,7 @@
 #download time{display:block;color:var(--muted);font-size:13px;margin-top:8px}
 @media(prefers-reduced-motion:no-preference){
   .js header{animation:nav-in .3s ease-out}
-  .a-seg button:active,.demo-actions button:active,.asset-info button:active{scale:.96}
+  .app .aseg button:active,.demo-actions button:active,.asset-info button:active{scale:.96}
 }
 @keyframes nav-in{from{opacity:0;translate:0 -4px}to{opacity:1;translate:0 0}}
 .compact-nav summary{display:grid;place-items:center;cursor:pointer;width:40px;height:40px;list-style:none}
@@ -57,27 +57,3 @@ body:has(dialog.zoom[open]){overflow:hidden}
 .app .release-notes .acts{flex-wrap:wrap}
 html.theme-fade,html.theme-fade body,html.theme-fade header,html.theme-fade .card{transition:background-color .22s,color .22s}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto!important}}
-@media(max-width:660px){
-  .app .tb:has(.ttl){height:86px;align-items:flex-end;padding-bottom:4px}
-  .app .tb.hidden{margin-top:-86px}
-  .app .tb .ttl{display:flex;position:absolute;top:0;left:4px;right:10px;height:38px}
-  .app .tb .mid{left:46px;transform:none}
-  .app .tb .right{gap:0}
-  .app .tb .right .tbtn{width:28px;min-width:28px;padding:0 5px}
-  .app .tb .aseg button{padding:0 6px;min-width:0}
-}
-@media(max-width:827px){
-  #vstage{width:100%;height:100%}
-  #vstage .a-sb,#vstage .a-tb .b,#vstage .a-tabs,#vstage .a-sc{display:none}
-  #vstage .a-name{left:12px;max-width:calc(100% - 164px);overflow:hidden;white-space:nowrap}
-  #vstage .a-seg{left:auto;right:6px;top:4px;width:144px;height:44px;border-radius:22px}
-  #vstage .a-seg button{height:44px}
-  #vstage .a-seg i{width:70px;height:40px;border-radius:20px}
-  #vstage .a-seg.src i{transform:translateX(70px)}
-  #vstage .a-page{left:0;top:52px;overflow:auto}
-  #vstage .ly{left:16px;right:16px;overflow-wrap:anywhere}
-  #vstage .ly.off{display:none}
-  #vstage .bk{max-width:100%}
-  #vstage .cb{position:relative}
-  #vstage .cb::before{content:"";position:absolute;inset:-7px}
-}
