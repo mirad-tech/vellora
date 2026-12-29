@@ -26,6 +26,9 @@ class ReleasePolicy(unittest.TestCase):
         labels=re.findall(r'class="[^"]*\bver\b[^"]*">([^<]*)<',site)
         self.assertTrue(labels)
         self.assertEqual(set(labels),{v})
+        docs=(R/'site/docs.html').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'<meta name="vellora-version" content="([^"]*)"',docs),[v])
+        self.assertEqual(re.findall(r'<span class="upd"><span [^>]*>适用版本</span>\s*(\d+\.\d+\.\d+)\b',docs),[v])
     def test_all_release_labels_agree(self):
         for f, needle in [('qt-app/vellora.pro','VERSION = 0.6.2'),('qt-app/src/main.cpp','setApplicationVersion(QStringLiteral("0.6.2"))'),('installer/package-qt.ps1',"$Version = '0.6.2'")]:
             self.assertIn(needle,(R/f).read_text(encoding='utf-8'))

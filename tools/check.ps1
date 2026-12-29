@@ -54,6 +54,9 @@ if (!$SkipRustChecks) {
   # Every interface string has its English translation (qt-app/translations).
   & $python.Source (Join-Path $repoRoot 'tools\check_translations.py')
   if ($LASTEXITCODE -ne 0) { throw "English translation check failed: $LASTEXITCODE" }
+  # Qt regression suite lists stay aligned across build scripts and CI shards.
+  & $python.Source (Join-Path $repoRoot 'tools\check_ci_suites.py')
+  if ($LASTEXITCODE -ne 0) { throw "CI suite alignment check failed: $LASTEXITCODE" }
 }
 
 if ($Full) {

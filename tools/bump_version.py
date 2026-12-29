@@ -5,9 +5,10 @@
 
 Reads the current version from Cargo.toml and rewrites every release label
 (Cargo, qmake, main.cpp, the Windows packaging script, the NSIS installer,
-the release-policy test, the build READMEs and the website). The version
-being replaced is added to the installer's upgrade allowlist, so 0.2.13
-users can upgrade to 0.2.14 in place.
+the release-policy test, the build READMEs and site/index.html). site/docs.html
+is intentionally left for manual review so historical feature demos keep their
+original version tags. The version being replaced is added to the installer's
+upgrade allowlist, so 0.2.13 users can upgrade to 0.2.14 in place.
 
 The files are rewritten byte for byte apart from the version: line endings
 and any stray non-UTF-8 bytes are kept. installer/tests/test_release_policy.py
@@ -108,7 +109,9 @@ def main():
         sys.exit(f'site/index.html: no {old} found')
     write('site/index.html', site)
 
-    print(f'{old} -> {new}. Run: python3 installer/tests/test_release_policy.py')
+    print(f'{old} -> {new}.')
+    print(f'Review site/docs.html for {new} and update its <meta name="vellora-version"> and "适用版本" label (keep historical demo tags).')
+    print('Then run: python3 installer/tests/test_release_policy.py')
 
 
 if __name__ == '__main__':
