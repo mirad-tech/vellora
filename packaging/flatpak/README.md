@@ -18,4 +18,4 @@ python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources
 
 `flatpak-cargo-generator.py` 来自 flatpak/flatpak-builder-tools。
 
-提交到 Flathub 时，把源码从 `type: dir` 换成带 `tag` 和 `commit` 的 `type: git`，并把 `cargo-sources.json` 一起放进 flathub 的仓库。发新版时在 `installer/linux/io.github.mirad_tech.Vellora.metainfo.xml` 的 `<releases>` 里加一行。
+Vellora 不上架 Flathub；发布页提供由 CI 编出的 x86_64 离线包（`.flatpak`），安装时需要 Flathub 上的 KDE 运行时。发新版时在 `installer/linux/io.github.mirad_tech.Vellora.metainfo.xml` 的 `<releases>` 里加一行。
