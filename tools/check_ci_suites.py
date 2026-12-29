@@ -136,8 +136,11 @@ def check_texts(
     problems.append(f"ci.yml build-windows: expected 1 VELLORA_QT_SUITES expression, found {len(exprs)}")
   else:
     event_name, yes_val, no_val = exprs[0]
-    if "github.event_name == 'workflow_dispatch' && matrix.full_suites || matrix.pr_suites" not in test_win:
-      problems.append("ci.yml test-windows: expected workflow_dispatch/pr_suites selection expression not found")
+    win_run_envs = re.findall(r"^\s*VELLORA_QT_SUITES:\s*(.+?)\s*$", test_win, re.M)
+    if win_run_envs != ["${{ github.event_name == 'workflow_dispatch' && matrix.full_suites || matrix.pr_suites }}"]:
+      problems.append(f"ci.yml test-windows: unexpected VELLORA_QT_SUITES env: {win_run_envs!r}")
+    if "./qt-app/build.ps1 -Test -RunOnly" not in test_win:
+      problems.append("ci.yml test-windows: expected `./qt-app/build.ps1 -Test -RunOnly`")
 
     for trigger, key in [("pull_request", "pr_suites"), ("workflow_dispatch", "full_suites")]:
       # In GitHub Actions expressions, `cond && '' || fallback` evaluates to
@@ -187,6 +190,21 @@ def check_texts(
       problems.append("ci.yml build-linux: expected `./qt-app/build.sh --test --build-only`")
     if "VELLORA_QT_SUITES:" in build_linux:
       problems.append("ci.yml build-linux: unexpected VELLORA_QT_SUITES filter")
+    build_linux_inc = re.search(r"^\s+include:\n(.*?)\n    steps:\n", build_linux, re.M | re.S)
+    build_linux_arches = set(re.findall(r"^\s*arch:\s*(\S+)", build_linux_inc.group(1), re.M)) if build_linux_inc else set()
+    required_arches = {"x86_64", "aarch64"}
+    missing_build_arches = sorted(required_arches - build_linux_arches)
+    if missing_build_arches:
+      problems.append(f"ci.yml build-linux: missing architectures: {', '.join(missing_build_arches)}")
+    expected_test_arches = required_arches | build_linux_arches
+    missing_test_arches = sorted(expected_test_arches - set(linux_shards))
+    if missing_test_arches:
+      problems.append(f"ci.yml test-linux: missing architectures: {', '.join(missing_test_arches)}")
+    linux_run_envs = re.findall(r"^\s*VELLORA_QT_SUITES:\s*(.+?)\s*$", test_linux, re.M)
+    if len(linux_run_envs) != 1 or not re.fullmatch(r"\$\{\{\s*matrix\.suites\s*\}\}", linux_run_envs[0]):
+      problems.append(f"ci.yml test-linux: expected single `VELLORA_QT_SUITES: ${{{{ matrix.suites }}}}`, found {linux_run_envs!r}")
+    if "./qt-app/build.sh --test --run-only" not in test_linux:
+      problems.append("ci.yml test-linux: expected `./qt-app/build.sh --test --run-only`")
     for arch, req_list in sorted(linux_shards.items()):
       req_dups = duplicates(req_list)
       if req_dups:
