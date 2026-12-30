@@ -116,8 +116,24 @@ class WikilinkRegressions : public QObject {
     action();
     // An open runs in the background and its error dialog comes when it is
     // done: keep answering until the window is idle, or that dialog waits forever.
-    if (auto* window = qobject_cast<MainWindow*>(&host))
-      QTest::qWaitFor([window] { return !window->isAsyncBusy(); }, 10000);
+    if (auto* window = qobject_cast<MainWindow*>(&host)) {
+      if (!QTest::qWaitFor([window] { return !window->isAsyncBusy(); }, 10000)) {
+        // Still busy: its dialog may come after this helper and its timer are
+        // gone. Fail now, and leave a guard on the window that closes any later
+        // dialog with its last button, so the run cannot wait on it forever.
+        seen << QStringLiteral("[timeout: window still busy after 10 s]");
+        QTest::qFail("window still busy after 10 s", __FILE__, __LINE__);
+        auto* guard = new QTimer(window);
+        guard->setInterval(20);
+        QObject::connect(guard, &QTimer::timeout, window, [window] {
+          for (ModalDialog* dialog : window->findChildren<ModalDialog*>()) {
+            const QList<QPushButton*> buttons = dialog->findChildren<QPushButton*>();
+            if (dialog->isVisible() && !buttons.isEmpty()) buttons.last()->click();
+          }
+        });
+        guard->start();
+      }
+    }
     QTest::qWait(60);
     return seen;
   }
