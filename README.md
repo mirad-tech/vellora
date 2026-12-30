@@ -6,13 +6,17 @@
 
 <p align="center"><b>打开就是成稿，看到哪改到哪</b></p>
 
-<p align="center">开源的原生 Markdown 编辑器 · Windows · Linux · macOS（预览）</p>
+<p align="center">
+  开源的原生 Markdown 编辑器 · Windows · Linux · macOS（预览）<br>
+  A native, open-source Markdown editor. Edit formatted text offline or press F6 to see the source.
+</p>
 
 <p align="center">
+  <a href="https://github.com/mirad-tech/vellora/releases/latest"><b>下载最新版</b></a> ·
+  <a href="https://mirad-tech.github.io/vellora/docs.html?lang=zh">在线体验</a> ·
   <a href="https://mirad-tech.github.io/vellora/">官网</a> ·
-  <a href="https://github.com/mirad-tech/vellora/releases/latest">下载</a> ·
   <a href="https://github.com/mirad-tech/vellora/issues">反馈问题</a> ·
-  简体中文 · <a href="README.en.md">English</a>
+  <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
@@ -24,10 +28,12 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-zh.jpg">
-    <img src="site/assets/shot-light-zh.jpg" alt="Vellora 界面：左侧文件树，右侧是排版好的文档" width="840">
-  </picture>
+  <a href="https://mirad-tech.github.io/vellora/docs.html?lang=zh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-zh.jpg">
+      <img src="site/assets/shot-light-zh.jpg" alt="打开 Vellora 交互演示：左侧文件树，右侧是排版好的文档" width="840">
+    </picture>
+  </a>
 </p>
 
 Vellora 打开 Markdown 就是排好版的文档，直接在上面改，按 `F6` 看源码。界面用 C++ / Qt 6，内核用 Rust，启动快、占用小，默认不联网。
@@ -50,6 +56,7 @@ Vellora 打开 Markdown 就是排好版的文档，直接在上面改，按 `F6`
 | --- | --- |
 | Windows 10 / 11 x64 | `Vellora-Setup-版本号.exe` 安装版，或 `portable-x64.zip` 便携版 |
 | Linux x86_64 / ARM64 | `x86_64.AppImage` / `aarch64.AppImage` |
+| Linux x86_64（Flatpak） | `x86_64.flatpak`，安装时需要 Flathub 提供的 KDE 运行时 |
 | macOS（Apple 芯片 / Intel） | `macos.dmg`（预览版） |
 
 <details>
