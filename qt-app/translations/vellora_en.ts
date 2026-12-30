@@ -1851,6 +1851,86 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Export…</translation>
     </message>
     <message>
+        <source>HTML · %1 · %2</source>
+        <translation>HTML · %1 · %2</translation>
+    </message>
+    <message>
+        <source>PDF · %1 · 页边距 %2 mm · %3</source>
+        <translation>PDF · %1 · %2 mm margin · %3</translation>
+    </message>
+    <message>
+        <source>PNG %1 · %2 × %3 px（超出高度上限将截断底部）</source>
+        <translation>PNG %1 · %2 × %3 px (trimmed at height limit)</translation>
+    </message>
+    <message>
+        <source>PNG %1 · 宽度 %2 px</source>
+        <translation>PNG %1 · width %2 px</translation>
+    </message>
+    <message>
+        <source>PNG %1 · 约 %2 × %3 px</source>
+        <translation>PNG %1 · ~%2 × %3 px</translation>
+    </message>
+    <message>
+        <source>仅预览前 %1 页，导出包含全部 %2 页</source>
+        <translation>Previewing first %1 pages; export includes all %2 pages</translation>
+    </message>
+    <message>
+        <source>仅预览前段内容，导出包含全文</source>
+        <translation>Previewing opening section; export includes the full document</translation>
+    </message>
+    <message>
+        <source>内嵌本地图片</source>
+        <translation>Embedded local images</translation>
+    </message>
+    <message>
+        <source>导出位置</source>
+        <translation>Save to</translation>
+    </message>
+    <message>
+        <source>打印保持深色</source>
+        <translation>Prints dark</translation>
+    </message>
+    <message>
+        <source>打印切换浅色</source>
+        <translation>Prints light</translation>
+    </message>
+    <message>
+        <source>浅色排版</source>
+        <translation>Light theme</translation>
+    </message>
+    <message>
+        <source>相对路径图片</source>
+        <translation>Relative image paths</translation>
+    </message>
+    <message>
+        <source>第 %1 / %2 页</source>
+        <translation>Page %1 of %2</translation>
+    </message>
+    <message>
+        <source>第 %1 页</source>
+        <translation>Page %1</translation>
+    </message>
+    <message>
+        <source>约 %1 页</source>
+        <translation>~%1 pages</translation>
+    </message>
+    <message>
+        <source>至少 %1 页</source>
+        <translation>%1+ pages</translation>
+    </message>
+    <message>
+        <source>记住为默认导出设置</source>
+        <translation>Remember as default export settings</translation>
+    </message>
+    <message>
+        <source>请选择有效的导出文件路径。</source>
+        <translation>Choose a valid destination file path.</translation>
+    </message>
+    <message>
+        <source>预览仅展示顶部区域，导出包含全文</source>
+        <translation>Preview shows the top section; export includes the full document</translation>
+    </message>
+    <message>
         <source>导出为 PDF…</source>
         <translation>Export as PDF…</translation>
     </message>

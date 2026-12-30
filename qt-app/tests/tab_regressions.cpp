@@ -1787,35 +1787,54 @@ class TabRegressions : public QObject {
     QVERIFY(srcLabels.contains(ui::tr("导出…")));
     QVERIFY(!srcLabels.contains(ui::tr("导出为 HTML…")));
 
-    // 3. Export dialog switches formats and returns chosen format + options.
+    // 3. Export dialog renders live preview, switches formats, updates target extension and options.
     exporting::Options defaults;
     QString pdfConfirmText;
-    QTimer::singleShot(40, this, [&] {
+    QString pdfMetaText;
+    QString pdfTargetText;
+    QSize dialogSize;
+    QTimer::singleShot(80, this, [&] {
       for (QWidget* top : QApplication::topLevelWidgets()) {
         auto* dlg = qobject_cast<QDialog*>(top);
         if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
+        dialogSize = dlg->size();
         auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
         auto* paper = dlg->findChild<QComboBox*>(QStringLiteral("exportPaperCombo"));
         auto* margin = dlg->findChild<QComboBox*>(QStringLiteral("exportMarginCombo"));
+        auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
+        auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+        auto* saveDefaults = dlg->findChild<QCheckBox*>(QStringLiteral("exportSaveDefaultsCheck"));
         auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
-        if (pdfBtn && paper && margin && confirm) {
+        if (pdfBtn && paper && margin && targetEdit && meta && saveDefaults && confirm) {
           pdfBtn->click();
-          pdfConfirmText = confirm->text();
           paper->setCurrentIndex(1);   // Letter
           margin->setCurrentIndex(2);  // Wide (25.4 mm)
-          confirm->click();
+          saveDefaults->setChecked(true);
+          QApplication::processEvents();
+          pdfConfirmText = confirm->text();
+          pdfTargetText = targetEdit->text();
+          QTimer::singleShot(60, dlg, [dlg, meta, confirm, &pdfMetaText] {
+            pdfMetaText = meta->text();
+            confirm->click();
+          });
         } else {
           dlg->reject();
         }
         return;
       }
     });
-    const auto chosen = exporting::chooseOptions(&w, defaults, exporting::Format::Html);
+    const auto chosen = exporting::chooseOptions(
+        &w, path, QStringLiteral("# Export Test\n\nBody paragraph.\n"), defaults, exporting::Format::Html);
     QVERIFY(chosen.has_value());
-    QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF…"));
+    QVERIFY(dialogSize.width() >= 780 && dialogSize.height() >= 520);
+    QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF"));
+    QVERIFY(pdfTargetText.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive));
+    QVERIFY(pdfMetaText.contains(QStringLiteral("Letter")));
     QCOMPARE(chosen->format, exporting::Format::Pdf);
     QCOMPARE(chosen->options.paper, exporting::Paper::Letter);
     QCOMPARE(chosen->options.marginMillimeters, 25.4);
+    QVERIFY(chosen->saveAsDefaults);
+    QVERIFY(chosen->targetPath.endsWith(QStringLiteral("export-entry.pdf"), Qt::CaseInsensitive));
   }
 };
 

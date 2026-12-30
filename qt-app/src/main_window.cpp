@@ -1533,12 +1533,43 @@ void MainWindow::openExportDialog() {
     std::optional<exporting::DialogResult> chosen;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
-      chosen = exporting::chooseOptions(this, currentExportOptions(), initial);
+      chosen = exporting::chooseOptions(this, path, draftMarkdown_, currentExportOptions(), initial);
     }
     restoreFocusAfterDialog();
     if (!chosen || session_ != expectedSession || documentPath_ != path || isBusy() || exportJob_) return;
     lastExportFormat_ = int(chosen->format);
-    exportDocument(lastExportFormat_, &chosen->options);
+    if (chosen->saveAsDefaults) {
+      app_settings::Preferences updated = preferences_;
+      updated.exportPaper = chosen->options.paper == exporting::Paper::Letter ? app_settings::ExportPaper::Letter
+                                                                              : app_settings::ExportPaper::A4;
+      updated.exportMargin = chosen->options.marginMillimeters < 16.0 ? app_settings::ExportMargin::Narrow
+          : chosen->options.marginMillimeters > 22.5                  ? app_settings::ExportMargin::Wide
+                                                                      : app_settings::ExportMargin::Standard;
+      updated.exportEmbedImages = chosen->options.embedImages;
+      updated.exportPrintLight = chosen->options.printLight;
+      updated.pngScale = chosen->options.pngScale < 1.5 ? app_settings::PngScale::One
+          : chosen->options.pngScale > 2.5              ? app_settings::PngScale::Three
+                                                        : app_settings::PngScale::Two;
+      setPreferences(updated);
+    }
+    if (chosen->targetPath.isEmpty()) {
+      exportDocument(lastExportFormat_, &chosen->options);
+      return;
+    }
+    const QString target = QFileInfo(chosen->targetPath).absoluteFilePath();
+    if (const QString refusal = exporting::targetRefusalFor(chosen->format, path, target); !refusal.isEmpty()) {
+      showError(refusal);
+      return;
+    }
+    const QString title = chosen->format == exporting::Format::Pdf ? ui::tr("导出为 PDF")
+        : chosen->format == exporting::Format::Png                 ? ui::tr("导出为 PNG")
+                                                                   : ui::tr("导出为 HTML");
+    if (QFileInfo::exists(target) &&
+        ask(title, ui::tr("“%1”已存在。要替换它吗？").arg(QFileInfo(target).fileName()), ui::tr("替换"),
+            ui::tr("取消")) != 2)
+      return;
+    if (session_ != expectedSession || documentPath_ != path) return;
+    exportTo(lastExportFormat_, target, &chosen->options);
   });
 }
 

@@ -53,11 +53,14 @@ QString targetRefusalFor(Format format, const QString& documentPath, const QStri
 struct DialogResult {
   Format format = Format::Html;
   Options options;
+  QString targetPath;
+  bool saveAsDefaults = false;
 };
 
 // Native export dialog triggered from the unified context-menu "导出…" action.
-// Lets the user pick HTML / PDF / PNG and adjust that format's export options.
-std::optional<DialogResult> chooseOptions(QWidget* parent, const Options& defaults,
+// Shows a live native preview alongside format options and destination path.
+std::optional<DialogResult> chooseOptions(QWidget* parent, const QString& documentPath,
+                                          const QString& markdown, const Options& defaults,
                                           Format initialFormat = Format::Html);
 
 class Job : public QObject {
