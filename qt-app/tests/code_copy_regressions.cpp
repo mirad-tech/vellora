@@ -231,8 +231,12 @@ class CodeCopyRegressions : public QObject {
     QVERIFY2(saved.ok, qPrintable(saved.error));
     QImage reloaded(pngPath);
     QVERIFY(!reloaded.isNull());
-    QVERIFY(reloaded.width() > dialog.lastPreview().image.width());
-    QVERIFY(reloaded.height() > dialog.lastPreview().image.height());
+    const QSizeF previewLogical = dialog.lastPreview().image.deviceIndependentSize();
+    QVERIFY(qAbs(previewLogical.width() - dialog.lastPreview().logicalSize.width()) <= 1.0);
+    QVERIFY(qAbs(previewLogical.height() - dialog.lastPreview().logicalSize.height()) <= 1.0);
+    QCOMPARE(reloaded.devicePixelRatio(), 1.0);
+    QVERIFY(reloaded.width() > dialog.lastPreview().logicalSize.width());
+    QVERIFY(reloaded.height() > dialog.lastPreview().logicalSize.height());
     QVERIFY(dialog.statusText().contains(QStringLiteral("PNG")));
 
     // Clipboard copy writes high-res image payload.
@@ -281,6 +285,51 @@ class CodeCopyRegressions : public QObject {
     QVERIFY2(selectionActions.contains(shareLabel), qPrintable(selectionActions.join(QStringLiteral(", "))));
     // Menu closed without clicking: still zero share-card dialog instances.
     QVERIFY(view.findChild<QDialog*>(QStringLiteral("shareCardDialog")) == nullptr);
+  }
+  void shareCardPreviewPreservesLogicalSizeAtHiDpi() {
+    const QString sample = QString::fromUtf8("高分屏逻辑尺寸回归验证\n第二行测试内容");
+    share_card::Options opt;
+    opt.tmpl = share_card::Template::WarmPaper;
+    opt.margin = 40;
+    opt.showSignature = true;
+    opt.signature = QStringLiteral("Vellora");
+
+    const auto preview1x = share_card::render(sample, opt, share_card::Quality::Preview, 1.0);
+    const auto preview2x = share_card::render(sample, opt, share_card::Quality::Preview, 2.0);
+    const auto highRes = share_card::render(sample, opt, share_card::Quality::HighRes, 2.0);
+    QVERIFY2(preview1x.isOk(), qPrintable(preview1x.error));
+    QVERIFY2(preview2x.isOk(), qPrintable(preview2x.error));
+    QVERIFY2(highRes.isOk(), qPrintable(highRes.error));
+
+    // 2x DPR preview renders 2x physical pixels while preserving the exact logical size.
+    QCOMPARE(preview2x.logicalSize, preview1x.logicalSize);
+    QCOMPARE(preview1x.appliedScale, 1.0);
+    QCOMPARE(preview2x.appliedScale, 2.0);
+    QCOMPARE(preview1x.image.devicePixelRatio(), 1.0);
+    QCOMPARE(preview2x.image.devicePixelRatio(), 2.0);
+    QCOMPARE(preview2x.image.width(), preview1x.image.width() * 2);
+    QCOMPARE(preview2x.image.height(), preview1x.image.height() * 2);
+    QCOMPARE(preview1x.image.deviceIndependentSize().toSize(), preview1x.logicalSize);
+    QCOMPARE(preview2x.image.deviceIndependentSize().toSize(), preview2x.logicalSize);
+
+    // HighRes export keeps DPR=1.0 so saved PNGs preserve full physical dimensions.
+    QCOMPARE(highRes.logicalSize, preview1x.logicalSize);
+    QCOMPARE(highRes.image.devicePixelRatio(), 1.0);
+    QCOMPARE(highRes.image.size(), preview2x.image.size());
+
+    // Dialog preview canvas sizes itself from device-independent logical dimensions, not physical pixels.
+    share_card::Dialog dialog(sample);
+    dialog.setTemplate(opt.tmpl);
+    dialog.setMargin(opt.margin);
+    dialog.setShowSignature(opt.showSignature);
+    dialog.setSignature(opt.signature);
+    QVERIFY(dialog.lastPreview().isOk());
+    const QSizeF dlgLogical = dialog.lastPreview().image.deviceIndependentSize();
+    QVERIFY(qAbs(dlgLogical.width() - dialog.lastPreview().logicalSize.width()) <= 1.0);
+    QVERIFY(qAbs(dlgLogical.height() - dialog.lastPreview().logicalSize.height()) <= 1.0);
+    auto* canvas = dialog.findChild<QWidget*>(QStringLiteral("shareCardPreviewCanvas"));
+    QVERIFY(canvas != nullptr);
+    QVERIFY(canvas->height() <= qMax(240, dialog.lastPreview().logicalSize.height() + 42));
   }
 };
 QTEST_MAIN(CodeCopyRegressions)

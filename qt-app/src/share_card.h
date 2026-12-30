@@ -10,6 +10,7 @@
 
 #include <memory>
 
+class QEvent;
 class QKeyEvent;
 class QResizeEvent;
 class QWidget;
@@ -90,9 +91,10 @@ QString templateName(Template tmpl);
 // character and line limits while flagging long-text advisories.
 PreparedText prepareText(const QString& raw);
 
-// Renders a share card at Preview (1x) or HighRes (2x) scale with strict
-// text, dimension and memory bounds.
-RenderResult render(const QString& text, const Options& options, Quality quality);
+// Renders a share card at Preview (1x * previewDpr) or HighRes (2x) scale with
+// strict text, dimension and memory bounds.
+RenderResult render(const QString& text, const Options& options, Quality quality,
+                    qreal previewDpr = 1.0);
 
 // Returns an empty string when `target` is a valid `.png` destination path,
 // or a user-facing reason why it is refused.
@@ -128,12 +130,14 @@ class Dialog final : public QDialog {
   SaveResult saveHighResPngTo(const QString& target);
 
  protected:
+  bool event(QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
  private:
   void buildUi();
   void applyTheme();
+  void syncPreviewDpr();
   void schedulePreviewUpdate(bool immediate = false);
   void refreshPreview();
   void updateNotice();

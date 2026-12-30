@@ -1,9 +1,11 @@
 #include <QtWidgets>
 #include <QtTest>
+#include <QCryptographicHash>
 #include <QPainter>
 #include <QImage>
 #include "bridge.h"
 #include "document_view.h"
+#include "image_transfer.h"
 #include "math_render.h"
 #include "test_helpers.h"
 
@@ -846,81 +848,45 @@ class SerializationRegressions : public QObject {
     }
   }
 
-  void imageTransferEmbedExtractRenderAndExport() {
+  void imageTransferExtractRenderAndExport() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     const QString root = temp.path();
     const QString notesDir = root + QStringLiteral("/notes");
     const QString docPath = notesDir + QStringLiteral("/doc.md");
     const QString greenPath = notesDir + QStringLiteral("/assets/green.png");
-    const QString fakePath = notesDir + QStringLiteral("/assets/fake.png");
-    const QString outsidePath = root + QStringLiteral("/secret.png");
 
     const QColor green(0x22, 0xaa, 0x44);
     QVERIFY(test_helpers::writeSolidPng(greenPath, 24, 24, green));
-    QVERIFY(test_helpers::writeBytes(fakePath, QByteArrayLiteral("definitely not a png")));
-    QVERIFY(test_helpers::writeSolidPng(outsidePath, 16, 16, QColor(0xcc, 0x33, 0x33)));
     const QByteArray originalPng = test_helpers::readBytes(greenPath);
     QVERIFY(!originalPng.isEmpty());
+    const QString expectedHash =
+        QString::fromLatin1(QCryptographicHash::hash(originalPng, QCryptographicHash::Sha256).toHex());
+    QCOMPARE(expectedHash.size(), 64);
+    const QString greenUri =
+        QStringLiteral("data:image/png;base64,") + QString::fromLatin1(originalPng.toBase64());
 
-    const QString md = QStringLiteral(
+    const QString embedded = QStringLiteral(
         "# Images\n\n"
-        "![green](assets/green.png \"Logo\")\n\n"
+        "![green](%1 \"Logo\")\n\n"
         "![ref1][r] and ![ref2][r]\n\n"
-        "<img src=\"assets/green.png\" width=\"24\" alt=\"html-green\" />\n\n"
-        "![bad](assets/fake.png)\n\n"
-        "![escape](../secret.png)\n\n"
+        "<img src=\"%1\" width=\"24\" alt=\"html-green\" />\n\n"
+        "![bad](data:image/png;base64,aGVsbG8gd29ybGQgbm90IGEgcG5n)\n\n"
+        "![svg](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)\n\n"
+        "![local](assets/green.png)\n\n"
         "![remote](https://example.com/pic.png)\n\n"
-        "Inline code `![code](assets/green.png)` and `<img src=\"assets/green.png\">`.\n\n"
+        "Inline code `![code](%1)` and `<img src=\"%1\">`.\n\n"
         "```markdown\n"
-        "![fenced](assets/green.png)\n"
-        "<img src=\"assets/green.png\" />\n"
+        "![fenced](%1)\n"
+        "<img src=\"%1\" />\n"
         "```\n\n"
-        "<!-- <img src=\"assets/green.png\" /> -->\n\n"
+        "<!-- <img src=\"%1\" /> -->\n\n"
         "Tail\n\n"
-        "[r]: assets/green.png \"RefLogo\"\n");
-    QVERIFY(test_helpers::writeBytes(docPath, md.toUtf8()));
+        "[r]: %1 \"RefLogo\"\n")
+                                 .arg(greenUri);
+    QVERIFY(test_helpers::writeBytes(docPath, embedded.toUtf8()));
 
-    // 1. Scan for embeddable images: excludes code & comments, classifies invalid/escape/remote.
-    const QJsonObject scan = bridge::scanImageTransfer(docPath, md, true);
-    QVERIFY2(scan.value("ok").toBool(), qPrintable(QJsonDocument(scan).toJson()));
-    const QJsonArray items = scan.value("items").toArray();
-    QCOMPARE(items.size(), 7);
-    QJsonArray selectableIds;
-    QHash<QString, QString> blockedReasons;
-    for (const auto& value : items) {
-      const QJsonObject item = value.toObject();
-      if (item.value("selectable").toBool()) {
-        QCOMPARE(item.value("width").toInt(), 24);
-        QCOMPARE(item.value("height").toInt(), 24);
-        QVERIFY(item.value("projectedRefBytes").toInteger() > item.value("currentRefBytes").toInteger());
-        selectableIds.append(item.value("id").toInt());
-      } else {
-        blockedReasons.insert(item.value("displaySource").toString(), item.value("reasonCode").toString());
-      }
-    }
-    QCOMPARE(selectableIds.size(), 4);
-    QCOMPARE(blockedReasons.value(QStringLiteral("assets/fake.png")), QStringLiteral("INVALID_IMAGE"));
-    QCOMPARE(blockedReasons.value(QStringLiteral("../secret.png")), QStringLiteral("UNSUPPORTED_IMAGE_SOURCE"));
-    QCOMPARE(blockedReasons.value(QStringLiteral("https://example.com/pic.png")), QStringLiteral("REMOTE_IMAGE_OFFLINE"));
-
-    // 2. Embed all selectable images and verify code examples remain untouched.
-    const QJsonObject embeddedReply = bridge::embedImages(docPath, md, selectableIds);
-    QVERIFY2(embeddedReply.value("ok").toBool(), qPrintable(QJsonDocument(embeddedReply).toJson()));
-    QVERIFY(embeddedReply.value("changed").toBool());
-    QCOMPARE(embeddedReply.value("converted").toInt(), 4);
-    const QString embedded = embeddedReply.value("content").toString();
-    QCOMPARE(embeddedReply.value("afterUtf8Bytes").toInteger(), qint64(embedded.toUtf8().size()));
-    QVERIFY(embedded.contains(QStringLiteral("![green](data:image/png;base64,")));
-    QVERIFY(embedded.contains(QStringLiteral("[r]: data:image/png;base64,")));
-    QVERIFY(embedded.contains(QStringLiteral("![ref1][r] and ![ref2][r]")));
-    QVERIFY(embedded.contains(QStringLiteral("<img src=\"data:image/png;base64,")));
-    QVERIFY(embedded.contains(QStringLiteral("`![code](assets/green.png)`")));
-    QVERIFY(embedded.contains(QStringLiteral("```markdown\n![fenced](assets/green.png)\n<img src=\"assets/green.png\" />\n```")));
-    QVERIFY(embedded.contains(QStringLiteral("<!-- <img src=\"assets/green.png\" /> -->")));
-    QVERIFY(embedded.contains(QStringLiteral("![remote](https://example.com/pic.png)")));
-
-    // 3. Embedded data:image renders in DocumentView (even without a saved document path)
+    // 1. Embedded data:image renders in DocumentView (even without a saved document path)
     //    and survives editing + HTML export.
     {
       DocumentView view;
@@ -952,26 +918,37 @@ class SerializationRegressions : public QObject {
       QVERIFY2(sawDataImagePart, "HTML export must retain embedded data:image URIs");
     }
 
-    // 4. Scan embedded images for extraction.
-    const QJsonObject extractScan = bridge::scanImageTransfer(docPath, embedded, false);
-    QVERIFY(extractScan.value("ok").toBool());
+    // 2. Scan embedded images for extraction: excludes code, comments, local & remote refs.
+    const QJsonObject extractScan = bridge::scanImageTransfer(docPath, embedded);
+    QVERIFY2(extractScan.value("ok").toBool(), qPrintable(QJsonDocument(extractScan).toJson()));
     const QJsonArray extractItems = extractScan.value("items").toArray();
-    QCOMPARE(extractItems.size(), 4);
+    QCOMPARE(extractItems.size(), 6);
     QJsonArray extractIds;
+    QStringList blockedReasons;
     for (const auto& value : extractItems) {
       const QJsonObject item = value.toObject();
-      QVERIFY(item.value("selectable").toBool());
       // Scan payload must not echo full base64 strings.
       QVERIFY(item.value("displaySource").toString().size() < 128);
-      extractIds.append(item.value("id").toInt());
+      if (item.value("selectable").toBool()) {
+        QCOMPARE(item.value("width").toInt(), 24);
+        QCOMPARE(item.value("height").toInt(), 24);
+        QCOMPARE(item.value("mime").toString(), QStringLiteral("image/png"));
+        QCOMPARE(item.value("contentHash").toString(), expectedHash);
+        extractIds.append(item.value("id").toInt());
+      } else {
+        blockedReasons.append(item.value("reasonCode").toString());
+      }
     }
+    QCOMPARE(extractIds.size(), 4);
+    QVERIFY(blockedReasons.contains(QStringLiteral("INVALID_IMAGE")));
+    QVERIFY(blockedReasons.contains(QStringLiteral("UNSUPPORTED_IMAGE_TYPE")));
 
-    // 5. Reject extraction outside the document directory.
+    // 3. Reject extraction outside the document directory.
     const QJsonObject escapeReply = bridge::extractImages(docPath, root, embedded, extractIds);
     QVERIFY(!escapeReply.value("ok").toBool());
     QCOMPARE(escapeReply.value("code").toString(), QStringLiteral("TARGET_OUTSIDE_DOCUMENT"));
 
-    // 6. Extract to a folder inside the document directory without overwriting an existing file.
+    // 4. Extract to an existing folder inside the document directory without overwriting an existing file.
     const QString outDir = notesDir + QStringLiteral("/doc.assets");
     const QString collidingFile = outDir + QStringLiteral("/green.png");
     QVERIFY(test_helpers::writeBytes(collidingFile, QByteArrayLiteral("do-not-overwrite")));
@@ -982,18 +959,27 @@ class SerializationRegressions : public QObject {
     QCOMPARE(extractedReply.value("converted").toInt(), 4);
     QCOMPARE(extractedReply.value("writtenFiles").toInt(), 1);
     QCOMPARE(extractedReply.value("reusedFiles").toInt(), 3);
+    QCOMPARE(extractedReply.value("createdDir").toString(), QString());
+    const QJsonArray files = extractedReply.value("files").toArray();
+    QCOMPARE(files.size(), 1);
+    const QString writtenFile = files.first().toString();
+    QVERIFY2(QFileInfo(writtenFile).isAbsolute(), qPrintable(writtenFile));
+    QCOMPARE(test_helpers::readBytes(writtenFile), originalPng);
     QCOMPARE(test_helpers::readBytes(collidingFile), QByteArrayLiteral("do-not-overwrite"));
 
-    const QString extractedFile = outDir + QStringLiteral("/green-2.png");
-    QCOMPARE(test_helpers::readBytes(extractedFile), originalPng);
-
     const QString extractedMd = extractedReply.value("content").toString();
+    QCOMPARE(extractedReply.value("afterUtf8Bytes").toInteger(), qint64(extractedMd.toUtf8().size()));
     QVERIFY(extractedMd.contains(QStringLiteral("![green](doc.assets/green-2.png \"Logo\")")));
     QVERIFY(extractedMd.contains(QStringLiteral("[r]: doc.assets/green-2.png \"RefLogo\"")));
-    QVERIFY(extractedMd.contains(QStringLiteral("<img src=\"doc.assets/green-2.png\" width=\"24\" alt=\"html-green\" />")));
-    QVERIFY(extractedMd.contains(QStringLiteral("```markdown\n![fenced](assets/green.png)\n<img src=\"assets/green.png\" />\n```")));
+    QVERIFY(extractedMd.contains(QStringLiteral("![ref1][r] and ![ref2][r]")));
+    QVERIFY(extractedMd.contains(
+        QStringLiteral("<img src=\"doc.assets/green-2.png\" width=\"24\" alt=\"html-green\" />")));
+    QVERIFY(extractedMd.contains(QStringLiteral("`![code](%1)`").arg(greenUri)));
+    QVERIFY(extractedMd.contains(QStringLiteral("```markdown\n![fenced](%1)\n<img src=\"%1\" />\n```").arg(greenUri)));
+    QVERIFY(extractedMd.contains(QStringLiteral("<!-- <img src=\"%1\" /> -->").arg(greenUri)));
+    QVERIFY(extractedMd.contains(QStringLiteral("![remote](https://example.com/pic.png)")));
 
-    // 7. Extracted relative images render again in DocumentView.
+    // 5. Extracted relative images render again in DocumentView.
     DocumentView reloaded;
     reloaded.resize(640, 480);
     reloaded.setPlan(bridge::planFor(extractedMd).value("plan").toObject(), docPath);
@@ -1003,31 +989,32 @@ class SerializationRegressions : public QObject {
              "extracted relative PNG must paint in DocumentView");
   }
 
-  void imageTransferPartialReferenceAndOversizeGuards() {
+  void imageTransferPartialReferenceAndValidationGuards() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     const QString dir = temp.path();
     const QString docPath = dir + QStringLiteral("/note.md");
-    const QString imgPath = dir + QStringLiteral("/dot.png");
-    const QString bigPath = dir + QStringLiteral("/huge.png");
+    const QString bluePath = dir + QStringLiteral("/blue.png");
+    const QString redPath = dir + QStringLiteral("/red.png");
 
-    QVERIFY(test_helpers::writeSolidPng(imgPath, 8, 8, QColor(0x11, 0x66, 0xcc)));
-    {
-      QFile big(bigPath);
-      QVERIFY(big.open(QIODevice::WriteOnly));
-      QVERIFY(big.resize(10 * 1024 * 1024 + 64));
-    }
+    QVERIFY(test_helpers::writeSolidPng(bluePath, 8, 8, QColor(0x11, 0x66, 0xcc)));
+    QVERIFY(test_helpers::writeSolidPng(redPath, 8, 8, QColor(0xcc, 0x33, 0x22)));
+    const QByteArray blueBytes = test_helpers::readBytes(bluePath);
+    const QByteArray redBytes = test_helpers::readBytes(redPath);
+    const QString blueUri = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(blueBytes.toBase64());
+    const QString redUri = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(redBytes.toBase64());
 
     const QString md = QStringLiteral(
         "![first][p] and ![second][p]\n\n"
         "![sharedImg][s] and [sharedLink][s]\n\n"
-        "![huge](huge.png)\n\n"
-        "[p]: dot.png \"Pic\"\n"
-        "[s]: dot.png\n");
+        "![bad](data:image/png;base64,aGVsbG8gd29ybGQgbm90IGEgcG5n)\n\n"
+        "[p]: %1 \"Pic\"\n"
+        "[s]: %2\n")
+                           .arg(blueUri, redUri);
     QVERIFY(test_helpers::writeBytes(docPath, md.toUtf8()));
 
-    const QJsonObject scan = bridge::scanImageTransfer(docPath, md, true);
-    QVERIFY(scan.value("ok").toBool());
+    const QJsonObject scan = bridge::scanImageTransfer(docPath, md);
+    QVERIFY2(scan.value("ok").toBool(), qPrintable(QJsonDocument(scan).toJson()));
     const QJsonArray items = scan.value("items").toArray();
     QCOMPARE(items.size(), 4);
     QVERIFY(items.at(0).toObject().value("selectable").toBool());
@@ -1035,22 +1022,159 @@ class SerializationRegressions : public QObject {
     QVERIFY(items.at(2).toObject().value("selectable").toBool());
     QVERIFY(items.at(2).toObject().value("sharedWithLink").toBool());
     QVERIFY(!items.at(3).toObject().value("selectable").toBool());
-    QCOMPARE(items.at(3).toObject().value("reasonCode").toString(), QStringLiteral("IMAGE_TOO_LARGE"));
+    QCOMPARE(items.at(3).toObject().value("reasonCode").toString(), QStringLiteral("INVALID_IMAGE"));
 
     // Selecting only one use of [p] and the shared [s] expands both inline and keeps both definitions intact.
-    const QJsonObject partial = bridge::embedImages(docPath, md, QJsonArray{0, 2, 3});
-    QVERIFY(partial.value("ok").toBool());
+    const QJsonObject partial = bridge::extractImages(docPath, QStringLiteral("nested/partial"), md, QJsonArray{0, 2, 3});
+    QVERIFY2(partial.value("ok").toBool(), qPrintable(QJsonDocument(partial).toJson()));
     QVERIFY(partial.value("changed").toBool());
     QCOMPARE(partial.value("converted").toInt(), 2);
     QCOMPARE(partial.value("skipped").toInt(), 1);
+    QCOMPARE(partial.value("writtenFiles").toInt(), 2);
+    QCOMPARE(partial.value("reusedFiles").toInt(), 0);
+    const QString createdDir = partial.value("createdDir").toString();
+    QVERIFY(!createdDir.isEmpty());
+    QCOMPARE(QFileInfo(createdDir).fileName(), QStringLiteral("nested"));
+    const QJsonArray files = partial.value("files").toArray();
+    QCOMPARE(files.size(), 2);
+    for (const auto& f : files) {
+      const QString filePath = f.toString();
+      QVERIFY2(QFileInfo(filePath).isAbsolute() && QFileInfo::exists(filePath), qPrintable(filePath));
+    }
+
     const QString updated = partial.value("content").toString();
-    QVERIFY(updated.contains(QStringLiteral("![first](data:image/png;base64,")));
+    QVERIFY(updated.contains(QStringLiteral("![first](nested/partial/first.png \"Pic\")")));
     QVERIFY(updated.contains(QStringLiteral("and ![second][p]")));
-    QVERIFY(updated.contains(QStringLiteral("![sharedImg](data:image/png;base64,")));
+    QVERIFY(updated.contains(QStringLiteral("![sharedImg](nested/partial/sharedImg.png)")));
     QVERIFY(updated.contains(QStringLiteral("and [sharedLink][s]")));
-    QVERIFY(updated.contains(QStringLiteral("[p]: dot.png \"Pic\"")));
-    QVERIFY(updated.contains(QStringLiteral("[s]: dot.png")));
-    QVERIFY(updated.contains(QStringLiteral("![huge](huge.png)")));
+    QVERIFY(updated.contains(QStringLiteral("[p]: %1 \"Pic\"").arg(blueUri)));
+    QVERIFY(updated.contains(QStringLiteral("[s]: %1").arg(redUri)));
+    QVERIFY(updated.contains(QStringLiteral("![bad](data:image/png;base64,aGVsbG8gd29ybGQgbm90IGEgcG5n)")));
+  }
+
+  void imageTransferDialogDedupEstimateAndRollback() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString notesDir = temp.path() + QStringLiteral("/notes");
+    const QString docPath = notesDir + QStringLiteral("/doc.md");
+    const QString imgAPath = notesDir + QStringLiteral("/a.png");
+    const QString imgBPath = notesDir + QStringLiteral("/b.png");
+
+    QVERIFY(test_helpers::writeSolidPng(imgAPath, 8, 8, QColor(0x22, 0xaa, 0x44)));
+    QVERIFY(test_helpers::writeSolidPng(imgBPath, 8, 8, QColor(0xaa, 0x44, 0x22)));
+    const QString uriA =
+        QStringLiteral("data:image/png;base64,") + QString::fromLatin1(test_helpers::readBytes(imgAPath).toBase64());
+    const QString uriB =
+        QStringLiteral("data:image/png;base64,") + QString::fromLatin1(test_helpers::readBytes(imgBPath).toBase64());
+
+    // First two images share identical contentHash+mime, with very different alt lengths.
+    const QString md = QStringLiteral(
+        "![very-long-first-image-name](%1)\n"
+        "![x](%1)\n"
+        "![other](%2)\n")
+                           .arg(uriA, uriB);
+    QVERIFY(test_helpers::writeBytes(docPath, md.toUtf8()));
+
+    auto runDialogWithFolder = [&](const QString& targetFolder, bool verifyControls, QString* capturedEstimate) {
+      bool drove = false;
+      QTimer driver;
+      connect(&driver, &QTimer::timeout, this, [&] {
+        if (drove) return;
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto* list = dialog->findChild<QListWidget*>(QStringLiteral("imageTransferList"));
+        auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("primaryButton"));
+        auto* folderEdit = dialog->findChild<QLineEdit*>();
+        auto* selectAll = dialog->findChild<QCheckBox*>();
+        auto* estimateLabel = dialog->findChild<QLabel*>(QStringLiteral("sizeEstimateLabel"));
+        if (!list || !apply || !folderEdit || !selectAll || !estimateLabel) {
+          dialog->reject();
+          return;
+        }
+        drove = true;
+
+        if (verifyControls) {
+          // Tri-state select-all checkbox transitions: Checked -> PartiallyChecked -> Unchecked -> Checked.
+          if (selectAll->checkState() != Qt::Checked) { dialog->reject(); return; }
+          list->item(0)->setCheckState(Qt::Unchecked);
+          if (selectAll->checkState() != Qt::PartiallyChecked) { dialog->reject(); return; }
+          for (int i = 0; i < list->count(); ++i) list->item(i)->setCheckState(Qt::Unchecked);
+          if (selectAll->checkState() != Qt::Unchecked || apply->isEnabled()) { dialog->reject(); return; }
+          selectAll->click();
+          if (selectAll->checkState() != Qt::Checked) { dialog->reject(); return; }
+
+          // Escape path outside document directory must disable apply.
+          folderEdit->setText(QStringLiteral("../escape"));
+          if (apply->isEnabled()) { dialog->reject(); return; }
+        }
+
+        folderEdit->setText(targetFolder);
+        if (!apply->isEnabled()) { dialog->reject(); return; }
+        if (capturedEstimate) *capturedEstimate = estimateLabel->text();
+        apply->click();
+      });
+      driver.start(15);
+      auto result = image_transfer::run(nullptr, docPath, md);
+      driver.stop();
+      return result;
+    };
+
+    // 1. Relative target folder inside doc dir: verify dedup size estimate & partial rollback with modified file.
+    QString estimateText;
+    const auto res = runDialogWithFolder(QStringLiteral("rollback_root/sub"), true, &estimateText);
+    QVERIFY(res.has_value());
+    QCOMPARE(res->writtenFiles.size(), 2);
+    QVERIFY(!res->createdDir.isEmpty());
+    QCOMPARE(QFileInfo(res->createdDir).fileName(), QStringLiteral("rollback_root"));
+    const qint64 actualBytes = res->content.toUtf8().size();
+    QVERIFY2(estimateText.contains(QStringLiteral("%1 B").arg(actualBytes)),
+             qPrintable(QStringLiteral("estimate='%1', actual=%2").arg(estimateText).arg(actualBytes)));
+
+    // Modify first extracted file; rollback must preserve it, delete the untouched second file,
+    // keep non-empty created directories, and report the preserved path as remaining.
+    const QString modifiedFile = res->writtenFiles.at(0).path;
+    const QString untouchedFile = res->writtenFiles.at(1).path;
+    QVERIFY(test_helpers::writeBytes(modifiedFile, QByteArrayLiteral("modified-by-user")));
+
+    const QStringList leftover = image_transfer::rollbackExtracted(*res);
+    QCOMPARE(leftover, QStringList{modifiedFile});
+    QVERIFY(QFileInfo::exists(modifiedFile));
+    QCOMPARE(test_helpers::readBytes(modifiedFile), QByteArrayLiteral("modified-by-user"));
+    QVERIFY(!QFileInfo::exists(untouchedFile));
+    QVERIFY(QFileInfo::exists(res->createdDir));
+    QVERIFY(QFileInfo::exists(notesDir + QStringLiteral("/rollback_root/sub")));
+
+    // 2. Untouched extracted files in newly created nested directories: full rollback stops at createdDir.
+    const auto resClean = runDialogWithFolder(QStringLiteral("clean_root/nested"), false, nullptr);
+    QVERIFY(resClean.has_value());
+    QCOMPARE(resClean->writtenFiles.size(), 2);
+    QCOMPARE(QFileInfo(resClean->createdDir).fileName(), QStringLiteral("clean_root"));
+
+    const QStringList leftoverClean = image_transfer::rollbackExtracted(*resClean);
+    QVERIFY2(leftoverClean.isEmpty(), qPrintable(leftoverClean.join(QStringLiteral(", "))));
+    for (const auto& f : resClean->writtenFiles) QVERIFY(!QFileInfo::exists(f.path));
+    QVERIFY(!QFileInfo::exists(notesDir + QStringLiteral("/clean_root/nested")));
+    QVERIFY(!QFileInfo::exists(resClean->createdDir));
+    QVERIFY(QFileInfo::exists(notesDir));
+
+    // 3. Pre-existing empty directory: createdDir is empty, so rollback deletes files but keeps the directory.
+    const QString existingDir = notesDir + QStringLiteral("/existing_empty");
+    QVERIFY(QDir().mkpath(existingDir));
+    const auto resExisting = runDialogWithFolder(existingDir, false, nullptr);
+    QVERIFY(resExisting.has_value());
+    QVERIFY(resExisting->createdDir.isEmpty());
+    QCOMPARE(resExisting->writtenFiles.size(), 2);
+
+    auto unverified = *resExisting;
+    unverified.writtenFiles.resize(1);
+    unverified.writtenFiles.first().sha256.clear();
+    QCOMPARE(image_transfer::rollbackExtracted(unverified), QStringList{unverified.writtenFiles.first().path});
+    QVERIFY(QFileInfo::exists(unverified.writtenFiles.first().path));
+
+    const QStringList leftoverExisting = image_transfer::rollbackExtracted(*resExisting);
+    QVERIFY2(leftoverExisting.isEmpty(), qPrintable(leftoverExisting.join(QStringLiteral(", "))));
+    for (const auto& f : resExisting->writtenFiles) QVERIFY(!QFileInfo::exists(f.path));
+    QVERIFY(QFileInfo::exists(existingDir));
   }
 };
 QTEST_MAIN(SerializationRegressions)

@@ -16,7 +16,10 @@
 
 #include <QByteArray>
 #include <QObject>
+#include <QPoint>
+#include <QRect>
 #include <QSet>
+#include <QSize>
 #include <QTimer>
 #include <QString>
 #include <QVector>
@@ -56,6 +59,19 @@ struct DialogResult {
   QString targetPath;
   bool saveAsDefaults = false;
 };
+
+struct DialogGeometry {
+  QSize minimumSize;
+  QSize size;
+  QPoint position;
+  bool hasPosition = false;
+};
+
+// Computes safe export dialog minimum size, initial size, and clamped screen
+// position for `availableGeometry` (and optional preferred center). Guarantees
+// no overflow and no inverted qBound bounds on small or high-DPI-scaled screens.
+DialogGeometry computeDialogGeometry(const QRect& availableGeometry,
+                                     const std::optional<QPoint>& preferredCenter = std::nullopt);
 
 // Native export dialog triggered from the unified context-menu "导出…" action.
 // Shows a live native preview alongside format options and destination path.

@@ -22,6 +22,7 @@
 #include "file_tree_panel.h"
 #include "heap_trim.h"
 #include "motion.h"
+#include "revisions.h"
 #include "source_view.h"
 #include "ui_text.h"
 #include "wiki_index.h"
@@ -560,6 +561,7 @@ void MainWindow::deleteEntry(const QString& path) {
   }
   if (unsaved) message += ui::tr("\n\n当前文档有未保存的更改，删除后这些更改会丢失。");
   else if (closes) message += ui::tr("\n\n当前打开的文档会被关闭。");
+  if (settingsEnabled_) message += ui::tr("\n\n同时清除所删文档在本机的历史版本。");
   if (!unsavedTabs.isEmpty())
     message += ui::tr("\n\n其他标签中的“%1”有未保存的更改。删除后这些标签会保留更改，但只能另存为或在原位置重新创建。")
                    .arg(unsavedTabs.join(ui::tr("”、“")));
@@ -580,17 +582,23 @@ void MainWindow::deleteEntry(const QString& path) {
 
 QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   QJsonObject result;
+  const bool folder = QFileInfo(path).isDir();
   {
     // The shell may dispatch window messages while it works. Nothing may save,
     // open or prompt meanwhile: the core holds the session lock.
     QScopedValueRollback<bool> modal(modalOpen_, true);
-    result = runTreeMutation(QFileInfo(path).isDir(), QString(),
+    result = runTreeMutation(folder, QString(),
                              [&] { return bridge::deleteEntry(path, permanent); });
   }
   if (!result.value("ok").toBool()) return result;
   pruneFreshFiles(path, result.value("path").toString());
   // The core's canonical path is the form the index holds; the panel's too.
   const QString removed = result.value("path").toString();
+  if (settingsEnabled_) {
+    const QString key = removed.isEmpty() ? path : removed;
+    if (folder) revisions::clearForDirectory(key);
+    else revisions::clear(key);
+  }
   WikiIndex* index = wikiIndexFor(path);
   if (!removed.isEmpty()) index->removePath(removed);
   index->removePath(path);

@@ -66,7 +66,7 @@ void MainWindow::autoSaveNow() {
     return;
   }
   autoSavePausedPath_.clear();
-  save();
+  save({}, true);
 }
 
 bool MainWindow::autoSavePaused() const {
@@ -78,7 +78,7 @@ bool MainWindow::autoSaveBeforeLeaving() {
   if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return false;
   if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || restoredDraft_ || declinedDiskContent_) return false;
   autoSaveTimer_.stop();
-  return save();
+  return save({}, true);
 }
 
 bool MainWindow::openSourceByDefault() const {
@@ -239,7 +239,17 @@ void MainWindow::openSettings() {
   // selection stay exactly as they are, and nothing marks the document changed.
   auto* page = new SettingsPage(preferences_, centralWidget());
   settingsPage_ = page;
-  connect(page, &SettingsPage::preferencesChanged, this, &MainWindow::setPreferences);
+  const auto clearHistory = [this] {
+    if (ask(ui::tr("清除全部历史版本"), ui::tr("将删除所有文档在本机的历史版本，且无法撤销。"),
+            ui::tr("清除全部"), ui::tr("取消"), true) == 2 && !revisions::clearAll())
+      showError(ui::tr("部分历史版本无法清除，请检查文件权限。"));
+  };
+  connect(page, &SettingsPage::clearHistoryRequested, this, clearHistory);
+  connect(page, &SettingsPage::preferencesChanged, this, [this, clearHistory](const auto& prefs) {
+    const bool disabling = preferences_.keepHistory && !prefs.keepHistory;
+    setPreferences(prefs);
+    if (disabling && revisions::hasAny()) clearHistory();
+  });
   connect(page, &SettingsPage::checkForUpdatesRequested, this, [this] { checkForUpdates(false); });
   connect(page, &SettingsPage::updateActionRequested, this, [this] {
     if (!downloadedUpdate_.isEmpty()) restartToUpdate();

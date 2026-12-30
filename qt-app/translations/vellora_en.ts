@@ -113,16 +113,8 @@
         <translation>Embed images</translation>
     </message>
     <message>
-        <source>内嵌所选 (%1)</source>
-        <translation>Embed selected (%1)</translation>
-    </message>
-    <message>
         <source>勾选需要提取的 Base64 内嵌图片。已有同名文件会自动重命名，不会覆盖。</source>
         <translation>Select embedded Base64 images to extract. New files get unique names so existing files stay intact.</translation>
-    </message>
-    <message>
-        <source>勾选需要转为 Base64 的本地图片。远程图片默认不联网下载，代码示例不会改动。</source>
-        <translation>Select local images to embed as Base64. Remote images are skipped and code examples stay intact.</translation>
     </message>
     <message>
         <source>原内嵌 %1</source>
@@ -137,10 +129,6 @@
         <translation>Extract embedded images to a folder</translation>
     </message>
     <message>
-        <source>将本地图片内嵌到文档</source>
-        <translation>Embed local images in the document</translation>
-    </message>
-    <message>
         <source>已转换 %1 项图片，另有 %2 项因状态变化或校验未通过已跳过。</source>
         <translation>Converted: %1. Skipped because the image changed or failed validation: %2.</translation>
     </message>
@@ -151,14 +139,6 @@
     <message>
         <source>当前文档中未检测到可提取的内嵌 Base64 图片。</source>
         <translation>No embedded Base64 images to extract.</translation>
-    </message>
-    <message>
-        <source>当前文档中未检测到图片引用（代码示例与注释中的内容已自动忽略）。</source>
-        <translation>No image references found. Code examples and comments are skipped.</translation>
-    </message>
-    <message>
-        <source>当前文档尚未保存，无法解析本地相对路径图片。请先保存文档。</source>
-        <translation>Save the document first so Vellora can resolve relative image paths.</translation>
     </message>
     <message>
         <source>当前文档目录</source>
@@ -237,16 +217,8 @@
         <translation>Choose or enter a path inside the document folder</translation>
     </message>
     <message>
-        <source>预计 %1</source>
-        <translation>Estimated change: %1</translation>
-    </message>
-    <message>
         <source>预计 UTF-8 大小：%1 → %2（%3）</source>
         <translation>Estimated UTF-8 size: %1 → %2 (%3)</translation>
-    </message>
-    <message>
-        <source>预计结果超过 %1 安全上限，请减少勾选的图片数量。</source>
-        <translation>The estimated size exceeds the %1 limit. Select fewer images.</translation>
     </message>
     <message>
         <source>仅支持 PNG、JPEG、GIF、WebP 和 BMP 格式的图片。</source>
@@ -405,8 +377,58 @@
         <translation>Keep local version history</translation>
     </message>
     <message>
-        <source>将旧版本保存在本机。关闭后停止记录，已有版本可在“历史版本”中清除。</source>
-        <translation>Save previous versions on this device. Turn off to stop recording. Clear existing copies in Version history.</translation>
+        <source>将旧版本保存在本机。关闭时可选择清除已有版本。</source>
+        <translation>Save previous versions locally. You can clear them when you turn this off.</translation>
+    </message>
+    <message>
+        <source>清除全部历史版本</source>
+        <translation>Clear all version history</translation>
+    </message>
+    <message>
+        <source>清除全部</source>
+        <translation>Clear all</translation>
+    </message>
+    <message>
+        <source>将删除所有文档在本机的历史版本，且无法撤销。</source>
+        <translation>This will permanently delete local version history for all documents.</translation>
+    </message>
+    <message>
+        <source>部分历史版本无法清除，请检查文件权限。</source>
+        <translation>Some versions could not be deleted. Check your file permissions.</translation>
+    </message>
+    <message>
+        <source>
+
+同时清除所删文档在本机的历史版本。</source>
+        <translation>
+
+Local version history for deleted documents will also be cleared.</translation>
+    </message>
+    <message>
+        <source>已从磁盘重新加载</source>
+        <translation>Reloaded from disk</translation>
+    </message>
+    <message>
+        <source>已重新加载，但未能保存之前的历史版本。</source>
+        <translation>Reloaded, but the previous version could not be saved to history.</translation>
+    </message>
+    <message>
+        <source>未能更新文档，以下提取文件仍在磁盘上：
+%1</source>
+        <translation>The document could not be updated. These extracted files are still on disk:
+%1</translation>
+    </message>
+    <message>
+        <source>正在加载…</source>
+        <translation>Loading…</translation>
+    </message>
+    <message>
+        <source>正在加载历史版本…</source>
+        <translation>Loading version history…</translation>
+    </message>
+    <message>
+        <source>正在计算差异…</source>
+        <translation>Comparing versions…</translation>
     </message>
     <message>
         <source>历史版本…</source>
@@ -446,7 +468,7 @@
     </message>
     <message>
         <source>深色阅读</source>
-        <translation>Dark mode</translation>
+        <translation>Dark reading</translation>
     </message>
     <message>
         <source>引用卡片</source>
@@ -1843,10 +1865,6 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Export as HTML, PDF or PNG</translation>
     </message>
     <message>
-        <source>导出为 HTML…</source>
-        <translation>Export as HTML…</translation>
-    </message>
-    <message>
         <source>导出…</source>
         <translation>Export…</translation>
     </message>
@@ -1859,20 +1877,27 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>PDF · %1 · %2 mm margin · %3</translation>
     </message>
     <message>
-        <source>PNG %1 · %2 × %3 px（超出高度上限将截断底部）</source>
-        <translation>PNG %1 · %2 × %3 px (trimmed at height limit)</translation>
+        <source>PNG %1 · %2 × %3 px（超出高度上限，无法导出，请降低清晰度或改用 PDF/HTML）</source>
+        <translation>PNG %1 · %2 × %3 px (too tall to export; lower the scale or use PDF/HTML)</translation>
     </message>
     <message>
-        <source>PNG %1 · 宽度 %2 px</source>
-        <translation>PNG %1 · width %2 px</translation>
+        <source>PNG %1 · 宽度 %2 px（按预览片段估算约 %3 px）</source>
+        <translation>PNG %1 · %2 px wide (preview section ~%3 px tall)</translation>
+    </message>
+    <message>
+        <source>仅预览前段内容，按预览片段估算已超出高度上限</source>
+        <translation>The opening section alone exceeds the height limit</translation>
     </message>
     <message>
         <source>PNG %1 · 约 %2 × %3 px</source>
         <translation>PNG %1 · ~%2 × %3 px</translation>
     </message>
-    <message>
-        <source>仅预览前 %1 页，导出包含全部 %2 页</source>
-        <translation>Previewing first %1 pages; export includes all %2 pages</translation>
+    <message numerus="yes">
+        <source>仅预览前 %1 页，导出包含全部 %n 页</source>
+        <translation>
+            <numerusform>Preview: 1–%1 · Export: %n page</numerusform>
+            <numerusform>Preview: 1–%1 · Export: %n pages</numerusform>
+        </translation>
     </message>
     <message>
         <source>仅预览前段内容，导出包含全文</source>
@@ -1910,13 +1935,19 @@ You can recreate the file where it was, or save it as another file.</translation
         <source>第 %1 页</source>
         <translation>Page %1</translation>
     </message>
-    <message>
-        <source>约 %1 页</source>
-        <translation>~%1 pages</translation>
+    <message numerus="yes">
+        <source>约 %n 页</source>
+        <translation>
+            <numerusform>~%n page</numerusform>
+            <numerusform>~%n pages</numerusform>
+        </translation>
     </message>
-    <message>
-        <source>至少 %1 页</source>
-        <translation>%1+ pages</translation>
+    <message numerus="yes">
+        <source>至少 %n 页</source>
+        <translation>
+            <numerusform>At least %n page</numerusform>
+            <numerusform>At least %n pages</numerusform>
+        </translation>
     </message>
     <message>
         <source>记住为默认导出设置</source>
@@ -1929,14 +1960,6 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>预览仅展示顶部区域，导出包含全文</source>
         <translation>Preview shows the top section; export includes the full document</translation>
-    </message>
-    <message>
-        <source>导出为 PDF…</source>
-        <translation>Export as PDF…</translation>
-    </message>
-    <message>
-        <source>导出为 PNG…</source>
-        <translation>Export as PNG…</translation>
     </message>
     <message>
         <source>导出为 HTML</source>

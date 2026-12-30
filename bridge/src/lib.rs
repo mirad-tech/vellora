@@ -158,9 +158,7 @@ mod image_transfer;
 mod plan;
 mod wiki;
 
-pub use image_transfer::{
-  vellora_image_transfer_embed_n, vellora_image_transfer_extract_n, vellora_image_transfer_scan_n,
-};
+pub use image_transfer::{vellora_image_transfer_extract_n, vellora_image_transfer_scan_n};
 use plan::{export_html_json, plan_blocks, write_plan};
 use wiki::relative_targets;
 pub use wiki::{

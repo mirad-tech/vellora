@@ -818,6 +818,7 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   connect(document_, &QTextDocument::contentsChange, this, [this](int position, int removed, int added) {
     if (building_ || empty_ || suppressEdits_) return;
     if (removed == 0 && added == 0) return;
+    if (replacementIsRedo_) replacementHistory_.reset();
     // Track deleted ownership before advancing cached positions. Normal text
     // edits retain QTextBlock handles, so their indexes need no whole-doc rebuild.
     int changedIndex = -1, touched = 0;
@@ -952,6 +953,7 @@ void DocumentView::clearRawSurfaces() {
 }
 
 void DocumentView::resetDocumentState() {
+  replacementHistory_.reset();
   if (mathEditor_) { mathEditorPosition_ = -1; commitMathEditor(false); }
   clearPreeditLayout(); preedit_.clear();
   wikiRefreshPending_ = false;
@@ -2776,7 +2778,7 @@ void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
 
 
 DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
-    QAbstractTextDocumentLayout::PaintContext& context) const {
+    QAbstractTextDocumentLayout::PaintContext& context, bool forExport) const {
   // CSS disc/circle markers and task checkboxes are geometric shapes, not
   // font-dependent glyphs whose fallback width can clip past x=0. Hide only
   // the generated marker's ink through the transient paint context; retain
@@ -2796,16 +2798,27 @@ DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
     auto* lines = block.layout();
     if (!lines || lines->lineCount() == 0) continue;
     const auto line = lines->lineAt(0);
-    hiddenRanges.append({fragment.position(), fragment.position() + fragment.length()});
+    if (forExport) {
+      QAbstractTextDocumentLayout::Selection hidden;
+      hidden.cursor = QTextCursor(document_);
+      hidden.cursor.setPosition(fragment.position());
+      hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
+      hidden.format.setForeground(Qt::transparent);
+      context.selections.append(hidden);
+    } else {
+      hiddenRanges.append({fragment.position(), fragment.position() + fragment.length()});
+    }
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
     QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
-    if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
+    if (!forExport && cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
     if (format.hasProperty(TaskCheckedProperty)) {
       const qreal size = 14;
       const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
-      const qreal boxCenterY = bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
+      const qreal boxCenterY = forExport
+          ? bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2
+          : bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
       result.checkboxes.append({QRectF(left, boxCenterY - size / 2, size, size),
                                 format.boolProperty(TaskCheckedProperty), colour});
     } else {
@@ -2814,7 +2827,7 @@ DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
                              format.intProperty(ListDepthProperty) > 0, colour});
     }
   }
-  if (!hiddenRanges.isEmpty()) {
+  if (!forExport && !hiddenRanges.isEmpty()) {
     // Split any selection overlapping a hidden marker so the marker glyph never
     // renders in HighlightedText behind the custom painted shape, while keeping
     // the selection highlight bar continuous.

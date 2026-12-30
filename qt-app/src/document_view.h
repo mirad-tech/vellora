@@ -128,6 +128,12 @@ class DocumentView : public QAbstractScrollArea {
   // By value: a caller that std::moves its only reference lets the parsed plan
   // be freed before the document is laid out, instead of after.
   void setPlan(QJsonObject plan, const QString& documentPath);
+  // Rebuilding the rendered plan starts a new QTextDocument undo stack.
+  // Keep the Markdown on the other side of that boundary for undo/redo.
+  void setReplacementHistory(const QString& markdown, bool redo) {
+    replacementHistory_ = markdown;
+    replacementIsRedo_ = redo;
+  }
   int unavailableRemoteImages() const { return unavailableRemoteImages_; }
   const QSet<QString>& pendingRemoteImages() const { return pendingRemoteImages_; }
   // Rebases image and link resolution after the open file, or a folder that
@@ -303,9 +309,9 @@ class DocumentView : public QAbstractScrollArea {
   void sourceEditRequested();
   void rawPreviewFocusEntered();
   void contentEdited();
+  void replacementRequested(const QString& markdown, bool undoing);
   void viewportChanged();
-  // The context menu's Export as HTML (0), PDF (1) or PNG (2).
-  void exportRequested(int format);
+  void exportRequested();
   void documentStatsRequested();
   void documentToolsRequested(QMenu* menu);
 
@@ -378,6 +384,8 @@ class DocumentView : public QAbstractScrollArea {
   struct BuildContext;
   struct MathLayout;
   void resetDocumentState();
+  std::optional<QString> replacementHistory_;
+  bool replacementIsRedo_ = false;
   void buildDocument(const QJsonObject& plan);
   void relayout();
   bool refreshParagraphIndents(const QTextBlock& only = QTextBlock());
@@ -496,7 +504,8 @@ class DocumentView : public QAbstractScrollArea {
     QVector<VisibleBullet> bullets;
     QVector<VisibleCheckbox> checkboxes;
   };
-  VisibleListMarkers hideListMarkers(QAbstractTextDocumentLayout::PaintContext& context) const;
+  VisibleListMarkers hideListMarkers(QAbstractTextDocumentLayout::PaintContext& context,
+                                     bool forExport = false) const;
   static void paintListMarkers(QPainter& painter, const VisibleListMarkers& markers);
   qreal exportWidth_ = 0;
   void paintCaret(QPainter& painter);

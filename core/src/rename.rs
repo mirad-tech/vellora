@@ -14,8 +14,12 @@ fn is_forbidden_char(c: char) -> bool {
   c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
 }
 
-fn is_reserved_windows_name(name: &str) -> bool {
-  let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+/// Returns true when `name` uses a Windows reserved device name (such as
+/// `CON`, `NUL`, `COM1`, or `LPT1`), with or without extensions or trailing
+/// spaces/periods.
+pub fn is_reserved_windows_name(name: &str) -> bool {
+  let trimmed = name.trim_end_matches([' ', '.']);
+  let stem = trimmed.split('.').next().unwrap_or(trimmed).trim_end_matches(' ').to_ascii_uppercase();
   if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
     return true;
   }
@@ -504,5 +508,17 @@ mod tests {
     rename_no_replace(&link, &renamed).unwrap();
     assert!(fs::symlink_metadata(&renamed).unwrap().file_type().is_symlink());
     assert!(real.is_dir());
+  }
+
+  #[test]
+  fn reserved_windows_name_catches_extensions_and_trailing_dots_or_spaces() {
+    for reserved in
+      ["CON", "con", "CON.backup", "NUL.foo", "LPT1.assets", "COM9.tar.gz", "PRN .txt", "AUX. ", "nul..."]
+    {
+      assert!(is_reserved_windows_name(reserved), "expected reserved: {reserved}");
+    }
+    for allowed in ["", "   ", "...", "console", "COM0", "LPT10", "my.CON", "backup.nul", "image-1"] {
+      assert!(!is_reserved_windows_name(allowed), "expected allowed: {allowed}");
+    }
   }
 }

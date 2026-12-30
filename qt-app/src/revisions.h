@@ -40,12 +40,19 @@ struct DiffResult {
   bool lineEndingOnly = false;
 };
 
+enum class SaveKind {
+  Manual,
+  AutoSave,
+};
+
 // Saves `markdown` as a private local snapshot for `path` (keyed by path hash;
 // never persists the absolute path). Preserves empty snapshots, deduplicates
-// against the latest snapshot, writes atomically, and enforces per-file and
-// global quotas. Returns true on success or deduplicated no-op; false if `path`
-// is empty, the snapshot exceeds limits, or writing fails.
-bool record(const QString& path, const QString& markdown);
+// against the latest snapshot, writes atomically, and enforces per-file tiered
+// retention and asynchronous global quotas. For `SaveKind::AutoSave`, repeated
+// auto-saves within 60 seconds keep the first recovery point in the window.
+// Returns true on success or a deduplicated/throttled no-op;
+// false if `path` is empty, the snapshot exceeds limits, or writing fails.
+bool record(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual);
 
 // Lists snapshot metadata for `path`, newest first, without reading bodies.
 QVector<Entry> list(const QString& path);
@@ -56,6 +63,27 @@ std::optional<QString> read(const QString& path, const QString& id);
 
 // Removes all local snapshots for `path`.
 bool clear(const QString& path);
+
+// Returns true if any valid local snapshot exists under storageRoot().
+bool hasAny();
+
+// Removes all local snapshot buckets under storageRoot() and clears caches.
+bool clearAll();
+
+// Migrates (or merges) snapshots from `oldPath` to `newPath` after a file
+// rename or move, updating caches and bucket metadata.
+bool rekey(const QString& oldPath, const QString& newPath);
+
+// Removes snapshot buckets belonging to files under `dirPath`.
+// Returns the number of cleared file buckets.
+int clearForDirectory(const QString& dirPath);
+
+// Migrates snapshot buckets belonging to files under `oldDir` to `newDir`.
+// Returns the number of migrated file buckets.
+int rekeyForDirectory(const QString& oldDir, const QString& newDir);
+
+// Waits for any in-flight background quota pruning tasks to finish.
+void flushBackgroundTasks();
 
 // Private snapshot storage root (portable folder or per-user data directory).
 QString storageRoot();

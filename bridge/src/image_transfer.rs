@@ -1,34 +1,32 @@
-//! Native image embed/extract bridge and safe inline `data:image` decoding.
+//! Native inline `data:image` decoding and image extraction bridge.
 //!
 //! Security and memory invariants:
-//! - Local images always go through `vellora_core::image_access` (relative to
-//!   the document directory, symlink/TOCTOU protected, 10 MiB single-image cap).
 //! - Inline `data:image/...;base64,...` images are restricted to the same 5
 //!   raster formats (`png`, `jpeg`, `gif`, `webp`, `bmp`) and 10 MiB decoded
 //!   cap, with binary magic + dimension validation (<= 100M pixels, <= 32768
 //!   per side). SVG and non-base64 data URIs are rejected.
-//! - Remote (`http://`, `https://`, protocol-relative) images are never fetched.
-//! - Scanning streams base64 and reads at most a 64 KiB header from local files,
-//!   never holding full image payloads or embedding data URIs in scan JSON.
+//! - Scanning streams base64 without holding full image payloads or embedding
+//!   data URIs in scan JSON.
 //! - Execution processes one image at a time and drops each byte buffer before
 //!   moving to the next, keeping peak memory bounded.
 //! - Extracted files are strictly confined to the document's directory tree and
 //!   created atomically with `create_new(true)` so existing files are never
-//!   overwritten.
+//!   overwritten; newly written files and newly created empty directories are
+//!   rolled back if rewriting fails or makes no change.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::ops::Range;
+use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use vellora_core::i18n::text;
-use vellora_core::image_access::{self, DEFAULT_MAX_MARKDOWN_IMAGE_BYTES};
+use vellora_core::image_access::DEFAULT_MAX_MARKDOWN_IMAGE_BYTES;
 use vellora_core::path_policy::{is_path_inside_directory, normalize_path, resolve_document_relative_path};
+use vellora_core::rename::is_reserved_windows_name;
 use vellora_md::image_transfer::{self as md_img, ImageOccurrence, ImageSyntax, ScanResult};
 
 use crate::{error_json, from_c, from_c_len, guarded, str_to_c};
@@ -315,50 +313,8 @@ fn b64_val(b: u8) -> Option<u8> {
   }
 }
 
-fn encode_base64_into(bytes: &[u8], out: &mut String) {
-  const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let (chunks, rem) = bytes.as_chunks::<3>();
-  for chunk in chunks {
-    let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-    out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-    out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-    out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-    out.push(TABLE[(n & 0x3F) as usize] as char);
-  }
-  if rem.len() == 1 {
-    let n = u32::from(rem[0]) << 16;
-    out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-    out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-    out.push('=');
-    out.push('=');
-  } else if rem.len() == 2 {
-    let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
-    out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-    out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-    out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-    out.push('=');
-  }
-}
-
-fn base64_encoded_len(raw_bytes: u64) -> usize {
-  (raw_bytes.div_ceil(3) * 4) as usize
-}
-
-fn data_uri_len(mime: &str, raw_bytes: u64) -> usize {
-  "data:".len() + mime.len() + ";base64,".len() + base64_encoded_len(raw_bytes)
-}
-
 pub(crate) fn is_data_uri(src: &str) -> bool {
   md_img::is_data_uri(src)
-}
-
-fn is_remote_url(src: &str) -> bool {
-  let trimmed = src.trim();
-  if trimmed.starts_with("//") && !trimmed.starts_with("///") {
-    return true;
-  }
-  trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-    || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 struct ParsedDataHeader<'a> {
@@ -599,102 +555,8 @@ pub(crate) fn decode_data_image(src: &str) -> Result<DecodedDataImage, Value> {
 }
 
 // ---------------------------------------------------------------------------
-// Local image lightweight probe for scanning
-// ---------------------------------------------------------------------------
-
-struct ProbedLocalImage {
-  mime: &'static str,
-  extension: &'static str,
-  size: u64,
-  width: u32,
-  height: u32,
-}
-
-fn probe_local_image(document_path: &str, src: &str) -> Result<ProbedLocalImage, (&'static str, String)> {
-  if document_path.trim().is_empty() {
-    return Err((
-      "UNSAVED_DOCUMENT",
-      text(
-        "请先保存当前文档，再操作本地相对路径图片。",
-        "Save the document first to access local relative images.",
-      )
-      .to_string(),
-    ));
-  }
-  let auth = match image_access::authorize_local_image(document_path, src, Some(MAX_SINGLE_IMAGE_BYTES)) {
-    vellora_core::types::CommandResult::Ok { data, .. } => data,
-    vellora_core::types::CommandResult::Err { code, message, .. } => {
-      let static_code: &'static str = match code.as_str() {
-        "UNSUPPORTED_IMAGE_SOURCE" => "UNSUPPORTED_IMAGE_SOURCE",
-        "UNSUPPORTED_IMAGE_TYPE" => "UNSUPPORTED_IMAGE_TYPE",
-        "IMAGE_NOT_FOUND" => "IMAGE_NOT_FOUND",
-        "IMAGE_TOO_LARGE" => "IMAGE_TOO_LARGE",
-        "IMAGE_READ_FAILED" => "IMAGE_READ_FAILED",
-        _ => "INVALID_ARGUMENT",
-      };
-      return Err((static_code, message));
-    }
-  };
-  if auth.size == 0 {
-    return Err(("INVALID_IMAGE", text("图片文件为空。", "Image file is empty.").to_string()));
-  }
-  // Read only the first HEADER_PROBE_BYTES from the authorized path to verify magic & dimensions.
-  let file = fs::File::open(&auth.path).map_err(|_| {
-    ("IMAGE_READ_FAILED", text("无法读取图片文件。", "Cannot read the image file.").to_string())
-  })?;
-  if !file.metadata().is_ok_and(|m| m.is_file()) {
-    return Err((
-      "IMAGE_NOT_FOUND",
-      text("图片不存在或不是常规文件。", "The image doesn't exist or is not a regular file.").to_string(),
-    ));
-  }
-  let to_read = (auth.size as usize).min(HEADER_PROBE_BYTES);
-  let mut probe = Vec::with_capacity(to_read);
-  file.take(to_read as u64).read_to_end(&mut probe).map_err(|_| {
-    ("IMAGE_READ_FAILED", text("无法读取图片文件。", "Cannot read the image file.").to_string())
-  })?;
-  let info = inspect_image_header(&probe, probe.len() as u64 >= auth.size)?;
-  Ok(ProbedLocalImage {
-    mime: info.format.mime(),
-    extension: info.format.extension(),
-    size: auth.size,
-    width: info.width,
-    height: info.height,
-  })
-}
-
-// ---------------------------------------------------------------------------
 // Filename sanitization & safe non-overwriting extraction helpers
 // ---------------------------------------------------------------------------
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-  let upper = stem.trim_end_matches([' ', '.']).to_ascii_uppercase();
-  matches!(
-    upper.as_str(),
-    "CON"
-      | "PRN"
-      | "AUX"
-      | "NUL"
-      | "COM1"
-      | "COM2"
-      | "COM3"
-      | "COM4"
-      | "COM5"
-      | "COM6"
-      | "COM7"
-      | "COM8"
-      | "COM9"
-      | "LPT1"
-      | "LPT2"
-      | "LPT3"
-      | "LPT4"
-      | "LPT5"
-      | "LPT6"
-      | "LPT7"
-      | "LPT8"
-      | "LPT9"
-  )
-}
 
 fn sanitize_filename_stem(raw: &str, fallback_index: usize) -> String {
   let mut cleaned = String::new();
@@ -721,7 +583,7 @@ fn sanitize_filename_stem(raw: &str, fallback_index: usize) -> String {
     }
   }
   let trimmed = cleaned.trim_matches(|c: char| c == '.' || c == '-' || c == ' ');
-  if trimmed.is_empty() || is_windows_reserved_stem(trimmed) {
+  if trimmed.is_empty() || is_reserved_windows_name(trimmed) {
     format!("image-{}", fallback_index + 1)
   } else {
     trimmed.to_string()
@@ -741,6 +603,7 @@ fn is_drive_relative(raw: &str) -> bool {
     && !bytes.get(2).is_some_and(|&b| b == b'/' || b == b'\\')
 }
 
+#[derive(Debug)]
 struct ExtractDirPlan {
   canonical_doc_dir: PathBuf,
   target_path: PathBuf,
@@ -777,6 +640,12 @@ fn plan_extract_directory(document_path: &str, target_dir: &str) -> Result<Extra
   }
 
   let doc_path = Path::new(document_path);
+  if !doc_path.is_absolute() {
+    return Err(error_json(
+      "INVALID_ARGUMENT",
+      text("文档路径必须是绝对路径。", "Document path must be an absolute path."),
+    ));
+  }
   let Some(doc_parent) = doc_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
     return Err(error_json("INVALID_ARGUMENT", text("文档路径无效。", "Invalid document path.")));
   };
@@ -866,7 +735,7 @@ fn plan_extract_directory(document_path: &str, target_dir: &str) -> Result<Extra
           || name == "."
           || name == ".."
           || name.contains(['/', '\\', '\0'])
-          || is_windows_reserved_stem(name)
+          || is_reserved_windows_name(name)
         {
           return Err(error_json(
             "INVALID_TARGET_DIR",
@@ -889,17 +758,31 @@ fn plan_extract_directory(document_path: &str, target_dir: &str) -> Result<Extra
   }
 }
 
-fn materialize_extract_directory(plan: &ExtractDirPlan) -> Result<PathBuf, Value> {
+fn rollback_extracted(written_paths: &[PathBuf], created_dirs: &[PathBuf]) {
+  for path in written_paths {
+    let _ = fs::remove_file(path);
+  }
+  for dir in created_dirs.iter().rev() {
+    let _ = fs::remove_dir(dir);
+  }
+}
+
+fn materialize_extract_directory(plan: &ExtractDirPlan) -> Result<(PathBuf, Vec<PathBuf>), Value> {
   let mut current = plan.target_path.clone();
+  let mut created_dirs: Vec<PathBuf> = Vec::new();
   for seg in &plan.pending_segments {
     current.push(seg);
     match fs::create_dir(&current) {
-      Ok(()) => {}
+      Ok(()) => {
+        created_dirs.push(current.clone());
+      }
       Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
         let meta = fs::symlink_metadata(&current).map_err(|_| {
+          rollback_extracted(&[], &created_dirs);
           error_json("DIR_CREATE_FAILED", text("无法访问提取文件夹。", "Cannot access extraction folder."))
         })?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
+          rollback_extracted(&[], &created_dirs);
           return Err(error_json(
             "TARGET_OUTSIDE_DOCUMENT",
             text("提取路径存在非目录项或符号链接。", "Extraction path contains a non-directory or symlink."),
@@ -907,6 +790,7 @@ fn materialize_extract_directory(plan: &ExtractDirPlan) -> Result<PathBuf, Value
         }
       }
       Err(_) => {
+        rollback_extracted(&[], &created_dirs);
         return Err(error_json(
           "DIR_CREATE_FAILED",
           text(
@@ -918,18 +802,20 @@ fn materialize_extract_directory(plan: &ExtractDirPlan) -> Result<PathBuf, Value
     }
   }
   let canonical_target = fs::canonicalize(&current).map_err(|_| {
+    rollback_extracted(&[], &created_dirs);
     error_json(
       "DIR_CREATE_FAILED",
       text("无法验证已创建的提取文件夹。", "Cannot verify the extraction folder."),
     )
   })?;
   if !canonical_target.is_dir() || !is_path_inside_directory(&canonical_target, &plan.canonical_doc_dir) {
+    rollback_extracted(&[], &created_dirs);
     return Err(error_json(
       "TARGET_OUTSIDE_DOCUMENT",
       text("提取文件夹超出了当前文档目录边界。", "Extraction folder escapes the document directory."),
     ));
   }
-  Ok(canonical_target)
+  Ok((canonical_target, created_dirs))
 }
 
 fn write_unique_image_file(
@@ -937,8 +823,9 @@ fn write_unique_image_file(
   stem: &str,
   ext: &str,
   bytes: &[u8],
-) -> Result<PathBuf, (&'static str, String)> {
-  for attempt in 0..MAX_UNIQUE_FILENAME_ATTEMPTS {
+  start_attempt: usize,
+) -> Result<(PathBuf, usize), (&'static str, String)> {
+  for attempt in start_attempt..MAX_UNIQUE_FILENAME_ATTEMPTS {
     let filename =
       if attempt == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{}.{}", attempt + 1, ext) };
     let candidate = canonical_target_dir.join(&filename);
@@ -967,7 +854,7 @@ fn write_unique_image_file(
             text("写入目标越界，已中止。", "Written target escaped boundary; aborted.").to_string(),
           ));
         }
-        return Ok(canonical_file);
+        return Ok((canonical_file, attempt + 1));
       }
       Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
       Err(_) => {
@@ -1019,12 +906,14 @@ fn format_display_bytes(bytes: u64) -> String {
   }
 }
 
-fn scan_json(document_path: &str, content: &str, embed: bool) -> Value {
+fn scan_extract_json(content: &str) -> Value {
   let scanned = md_img::scan(content);
   let mut items = Vec::with_capacity(scanned.occurrences.len());
 
   for (idx, occ) in scanned.occurrences.iter().enumerate() {
-    let is_data = md_img::is_data_uri(&occ.src);
+    if !md_img::is_data_uri(&occ.src) {
+      continue;
+    }
     let ref_def = occ.ref_key.as_deref().and_then(|k| scanned.definitions.get(k));
     let shared_with_link = ref_def.is_some_and(|d| d.shared_with_link);
     let current_ref_bytes = occ.target_range.len();
@@ -1032,14 +921,44 @@ fn scan_json(document_path: &str, content: &str, embed: bool) -> Value {
     let inline_frame_bytes =
       if occ.syntax == ImageSyntax::Reference { md_img::inline_expansion_frame_bytes(occ) } else { 0 };
 
-    if embed {
-      if is_data {
+    match decode_data_image_impl(&occ.src, false, MAX_SINGLE_IMAGE_BYTES as usize) {
+      Ok(decoded) => {
+        let fmt = decoded.header_info.format;
+        let suggested = format!("{}.{}", extract_stem(occ, idx), fmt.extension());
+        let display = format!("data:{};base64,… ({})", fmt.mime(), format_display_bytes(decoded.size as u64));
+        let projected_default = md_img::encode_relative_path(&suggested).len();
         items.push(json!({
           "id": occ.id,
           "line": occ.line,
           "syntax": occ.syntax.as_str(),
           "alt": occ.alt,
-          "displaySource": text("内嵌图片（已是 Base64）", "Embedded image (already Base64)"),
+          "displaySource": display,
+          "refKey": occ.ref_key,
+          "sharedWithLink": shared_with_link,
+          "selectable": true,
+          "mime": fmt.mime(),
+          "extension": fmt.extension(),
+          "suggestedName": suggested,
+          "contentHash": &decoded.sha256_hex,
+          "width": decoded.header_info.width,
+          "height": decoded.header_info.height,
+          "binaryBytes": decoded.size,
+          "currentRefBytes": current_ref_bytes,
+          "projectedRefBytes": projected_default,
+          "usageBytes": usage_bytes,
+          "inlineFrameBytes": inline_frame_bytes,
+          "reasonCode": "",
+          "reason": "",
+        }));
+      }
+      Err((code, msg)) => {
+        let prefix: String = occ.src.chars().take(36).collect();
+        items.push(json!({
+          "id": occ.id,
+          "line": occ.line,
+          "syntax": occ.syntax.as_str(),
+          "alt": occ.alt,
+          "displaySource": format!("{prefix}…"),
           "refKey": occ.ref_key,
           "sharedWithLink": shared_with_link,
           "selectable": false,
@@ -1054,160 +973,16 @@ fn scan_json(document_path: &str, content: &str, embed: bool) -> Value {
           "projectedRefBytes": current_ref_bytes,
           "usageBytes": usage_bytes,
           "inlineFrameBytes": inline_frame_bytes,
-          "reasonCode": "ALREADY_EMBEDDED",
-          "reason": text("已是内嵌图片", "Already embedded"),
+          "reasonCode": code,
+          "reason": msg,
         }));
-        continue;
-      }
-      if is_remote_url(&occ.src) {
-        items.push(json!({
-          "id": occ.id,
-          "line": occ.line,
-          "syntax": occ.syntax.as_str(),
-          "alt": occ.alt,
-          "displaySource": occ.src,
-          "refKey": occ.ref_key,
-          "sharedWithLink": shared_with_link,
-          "selectable": false,
-          "mime": "",
-          "extension": "",
-          "suggestedName": "",
-          "contentHash": "",
-          "width": 0,
-          "height": 0,
-          "binaryBytes": 0,
-          "currentRefBytes": current_ref_bytes,
-          "projectedRefBytes": current_ref_bytes,
-          "usageBytes": usage_bytes,
-          "inlineFrameBytes": inline_frame_bytes,
-          "reasonCode": "REMOTE_IMAGE_OFFLINE",
-          "reason": text("远程图片（默认不联网）", "Remote image (offline by default)"),
-        }));
-        continue;
-      }
-
-      match probe_local_image(document_path, &occ.src) {
-        Ok(probed) => {
-          let projected = data_uri_len(probed.mime, probed.size);
-          items.push(json!({
-            "id": occ.id,
-            "line": occ.line,
-            "syntax": occ.syntax.as_str(),
-            "alt": occ.alt,
-            "displaySource": occ.src,
-            "refKey": occ.ref_key,
-            "sharedWithLink": shared_with_link,
-            "selectable": true,
-            "mime": probed.mime,
-            "extension": probed.extension,
-            "suggestedName": "",
-            "contentHash": "",
-            "width": probed.width,
-            "height": probed.height,
-            "binaryBytes": probed.size,
-            "currentRefBytes": current_ref_bytes,
-            "projectedRefBytes": projected,
-            "usageBytes": usage_bytes,
-            "inlineFrameBytes": inline_frame_bytes,
-            "reasonCode": "",
-            "reason": "",
-          }));
-        }
-        Err((code, msg)) => {
-          items.push(json!({
-            "id": occ.id,
-            "line": occ.line,
-            "syntax": occ.syntax.as_str(),
-            "alt": occ.alt,
-            "displaySource": occ.src,
-            "refKey": occ.ref_key,
-            "sharedWithLink": shared_with_link,
-            "selectable": false,
-            "mime": "",
-            "extension": "",
-            "suggestedName": "",
-            "contentHash": "",
-            "width": 0,
-            "height": 0,
-            "binaryBytes": 0,
-            "currentRefBytes": current_ref_bytes,
-            "projectedRefBytes": current_ref_bytes,
-            "usageBytes": usage_bytes,
-            "inlineFrameBytes": inline_frame_bytes,
-            "reasonCode": code,
-            "reason": msg,
-          }));
-        }
-      }
-    } else {
-      // Extract mode: only data: URIs are candidates for extraction.
-      if !is_data {
-        continue;
-      }
-      match decode_data_image_impl(&occ.src, false, MAX_SINGLE_IMAGE_BYTES as usize) {
-        Ok(decoded) => {
-          let fmt = decoded.header_info.format;
-          let suggested = format!("{}.{}", extract_stem(occ, idx), fmt.extension());
-          let display =
-            format!("data:{};base64,… ({})", fmt.mime(), format_display_bytes(decoded.size as u64));
-          let projected_default = md_img::encode_relative_path(&suggested).len();
-          items.push(json!({
-            "id": occ.id,
-            "line": occ.line,
-            "syntax": occ.syntax.as_str(),
-            "alt": occ.alt,
-            "displaySource": display,
-            "refKey": occ.ref_key,
-            "sharedWithLink": shared_with_link,
-            "selectable": true,
-            "mime": fmt.mime(),
-            "extension": fmt.extension(),
-            "suggestedName": suggested,
-            "contentHash": &decoded.sha256_hex[..16],
-            "width": decoded.header_info.width,
-            "height": decoded.header_info.height,
-            "binaryBytes": decoded.size,
-            "currentRefBytes": current_ref_bytes,
-            "projectedRefBytes": projected_default,
-            "usageBytes": usage_bytes,
-            "inlineFrameBytes": inline_frame_bytes,
-            "reasonCode": "",
-            "reason": "",
-          }));
-        }
-        Err((code, msg)) => {
-          let prefix: String = occ.src.chars().take(36).collect();
-          items.push(json!({
-            "id": occ.id,
-            "line": occ.line,
-            "syntax": occ.syntax.as_str(),
-            "alt": occ.alt,
-            "displaySource": format!("{prefix}…"),
-            "refKey": occ.ref_key,
-            "sharedWithLink": shared_with_link,
-            "selectable": false,
-            "mime": "",
-            "extension": "",
-            "suggestedName": "",
-            "contentHash": "",
-            "width": 0,
-            "height": 0,
-            "binaryBytes": 0,
-            "currentRefBytes": current_ref_bytes,
-            "projectedRefBytes": current_ref_bytes,
-            "usageBytes": usage_bytes,
-            "inlineFrameBytes": inline_frame_bytes,
-            "reasonCode": code,
-            "reason": msg,
-          }));
-        }
       }
     }
   }
 
   json!({
     "ok": true,
-    "mode": if embed { "embed" } else { "extract" },
+    "mode": "extract",
     "originalUtf8Bytes": content.len(),
     "maxSingleImageBytes": MAX_SINGLE_IMAGE_BYTES,
     "maxOutputUtf8Bytes": MAX_OUTPUT_UTF8_BYTES,
@@ -1249,312 +1024,6 @@ fn serialize_response_with_content(meta: Value, content: Option<&str>) -> String
   out
 }
 
-enum EmbedPatchKind<'a> {
-  Direct { src: &'a str },
-  InlineExpand { src: &'a str, alt_source: &'a str, title: Option<&'a str> },
-}
-
-struct PlannedEmbedPatch<'a> {
-  id: usize,
-  occ_count: usize,
-  range: Range<usize>,
-  projected_len: usize,
-  kind: EmbedPatchKind<'a>,
-}
-
-fn embed_images_response(
-  document_path: &str,
-  content: &str,
-  ids_raw: &str,
-) -> Result<(Value, Option<String>), Value> {
-  let selected_ids = parse_selected_ids(ids_raw)?;
-  if selected_ids.is_empty() {
-    return Ok((
-      json!({
-        "ok": true,
-        "changed": false,
-        "converted": 0,
-        "skipped": 0,
-        "beforeUtf8Bytes": content.len(),
-        "afterUtf8Bytes": content.len(),
-        "errors": [],
-      }),
-      None,
-    ));
-  }
-
-  let scanned = md_img::scan(content);
-  let selected_set: HashSet<usize> = selected_ids.iter().copied().collect();
-  for &id in &selected_ids {
-    if id >= scanned.occurrences.len() {
-      return Err(error_json("INVALID_ARGUMENT", "selected image id out of range"));
-    }
-  }
-
-  // Group reference-style images to see which definitions can be rewritten once.
-  let mut ref_total: HashMap<&str, usize> = HashMap::new();
-  let mut ref_selected_count: HashMap<&str, usize> = HashMap::new();
-  for occ in &scanned.occurrences {
-    if occ.syntax == ImageSyntax::Reference {
-      if let Some(key) = occ.ref_key.as_deref() {
-        *ref_total.entry(key).or_insert(0) += 1;
-        if selected_set.contains(&occ.id) {
-          *ref_selected_count.entry(key).or_insert(0) += 1;
-        }
-      }
-    }
-  }
-
-  let mut errors: Vec<Value> = Vec::new();
-  let mut valid_selected: HashMap<usize, ProbedLocalImage> = HashMap::new();
-  for occ in &scanned.occurrences {
-    if !selected_set.contains(&occ.id) {
-      continue;
-    }
-    if md_img::is_data_uri(&occ.src) {
-      errors.push(json!({
-        "id": occ.id,
-        "source": "data:…",
-        "code": "ALREADY_EMBEDDED",
-        "message": text("已是内嵌图片。", "Already embedded."),
-      }));
-      continue;
-    }
-    if is_remote_url(&occ.src) {
-      errors.push(json!({
-        "id": occ.id,
-        "source": occ.src,
-        "code": "REMOTE_IMAGE_OFFLINE",
-        "message": text("默认不联网，远程图片不会被内嵌。", "Offline by default; remote images are not fetched."),
-      }));
-      continue;
-    }
-    match probe_local_image(document_path, &occ.src) {
-      Ok(probed) => {
-        valid_selected.insert(occ.id, probed);
-      }
-      Err((code, msg)) => {
-        errors.push(json!({
-          "id": occ.id,
-          "source": occ.src,
-          "code": code,
-          "message": msg,
-        }));
-      }
-    }
-  }
-
-  if valid_selected.is_empty() {
-    return Ok((
-      json!({
-        "ok": true,
-        "changed": false,
-        "converted": 0,
-        "skipped": errors.len(),
-        "beforeUtf8Bytes": content.len(),
-        "afterUtf8Bytes": content.len(),
-        "errors": errors,
-      }),
-      None,
-    ));
-  }
-
-  // Decide which reference definitions can be rewritten in place.
-  let mut rewrite_def_in_place: HashSet<&str> = HashSet::new();
-  for (&key, &total) in &ref_total {
-    if ref_selected_count.get(key).copied().unwrap_or(0) != total {
-      continue;
-    }
-    let Some(def) = scanned.definitions.get(key) else {
-      continue;
-    };
-    if def.shared_with_link || def.dest_range.is_empty() {
-      continue;
-    }
-    let all_valid = scanned
-      .occurrences
-      .iter()
-      .filter(|o| o.syntax == ImageSyntax::Reference && o.ref_key.as_deref() == Some(key))
-      .all(|o| valid_selected.contains_key(&o.id));
-    if all_valid {
-      rewrite_def_in_place.insert(key);
-    }
-  }
-
-  // Plan byte patches without loading any full image payloads yet.
-  let mut patches: Vec<PlannedEmbedPatch<'_>> = Vec::new();
-  let mut patched_defs: HashSet<&str> = HashSet::new();
-  for occ in &scanned.occurrences {
-    let Some(probed) = valid_selected.get(&occ.id) else {
-      continue;
-    };
-    let uri_len = data_uri_len(probed.mime, probed.size);
-    match occ.syntax {
-      ImageSyntax::Inline | ImageSyntax::HtmlImg => {
-        // data:image/...;base64,... contains only [A-Za-z0-9+/=:,;/], safe in both Markdown and HTML attributes.
-        patches.push(PlannedEmbedPatch {
-          id: occ.id,
-          occ_count: 1,
-          range: occ.target_range.clone(),
-          projected_len: uri_len,
-          kind: EmbedPatchKind::Direct { src: &occ.src },
-        });
-      }
-      ImageSyntax::Reference => {
-        if let Some(key) = occ.ref_key.as_deref() {
-          if rewrite_def_in_place.contains(key) {
-            if patched_defs.insert(key) {
-              let def = &scanned.definitions[key];
-              let occ_count = ref_total.get(key).copied().unwrap_or(1);
-              patches.push(PlannedEmbedPatch {
-                id: occ.id,
-                occ_count,
-                range: def.dest_range.clone(),
-                projected_len: uri_len,
-                kind: EmbedPatchKind::Direct { src: &occ.src },
-              });
-            }
-            continue;
-          }
-        }
-        let alt_source = occ.alt_source.as_deref().unwrap_or(&occ.alt);
-        let frame_len = md_img::inline_expansion_frame_bytes(occ);
-        patches.push(PlannedEmbedPatch {
-          id: occ.id,
-          occ_count: 1,
-          range: occ.usage_range.clone(),
-          projected_len: frame_len + uri_len,
-          kind: EmbedPatchKind::InlineExpand { src: &occ.src, alt_source, title: occ.title.as_deref() },
-        });
-      }
-    }
-  }
-
-  patches.sort_by_key(|p| (p.range.start, p.range.end));
-
-  // Verify non-overlapping ranges and compute exact projected output size.
-  let mut cursor = 0usize;
-  let mut projected_total = content.len();
-  for patch in &patches {
-    if patch.range.start < cursor
-      || patch.range.end > content.len()
-      || patch.range.start > patch.range.end
-      || !content.is_char_boundary(patch.range.start)
-      || !content.is_char_boundary(patch.range.end)
-    {
-      return Err(error_json("INTERNAL_ERROR", "invalid replacement range"));
-    }
-    projected_total =
-      projected_total.saturating_sub(patch.range.end - patch.range.start).saturating_add(patch.projected_len);
-    cursor = patch.range.end;
-  }
-
-  if projected_total > MAX_OUTPUT_UTF8_BYTES {
-    return Err(error_json(
-      "OUTPUT_TOO_LARGE",
-      text(
-        "内嵌后文档预计超过 64 MB 安全上限，请减少勾选的图片数量。",
-        "Embedding the selected images would exceed the 64 MB output limit. Select fewer images.",
-      ),
-    ));
-  }
-
-  // Stream-assemble the output string, reading and encoding one image at a time.
-  let mut out = String::with_capacity(projected_total);
-  let mut at = 0usize;
-  let mut converted_patches = 0usize;
-
-  for patch in patches {
-    out.push_str(&content[at..patch.range.start]);
-    let src = match patch.kind {
-      EmbedPatchKind::Direct { src } | EmbedPatchKind::InlineExpand { src, .. } => src,
-    };
-
-    let read_res = image_access::read_local_image(document_path, src, Some(MAX_SINGLE_IMAGE_BYTES));
-    let resolved = match read_res {
-      vellora_core::types::CommandResult::Ok { data, .. } => data,
-      vellora_core::types::CommandResult::Err { code, message, .. } => {
-        errors.push(json!({ "id": patch.id, "source": src, "code": code, "message": message }));
-        out.push_str(&content[patch.range.start..patch.range.end]);
-        at = patch.range.end;
-        continue;
-      }
-    };
-
-    let header = match inspect_image_header(&resolved.bytes, true) {
-      Ok(info) => info,
-      Err((code, msg)) => {
-        drop(resolved);
-        errors.push(json!({ "id": patch.id, "source": src, "code": code, "message": msg }));
-        out.push_str(&content[patch.range.start..patch.range.end]);
-        at = patch.range.end;
-        continue;
-      }
-    };
-
-    let added_len = data_uri_len(header.format.mime(), resolved.bytes.len() as u64);
-    if out.len().saturating_add(added_len).saturating_add(content.len() - patch.range.end)
-      > MAX_OUTPUT_UTF8_BYTES
-    {
-      drop(resolved);
-      return Err(error_json(
-        "OUTPUT_TOO_LARGE",
-        text("内嵌后文档超过 64 MB 安全上限，已中止。", "Output exceeded the 64 MB safety limit; aborted."),
-      ));
-    }
-
-    match patch.kind {
-      EmbedPatchKind::Direct { .. } => {
-        out.push_str("data:");
-        out.push_str(header.format.mime());
-        out.push_str(";base64,");
-        encode_base64_into(&resolved.bytes, &mut out);
-      }
-      EmbedPatchKind::InlineExpand { alt_source, title, .. } => {
-        out.push_str("![");
-        out.push_str(alt_source);
-        out.push_str("](data:");
-        out.push_str(header.format.mime());
-        out.push_str(";base64,");
-        encode_base64_into(&resolved.bytes, &mut out);
-        if let Some(title) = title.filter(|t| !t.is_empty()) {
-          out.push_str(" \"");
-          for ch in title.chars() {
-            match ch {
-              '\\' | '"' => {
-                out.push('\\');
-                out.push(ch);
-              }
-              '\n' | '\r' => out.push(' '),
-              other => out.push(other),
-            }
-          }
-          out.push('"');
-        }
-        out.push(')');
-      }
-    }
-    // Immediately free this image's raw bytes before moving to the next one.
-    drop(resolved);
-    converted_patches += patch.occ_count;
-    at = patch.range.end;
-  }
-  out.push_str(&content[at..]);
-
-  let changed = converted_patches > 0 && out != content;
-  let after_bytes = out.len();
-  let meta = json!({
-    "ok": true,
-    "changed": changed,
-    "converted": converted_patches,
-    "skipped": errors.len(),
-    "beforeUtf8Bytes": content.len(),
-    "afterUtf8Bytes": after_bytes,
-    "errors": errors,
-  });
-  Ok((meta, changed.then_some(out)))
-}
-
 fn extract_images_response(
   document_path: &str,
   target_dir: &str,
@@ -1573,6 +1042,7 @@ fn extract_images_response(
         "skipped": 0,
         "beforeUtf8Bytes": content.len(),
         "afterUtf8Bytes": content.len(),
+        "createdDir": "",
         "files": [],
         "errors": [],
       }),
@@ -1590,9 +1060,12 @@ fn extract_images_response(
   }
 
   let mut materialized_dir: Option<PathBuf> = None;
+  let mut created_dirs: Vec<PathBuf> = Vec::new();
   let mut dedup_paths: HashMap<(String, &'static str), String> = HashMap::new();
+  let mut next_attempt: HashMap<(String, &'static str), usize> = HashMap::new();
   let mut edits: Vec<(usize, String)> = Vec::new();
-  let mut written_files: Vec<String> = Vec::new();
+  let mut written_paths: Vec<PathBuf> = Vec::new();
+  let mut file_hashes = Vec::new();
   let mut reused_count = 0usize;
   let mut errors: Vec<Value> = Vec::new();
 
@@ -1634,22 +1107,34 @@ fn extract_images_response(
     let canonical_target_dir = match materialized_dir.as_ref() {
       Some(dir) => dir.clone(),
       None => {
-        let dir = materialize_extract_directory(&dir_plan)?;
+        let (dir, newly_created) = match materialize_extract_directory(&dir_plan) {
+          Ok(res) => res,
+          Err(err) => {
+            rollback_extracted(&written_paths, &created_dirs);
+            return Err(err);
+          }
+        };
+        created_dirs = newly_created;
         materialized_dir = Some(dir.clone());
         dir
       }
     };
 
     let stem = extract_stem(occ, idx);
+    let ext = fmt.extension();
+    let attempt_key = (stem.clone(), ext);
+    let start_attempt = next_attempt.get(&attempt_key).copied().unwrap_or(0);
     let raw_bytes = decoded.bytes.as_deref().unwrap_or(&[]);
-    let written = match write_unique_image_file(&canonical_target_dir, &stem, fmt.extension(), raw_bytes) {
-      Ok(path) => path,
-      Err((code, msg)) => {
-        drop(decoded);
-        errors.push(json!({ "id": occ.id, "source": "data:…", "code": code, "message": msg }));
-        continue;
-      }
-    };
+    let (written, next_idx) =
+      match write_unique_image_file(&canonical_target_dir, &stem, ext, raw_bytes, start_attempt) {
+        Ok(res) => res,
+        Err((code, msg)) => {
+          drop(decoded);
+          errors.push(json!({ "id": occ.id, "source": "data:…", "code": code, "message": msg }));
+          continue;
+        }
+      };
+    next_attempt.insert(attempt_key, next_idx);
     drop(decoded);
 
     let Some(rel_posix) = relative_posix_path(&dir_plan.canonical_doc_dir, &written) else {
@@ -1675,12 +1160,14 @@ fn extract_images_response(
       continue;
     }
 
+    file_hashes.push(dedup_key.0.clone());
     dedup_paths.insert(dedup_key, encoded_rel.clone());
-    written_files.push(rel_posix);
+    written_paths.push(written);
     edits.push((occ.id, encoded_rel));
   }
 
   if edits.is_empty() {
+    rollback_extracted(&written_paths, &created_dirs);
     return Ok((
       json!({
         "ok": true,
@@ -1691,6 +1178,7 @@ fn extract_images_response(
         "skipped": errors.len(),
         "beforeUtf8Bytes": content.len(),
         "afterUtf8Bytes": content.len(),
+        "createdDir": "",
         "files": [],
         "errors": errors,
       }),
@@ -1698,15 +1186,42 @@ fn extract_images_response(
     ));
   }
 
-  let updated =
-    md_img::apply_replacements(content, &scanned, &edits).map_err(|msg| error_json("INTERNAL_ERROR", msg))?;
+  let updated = match md_img::apply_replacements(content, &scanned, &edits) {
+    Ok(text) => text,
+    Err(msg) => {
+      rollback_extracted(&written_paths, &created_dirs);
+      return Err(error_json("INTERNAL_ERROR", msg));
+    }
+  };
   let changed = updated != content;
+  if !changed {
+    rollback_extracted(&written_paths, &created_dirs);
+    return Ok((
+      json!({
+        "ok": true,
+        "changed": false,
+        "converted": 0,
+        "writtenFiles": 0,
+        "reusedFiles": 0,
+        "skipped": errors.len(),
+        "beforeUtf8Bytes": content.len(),
+        "afterUtf8Bytes": content.len(),
+        "createdDir": "",
+        "files": [],
+        "errors": errors,
+      }),
+      None,
+    ));
+  }
+
   let after_bytes = updated.len();
+  let files: Vec<String> = written_paths.iter().map(|p| crate::shell_path(p)).collect();
+  let created_dir = created_dirs.first().map(|p| crate::shell_path(p)).unwrap_or_default();
   let meta = json!({
     "ok": true,
-    "changed": changed,
+    "changed": true,
     "converted": edits.len(),
-    "writtenFiles": written_files.len(),
+    "writtenFiles": files.len(),
     "reusedFiles": reused_count,
     "skipped": errors.len(),
     "beforeUtf8Bytes": content.len(),
@@ -1715,18 +1230,21 @@ fn extract_images_response(
       .as_ref()
       .map(|p| crate::shell_path(p))
       .unwrap_or_else(|| target_dir.to_string()),
-    "files": written_files,
+    "createdDir": created_dir,
+    "files": files,
+    "fileHashes": file_hashes,
     "errors": errors,
   });
-  Ok((meta, changed.then_some(updated)))
+  Ok((meta, Some(updated)))
 }
 
 // ---------------------------------------------------------------------------
 // C ABI exports
 // ---------------------------------------------------------------------------
 
-/// Scans Markdown for embeddable (`embed != 0`) or extractable (`embed == 0`)
-/// images without returning Base64 payloads in JSON.
+/// Scans Markdown for extractable (`embed == 0`) embedded images without
+/// returning Base64 payloads in JSON. Passing `embed != 0` returns an
+/// `UNSUPPORTED_OPERATION` error.
 ///
 /// # Safety
 ///
@@ -1740,39 +1258,16 @@ pub unsafe extern "C" fn vellora_image_transfer_scan_n(
   embed: i32,
 ) -> *mut c_char {
   guarded(|| {
-    let document_path = unsafe { from_c(document_path) }?;
+    let _document_path = unsafe { from_c(document_path) }?;
     let content = unsafe { from_c_len(content, content_len) }?;
-    Ok(scan_json(&document_path, &content, embed != 0))
-  })
-}
-
-/// Embeds the selected local image occurrences as Base64 `data:image/...` URIs.
-///
-/// # Safety
-///
-/// `document_path` and `selected_ids` must be null or NUL-terminated UTF-8.
-/// `content` must point to `content_len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn vellora_image_transfer_embed_n(
-  document_path: *const c_char,
-  content: *const u8,
-  content_len: usize,
-  selected_ids: *const c_char,
-) -> *mut c_char {
-  let text = catch_unwind(AssertUnwindSafe(|| {
-    let result = (|| -> Result<(Value, Option<String>), Value> {
-      let document_path = unsafe { from_c(document_path) }?;
-      let content = unsafe { from_c_len(content, content_len) }?;
-      let ids_raw = unsafe { from_c(selected_ids) }?;
-      embed_images_response(&document_path, &content, &ids_raw)
-    })();
-    match result {
-      Ok((meta, new_content)) => serialize_response_with_content(meta, new_content.as_deref()),
-      Err(err) => err.to_string(),
+    if embed != 0 {
+      return Err(error_json(
+        "UNSUPPORTED_OPERATION",
+        text("不再支持内嵌扫描模式。", "Embed scan mode is no longer supported."),
+      ));
     }
-  }))
-  .unwrap_or_else(|_| error_json("PANIC", "native bridge failed").to_string());
-  str_to_c(text)
+    Ok(scan_extract_json(&content))
+  })
 }
 
 /// Extracts the selected embedded Base64 images to `target_dir` without
@@ -1819,10 +1314,46 @@ mod tests {
     0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
   ];
 
+  fn encode_base64_into(bytes: &[u8], out: &mut String) {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for chunk in chunks {
+      let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+      out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+      out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+      out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+      out.push(TABLE[(n & 0x3F) as usize] as char);
+    }
+    if rem.len() == 1 {
+      let n = u32::from(rem[0]) << 16;
+      out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+      out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+      out.push('=');
+      out.push('=');
+    } else if rem.len() == 2 {
+      let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+      out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+      out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+      out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+      out.push('=');
+    }
+  }
+
+  fn png_data_uri(bytes: &[u8]) -> String {
+    let mut uri = String::from("data:image/png;base64,");
+    encode_base64_into(bytes, &mut uri);
+    uri
+  }
+
+  fn tiny_png_with_extra_byte(tag: u8) -> Vec<u8> {
+    let mut bytes = TINY_PNG.to_vec();
+    bytes.push(tag);
+    bytes
+  }
+
   #[test]
   fn data_image_inspect_and_decode_validates_and_rejects_bad_inputs() {
-    let mut uri = String::from("data:image/png;base64,");
-    encode_base64_into(TINY_PNG, &mut uri);
+    let uri = png_data_uri(TINY_PNG);
 
     let inspected = inspect_data_image(&uri).unwrap();
     assert_eq!(inspected.mime, "image/png");
@@ -1848,91 +1379,189 @@ mod tests {
     let mut bomb = TINY_PNG.to_vec();
     bomb[16..20].copy_from_slice(&100_000u32.to_be_bytes());
     bomb[20..24].copy_from_slice(&100_000u32.to_be_bytes());
-    let mut bomb_uri = String::from("data:image/png;base64,");
-    encode_base64_into(&bomb, &mut bomb_uri);
+    let bomb_uri = png_data_uri(&bomb);
     assert_eq!(inspect_data_image(&bomb_uri).unwrap_err()["code"], "IMAGE_DIMENSIONS_INVALID");
   }
 
   #[test]
-  fn embed_and_extract_round_trip_with_security_and_no_overwrite() {
+  fn extract_scan_and_execution_with_security_and_no_overwrite() {
     let root = std::env::temp_dir().join(format!(
       "vellora-img-transfer-test-{}",
       std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     let notes = root.join("notes");
-    let assets = notes.join("assets");
-    fs::create_dir_all(&assets).unwrap();
+    fs::create_dir_all(&notes).unwrap();
     let doc = notes.join("doc.md");
-    let png_file = assets.join("chart.png");
-    let fake_file = assets.join("fake.png");
-    let outside_png = root.join("outside.png");
-    fs::write(&png_file, TINY_PNG).unwrap();
-    fs::write(&fake_file, b"not a real png file at all").unwrap();
-    fs::write(&outside_png, TINY_PNG).unwrap();
+    let png_uri = png_data_uri(TINY_PNG);
+    let expected_hash = format!("{:x}", Sha256::digest(TINY_PNG));
 
-    let md = concat!(
-      "# Demo\n\n",
-      "![Chart](assets/chart.png \"Title\")\n\n",
-      "![Fake](assets/fake.png)\n\n",
-      "![Escape](../outside.png)\n\n",
-      "![Remote](https://example.com/a.png)\n\n",
-      "```markdown\n",
-      "![Example](assets/chart.png)\n",
-      "```\n",
+    let md = format!(
+      "# Demo\n\n\
+       ![Chart]({png_uri} \"Title\")\n\n\
+       ![Fake](data:image/png;base64,aGVsbG8gd29ybGQgbm90IGEgcG5n)\n\n\
+       ![Local](assets/chart.png)\n\n\
+       ```markdown\n\
+       ![Example]({png_uri})\n\
+       ```\n"
     );
-    fs::write(&doc, md).unwrap();
+    fs::write(&doc, &md).unwrap();
 
-    let doc_str = doc.to_str().unwrap();
-    let scan = scan_json(doc_str, md, true);
+    let scan = scan_extract_json(&md);
     assert_eq!(scan["ok"], true);
+    assert_eq!(scan["mode"], "extract");
     let items = scan["items"].as_array().unwrap();
-    assert_eq!(items.len(), 4, "code block image must be excluded");
+    assert_eq!(items.len(), 2, "only data: images outside code blocks are reported");
     assert_eq!(items[0]["selectable"], true);
     assert_eq!(items[0]["width"], 1);
     assert_eq!(items[0]["height"], 1);
+    assert_eq!(items[0]["contentHash"], expected_hash);
+    assert_eq!(items[0]["contentHash"].as_str().unwrap().len(), 64);
     assert_eq!(items[1]["selectable"], false);
     assert_eq!(items[1]["reasonCode"], "INVALID_IMAGE");
-    assert_eq!(items[2]["selectable"], false);
-    assert_eq!(items[2]["reasonCode"], "UNSUPPORTED_IMAGE_SOURCE");
-    assert_eq!(items[3]["selectable"], false);
-    assert_eq!(items[3]["reasonCode"], "REMOTE_IMAGE_OFFLINE");
 
-    // Embed item 0.
-    let (embed_meta, embedded_md) = embed_images_response(doc_str, md, "[0]").unwrap();
-    assert_eq!(embed_meta["ok"], true);
-    assert_eq!(embed_meta["changed"], true);
-    assert_eq!(embed_meta["converted"], 1);
-    let embedded_md = embedded_md.unwrap();
-    assert!(embedded_md.contains("![Chart](data:image/png;base64,"));
-    assert!(embedded_md.contains("```markdown\n![Example](assets/chart.png)\n```"));
+    // Relative document_path must be rejected explicitly.
+    let rel_err = extract_images_response("notes/doc.md", "extracted", &md, "[0]").unwrap_err();
+    assert_eq!(rel_err["code"], "INVALID_ARGUMENT");
+
+    let doc_str = doc.to_str().unwrap();
 
     // Extracting outside document dir must be rejected.
-    let outside_err =
-      extract_images_response(doc_str, root.to_str().unwrap(), &embedded_md, "[0]").unwrap_err();
+    let outside_err = extract_images_response(doc_str, root.to_str().unwrap(), &md, "[0]").unwrap_err();
     assert_eq!(outside_err["code"], "TARGET_OUTSIDE_DOCUMENT");
 
-    // Pre-create Chart.png in extract dir to verify no-overwrite collision handling.
+    // Pre-create Chart.png in existing extract dir to verify no-overwrite collision handling and empty createdDir.
     let out_dir = notes.join("extracted");
     fs::create_dir(&out_dir).unwrap();
     let existing = out_dir.join("Chart.png");
     fs::write(&existing, b"existing-do-not-touch").unwrap();
 
     let (extract_meta, extracted_md) =
-      extract_images_response(doc_str, out_dir.to_str().unwrap(), &embedded_md, "[0]").unwrap();
+      extract_images_response(doc_str, out_dir.to_str().unwrap(), &md, "[0]").unwrap();
     assert_eq!(extract_meta["ok"], true);
     assert_eq!(extract_meta["changed"], true);
     assert_eq!(extract_meta["writtenFiles"], 1);
+    assert_eq!(extract_meta["fileHashes"], json!([expected_hash]));
+    assert_eq!(extract_meta["createdDir"], "");
+    let files = extract_meta["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let written_path = PathBuf::from(files[0].as_str().unwrap());
+    assert!(written_path.is_absolute(), "{written_path:?}");
+    assert_eq!(fs::read(&written_path).unwrap(), TINY_PNG);
     // Original colliding file untouched!
     assert_eq!(fs::read(&existing).unwrap(), b"existing-do-not-touch");
     let extracted_md = extracted_md.unwrap();
     assert!(extracted_md.contains("![Chart](extracted/Chart-2.png \"Title\")"), "{extracted_md}");
-    assert_eq!(fs::read(out_dir.join("Chart-2.png")).unwrap(), TINY_PNG);
+    assert!(extracted_md.contains(&format!("```markdown\n![Example]({png_uri})\n```")));
 
     let _ = fs::remove_dir_all(&root);
   }
 
   #[test]
-  fn c_abi_image_endpoints_support_data_uris_and_transfer_round_trip() {
+  fn reserved_windows_names_are_sanitized_and_rejected_for_extract_dirs() {
+    assert_eq!(sanitize_filename_stem("CON.backup", 0), "image-1");
+    assert_eq!(sanitize_filename_stem("NUL.foo", 1), "image-2");
+    assert_eq!(sanitize_filename_stem("LPT1.assets", 2), "image-3");
+    assert_eq!(sanitize_filename_stem("console.backup", 3), "console.backup");
+
+    let root = std::env::temp_dir().join(format!(
+      "vellora-reserved-dir-test-{}",
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let doc = root.join("doc.md");
+    fs::write(&doc, "").unwrap();
+    let doc_str = doc.to_str().unwrap();
+
+    for bad_dir in ["CON.backup", "NUL.foo", "LPT1.assets", "sub/CON.backup"] {
+      let err = plan_extract_directory(doc_str, bad_dir).unwrap_err();
+      assert_eq!(err["code"], "INVALID_TARGET_DIR", "dir={bad_dir}: {err}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn extract_same_stem_images_increments_and_reports_created_dir() {
+    let root = std::env::temp_dir().join(format!(
+      "vellora-same-stem-test-{}",
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let doc = root.join("doc.md");
+    let u1 = png_data_uri(&tiny_png_with_extra_byte(1));
+    let u2 = png_data_uri(&tiny_png_with_extra_byte(2));
+    let u3 = png_data_uri(&tiny_png_with_extra_byte(3));
+    let md = format!("![Shot]({u1})\n![Shot]({u2})\n![Shot]({u3})\n");
+    fs::write(&doc, &md).unwrap();
+
+    let (meta, updated) =
+      extract_images_response(doc.to_str().unwrap(), "nested/shots", &md, "[0,1,2]").unwrap();
+    assert_eq!(meta["ok"], true);
+    assert_eq!(meta["writtenFiles"], 3);
+    assert_eq!(meta["files"].as_array().unwrap().len(), 3);
+    let created_dir = meta["createdDir"].as_str().unwrap();
+    assert!(!created_dir.is_empty());
+    assert!(Path::new(created_dir).ends_with("nested"), "{created_dir}");
+    let updated = updated.unwrap();
+    assert_eq!(
+      updated,
+      "![Shot](nested/shots/Shot.png)\n![Shot](nested/shots/Shot-2.png)\n![Shot](nested/shots/Shot-3.png)\n"
+    );
+
+    // Pre-existing collision in the middle (Shot-2.png) is skipped via AlreadyExists fallback.
+    let pre = root.join("pre");
+    fs::create_dir(&pre).unwrap();
+    fs::write(pre.join("Shot-2.png"), b"keep-me").unwrap();
+    let (meta2, updated2) = extract_images_response(doc.to_str().unwrap(), "pre", &md, "[0,1,2]").unwrap();
+    assert_eq!(meta2["createdDir"], "");
+    assert_eq!(meta2["writtenFiles"], 3);
+    assert_eq!(fs::read(pre.join("Shot-2.png")).unwrap(), b"keep-me");
+    assert_eq!(
+      updated2.unwrap(),
+      "![Shot](pre/Shot.png)\n![Shot](pre/Shot-3.png)\n![Shot](pre/Shot-4.png)\n"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn rollback_removes_written_files_and_empty_created_dirs() {
+    let root = std::env::temp_dir().join(format!(
+      "vellora-rollback-test-{}",
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let a = root.join("a");
+    let b = a.join("b");
+    fs::create_dir_all(&b).unwrap();
+    let f1 = b.join("one.png");
+    let f2 = b.join("two.png");
+    fs::write(&f1, TINY_PNG).unwrap();
+    fs::write(&f2, TINY_PNG).unwrap();
+
+    rollback_extracted(&[f1.clone(), f2.clone()], &[a.clone(), b.clone()]);
+    assert!(!f1.exists());
+    assert!(!f2.exists());
+    assert!(!b.exists());
+    assert!(!a.exists());
+    assert!(root.exists());
+
+    // Non-empty directory with pre-existing file is preserved.
+    fs::create_dir_all(&a).unwrap();
+    let keep = a.join("keep.txt");
+    fs::write(&keep, b"keep").unwrap();
+    let orphan = a.join("orphan.png");
+    fs::write(&orphan, TINY_PNG).unwrap();
+    rollback_extracted(std::slice::from_ref(&orphan), std::slice::from_ref(&a));
+    assert!(!orphan.exists());
+    assert!(keep.exists());
+    assert!(a.exists());
+
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn c_abi_image_endpoints_support_data_uris_and_extract_round_trip() {
     use std::ffi::{CStr, CString};
 
     let read_c = |ptr: *mut c_char| -> Value {
@@ -1942,8 +1571,7 @@ mod tests {
       serde_json::from_str(&text).unwrap()
     };
 
-    let mut uri = String::from("data:image/png;base64,");
-    encode_base64_into(TINY_PNG, &mut uri);
+    let uri = png_data_uri(TINY_PNG);
     let empty_doc = CString::new("").unwrap();
     let c_uri = CString::new(uri.as_str()).unwrap();
 
@@ -1983,31 +1611,34 @@ mod tests {
       "UNSUPPORTED_IMAGE_TYPE"
     );
 
-    // End-to-end C ABI scan -> embed -> extract test with HTML single-quoted src & dedup.
+    // End-to-end C ABI scan -> extract test with HTML single-quoted src & dedup.
     let root = std::env::temp_dir().join(format!(
       "vellora-cabi-img-{}",
       std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     fs::create_dir_all(&root).unwrap();
     let doc = root.join("doc.md");
-    fs::write(root.join("p.png"), TINY_PNG).unwrap();
-    let md = "![one](p.png) and <img src='p.png' alt='two'>\n";
-    fs::write(&doc, md).unwrap();
+    let embedded = format!("![one]({uri}) and <img src='{uri}' alt='two'>\n");
+    fs::write(&doc, &embedded).unwrap();
 
     let c_doc = CString::new(doc.to_str().unwrap()).unwrap();
-    let scan_v = read_c(unsafe { vellora_image_transfer_scan_n(c_doc.as_ptr(), md.as_ptr(), md.len(), 1) });
+
+    // Embed scan mode (embed=1) is rejected as unsupported.
+    let embed_scan_v =
+      read_c(unsafe { vellora_image_transfer_scan_n(c_doc.as_ptr(), embedded.as_ptr(), embedded.len(), 1) });
+    assert_eq!(embed_scan_v["ok"], false, "{embed_scan_v}");
+    assert_eq!(embed_scan_v["code"], "UNSUPPORTED_OPERATION");
+
+    // Extract scan mode (embed=0) returns both embedded images with full contentHash.
+    let scan_v =
+      read_c(unsafe { vellora_image_transfer_scan_n(c_doc.as_ptr(), embedded.as_ptr(), embedded.len(), 0) });
     assert_eq!(scan_v["ok"], true, "{scan_v}");
-    assert_eq!(scan_v["items"].as_array().unwrap().len(), 2);
+    let items = scan_v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["contentHash"], items[1]["contentHash"]);
+    assert_eq!(items[0]["contentHash"].as_str().unwrap().len(), 64);
 
     let ids = CString::new("[0,1]").unwrap();
-    let embed_v =
-      read_c(unsafe { vellora_image_transfer_embed_n(c_doc.as_ptr(), md.as_ptr(), md.len(), ids.as_ptr()) });
-    assert_eq!(embed_v["ok"], true, "{embed_v}");
-    assert_eq!(embed_v["converted"], 2);
-    let embedded = embed_v["content"].as_str().unwrap().to_string();
-    assert!(embedded.contains("![one](data:image/png;base64,"));
-    assert!(embedded.contains("<img src='data:image/png;base64,"));
-
     let out_dir = CString::new("images").unwrap();
     let extract_v = read_c(unsafe {
       vellora_image_transfer_extract_n(
@@ -2021,6 +1652,10 @@ mod tests {
     assert_eq!(extract_v["ok"], true, "{extract_v}");
     assert_eq!(extract_v["writtenFiles"], 1);
     assert_eq!(extract_v["reusedFiles"], 1);
+    assert!(!extract_v["createdDir"].as_str().unwrap().is_empty());
+    let files = extract_v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(Path::new(files[0].as_str().unwrap()).is_file());
     let extracted = extract_v["content"].as_str().unwrap();
     assert_eq!(extracted, "![one](images/one.png) and <img src='images/one.png' alt='two'>\n");
 

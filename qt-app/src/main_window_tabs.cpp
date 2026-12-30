@@ -39,6 +39,10 @@ constexpr int kClosedTabsKept = 20;
 void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   connect(document, &DocumentView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
   connect(source, &SourceView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
+  connect(document, &DocumentView::replacementRequested, this, [this, document](const QString& markdown, bool undoing) {
+    if (document == documentView_ && documentMode_ && !isBusy() && collectDraft())
+      replaceDraft(markdown, false, undoing);
+  });
   // Every signal is for the shown tab only: the others' views are hidden.
   connect(document, &DocumentView::openRequested, this, [this, document] {
     if (document == documentView_) chooseFile();
@@ -46,17 +50,11 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   connect(document, &DocumentView::linkActivated, this, [this, document](const QString& href) {
     if (document == documentView_) openLink(href);
   });
-  connect(document, &DocumentView::exportRequested, this, [this, document](int format) {
-    if (document == documentView_) {
-      if (format < 0) openExportDialog();
-      else exportDocument(format);
-    }
+  connect(document, &DocumentView::exportRequested, this, [this, document] {
+    if (document == documentView_) openExportDialog();
   });
-  connect(source, &SourceView::exportRequested, this, [this, source](int format) {
-    if (source == sourceView_) {
-      if (format < 0) openExportDialog();
-      else exportDocument(format);
-    }
+  connect(source, &SourceView::exportRequested, this, [this, source] {
+    if (source == sourceView_) openExportDialog();
   });
   connect(document, &DocumentView::documentStatsRequested, this, [this, document] {
     if (document == documentView_) openDocumentStats();

@@ -41,9 +41,9 @@ Vellora opens Markdown as a typeset document you can edit in place, with `F6` fo
 - 🗂️ **A whole folder in one window.** Tabs, several folders, a file tree and an outline; renaming or moving never interrupts your edit.
 - 🔗 **Link your notes.** `[[Wiki links]]` with suggestions, jumps and backlinks, updated when you rename.
 - 🧮 **Maths and code that look right.** LaTeX formulas, syntax highlighting, callouts, task lists and tables.
-- 📤 **Export, ready to share.** HTML, PDF or one long PNG, laid out just like the reading view.
-- 💾 **Recover earlier drafts.** Auto-save and local history are on by default. Right-click to browse versions by time, compare added and removed lines, preview, restore as a draft or save a copy. Restoring leaves the file untouched until you edit again or save.
-- **Handle external edits.** Vellora reloads a clean file and keeps your reading position. If both versions changed, compare them, keep your draft, reload from disk or save a new file.
+- 📤 **Export, ready to share.** Right-click **Export…** or press `Ctrl+Shift+E` to open the same preview window for HTML, PDF or one long PNG. Tune options per format and remember defaults; oversized PNGs cannot be exported.
+- 💾 **Recover earlier drafts.** Auto-save and local history are on by default. Right-click to browse versions, compare changes, preview, restore as a draft or save a copy. Restoring leaves the file untouched until you edit again or save.
+- **Handle external edits.** Vellora asks by default and optionally auto-reloads clean files. With an unsaved draft it always asks, letting you view the diff, keep your draft, reload or save a copy.
 - **Share text and images.** Images stay separate by default. Right-click to pick local images and embed them at the cursor, extract embedded images in a batch, or collapse Base64 in source view. Right-click selected text to make a card, choose a template, adjust margins and add a signature, then copy or save a high-resolution PNG.
 - 🎨 **Make it yours.** Light, dark or follow the system; text size, reading width and every shortcut can be changed.
 
@@ -85,13 +85,17 @@ Drag Vellora into Applications, then right-click it and choose Open the first ti
 
 1. **Open a folder.** Click Open to pick a `.md` file, or add your whole notes folder to the sidebar.
 2. **Just write.** Edit in the page, `F6` for source, `Ctrl+Shift+L` to see what links here.
-3. **Send it off.** `Ctrl+Shift+E` exports HTML, PDF or a long image; `Ctrl+,` opens Settings.
+3. **Send it off.** Right-click **Export…** or press `Ctrl+Shift+E` to open the export preview window (HTML, PDF or a long PNG); `Ctrl+,` opens Settings.
 
-Local history stores plain text, up to 50 versions and 16 MiB per file. Snapshots over 4 MiB are skipped. Turn recording off in Settings → Editing, or clear a file’s history in the version browser. Extracted images go in the document folder or a subfolder and never overwrite existing files.
+With local history enabled, Vellora tries to keep your draft before discarding changes and reloading. Versions are stored as plain text on this device, up to 50 versions and 16 MiB per file. Snapshots over 4 MiB are skipped. During continuous auto-save, Vellora keeps at most one new recovery point per minute. When space runs low, it removes closely spaced older versions first.
+
+Stop recording or clear all history in Settings → Editing, or clear a single document’s history in Version history. Deleting a document in Vellora clears its history even if the document goes to the recycle bin.
+
+Extracted images go in the document folder or a subfolder and never overwrite existing files. Undo restores the embedded images in the document and leaves the extracted files on disk.
 
 ## 🛠️ Development
 
-Vellora is built with **C++ / Qt 6 and Rust**: Qt draws the interface, Rust handles Markdown parsing and file I/O.
+Vellora is built with **C++ / Qt 6 and Rust 1.88+**: Qt draws the interface, Rust handles Markdown parsing and file I/O.
 
 ```sh
 git clone https://github.com/mirad-tech/vellora.git

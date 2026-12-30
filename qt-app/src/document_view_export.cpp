@@ -261,7 +261,7 @@ void DocumentView::paintExport(QPainter* painter, const QRectF& region) {
   // layout reads as "no clip" and draws the whole document's text again.
   if (clip.height() > 1.5) {
     context.clip = clip.adjusted(0, 0.75, 0, -0.75);
-    const VisibleListMarkers listMarkers = hideListMarkers(context);
+    const VisibleListMarkers listMarkers = hideListMarkers(context, true);
     document_->documentLayout()->draw(painter, context);
     paintListMarkers(*painter, listMarkers);
   }

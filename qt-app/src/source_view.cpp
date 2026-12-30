@@ -12,11 +12,13 @@
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <QPalette>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
@@ -61,6 +63,7 @@ struct Base64Span {
 struct Base64FoldData final : public QTextBlockUserData {
   QVector<Base64Span> spans;
   QSet<quint64> overrides;  // spans whose folded state differs from highlighter's default
+  int blockTextLength = 0;
 };
 
 inline QFont foldChipFont() {
@@ -252,13 +255,26 @@ inline bool rangesIntersect(int aStart, int aEnd, int bStart, int bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
 
+bool formatRangesEqual(const QList<QTextLayout::FormatRange>& a,
+                       const QList<QTextLayout::FormatRange>& b) {
+  if (a.size() != b.size()) return false;
+  for (int i = 0; i < a.size(); ++i) {
+    if (a[i].start != b[i].start || a[i].length != b[i].length || a[i].format != b[i].format) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // QPlainTextDocumentLayout ignores QTextBlockFormat::lineHeight. Keep the
 // native plain-text editor (IME, undo, selection) while assigning CSS line boxes.
 class SourceDocumentLayout final : public QPlainTextDocumentLayout {
  public:
   explicit SourceDocumentLayout(QTextDocument* document) : QPlainTextDocumentLayout(document) {}
+  std::function<void(const QTextBlock&)> beforeBlockLayout;
   void syncSize() { emit documentSizeChanged(documentSize()); }
   QRectF blockBoundingRect(const QTextBlock& block) const override {
+    if (beforeBlockLayout) beforeBlockLayout(block);
     QRectF bounds = QPlainTextDocumentLayout::blockBoundingRect(block);
     if (!block.isVisible()) return bounds;
     QTextLayout* layout = block.layout();
@@ -292,14 +308,84 @@ class SourceView::Base64FoldHighlighter final : public QObject {
     return overridden ? !defaultFolded_ : defaultFolded_;
   }
 
+  QList<QTextLayout::FormatRange> buildFoldFormats(const QTextBlock& block,
+                                                   int preeditPos = -1,
+                                                   int preeditLen = 0) {
+    QList<QTextLayout::FormatRange> formats;
+    const auto* data = static_cast<const Base64FoldData*>(block.userData());
+    if (!data || data->spans.isEmpty()) return formats;
+    if (!metricsReady_) updateMetrics(block.document()->defaultFont());
+
+    const bool hasPreedit = preeditPos >= 0 && preeditLen > 0;
+    for (const Base64Span& span : std::as_const(data->spans)) {
+      if (!isSpanFolded(data, span.key)) continue;
+      const int payloadLen = span.payloadEnd - span.payloadStart;
+      if (payloadLen <= 0) continue;
+
+      const int shift = (hasPreedit && span.payloadStart >= preeditPos) ? preeditLen : 0;
+      const int layoutStart = span.payloadStart + shift;
+
+      QTextCharFormat slotFmt;
+      slotFmt.setFont(metrics_.slotFont);
+      slotFmt.setForeground(Qt::transparent);
+      slotFmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+      slotFmt.setFontLetterSpacing(qMax<qreal>(0.0, span.chipWidth - metrics_.slotBaseAdvance));
+      formats.append({layoutStart, 1, slotFmt});
+
+      if (payloadLen > 1) {
+        QTextCharFormat hiddenFmt;
+        hiddenFmt.setFont(metrics_.zeroFont);
+        hiddenFmt.setForeground(Qt::transparent);
+        hiddenFmt.setFontLetterSpacingType(metrics_.zeroSpacingType);
+        hiddenFmt.setFontLetterSpacing(metrics_.zeroSpacing);
+
+        if (hasPreedit && preeditPos > span.payloadStart && preeditPos < span.payloadEnd) {
+          const int beforeLen = preeditPos - (span.payloadStart + 1);
+          if (beforeLen > 0) formats.append({span.payloadStart + 1, beforeLen, hiddenFmt});
+          const int afterLen = span.payloadEnd - preeditPos;
+          if (afterLen > 0) formats.append({preeditPos + preeditLen, afterLen, hiddenFmt});
+        } else {
+          formats.append({layoutStart + 1, payloadLen - 1, hiddenFmt});
+        }
+      }
+    }
+    return formats;
+  }
+
+  void applyFoldFormats(QTextBlock block, bool preservePreeditFormats = true) {
+    QTextLayout* layout = block.layout();
+    if (!layout) return;
+    const int preeditPos = layout->preeditAreaPosition();
+    const int preeditLen = int(layout->preeditAreaText().size());
+    const auto existing = layout->formats();
+
+    QList<QTextLayout::FormatRange> preeditFormats;
+    if (preservePreeditFormats && preeditPos >= 0 && preeditLen > 0) {
+      const int preeditEnd = preeditPos + preeditLen;
+      for (const auto& range : existing) {
+        if (range.length <= 0) continue;
+        if (range.start >= preeditPos && range.start + range.length <= preeditEnd) {
+          preeditFormats.append(range);
+        }
+      }
+    }
+
+    QList<QTextLayout::FormatRange> combined = buildFoldFormats(block, preeditPos, preeditLen);
+    combined.append(preeditFormats);
+    if (!formatRangesEqual(combined, existing)) {
+      layout->setFormats(combined);
+      layout->clearLayout();
+    }
+  }
+
   void rehighlightBlock(QTextBlock block) {
     auto* data = static_cast<Base64FoldData*>(block.userData());
-    QVector<Base64Span> spans = findBase64Spans(block.text());
+    const QString text = block.text();
+    QVector<Base64Span> spans = findBase64Spans(text);
     if (spans.isEmpty()) {
       if (data) {
         block.setUserData(nullptr);
-        block.layout()->clearFormats();
-        block.layout()->clearLayout();
+        applyFoldFormats(block, true);
       }
       return;
     }
@@ -326,31 +412,9 @@ class SourceView::Base64FoldHighlighter final : public QObject {
     }
     data->spans = std::move(spans);
     data->overrides = std::move(nextOverrides);
+    data->blockTextLength = int(text.size());
 
-    QList<QTextLayout::FormatRange> formats;
-    for (const Base64Span& span : std::as_const(data->spans)) {
-      if (!isSpanFolded(data, span.key)) continue;
-      const int payloadLen = span.payloadEnd - span.payloadStart;
-      if (payloadLen <= 0) continue;
-
-      QTextCharFormat slotFmt;
-      slotFmt.setFont(metrics_.slotFont);
-      slotFmt.setForeground(Qt::transparent);
-      slotFmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-      slotFmt.setFontLetterSpacing(qMax<qreal>(0.0, span.chipWidth - metrics_.slotBaseAdvance));
-      formats.append({span.payloadStart, 1, slotFmt});
-
-      if (payloadLen > 1) {
-        QTextCharFormat hiddenFmt;
-        hiddenFmt.setFont(metrics_.zeroFont);
-        hiddenFmt.setForeground(Qt::transparent);
-        hiddenFmt.setFontLetterSpacingType(metrics_.zeroSpacingType);
-        hiddenFmt.setFontLetterSpacing(metrics_.zeroSpacing);
-        formats.append({span.payloadStart + 1, payloadLen - 1, hiddenFmt});
-      }
-    }
-    block.layout()->setFormats(formats);
-    block.layout()->clearLayout();
+    applyFoldFormats(block, true);
   }
 
  private:
@@ -360,10 +424,17 @@ class SourceView::Base64FoldHighlighter final : public QObject {
 };
 
 SourceView::SourceView(QWidget* parent) : QPlainTextEdit(parent) {
-  document()->setDocumentLayout(new SourceDocumentLayout(document()));
-  connect(document(), &QTextDocument::contentsChange, this, [this](int start, int, int added) {
+  auto* docLayout = new SourceDocumentLayout(document());
+  docLayout->beforeBlockLayout = [this](const QTextBlock& block) {
+    if (inInputMethodEvent_ && base64Highlighter_ && block.isValid() && block.userData()) {
+      base64Highlighter_->applyFoldFormats(block, true);
+    }
+  };
+  document()->setDocumentLayout(docLayout);
+  connect(document(), &QTextDocument::contentsChange, this, [this](int start, int charsRemoved, int charsAdded) {
     if (signalsBlocked()) return; // setMarkdown handles bulk replacement below.
-    for (auto block = document()->findBlock(start); block.isValid() && block.position() <= start + added;
+    if (tryFastUpdateBase64OnEdit(start, charsRemoved, charsAdded)) return;
+    for (auto block = document()->findBlock(start); block.isValid() && block.position() <= start + charsAdded;
          block = block.next()) {
       if (!block.userData() && (block.length() < kMinBase64FoldLength ||
           !block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive))) continue;
@@ -535,6 +606,7 @@ void SourceView::setMarkdown(const QString& text) {
   restoreTopInset(32);
   hoveredChip_ = {};
   pressedChip_ = {};
+  preeditBlockNumber_ = -1;
   delete base64Highlighter_;
   base64Highlighter_ = nullptr;
   setPlainText(text);
@@ -545,6 +617,255 @@ void SourceView::setMarkdown(const QString& text) {
 
   document()->setModified(false);
   verticalScrollBar()->setValue(0);
+}
+
+void SourceView::replaceAllUndoable(const QString& text) {
+  if (text == toPlainText()) return;
+  const int prevScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+  const int prevPos = textCursor().position();
+  const int prevAnchor = textCursor().anchor();
+  hoveredChip_ = {};
+  pressedChip_ = {};
+  preeditBlockNumber_ = -1;
+
+  QTextCursor edit(document());
+  edit.beginEditBlock();
+  edit.select(QTextCursor::Document);
+  edit.insertText(text);
+  edit.endEditBlock();
+
+  if (!base64Highlighter_ && text.contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+    base64Highlighter_ = new Base64FoldHighlighter(document());
+  }
+  syncBase64FoldsNow();
+  rebuildMargins();
+
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  QTextCursor restored(document());
+  restored.setPosition(qBound(0, prevAnchor, maxPos));
+  restored.setPosition(qBound(0, prevPos, maxPos),
+                       prevAnchor == prevPos ? QTextCursor::MoveAnchor : QTextCursor::KeepAnchor);
+  if (!restored.hasSelection()) {
+    clampCursorOutsideFoldedSpan(restored, 0);
+  }
+  setTextCursor(restored);
+
+  if (QScrollBar* bar = verticalScrollBar()) {
+    bar->setValue(qBound(bar->minimum(), prevScroll, bar->maximum()));
+  }
+  viewport()->update();
+}
+
+void SourceView::cut() {
+  if (!isReadOnly() && base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (expandSelectionToCoverFoldedSpans(cursor)) {
+      setTextCursor(cursor);
+    }
+  }
+  QPlainTextEdit::cut();
+}
+
+void SourceView::insertFromMimeData(const QMimeData* source) {
+  if (!isReadOnly() && base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection()) {
+      if (expandSelectionToCoverFoldedSpans(cursor)) {
+        setTextCursor(cursor);
+      }
+    } else if (clampCursorOutsideFoldedSpan(cursor, 1)) {
+      setTextCursor(cursor);
+    }
+  }
+  QPlainTextEdit::insertFromMimeData(source);
+}
+
+bool SourceView::tryFastUpdateBase64OnEdit(int start, int charsRemoved, int charsAdded) {
+  if (!base64Highlighter_) return false;
+  QTextBlock block = document()->findBlock(start);
+  if (!block.isValid()) return false;
+  auto* data = static_cast<Base64FoldData*>(block.userData());
+  if (!data || data->spans.isEmpty()) return false;
+
+  const int blockPos = block.position();
+  const int newBlockLen = qMax(0, block.length() - 1);
+  const int relStart = start - blockPos;
+  if (relStart < 0 || relStart + charsAdded > newBlockLen) return false;
+  if (data->blockTextLength - charsRemoved + charsAdded != newBlockLen) return false;
+
+  const int relOldEnd = relStart + charsRemoved;
+  const int delta = charsAdded - charsRemoved;
+
+  for (const Base64Span& span : std::as_const(data->spans)) {
+    if (relOldEnd <= span.uriStart) {
+      if (relOldEnd == span.uriStart) {
+        const int newUriStart = span.uriStart + delta;
+        if (newUriStart > 0 && isWordCharBeforeUri(document()->characterAt(blockPos + newUriStart - 1))) {
+          return false;
+        }
+      }
+    } else if (relStart >= span.payloadEnd) {
+      if (relStart == span.payloadEnd) {
+        if (span.payloadEnd < newBlockLen &&
+            isBase64Char(document()->characterAt(blockPos + span.payloadEnd))) {
+          return false;
+        }
+      }
+    } else {
+      return false;
+    }
+  }
+
+  // Check only the tiny neighborhood around the edit for newly formed "data:image/".
+  const int probeStart = qMax(0, relStart - 16);
+  const int probeEnd = qMin(newBlockLen, relStart + charsAdded + 16);
+  if (probeEnd > probeStart) {
+    QString local;
+    local.reserve(probeEnd - probeStart);
+    for (int i = probeStart; i < probeEnd; ++i) {
+      local.append(document()->characterAt(blockPos + i));
+    }
+    static constexpr QStringView kPrefix = u"data:image/";
+    qsizetype hit = local.indexOf(kPrefix, 0, Qt::CaseInsensitive);
+    while (hit >= 0) {
+      const int relHit = probeStart + int(hit);
+      bool matchesExisting = false;
+      for (const Base64Span& span : std::as_const(data->spans)) {
+        const int shiftedUriStart = (relOldEnd <= span.uriStart) ? (span.uriStart + delta) : span.uriStart;
+        if (relHit == shiftedUriStart) {
+          matchesExisting = true;
+          break;
+        }
+      }
+      if (!matchesExisting) return false;
+      hit = local.indexOf(kPrefix, hit + kPrefix.size(), Qt::CaseInsensitive);
+    }
+  }
+
+  for (Base64Span& span : data->spans) {
+    if (relOldEnd <= span.uriStart) {
+      span.uriStart += delta;
+      span.payloadStart += delta;
+      span.payloadEnd += delta;
+    }
+  }
+  data->blockTextLength = newBlockLen;
+  base64Highlighter_->applyFoldFormats(block, true);
+  return true;
+}
+
+bool SourceView::clampCursorOutsideFoldedSpan(QTextCursor& cursor, int direction) const {
+  if (!base64Highlighter_) return false;
+  const QTextBlock block = cursor.block();
+  if (!block.isValid()) return false;
+  const auto* data = static_cast<const Base64FoldData*>(block.userData());
+  if (!data || data->spans.isEmpty()) return false;
+
+  const int rel = cursor.positionInBlock();
+  for (const Base64Span& span : data->spans) {
+    if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+    if (rel > span.payloadStart && rel < span.payloadEnd) {
+      int targetRel = span.payloadEnd;
+      if (direction < 0) {
+        targetRel = span.payloadStart;
+      } else if (direction == 0) {
+        targetRel = (rel - span.payloadStart <= span.payloadEnd - rel) ? span.payloadStart : span.payloadEnd;
+      }
+      cursor.setPosition(block.position() + targetRel,
+                         cursor.hasSelection() ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SourceView::expandSelectionToCoverFoldedSpans(QTextCursor& cursor) const {
+  if (!base64Highlighter_ || !cursor.hasSelection()) return false;
+  const int origStart = cursor.selectionStart();
+  const int origEnd = cursor.selectionEnd();
+  int newStart = origStart;
+  int newEnd = origEnd;
+
+  for (QTextBlock block = document()->findBlock(origStart);
+       block.isValid() && block.position() < origEnd; block = block.next()) {
+    const auto* data = static_cast<const Base64FoldData*>(block.userData());
+    if (!data || data->spans.isEmpty()) continue;
+    for (const Base64Span& span : data->spans) {
+      if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+      const int absUriStart = block.position() + span.uriStart;
+      const int absPayloadStart = block.position() + span.payloadStart;
+      const int absPayloadEnd = block.position() + span.payloadEnd;
+      if (rangesIntersect(newStart, newEnd, absPayloadStart, absPayloadEnd)) {
+        newStart = qMin(newStart, absUriStart);
+        newEnd = qMax(newEnd, absPayloadEnd);
+      }
+    }
+  }
+
+  if (newStart == origStart && newEnd == origEnd) return false;
+  const bool forward = cursor.anchor() <= cursor.position();
+  cursor.setPosition(forward ? newStart : newEnd);
+  cursor.setPosition(forward ? newEnd : newStart, QTextCursor::KeepAnchor);
+  return true;
+}
+
+bool SourceView::trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool backward, bool byWord) {
+  if (!base64Highlighter_ || cursor.hasSelection()) return false;
+
+  auto selectSpan = [this](const QTextBlock& block, const Base64Span& span) {
+    QTextCursor sel(document());
+    sel.setPosition(block.position() + span.uriStart);
+    sel.setPosition(block.position() + span.payloadEnd, QTextCursor::KeepAnchor);
+    setTextCursor(sel);
+    ensureCursorVisible();
+  };
+
+  if (!byWord) {
+    const QTextBlock block = cursor.block();
+    if (!block.isValid()) return false;
+    const auto* data = static_cast<const Base64FoldData*>(block.userData());
+    if (!data || data->spans.isEmpty()) return false;
+    const int rel = cursor.positionInBlock();
+    for (const Base64Span& span : data->spans) {
+      if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+      if (backward ? (rel > span.uriStart && rel <= span.payloadEnd)
+                   : (rel >= span.uriStart && rel < span.payloadEnd)) {
+        selectSpan(block, span);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  QTextCursor probe = cursor;
+  probe.movePosition(backward ? QTextCursor::PreviousWord : QTextCursor::NextWord, QTextCursor::KeepAnchor);
+  if (!probe.hasSelection()) return false;
+  const int delStart = probe.selectionStart();
+  const int delEnd = probe.selectionEnd();
+
+  QTextBlock hitBlock;
+  Base64Span hitSpan;
+  bool found = false;
+  for (QTextBlock block = document()->findBlock(delStart);
+       block.isValid() && block.position() < delEnd; block = block.next()) {
+    const auto* data = static_cast<const Base64FoldData*>(block.userData());
+    if (!data || data->spans.isEmpty()) continue;
+    for (const Base64Span& span : data->spans) {
+      if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+      const int absUriStart = block.position() + span.uriStart;
+      const int absPayloadEnd = block.position() + span.payloadEnd;
+      if (rangesIntersect(delStart, delEnd, absUriStart, absPayloadEnd)) {
+        hitBlock = block;
+        hitSpan = span;
+        found = true;
+        if (!backward) break;  // Forward word-delete stops at the nearest span ahead.
+      }
+    }
+    if (found && !backward) break;
+  }
+  if (!found) return false;
+  selectSpan(hitBlock, hitSpan);
+  return true;
 }
 
 void SourceView::syncBase64FoldsNow() {
@@ -584,12 +905,16 @@ QRectF SourceView::chipRectForSpan(const QTextBlock& block, int payloadStart, qr
   }
   const QTextLayout* layout = block.layout();
   if (!layout || layout->lineCount() <= 0) return QRectF();
-  const QTextLine line = layout->lineForTextPosition(payloadStart);
+  const int preeditPos = layout->preeditAreaPosition();
+  const int preeditLen = int(layout->preeditAreaText().size());
+  const int layoutPos = payloadStart +
+      (preeditPos >= 0 && preeditLen > 0 && payloadStart >= preeditPos ? preeditLen : 0);
+  const QTextLine line = layout->lineForTextPosition(layoutPos);
   if (!line.isValid()) return QRectF();
 
   const QPointF origin = blockBoundingGeometry(block).translated(contentOffset()).topLeft();
-  const qreal x0 = origin.x() + line.cursorToX(payloadStart);
-  const int nextPos = qMin(payloadStart + 1, line.textStart() + line.textLength());
+  const qreal x0 = origin.x() + line.cursorToX(layoutPos);
+  const int nextPos = qMin(layoutPos + 1, line.textStart() + line.textLength());
   const qreal x1 = origin.x() + line.cursorToX(nextPos);
   const qreal slotW = qMax(chipWidth, x1 - x0);
   const qreal lineBox = theme::scaled(23.8);
@@ -887,6 +1212,26 @@ void SourceView::mousePressEvent(QMouseEvent* event) {
     }
   }
   QPlainTextEdit::mousePressEvent(event);
+  if (base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection() && clampCursorOutsideFoldedSpan(cursor, 0)) {
+      setTextCursor(cursor);
+    }
+  }
+}
+
+void SourceView::mouseDoubleClickEvent(QMouseEvent* event) {
+  QPlainTextEdit::mouseDoubleClickEvent(event);
+  if (base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection()) {
+      if (expandSelectionToCoverFoldedSpans(cursor)) {
+        setTextCursor(cursor);
+      }
+    } else if (clampCursorOutsideFoldedSpan(cursor, 0)) {
+      setTextCursor(cursor);
+    }
+  }
 }
 
 void SourceView::mouseMoveEvent(QMouseEvent* event) {
@@ -932,6 +1277,13 @@ void SourceView::mouseReleaseEvent(QMouseEvent* event) {
         cursor.setPosition(qBound(0, targetOffset, qMax(0, document()->characterCount() - 1)));
         setTextCursor(cursor);
       }
+      return;
+    }
+  }
+  if (base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection() && clampCursorOutsideFoldedSpan(cursor, 0)) {
+      setTextCursor(cursor);
     }
   }
 }
@@ -1064,9 +1416,9 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
   styleMenu(&menu);
   const bool editing = !isReadOnly() && !composing_;
   const bool selection = textCursor().hasSelection();
-  static constexpr void (QPlainTextEdit::*kSlots[])() = {
-      &QPlainTextEdit::undo, &QPlainTextEdit::redo, &QPlainTextEdit::cut,
-      &QPlainTextEdit::copy, &QPlainTextEdit::paste, &QPlainTextEdit::selectAll};
+  static constexpr void (SourceView::*kSlots[])() = {
+      &SourceView::undo, &SourceView::redo, &SourceView::cut,
+      &SourceView::copy, &SourceView::paste, &SourceView::selectAll};
   doc_layout::addStandardEditActions(
       menu, {editing && document()->isUndoAvailable(), editing && document()->isRedoAvailable(),
              editing && selection, selection, editing && canPaste(), !document()->isEmpty()},
@@ -1117,7 +1469,7 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
   connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
           [this] { emit documentStatsRequested(); });
   menu.addSeparator();
-  connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, [this] { emit exportRequested(-1); });
+  connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, &SourceView::exportRequested);
   emit documentToolsRequested(&menu);
   menu.exec(event->globalPos());
 }
@@ -1125,37 +1477,99 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
 void SourceView::keyPressEvent(QKeyEvent* event) {
   if (keyInterceptor && !composing_ && keyInterceptor(event)) return;
   if (!composing_ && event->matches(QKeySequence::MoveToStartOfDocument)) restoreTopInset(32);
-  if (!composing_ && base64Highlighter_ &&
-      (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
-      (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)) {
-    const bool keepAnchor = (event->modifiers() & Qt::ShiftModifier) != 0;
-    QTextCursor cursor = textCursor();
-    if (keepAnchor || !cursor.hasSelection()) {
-      const QTextBlock block = cursor.block();
-      const auto* data = static_cast<const Base64FoldData*>(block.userData());
-      if (data && !data->spans.isEmpty()) {
-        const int rel = cursor.positionInBlock();
-        for (const Base64Span& span : data->spans) {
-          if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
-          if (event->key() == Qt::Key_Right && rel >= span.payloadStart && rel < span.payloadEnd) {
-            cursor.setPosition(block.position() + span.payloadEnd,
-                               keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+  if (!composing_ && base64Highlighter_) {
+    if (event->matches(QKeySequence::Cut)) {
+      if (!isReadOnly()) cut();
+      return;
+    }
+    if (!isReadOnly()) {
+      const bool isDelStartWord = event->matches(QKeySequence::DeleteStartOfWord) ||
+          (event->key() == Qt::Key_Backspace && (event->modifiers() & Qt::ControlModifier));
+      const bool isDelEndWord = event->matches(QKeySequence::DeleteEndOfWord) ||
+          (event->key() == Qt::Key_Delete && (event->modifiers() & Qt::ControlModifier));
+      const bool isBackspace = !isDelStartWord && event->key() == Qt::Key_Backspace &&
+          !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+      const bool isDelete = !isDelEndWord && event->key() == Qt::Key_Delete &&
+          !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+      if (isBackspace || isDelete || isDelStartWord || isDelEndWord) {
+        QTextCursor cursor = textCursor();
+        if (cursor.hasSelection()) {
+          if (expandSelectionToCoverFoldedSpans(cursor)) {
             setTextCursor(cursor);
-            ensureCursorVisible();
-            return;
           }
-          if (event->key() == Qt::Key_Left && rel > span.payloadStart && rel <= span.payloadEnd) {
-            cursor.setPosition(block.position() + span.payloadStart,
-                               keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+        } else if (trySelectFoldedSpanForDeletion(cursor, isBackspace || isDelStartWord,
+                                                  isDelStartWord || isDelEndWord)) {
+          return;
+        }
+      } else {
+        const bool isPrintable = !event->text().isEmpty() &&
+            !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+            event->key() != Qt::Key_Escape;
+        const bool isEditKey = isPrintable || event->key() == Qt::Key_Return ||
+            event->key() == Qt::Key_Enter || event->key() == Qt::Key_Tab ||
+            event->key() == Qt::Key_Backtab;
+        if (isEditKey) {
+          QTextCursor cursor = textCursor();
+          if (cursor.hasSelection()) {
+            if (expandSelectionToCoverFoldedSpans(cursor)) {
+              setTextCursor(cursor);
+            }
+          } else if (clampCursorOutsideFoldedSpan(cursor, 1)) {
             setTextCursor(cursor);
-            ensureCursorVisible();
-            return;
+          }
+        }
+      }
+    }
+    if ((event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
+        (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)) {
+      const bool keepAnchor = (event->modifiers() & Qt::ShiftModifier) != 0;
+      QTextCursor cursor = textCursor();
+      if (keepAnchor || !cursor.hasSelection()) {
+        const QTextBlock block = cursor.block();
+        const auto* data = static_cast<const Base64FoldData*>(block.userData());
+        if (data && !data->spans.isEmpty()) {
+          const int rel = cursor.positionInBlock();
+          for (const Base64Span& span : data->spans) {
+            if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+            if (event->key() == Qt::Key_Right && rel >= span.payloadStart && rel < span.payloadEnd) {
+              cursor.setPosition(block.position() + span.payloadEnd,
+                                 keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+              setTextCursor(cursor);
+              ensureCursorVisible();
+              return;
+            }
+            if (event->key() == Qt::Key_Left && rel > span.payloadStart && rel <= span.payloadEnd) {
+              cursor.setPosition(block.position() + span.payloadStart,
+                                 keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+              setTextCursor(cursor);
+              ensureCursorVisible();
+              return;
+            }
           }
         }
       }
     }
   }
+  const int oldPos = textCursor().position();
   QPlainTextEdit::keyPressEvent(event);
+  if (!composing_ && base64Highlighter_) {
+    QTextCursor after = textCursor();
+    int dir = 0;
+    if (event->key() == Qt::Key_Right) {
+      dir = 1;
+    } else if (event->key() == Qt::Key_Left) {
+      dir = -1;
+    } else if (after.hasSelection()) {
+      dir = after.position() >= oldPos ? 1 : -1;
+    } else if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down &&
+               event->key() != Qt::Key_PageUp && event->key() != Qt::Key_PageDown) {
+      dir = after.position() > oldPos ? 1 : (after.position() < oldPos ? -1 : 0);
+    }
+    if (clampCursorOutsideFoldedSpan(after, dir)) {
+      setTextCursor(after);
+      ensureCursorVisible();
+    }
+  }
 }
 
 QString SourceView::selectedText() const {
@@ -1292,13 +1706,80 @@ bool SourceView::insideCodeBlock(QString* selectedCode) const {
 void SourceView::inputMethodEvent(QInputMethodEvent* event) {
   if (isReadOnly()) { event->ignore(); return; }
   const bool composing = !event->preeditString().isEmpty();
+  const bool hasCommitOrReplace = !event->commitString().isEmpty() || event->replacementLength() > 0;
+
+  QInputMethodEvent adjustedEvent(event->preeditString(), event->attributes());
+  QInputMethodEvent* effectiveEvent = event;
+
+  if (base64Highlighter_) {
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection()) {
+      if (composing || hasCommitOrReplace) {
+        if (expandSelectionToCoverFoldedSpans(cursor)) {
+          setTextCursor(cursor);
+        }
+      }
+    } else if (event->replacementLength() > 0) {
+      const int maxPos = qMax(0, document()->characterCount() - 1);
+      const int basePos = cursor.position();
+      const int repStart = qBound(0, basePos + event->replacementStart(), maxPos);
+      const int repEnd = qBound(repStart, repStart + event->replacementLength(), maxPos);
+      if (repEnd > repStart) {
+        QTextCursor repCursor(document());
+        repCursor.setPosition(repStart);
+        repCursor.setPosition(repEnd, QTextCursor::KeepAnchor);
+        if (expandSelectionToCoverFoldedSpans(repCursor)) {
+          adjustedEvent.setCommitString(event->commitString(),
+                                        repCursor.selectionStart() - basePos,
+                                        repCursor.selectionEnd() - repCursor.selectionStart());
+          effectiveEvent = &adjustedEvent;
+        }
+      }
+    } else if (composing || hasCommitOrReplace) {
+      const QTextBlock block = cursor.block();
+      if (const auto* data = static_cast<const Base64FoldData*>(block.userData())) {
+        const int rel = cursor.positionInBlock();
+        for (const Base64Span& span : data->spans) {
+          if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+          if (rel >= span.payloadStart && rel < span.payloadEnd) {
+            cursor.setPosition(block.position() + span.payloadEnd);
+            setTextCursor(cursor);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const int prevPreeditBlock = preeditBlockNumber_;
   // Mark composition before the edit emits textChanged, and clear it only
   // after the committed text has reached the document.
   if (composing && !composing_) {
     composing_ = true;
     emit compositionStateChanged(true);
   }
-  QPlainTextEdit::inputMethodEvent(event);
+  inInputMethodEvent_ = true;
+  const auto resetImeFlag = qScopeGuard([this] { inInputMethodEvent_ = false; });
+  QPlainTextEdit::inputMethodEvent(effectiveEvent);
+  if (effectiveEvent != event) {
+    event->setAccepted(effectiveEvent->isAccepted());
+  }
+  inInputMethodEvent_ = false;
+
+  if (base64Highlighter_) {
+    const QTextBlock curBlock = textCursor().block();
+    auto restoreBlock = [this](const QTextBlock& block) {
+      if (!block.isValid() || !block.userData()) return;
+      base64Highlighter_->applyFoldFormats(block, true);
+      refreshBase64BlockLayout(block);
+    };
+    if (prevPreeditBlock >= 0 && prevPreeditBlock != curBlock.blockNumber()) {
+      restoreBlock(document()->findBlockByNumber(prevPreeditBlock));
+    }
+    restoreBlock(curBlock);
+  }
+  preeditBlockNumber_ = composing ? textCursor().blockNumber() : -1;
+
   if (!composing && composing_) {
     composing_ = false;
     emit compositionStateChanged(false);

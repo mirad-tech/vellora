@@ -154,9 +154,6 @@ class MainWindow : public QMainWindow {
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
   // Opens the native export dialog (format + format options), then saves.
   void openExportDialog();
-  // Export as HTML (0), PDF (1) or PNG (2): asks where, the document's folder
-  // and name offered, then exports. Ctrl+Shift+E offers all three.
-  void exportDocument(int format, const exporting::Options* overrideOptions = nullptr);
   // Exports the open document, unsaved edits included, to `target` without
   // asking. Progress shows in the top bar; a failure is reported. Null when
   // nothing is open or an export is already running.
@@ -204,7 +201,7 @@ class MainWindow : public QMainWindow {
   void startOpen(std::function<QJsonObject()> openDocument, bool sourceMode);
   void startOpenFile(const QString& path, bool sourceMode);
   void finishAsync();
-  bool save(QString conflictToken = QString());
+  bool save(QString conflictToken = QString(), bool automatic = false);
   // The open file was deleted or moved elsewhere: asks to recreate it where it
   // was or to save the draft as another file. True once the draft is saved.
   bool recoverMissingDocument();
@@ -244,8 +241,9 @@ class MainWindow : public QMainWindow {
   enum class DocumentTool { History, EmbedImages, ExtractImages };
   void appendDocumentTools(QMenu* menu);
   void runDocumentTool(DocumentTool tool);
-  void replaceDraft(const QString& markdown, bool restored);
-  bool recordVersion(const QString& markdown) const;
+  void replaceDraft(const QString& markdown, bool restored, bool undoing = false,
+                    std::function<void()> rollback = {});
+  bool recordVersion(const QString& markdown, bool automatic = false) const;
   void scheduleReadingPositionSave();
   void recordCurrentReadingPosition();
   void flushReadingPositions();
@@ -328,7 +326,6 @@ class MainWindow : public QMainWindow {
   void avoidSearchPanel();
   void showError(const QString& message);
   exporting::Options currentExportOptions() const;
-  void showExportMenu();
   void openExportedFolder();
   void showOpenError(const QString& message);
   void openLink(const QString& href);
