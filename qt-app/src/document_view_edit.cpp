@@ -2295,9 +2295,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
             [this] { emit documentStatsRequested(); });
     menu.addSeparator();
-    connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
-    connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });
-    connect(menu.addAction(ui::tr("导出为 PNG…")), &QAction::triggered, this, [this] { emit exportRequested(2); });
+    connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, [this] { emit exportRequested(-1); });
     emit documentToolsRequested(&menu);
   }
   menu.exec(event->globalPos());

@@ -3,6 +3,7 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "export.h"
 #include "file_tree_panel.h"
 #include "main_window.h"
 #include "revisions.h"
@@ -1715,6 +1716,106 @@ class TabRegressions : public QObject {
     });
     QVERIFY(!revisions::browse(&host, doc, after).has_value());
     QVERIFY2(historyScroll >= 30, qPrintable(QStringLiteral("historyScroll=%1").arg(historyScroll)));
+  }
+
+  void contextMenuUnifiesExportIntoDialog() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("export-entry.md"));
+    QVERIFY(test_helpers::writeBytes(path, "# Export Test\n\nBody\n"));
+
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(path, false);
+    QTRY_VERIFY(!w.isAsyncBusy());
+
+    // 1. Reading view context menu exposes a single "导出…" item and opens exportDialog.
+    QStringList docLabels;
+    bool docOpenedDialog = false;
+    QTimer::singleShot(40, this, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      QAction* exportAct = nullptr;
+      for (QAction* act : menu->actions()) {
+        docLabels << act->text();
+        if (act->text() == ui::tr("导出…")) exportAct = act;
+      }
+      if (exportAct) {
+        QTimer::singleShot(40, this, [&] {
+          for (QWidget* top : QApplication::topLevelWidgets()) {
+            auto* dlg = qobject_cast<QDialog*>(top);
+            if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
+            docOpenedDialog = dlg->isVisible();
+            dlg->reject();
+            return;
+          }
+        });
+        exportAct->trigger();
+      } else {
+        menu->close();
+      }
+    });
+    auto* docView = w.findChild<DocumentView*>();
+    QVERIFY(docView);
+    QContextMenuEvent docEv(QContextMenuEvent::Keyboard, docView->viewport()->rect().center(),
+                            docView->viewport()->mapToGlobal(docView->viewport()->rect().center()));
+    QApplication::sendEvent(docView->viewport(), &docEv);
+    QTRY_VERIFY(docOpenedDialog);
+    QVERIFY(docLabels.contains(ui::tr("导出…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 HTML…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 PDF…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 PNG…")));
+
+    // 2. Source view context menu also exposes the unified "导出…" entry.
+    w.showSourceMode();
+    QTRY_VERIFY(!w.isAsyncBusy());
+    QStringList srcLabels;
+    QTimer::singleShot(40, this, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      for (QAction* act : menu->actions()) srcLabels << act->text();
+      menu->close();
+    });
+    auto* srcView = w.currentSourceView();
+    QVERIFY(srcView);
+    QContextMenuEvent srcEv(QContextMenuEvent::Keyboard, srcView->viewport()->rect().center(),
+                            srcView->viewport()->mapToGlobal(srcView->viewport()->rect().center()));
+    QApplication::sendEvent(srcView->viewport(), &srcEv);
+    QVERIFY(srcLabels.contains(ui::tr("导出…")));
+    QVERIFY(!srcLabels.contains(ui::tr("导出为 HTML…")));
+
+    // 3. Export dialog switches formats and returns chosen format + options.
+    exporting::Options defaults;
+    QString pdfConfirmText;
+    QTimer::singleShot(40, this, [&] {
+      for (QWidget* top : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(top);
+        if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
+        auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
+        auto* paper = dlg->findChild<QComboBox*>(QStringLiteral("exportPaperCombo"));
+        auto* margin = dlg->findChild<QComboBox*>(QStringLiteral("exportMarginCombo"));
+        auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+        if (pdfBtn && paper && margin && confirm) {
+          pdfBtn->click();
+          pdfConfirmText = confirm->text();
+          paper->setCurrentIndex(1);   // Letter
+          margin->setCurrentIndex(2);  // Wide (25.4 mm)
+          confirm->click();
+        } else {
+          dlg->reject();
+        }
+        return;
+      }
+    });
+    const auto chosen = exporting::chooseOptions(&w, defaults, exporting::Format::Html);
+    QVERIFY(chosen.has_value());
+    QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF…"));
+    QCOMPARE(chosen->format, exporting::Format::Pdf);
+    QCOMPARE(chosen->options.paper, exporting::Paper::Letter);
+    QCOMPARE(chosen->options.marginMillimeters, 25.4);
   }
 };
 

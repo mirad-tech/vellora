@@ -1116,6 +1116,8 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
 
   connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
           [this] { emit documentStatsRequested(); });
+  menu.addSeparator();
+  connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, [this] { emit exportRequested(-1); });
   emit documentToolsRequested(&menu);
   menu.exec(event->globalPos());
 }

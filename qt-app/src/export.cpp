@@ -1,25 +1,35 @@
 #include "export.h"
 
 #include <QBuffer>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFrame>
 #include <QFutureWatcher>
+#include <QHBoxLayout>
 #include <QHash>
 #include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPointer>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStackedWidget>
 #include <QSvgGenerator>
 #include <QTimer>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtMath>
 
@@ -1462,6 +1472,262 @@ QByteArray withBookmarks(const QByteArray& pdf, const QVector<Bookmark>& bookmar
   if (id.hasMatch()) update += id.captured(0).toLatin1() + '\n';
   update += "/Prev " + QByteArray::number(previous) + "\n>>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
   return pdf + update;
+}
+
+namespace {
+
+int marginIndexFor(qreal mm) {
+  if (mm < 16.0) return 0;
+  if (mm > 22.5) return 2;
+  return 1;
+}
+
+qreal marginForIndex(int index) {
+  if (index == 0) return 12.7;
+  if (index == 2) return 25.4;
+  return 20.0;
+}
+
+int pngScaleIndexFor(qreal scale) {
+  if (scale < 1.5) return 0;
+  if (scale > 2.5) return 2;
+  return 1;
+}
+
+qreal pngScaleForIndex(int index) {
+  if (index == 0) return 1.0;
+  if (index == 2) return 3.0;
+  return 2.0;
+}
+
+class ExportDialog final : public QDialog {
+ public:
+  ExportDialog(QWidget* parent, const Options& defaults, Format initialFormat)
+      : QDialog(parent), options_(defaults), format_(initialFormat) {
+    setObjectName(QStringLiteral("exportDialog"));
+    setWindowTitle(ui::tr("导出"));
+    setModal(true);
+    setFixedWidth(440);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(20, 18, 20, 18);
+    root->setSpacing(14);
+
+    auto* title = new QLabel(ui::tr("导出"), this);
+    title->setFont(theme::uiFont(16, QFont::DemiBold));
+    root->addWidget(title);
+
+    auto* formatRow = new QHBoxLayout;
+    formatRow->setContentsMargins(0, 0, 0, 0);
+    formatRow->setSpacing(8);
+    formatGroup_ = new QButtonGroup(this);
+    formatGroup_->setExclusive(true);
+
+    auto addFormatButton = [&](const QString& label, const char* objName, Format fmt) {
+      auto* btn = new QPushButton(label, this);
+      btn->setObjectName(QString::fromLatin1(objName));
+      btn->setProperty("formatTab", true);
+      btn->setCheckable(true);
+      btn->setFont(theme::uiFont(13, QFont::Medium));
+      btn->setFixedHeight(36);
+      btn->setCursor(Qt::PointingHandCursor);
+      formatGroup_->addButton(btn, int(fmt));
+      formatRow->addWidget(btn, 1);
+      return btn;
+    };
+    addFormatButton(QStringLiteral("HTML"), "exportFormatHtml", Format::Html);
+    addFormatButton(QStringLiteral("PDF"), "exportFormatPdf", Format::Pdf);
+    addFormatButton(QStringLiteral("PNG"), "exportFormatPng", Format::Png);
+    root->addLayout(formatRow);
+
+    auto* card = new QFrame(this);
+    card->setObjectName(QStringLiteral("exportOptionsCard"));
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(14, 12, 14, 12);
+    cardLayout->setSpacing(0);
+
+    stack_ = new QStackedWidget(card);
+
+    // HTML options
+    auto* htmlPage = new QWidget(stack_);
+    auto* htmlLayout = new QVBoxLayout(htmlPage);
+    htmlLayout->setContentsMargins(0, 0, 0, 0);
+    htmlLayout->setSpacing(10);
+    embedImagesCheck_ = new QCheckBox(ui::tr("HTML 内嵌本地图片"), htmlPage);
+    embedImagesCheck_->setObjectName(QStringLiteral("exportEmbedImagesCheck"));
+    embedImagesCheck_->setFont(theme::uiFont(13));
+    embedImagesCheck_->setChecked(options_.embedImages);
+    htmlLayout->addWidget(embedImagesCheck_);
+
+    printLightCheck_ = new QCheckBox(ui::tr("深色 HTML 打印为浅色"), htmlPage);
+    printLightCheck_->setObjectName(QStringLiteral("exportPrintLightCheck"));
+    printLightCheck_->setFont(theme::uiFont(13));
+    printLightCheck_->setChecked(options_.printLight);
+    htmlLayout->addWidget(printLightCheck_);
+    htmlLayout->addStretch(1);
+    stack_->addWidget(htmlPage);
+
+    // PDF options
+    auto* pdfPage = new QWidget(stack_);
+    auto* pdfLayout = new QVBoxLayout(pdfPage);
+    pdfLayout->setContentsMargins(0, 0, 0, 0);
+    pdfLayout->setSpacing(10);
+
+    auto addComboRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const char* objName,
+                           const QStringList& items, int initialIndex) {
+      auto* row = new QHBoxLayout;
+      row->setContentsMargins(0, 0, 0, 0);
+      row->setSpacing(12);
+      auto* lbl = new QLabel(labelText, parentLayout->parentWidget());
+      lbl->setFont(theme::uiFont(13));
+      auto* combo = new QComboBox(parentLayout->parentWidget());
+      combo->setObjectName(QString::fromLatin1(objName));
+      combo->setFont(theme::uiFont(13));
+      combo->setFixedHeight(theme::controlHeight());
+      combo->addItems(items);
+      combo->setCurrentIndex(initialIndex);
+      row->addWidget(lbl);
+      row->addStretch(1);
+      row->addWidget(combo);
+      parentLayout->addLayout(row);
+      return combo;
+    };
+
+    paperCombo_ = addComboRow(pdfLayout, ui::tr("PDF 纸张"), "exportPaperCombo",
+                              {QStringLiteral("A4"), QStringLiteral("Letter")},
+                              options_.paper == Paper::Letter ? 1 : 0);
+    marginCombo_ = addComboRow(pdfLayout, ui::tr("PDF 页边距"), "exportMarginCombo",
+                               {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")),
+                                ui::tr("标准（%1 毫米）").arg(20),
+                                ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
+                               marginIndexFor(options_.marginMillimeters));
+    pdfLayout->addStretch(1);
+    stack_->addWidget(pdfPage);
+
+    // PNG options
+    auto* pngPage = new QWidget(stack_);
+    auto* pngLayout = new QVBoxLayout(pngPage);
+    pngLayout->setContentsMargins(0, 0, 0, 0);
+    pngLayout->setSpacing(10);
+    pngScaleCombo_ = addComboRow(pngLayout, ui::tr("PNG 清晰度"), "exportPngScaleCombo",
+                                 {QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("3×")},
+                                 pngScaleIndexFor(options_.pngScale));
+    pngLayout->addStretch(1);
+    stack_->addWidget(pngPage);
+
+    cardLayout->addWidget(stack_);
+    root->addWidget(card);
+
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(0, 4, 0, 0);
+    footer->setSpacing(8);
+    footer->addStretch(1);
+
+    auto* cancelButton = new QPushButton(ui::tr("取消"), this);
+    cancelButton->setObjectName(QStringLiteral("exportCancelButton"));
+    cancelButton->setProperty("secondary", true);
+    cancelButton->setFont(theme::uiFont(13));
+    cancelButton->setFixedHeight(theme::controlHeight());
+    cancelButton->setCursor(Qt::PointingHandCursor);
+    footer->addWidget(cancelButton);
+
+    confirmButton_ = new QPushButton(this);
+    confirmButton_->setObjectName(QStringLiteral("exportConfirmButton"));
+    confirmButton_->setProperty("primary", true);
+    confirmButton_->setFont(theme::uiFont(13, QFont::Medium));
+    confirmButton_->setFixedHeight(theme::controlHeight());
+    confirmButton_->setCursor(Qt::PointingHandCursor);
+    confirmButton_->setDefault(true);
+    footer->addWidget(confirmButton_);
+    root->addLayout(footer);
+
+    connect(formatGroup_, &QButtonGroup::idClicked, this, [this](int id) { setFormat(static_cast<Format>(id)); });
+    connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
+    connect(confirmButton_, &QPushButton::clicked, this, &QDialog::accept);
+
+    if (auto* btn = formatGroup_->button(int(format_))) btn->setChecked(true);
+    setFormat(format_);
+    applyTheme();
+    theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+
+    adjustSize();
+    if (parent) {
+      if (QWidget* host = parent->window(); host && host->isVisible()) {
+        const QRect hostRect = host->frameGeometry();
+        move(hostRect.center() - QPoint(width() / 2, height() / 2));
+      }
+    }
+  }
+
+  DialogResult resultData() const {
+    Options out = options_;
+    out.embedImages = embedImagesCheck_->isChecked();
+    out.printLight = printLightCheck_->isChecked();
+    out.paper = paperCombo_->currentIndex() == 1 ? Paper::Letter : Paper::A4;
+    out.marginMillimeters = marginForIndex(marginCombo_->currentIndex());
+    out.pngScale = pngScaleForIndex(pngScaleCombo_->currentIndex());
+    return {format_, out};
+  }
+
+ private:
+  void setFormat(Format format) {
+    format_ = format;
+    stack_->setCurrentIndex(int(format));
+    confirmButton_->setText(format == Format::Pdf   ? ui::tr("导出为 PDF…")
+                            : format == Format::Png ? ui::tr("导出为 PNG…")
+                                                    : ui::tr("导出为 HTML…"));
+  }
+
+  void applyTheme() {
+    setPalette(theme::appPalette(palette()));
+    const QString style =
+        QStringLiteral(
+            "QDialog { background: %1; color: %2; }"
+            "QLabel, QCheckBox { color: %2; }"
+            "#exportOptionsCard { background: %3; border: 1px solid %4; border-radius: %5px; }"
+            "QPushButton[formatTab=\"true\"] { background: %6; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 12px; }"
+            "QPushButton[formatTab=\"true\"]:hover { background: %7; }"
+            "QPushButton[formatTab=\"true\"]:checked { background: %8; color: %9; border-color: %8; }"
+            "QComboBox { background: %1; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; min-width: 140px; }"
+            "QComboBox:hover { border-color: %10; }"
+            "QComboBox QAbstractItemView { background: %1; color: %2; selection-background-color: %11; selection-color: %2; border: 1px solid %4; }"
+            "QPushButton[secondary=\"true\"] { background: %6; color: %2; border: 0; border-radius: %5px; padding: 0 14px; }"
+            "QPushButton[secondary=\"true\"]:hover { background: %7; }"
+            "QPushButton[primary=\"true\"] { background: %8; color: %9; border: 0; border-radius: %5px; padding: 0 16px; }"
+            "QPushButton[primary=\"true\"]:hover { background: %12; }")
+            .arg(theme::raised().name(),
+                 theme::text().name(),
+                 theme::surface().name(),
+                 theme::rgbaCss(theme::border()),
+                 QString::number(theme::radiusControl()),
+                 theme::rgbaCss(theme::secondaryFill()),
+                 theme::rgbaCss(theme::secondaryFillHover()),
+                 theme::primaryFill().name(),
+                 theme::raised().name(),
+                 theme::rgbaCss(theme::borderStrong()),
+                 theme::selectionBg().name(),
+                 theme::primaryFillHover().name());
+    setStyleSheet(style);
+  }
+
+  Options options_;
+  Format format_ = Format::Html;
+  QButtonGroup* formatGroup_ = nullptr;
+  QStackedWidget* stack_ = nullptr;
+  QCheckBox* embedImagesCheck_ = nullptr;
+  QCheckBox* printLightCheck_ = nullptr;
+  QComboBox* paperCombo_ = nullptr;
+  QComboBox* marginCombo_ = nullptr;
+  QComboBox* pngScaleCombo_ = nullptr;
+  QPushButton* confirmButton_ = nullptr;
+};
+
+}  // namespace
+
+std::optional<DialogResult> chooseOptions(QWidget* parent, const Options& defaults, Format initialFormat) {
+  ExportDialog dialog(parent, defaults, initialFormat);
+  if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+  return dialog.resultData();
 }
 
 }  // namespace exporting

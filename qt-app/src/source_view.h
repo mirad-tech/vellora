@@ -49,6 +49,7 @@ class SourceView : public QPlainTextEdit {
  signals:
   void compositionStateChanged(bool composing);
   void documentStatsRequested();
+  void exportRequested(int format);
   void documentToolsRequested(QMenu* menu);
 
  protected:

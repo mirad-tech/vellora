@@ -1847,6 +1847,10 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Export as HTML…</translation>
     </message>
     <message>
+        <source>导出…</source>
+        <translation>Export…</translation>
+    </message>
+    <message>
         <source>导出为 PDF…</source>
         <translation>Export as PDF…</translation>
     </message>

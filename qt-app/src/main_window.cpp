@@ -1506,13 +1506,51 @@ void MainWindow::replaceDraft(const QString& markdown, bool restored) {
   });
 }
 
-void MainWindow::exportDocument(int format) {
+exporting::Options MainWindow::currentExportOptions() const {
+  exporting::Options options;
+  options.paper = preferences_.exportPaper == app_settings::ExportPaper::Letter ? exporting::Paper::Letter
+                                                                                 : exporting::Paper::A4;
+  options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
+  options.embedImages = preferences_.exportEmbedImages;
+  options.printLight = preferences_.exportPrintLight;
+  options.pngScale = app_settings::pngScaleFactor(preferences_.pngScale);
+  return options;
+}
+
+void MainWindow::openExportDialog() {
   if (documentPath_.isEmpty() || modalOpen_) return;
   if (exportJob_) {
     showError(ui::tr("正在导出，请等当前导出完成。"));
     return;
   }
-  afterComposition([this, format] {
+  afterComposition([this] {
+    if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
+    const quint64 expectedSession = session_;
+    const QString path = documentPath_;
+    const auto initial = lastExportFormat_ == 1 ? exporting::Format::Pdf
+        : lastExportFormat_ == 2                ? exporting::Format::Png
+                                                : exporting::Format::Html;
+    std::optional<exporting::DialogResult> chosen;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      chosen = exporting::chooseOptions(this, currentExportOptions(), initial);
+    }
+    restoreFocusAfterDialog();
+    if (!chosen || session_ != expectedSession || documentPath_ != path || isBusy() || exportJob_) return;
+    lastExportFormat_ = int(chosen->format);
+    exportDocument(lastExportFormat_, &chosen->options);
+  });
+}
+
+void MainWindow::exportDocument(int format, const exporting::Options* overrideOptions) {
+  if (documentPath_.isEmpty() || modalOpen_) return;
+  if (exportJob_) {
+    showError(ui::tr("正在导出，请等当前导出完成。"));
+    return;
+  }
+  const std::optional<exporting::Options> customOptions =
+      overrideOptions ? std::optional<exporting::Options>(*overrideOptions) : std::nullopt;
+  afterComposition([this, format, customOptions] {
     if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
     const auto kind = format == 1 ? exporting::Format::Pdf
         : format == 2             ? exporting::Format::Png
@@ -1554,24 +1592,18 @@ void MainWindow::exportDocument(int format) {
             ui::tr("取消")) != 2)
       return;
     if (session_ != expectedSession || documentPath_ != path) return;
-    exportTo(format, target);
+    exportTo(format, target, customOptions ? &(*customOptions) : nullptr);
   });
 }
 
 exporting::Job* MainWindow::exportJob() const { return exportJob_; }
 
-exporting::Job* MainWindow::exportTo(int format, const QString& target) {
+exporting::Job* MainWindow::exportTo(int format, const QString& target, const exporting::Options* overrideOptions) {
   if (documentPath_.isEmpty() || target.isEmpty() || exportJob_ || !collectDraft()) return nullptr;
   const auto kind = format == 1 ? exporting::Format::Pdf
       : format == 2             ? exporting::Format::Png
                                 : exporting::Format::Html;
-  exporting::Options options;
-  options.paper = preferences_.exportPaper == app_settings::ExportPaper::Letter ? exporting::Paper::Letter
-                                                                                 : exporting::Paper::A4;
-  options.marginMillimeters = app_settings::exportMarginMillimeters(preferences_.exportMargin);
-  options.embedImages = preferences_.exportEmbedImages;
-  options.printLight = preferences_.exportPrintLight;
-  options.pngScale = app_settings::pngScaleFactor(preferences_.pngScale);
+  const exporting::Options options = overrideOptions ? *overrideOptions : currentExportOptions();
   auto* job = new exporting::Job(kind, draftMarkdown_, documentPath_, target, options, this);
   exportJob_ = job;
   const auto progress = [this, kind](int percent) {

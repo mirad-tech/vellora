@@ -47,6 +47,7 @@ class Toolbar;
 class TabStrip;
 namespace exporting {
 class Job;
+struct Options;
 }
 class WikiIndex;
 class WikiCompleter;
@@ -151,13 +152,15 @@ class MainWindow : public QMainWindow {
   void autoHideToolbarNow();
   void revealToolbar();
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
+  // Opens the native export dialog (format + format options), then saves.
+  void openExportDialog();
   // Export as HTML (0), PDF (1) or PNG (2): asks where, the document's folder
   // and name offered, then exports. Ctrl+Shift+E offers all three.
-  void exportDocument(int format);
+  void exportDocument(int format, const exporting::Options* overrideOptions = nullptr);
   // Exports the open document, unsaved edits included, to `target` without
   // asking. Progress shows in the top bar; a failure is reported. Null when
   // nothing is open or an export is already running.
-  exporting::Job* exportTo(int format, const QString& target);
+  exporting::Job* exportTo(int format, const QString& target, const exporting::Options* overrideOptions = nullptr);
   exporting::Job* exportJob() const;
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::function<QJsonObject(const QString&, const QString&, const QString&)> conflictSaveHook;
@@ -324,6 +327,7 @@ class MainWindow : public QMainWindow {
   void positionSearchPanel();
   void avoidSearchPanel();
   void showError(const QString& message);
+  exporting::Options currentExportOptions() const;
   void showExportMenu();
   void openExportedFolder();
   void showOpenError(const QString& message);
@@ -549,6 +553,7 @@ class MainWindow : public QMainWindow {
   QString exportStatusTip_;  // why images were left out, shown as the status tooltip
   QString exportFolderPath_;  // folder of the last successful export while its notice shows
   quint64 exportNotice_ = 0;
+  int lastExportFormat_ = 0;
   QJsonArray headings_;
 
   WikiIndex* wikiIndex_ = nullptr;

@@ -47,7 +47,16 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
     if (document == documentView_) openLink(href);
   });
   connect(document, &DocumentView::exportRequested, this, [this, document](int format) {
-    if (document == documentView_) exportDocument(format);
+    if (document == documentView_) {
+      if (format < 0) openExportDialog();
+      else exportDocument(format);
+    }
+  });
+  connect(source, &SourceView::exportRequested, this, [this, source](int format) {
+    if (source == sourceView_) {
+      if (format < 0) openExportDialog();
+      else exportDocument(format);
+    }
   });
   connect(document, &DocumentView::documentStatsRequested, this, [this, document] {
     if (document == documentView_) openDocumentStats();
