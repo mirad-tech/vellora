@@ -317,15 +317,14 @@ fn b64_val(b: u8) -> Option<u8> {
 
 fn encode_base64_into(bytes: &[u8], out: &mut String) {
   const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let mut chunks = bytes.chunks_exact(3);
-  for chunk in chunks.by_ref() {
+  let (chunks, rem) = bytes.as_chunks::<3>();
+  for chunk in chunks {
     let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
     out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
     out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
     out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
     out.push(TABLE[(n & 0x3F) as usize] as char);
   }
-  let rem = chunks.remainder();
   if rem.len() == 1 {
     let n = u32::from(rem[0]) << 16;
     out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);

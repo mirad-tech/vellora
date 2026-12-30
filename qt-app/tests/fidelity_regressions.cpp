@@ -991,15 +991,12 @@ class FidelityRegressions : public QObject {
   }
 
   void selectedTaskCheckboxHidesUnderlyingGlyph() {
-    const QString source = QStringLiteral("- [x] 任务一\n- [x] 任务二\n");
+    const QString source = QStringLiteral("- [x] Task One\n- [x] Task Two\n");
     DocumentView view;
     view.resize(640, 400);
     view.show();
     load(view, source);
     QVERIFY(QTest::qWaitForWindowExposed(&view));
-    view.restoreSelectionState({0, view.document()->characterCount() - 1});
-    const QImage shot = view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
-    QVERIFY(!shot.isNull());
 
     QTextBlock block;
     for (QTextBlock b = view.document()->begin(); b.isValid(); b = b.next()) {
@@ -1011,33 +1008,51 @@ class FidelityRegressions : public QObject {
     QVERIFY(block.isValid());
     const auto fragment = block.begin().fragment();
     QVERIFY(fragment.isValid());
+
+    view.restoreSelectionState({block.position(), view.document()->characterCount() - 1});
+    QVERIFY(view.selectionState().second > view.selectionState().first);
+    // Set an unmistakable selection palette after load/show so offscreen
+    // platform defaults (where HighlightedText may equal white) cannot alias it.
+    QPalette pal = view.palette();
+    pal.setColor(QPalette::Highlight, QColor(0x20, 0x40, 0x80));
+    pal.setColor(QPalette::HighlightedText, QColor(0xFF, 0x00, 0x80));
+    view.setPalette(pal);
+    const QImage shot = view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    QVERIFY(!shot.isNull());
+
     const auto* layout = block.layout();
     QVERIFY(layout && layout->lineCount() > 0);
     const QTextLine line = layout->lineAt(0);
     const QRectF bounds = view.document()->documentLayout()->blockBoundingRect(block);
     const int markerEnd = fragment.position() + fragment.length() - block.position();
-    const qreal size = 14.0;
-    const qreal left = qMax<qreal>(2.0, bounds.left() + line.cursorToX(markerEnd) - size - 6.0);
-    const qreal centerY = bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
+    const qreal markerX0 = bounds.left() + line.cursorToX(0);
+    const qreal markerX1 = bounds.left() + line.cursorToX(markerEnd);
+    const qreal textX1 = bounds.left() + line.cursorToX(block.text().size());
 
     const qreal dpr = shot.devicePixelRatio();
-    const int vxLeft = qRound((view.contentLeft() + left) * dpr);
-    const int vyTop = qRound((view.topPadding() + centerY - size / 2.0) * dpr);
-    const int vyBottom = qRound((view.topPadding() + centerY + size / 2.0) * dpr);
-    const QColor fg = view.palette().color(QPalette::HighlightedText);
-    const QColor bg = view.palette().color(QPalette::Highlight);
-    // Pixels immediately to the left of the custom rounded checkbox must not
-    // show the underlying Unicode ballot-box glyph painted in HighlightedText.
-    int leakedFgPixels = 0;
-    for (int y = qMax(0, vyTop); y <= qMin(shot.height() - 1, vyBottom); ++y) {
-      for (int x = qMax(0, vxLeft - qRound(6 * dpr)); x < qMax(0, vxLeft - qRound(2 * dpr)); ++x) {
-        const QColor px = shot.pixelColor(x, y);
-        const int distFg = qAbs(px.red() - fg.red()) + qAbs(px.green() - fg.green()) + qAbs(px.blue() - fg.blue());
-        const int distBg = qAbs(px.red() - bg.red()) + qAbs(px.green() - bg.green()) + qAbs(px.blue() - bg.blue());
-        if (distFg < 45 && distFg < distBg) ++leakedFgPixels;
+    const int vyTop = qMax(0, qRound((view.topPadding() + bounds.top() + line.y()) * dpr));
+    const int vyBottom = qMin(shot.height() - 1, qRound((view.topPadding() + bounds.top() + line.y() + line.height()) * dpr));
+    const int mx0 = qMax(0, qRound((view.contentLeft() + markerX0) * dpr));
+    const int mx1 = qMin(shot.width() - 1, qRound((view.contentLeft() + markerX1) * dpr));
+    const int tx1 = qMin(shot.width() - 1, qRound((view.contentLeft() + textX1) * dpr));
+    auto isMagentaText = [](const QColor& px) {
+      return px.red() > 160 && px.green() < 90 && px.blue() > 80;
+    };
+
+    int leakedMarkerPixels = 0;
+    for (int y = vyTop; y <= vyBottom; ++y) {
+      for (int x = mx0; x < mx1; ++x) {
+        if (isMagentaText(shot.pixelColor(x, y))) ++leakedMarkerPixels;
       }
     }
-    QCOMPARE(leakedFgPixels, 0);
+    int selectedBodyPixels = 0;
+    for (int y = vyTop; y <= vyBottom; ++y) {
+      for (int x = mx1; x <= tx1; ++x) {
+        if (isMagentaText(shot.pixelColor(x, y))) ++selectedBodyPixels;
+      }
+    }
+    QCOMPARE(leakedMarkerPixels, 0);
+    QVERIFY2(selectedBodyPixels > 0, "Selected task text should paint with HighlightedText");
   }
 };
 QTEST_MAIN(FidelityRegressions)
