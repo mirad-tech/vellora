@@ -217,6 +217,18 @@ class DocumentView : public QAbstractScrollArea {
   // formula at a document position; commitMathEditor() applies it.
   bool insertMath();
 
+  // Inserts one or more validated Base64 data-URI images at the current caret
+  // in an editable text block as a single undo step. Returns false if the
+  // document has no editable text block to receive them.
+  struct EmbeddedImage {
+    QString alt;
+    QString dataUri;
+    QString sha256Hex;
+    QSize size;
+    qint64 binaryBytes = 0;
+  };
+  bool insertEmbeddedImages(const QVector<EmbeddedImage>& images);
+
   // Wiki links ([[note]]). The shell says which notes exist; a link to one that
   // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
   // them after the folder index changed; the paragraph an input method is

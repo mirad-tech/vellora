@@ -1405,6 +1405,47 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
     const auto session = session_;
     const QString path = documentPath_;
     const QString before = draftMarkdown_;
+    // Direct file-picker embed inserts chosen local images at the caret.
+    if (tool == DocumentTool::EmbedImages) {
+      QVector<image_transfer::PreparedEmbeddedImage> picked;
+      {
+        QScopedValueRollback<bool> modal(modalOpen_, true);
+        picked = image_transfer::pickAndPrepareLocalImages(this, path, before.toUtf8().size());
+      }
+      restoreFocusAfterDialog();
+      if (picked.isEmpty() || session_ != session || path != documentPath_ || isBusy() ||
+          !collectDraft() || draftMarkdown_ != before) return;
+      if (!documentMode_) {
+        const QString snippet = image_transfer::formatEmbeddedMarkdown(picked, QStringLiteral("\n"));
+        QTextCursor cursor = sourceView_->textCursor();
+        cursor.beginEditBlock();
+        cursor.insertText(snippet);
+        cursor.endEditBlock();
+        sourceView_->setTextCursor(cursor);
+        sourceView_->setFocus();
+        return;
+      }
+      QVector<DocumentView::EmbeddedImage> dvImages;
+      dvImages.reserve(picked.size());
+      for (const auto& img : std::as_const(picked)) {
+        dvImages.push_back({img.alt, img.dataUri, img.sha256Hex, img.naturalSize, img.binaryBytes});
+      }
+      if (documentView_->insertEmbeddedImages(dvImages)) {
+        documentView_->setFocus();
+        return;
+      }
+      if (dirty_ && !(preferences_.keepHistory && recordVersion(before))) {
+        showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
+        return;
+      }
+      const QString eol = lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_;
+      QString updated = before;
+      if (!updated.isEmpty() && !updated.endsWith(QLatin1Char('\n'))) updated += eol;
+      if (!updated.isEmpty()) updated += eol;
+      updated += image_transfer::formatEmbeddedMarkdown(picked, eol) + eol;
+      replaceDraft(updated, false);
+      return;
+    }
     // Extraction creates files. Check the unsaved draft can be retained
     // before allowing the dialog to write any images.
     const auto protectDraft = [&] {
@@ -1418,7 +1459,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       QScopedValueRollback<bool> modal(modalOpen_, true);
       updated = tool == DocumentTool::History
           ? revisions::browse(this, path, before)
-          : image_transfer::run(this, path, before, tool == DocumentTool::EmbedImages);
+          : image_transfer::run(this, path, before, false);
     }
     restoreFocusAfterDialog();
     if (!updated || *updated == before || session_ != session || path != documentPath_ || isBusy() ||

@@ -24,6 +24,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollBar>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -36,6 +38,7 @@
 #include <QTextCursor>
 #include <QTextEdit>
 #include <QTextFormat>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
@@ -797,7 +800,31 @@ QString clipDisplayLine(const QString& line, qsizetype maxChars, bool& clipped) 
   return line.left(maxChars) + QStringLiteral(" ... ") + ui::tr("[已省略 %1 字符]").arg(omitted);
 }
 
-bool applyDiffToEditor(QPlainTextEdit* edit, const DiffResult& diff) {
+int firstChangedDiffIndex(const DiffResult& diff) {
+  for (int i = 0; i < static_cast<int>(diff.lines.size()); ++i) {
+    const auto kind = diff.lines.at(i).kind;
+    if (kind == DiffLine::Kind::Added || kind == DiffLine::Kind::Removed) return i;
+  }
+  return -1;
+}
+
+void scrollDiffToFirstChange(QPlainTextEdit* edit, const DiffResult& diff) {
+  if (!edit) return;
+  const int first = firstChangedDiffIndex(diff);
+  if (first < 0) return;
+  const QTextBlock block = edit->document()->findBlockByNumber(first);
+  if (block.isValid()) {
+    QTextCursor cursor(block);
+    edit->setTextCursor(cursor);
+  }
+  // Place the first changed line near the top of the viewport with brief context.
+  const int targetTop = qMax(0, first - 2);
+  if (auto* bar = edit->verticalScrollBar()) {
+    bar->setValue(qBound(bar->minimum(), targetTop, bar->maximum()));
+  }
+}
+
+bool applyDiffToEditor(QPlainTextEdit* edit, const DiffResult& diff, bool jumpToFirstChange = true) {
   edit->setUndoRedoEnabled(false);
   edit->setLineWrapMode(QPlainTextEdit::NoWrap);
   edit->setFont(theme::monoFont(13));
@@ -868,6 +895,9 @@ bool applyDiffToEditor(QPlainTextEdit* edit, const DiffResult& diff) {
     selections.push_back(std::move(sel));
   }
   edit->setExtraSelections(selections);
+  if (jumpToFirstChange) {
+    scrollDiffToFirstChange(edit, diff);
+  }
   return anyLineClipped;
 }
 
@@ -994,13 +1024,22 @@ class DiffDialog final : public QDialog {
     footer->addWidget(closeButton);
     root->addLayout(footer);
 
-    applyTheme();
-    theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+    applyTheme(true);
+    theme::onColorSchemeChanged(this, [this] { applyTheme(false); });
     centerOnParent(this, parent);
   }
 
+ protected:
+  void showEvent(QShowEvent* event) override {
+    QDialog::showEvent(event);
+    if (initialScrollPending_) {
+      initialScrollPending_ = false;
+      QTimer::singleShot(0, this, [this] { scrollDiffToFirstChange(diffView_, diff_); });
+    }
+  }
+
  private:
-  void applyTheme() {
+  void applyTheme(bool initial = false) {
     setStyleSheet(sharedDialogCss());
     legendBefore_->setStyleSheet(
         QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
@@ -1008,7 +1047,11 @@ class DiffDialog final : public QDialog {
     legendAfter_->setStyleSheet(
         QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
             .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg())));
-    const bool lineClipped = applyDiffToEditor(diffView_, diff_);
+    const int savedScroll = diffView_->verticalScrollBar() ? diffView_->verticalScrollBar()->value() : 0;
+    const bool lineClipped = applyDiffToEditor(diffView_, diff_, initial);
+    if (!initial && diffView_->verticalScrollBar()) {
+      diffView_->verticalScrollBar()->setValue(savedScroll);
+    }
     if (diff_.lines.isEmpty()) {
       diffView_->setPlaceholderText(ui::tr("（空文件）"));
     }
@@ -1024,6 +1067,7 @@ class DiffDialog final : public QDialog {
   }
 
   DiffResult diff_;
+  bool initialScrollPending_ = true;
   QLabel* legendBefore_ = nullptr;
   QLabel* legendAfter_ = nullptr;
   QLabel* statsLabel_ = nullptr;
@@ -1184,6 +1228,18 @@ class HistoryDialog final : public QDialog {
   std::optional<QString> restoredContent() const { return restored_; }
 
  protected:
+  void showEvent(QShowEvent* event) override {
+    QDialog::showEvent(event);
+    if (initialScrollPending_) {
+      initialScrollPending_ = false;
+      QTimer::singleShot(0, this, [this] {
+        if (stack_->currentIndex() == 0 && hasValidDiff_ && diffRendered_) {
+          scrollDiffToFirstChange(diffView_, currentDiff_);
+        }
+      });
+    }
+  }
+
   void closeEvent(QCloseEvent* event) override {
     // Avoid tearing down this dialog while a nested ModalCard prompt is active.
     for (auto* card : findChildren<ModalCard*>()) {
@@ -1214,7 +1270,9 @@ class HistoryDialog final : public QDialog {
     setStyleSheet(sharedDialogCss());
     previewView_->setFont(theme::monoFont(13));
     if (hasValidDiff_ && diffRendered_) {
-      diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_);
+      const int savedScroll = diffView_->verticalScrollBar() ? diffView_->verticalScrollBar()->value() : 0;
+      diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_, false);
+      if (diffView_->verticalScrollBar()) diffView_->verticalScrollBar()->setValue(savedScroll);
       updateBanner();
     } else {
       diffView_->setFont(theme::monoFont(13));
@@ -1244,11 +1302,16 @@ class HistoryDialog final : public QDialog {
 
   void ensureDiffRendered() {
     if (diffRendered_ || !hasValidDiff_) return;
-    diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_);
+    diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_, true);
     if (currentDiff_.lines.isEmpty()) {
       diffView_->setPlaceholderText(ui::tr("（空文件）"));
     }
     diffRendered_ = true;
+    QTimer::singleShot(0, this, [this] {
+      if (stack_->currentIndex() == 0 && hasValidDiff_ && diffRendered_) {
+        scrollDiffToFirstChange(diffView_, currentDiff_);
+      }
+    });
   }
 
   void ensurePreviewRendered() {
@@ -1463,6 +1526,7 @@ class HistoryDialog final : public QDialog {
   bool hasValidDiff_ = false;
   bool diffRendered_ = false;
   bool diffLineClipped_ = false;
+  bool initialScrollPending_ = true;
   bool previewLoaded_ = false;
   bool previewClipped_ = false;
   std::optional<QString> restored_;

@@ -249,6 +249,42 @@
         <translation>The estimated size exceeds the %1 limit. Select fewer images.</translation>
     </message>
     <message>
+        <source>仅支持 PNG、JPEG、GIF、WebP 和 BMP 格式的图片。</source>
+        <translation>Only PNG, JPEG, GIF, WebP, and BMP images are supported.</translation>
+    </message>
+    <message>
+        <source>单张图片超过 %1 上限。</source>
+        <translation>The image exceeds the %1 single-file limit.</translation>
+    </message>
+    <message>
+        <source>图片尺寸无效或超出安全上限。</source>
+        <translation>Image dimensions are invalid or exceed the safety limit.</translation>
+    </message>
+    <message>
+        <source>图片文件 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)</source>
+        <translation>Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp)</translation>
+    </message>
+    <message>
+        <source>图片文件为空或已损坏。</source>
+        <translation>The image file is empty or corrupted.</translation>
+    </message>
+    <message>
+        <source>已内嵌 %1 张图片，另有 %2 张因格式不支持、超过限制或无法读取已跳过。</source>
+        <translation>Embedded %1 image(s). Skipped %2 image(s) that were unsupported, too large, or unreadable.</translation>
+    </message>
+    <message>
+        <source>无法读取所选图片文件。</source>
+        <translation>Could not read the selected image file.</translation>
+    </message>
+    <message>
+        <source>选择要内嵌的本地图片</source>
+        <translation>Choose local images to embed</translation>
+    </message>
+    <message>
+        <source>预计结果超过 %1 安全上限，请减少选择的图片数量。</source>
+        <translation>The estimated size exceeds the %1 limit. Select fewer images.</translation>
+    </message>
+    <message>
         <source>（另有 %1 项不可转换）</source>
         <translation> (%1 unavailable)</translation>
     </message>

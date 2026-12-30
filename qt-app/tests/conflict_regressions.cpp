@@ -9,6 +9,7 @@
 #include "chrome.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
+#include "image_transfer.h"
 #include "main_window.h"
 #include "revisions.h"
 #include "single_instance.h"
@@ -249,7 +250,8 @@ class ConflictRegressions : public QObject {
   void imageToolsRoundTripInOpenDraft() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
-    const QByteArray original = "![dot](dot.png)\n";
+    const auto resetPicker = qScopeGuard([] { image_transfer::setFilePickerForTesting({}); });
+    const QByteArray original = "Hello\n";
     const QString path = fixture(original);
     const QString png = files_.filePath("dot.png");
     QImage dot(8, 8, QImage::Format_RGB32);
@@ -261,19 +263,55 @@ class ConflictRegressions : public QObject {
     prefs.autoSave = app_settings::AutoSave::Off;
     w.setPreferences(prefs);
     w.show();
-    w.openPath(path, true);
+
+    // 1. Reading view: file-picker embed inserts Base64 image at caret with no extra dialog.
+    w.openPath(path, false);
     waitIdle(w);
-    for (bool embed : {true, false}) {
+    image_transfer::setFilePickerForTesting([&](QWidget*, const QString&) { return QStringList{png}; });
+    {
       QMenu menu;
-      emit w.currentSourceView()->documentToolsRequested(&menu);
-      QAction* tool = nullptr;
+      emit w.findChild<DocumentView*>()->documentToolsRequested(&menu);
+      QAction* embedAction = nullptr;
       for (auto* action : menu.actions())
-        if (action->text() == (embed ? QStringLiteral("内嵌本地图片…") : QStringLiteral("提取内嵌图片…")))
-          tool = action;
-      QVERIFY(tool && tool->isEnabled());
+        if (action->text() == QStringLiteral("内嵌本地图片…")) embedAction = action;
+      QVERIFY(embedAction && embedAction->isEnabled());
+      embedAction->trigger();
+      QTRY_VERIFY(draft(w, false).contains("data:image/png;base64,"));
+      QCOMPARE(readBytes(path), original);
+      QVERIFY(w.tabDirty(0));
+    }
+
+    // 2. Source view: file-picker embed inserts Base64 at caret and auto-folds it; extract writes file.
+    const QString path2 = fixture(original);
+    MainWindow w2;
+    w2.restoreWorkspace();
+    w2.setPreferences(prefs);
+    w2.show();
+    w2.openPath(path2, true);
+    waitIdle(w2);
+    {
+      QMenu menu;
+      emit w2.currentSourceView()->documentToolsRequested(&menu);
+      QAction* embedAction = nullptr;
+      for (auto* action : menu.actions())
+        if (action->text() == QStringLiteral("内嵌本地图片…")) embedAction = action;
+      QVERIFY(embedAction && embedAction->isEnabled());
+      embedAction->trigger();
+      QTRY_COMPARE(w2.currentSourceView()->collapsedBase64ImageCount(), 1);
+      QVERIFY(draft(w2, true).contains("data:image/png;base64,"));
+      QCOMPARE(readBytes(path2), original);
+      QVERIFY(w2.tabDirty(0));
+    }
+    {
+      QMenu menu;
+      emit w2.currentSourceView()->documentToolsRequested(&menu);
+      QAction* extractAction = nullptr;
+      for (auto* action : menu.actions())
+        if (action->text() == QStringLiteral("提取内嵌图片…")) extractAction = action;
+      QVERIFY(extractAction && extractAction->isEnabled());
       bool accepted = false;
       QTimer driver;
-      connect(&driver, &QTimer::timeout, &w, [&] {
+      connect(&driver, &QTimer::timeout, &w2, [&] {
         auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if (!dialog) return;
         auto* list = dialog->findChild<QListWidget*>("imageTransferList");
@@ -287,20 +325,20 @@ class ConflictRegressions : public QObject {
         if (!accepted) dialog->reject();
       });
       driver.start(20);
-      tool->trigger();
+      extractAction->trigger();
       QTRY_VERIFY(accepted);
       driver.stop();
-      waitIdle(w);
-      QCOMPARE(readBytes(path), original);
-      QVERIFY(w.tabDirty(0));
-      QCOMPARE(w.currentSourceView()->collapsedBase64ImageCount(), embed ? 1 : 0);
-      QCOMPARE(draft(w, true).contains("data:image/png;base64,"), embed);
+      waitIdle(w2);
+      QCOMPARE(readBytes(path2), original);
+      QVERIFY(w2.tabDirty(0));
+      QCOMPARE(w2.currentSourceView()->collapsedBase64ImageCount(), 0);
+      QVERIFY(!draft(w2, true).contains("data:image/png;base64,"));
     }
-    const QString rel = QFileInfo(path).completeBaseName() + ".assets/dot.png";
-    QCOMPARE(draft(w, true), QStringLiteral("![dot](%1)\n").arg(rel));
+    const QString rel = QFileInfo(path2).completeBaseName() + ".assets/dot.png";
+    QVERIFY(draft(w2, true).contains(QStringLiteral("![dot](%1)").arg(rel)));
     QCOMPARE(readBytes(files_.filePath(rel)), readBytes(png));
-    save(w);
-    QCOMPARE(readBytes(path), draft(w, true).toUtf8());
+    save(w2);
+    QCOMPARE(readBytes(path2), draft(w2, true).toUtf8());
   }
   void conflictCompareAndSaveAs_data() {
     QTest::addColumn<bool>("watch");

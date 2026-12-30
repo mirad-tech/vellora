@@ -1663,6 +1663,59 @@ class TabRegressions : public QObject {
     QCOMPARE(countAfterClear, 1);
     QVERIFY(revisions::list(doc).isEmpty());
   }
+
+  void revisionsDiffScrollsToFirstChangedLine() {
+    QTemporaryDir store;
+    QTemporaryDir docs;
+    QVERIFY(store.isValid() && docs.isValid());
+    revisions::setRootOverrideForTesting(store.path());
+    const auto restoreRoot = qScopeGuard([] { revisions::setRootOverrideForTesting({}); });
+
+    QStringList baseLines;
+    for (int i = 1; i <= 60; ++i) baseLines << QStringLiteral("unchanged line %1").arg(i);
+    const QString before = baseLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+    QStringList afterLines = baseLines;
+    afterLines[44] = QStringLiteral("MODIFIED LINE 45");
+    const QString after = afterLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+
+    const QString doc = docs.filePath(QStringLiteral("scroll-diff.md"));
+    QVERIFY(test_helpers::writeBytes(doc, after.toUtf8()));
+    QVERIFY(revisions::record(doc, before));
+
+    QWidget host;
+    host.resize(1024, 720);
+    host.show();
+
+    int standaloneScroll = -1;
+    QTimer::singleShot(60, this, [&] {
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(w);
+        if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
+        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
+          standaloneScroll = diff->verticalScrollBar()->value();
+        }
+        dlg->reject();
+        return;
+      }
+    });
+    revisions::showDiff(&host, before, after);
+    QVERIFY2(standaloneScroll >= 30, qPrintable(QStringLiteral("standaloneScroll=%1").arg(standaloneScroll)));
+
+    int historyScroll = -1;
+    QTimer::singleShot(60, this, [&] {
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(w);
+        if (!dlg || dlg->objectName() != QStringLiteral("revisionHistoryDialog")) continue;
+        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"))) {
+          historyScroll = diff->verticalScrollBar()->value();
+        }
+        dlg->reject();
+        return;
+      }
+    });
+    QVERIFY(!revisions::browse(&host, doc, after).has_value());
+    QVERIFY2(historyScroll >= 30, qPrintable(QStringLiteral("historyScroll=%1").arg(historyScroll)));
+  }
 };
 
 QTEST_MAIN(TabRegressions)

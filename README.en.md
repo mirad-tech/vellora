@@ -44,7 +44,7 @@ Vellora opens Markdown as a typeset document you can edit in place, with `F6` fo
 - 📤 **Export, ready to share.** HTML, PDF or one long PNG, laid out just like the reading view.
 - 💾 **Recover earlier drafts.** Auto-save and local history are on by default. Right-click to browse versions by time, compare added and removed lines, preview, restore as a draft or save a copy. Restoring leaves the file untouched until you edit again or save.
 - **Handle external edits.** Vellora reloads a clean file and keeps your reading position. If both versions changed, compare them, keep your draft, reload from disk or save a new file.
-- **Share text and images.** Images stay separate by default. Right-click to embed or extract a batch with a size estimate, or collapse Base64 in source view. Right-click selected text to make a card, choose a template, adjust margins and add a signature, then copy or save a high-resolution PNG.
+- **Share text and images.** Images stay separate by default. Right-click to pick local images and embed them at the cursor, extract embedded images in a batch, or collapse Base64 in source view. Right-click selected text to make a card, choose a template, adjust margins and add a signature, then copy or save a high-resolution PNG.
 - 🎨 **Make it yours.** Light, dark or follow the system; text size, reading width and every shortcut can be changed.
 
 ## 📦 Download

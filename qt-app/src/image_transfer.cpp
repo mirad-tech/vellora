@@ -1,15 +1,19 @@
 #include "image_transfer.h"
 
+#include <QBuffer>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -17,6 +21,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSet>
@@ -30,6 +36,43 @@
 
 namespace image_transfer {
 namespace {
+
+constexpr qint64 kMaxSingleImageBytes = 10 * 1024 * 1024;
+constexpr qint64 kMaxOutputUtf8Bytes = 64 * 1024 * 1024;
+constexpr int kMaxImageDimension = 32768;
+constexpr qint64 kMaxImagePixels = 100000000;
+
+QMutex& pickerMutex() {
+  static QMutex mutex;
+  return mutex;
+}
+
+std::function<QStringList(QWidget*, const QString&)>& pickerHook() {
+  static std::function<QStringList(QWidget*, const QString&)> hook;
+  return hook;
+}
+
+QString sniffRasterMime(const QByteArray& bytes) {
+  if (bytes.size() >= 8 && bytes.startsWith("\x89PNG\r\n\x1a\n")) return QStringLiteral("image/png");
+  if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xFF &&
+      static_cast<unsigned char>(bytes[1]) == 0xD8 && static_cast<unsigned char>(bytes[2]) == 0xFF)
+    return QStringLiteral("image/jpeg");
+  if (bytes.size() >= 6 && (bytes.startsWith("GIF87a") || bytes.startsWith("GIF89a")))
+    return QStringLiteral("image/gif");
+  if (bytes.size() >= 12 && bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP")
+    return QStringLiteral("image/webp");
+  if (bytes.size() >= 2 && bytes.startsWith("BM")) return QStringLiteral("image/bmp");
+  return {};
+}
+
+QString escapeAltText(QString alt) {
+  alt.replace(QLatin1Char('\r'), QLatin1Char(' '));
+  alt.replace(QLatin1Char('\n'), QLatin1Char(' '));
+  alt.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+  alt.replace(QLatin1Char('['), QStringLiteral("\\["));
+  alt.replace(QLatin1Char(']'), QStringLiteral("\\]"));
+  return alt;
+}
 
 struct ScanItem {
   int id = -1;
@@ -852,6 +895,125 @@ std::optional<QString> run(QWidget* parent, const QString& path, const QString& 
   ImageTransferDialog dialog(parent, path, markdown, embed, scan);
   if (dialog.exec() != QDialog::Accepted) return std::nullopt;
   return dialog.resultMarkdown();
+}
+
+QString formatEmbeddedMarkdown(const QVector<PreparedEmbeddedImage>& images, const QString& lineEnding) {
+  const QString sep = lineEnding.isEmpty() ? QStringLiteral("\n\n") : (lineEnding + lineEnding);
+  QStringList parts;
+  parts.reserve(images.size());
+  for (const auto& img : images) {
+    parts.append(QStringLiteral("![%1](%2)").arg(escapeAltText(img.alt), img.dataUri));
+  }
+  return parts.join(sep);
+}
+
+QVector<PreparedEmbeddedImage> pickAndPrepareLocalImages(
+    QWidget* parent, const QString& documentPath, qint64 currentUtf8Bytes) {
+  const QFileInfo docInfo(documentPath);
+  const QString startDir = docInfo.absolutePath().isEmpty() ? QDir::homePath() : docInfo.absolutePath();
+  QStringList chosen;
+  std::function<QStringList(QWidget*, const QString&)> hook;
+  {
+    QMutexLocker lock(&pickerMutex());
+    hook = pickerHook();
+  }
+  if (hook) {
+    chosen = hook(parent, startDir);
+  } else {
+    chosen = QFileDialog::getOpenFileNames(
+        parent,
+        ui::tr("选择要内嵌的本地图片"),
+        startDir,
+        ui::tr("图片文件 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
+  }
+  if (chosen.isEmpty()) return {};
+
+  QVector<PreparedEmbeddedImage> prepared;
+  prepared.reserve(chosen.size());
+  qint64 projectedUtf8 = qMax<qint64>(0, currentUtf8Bytes);
+  int skipped = 0;
+  QString firstError;
+  auto recordError = [&](const QString& message) {
+    ++skipped;
+    if (firstError.isEmpty()) firstError = message;
+  };
+
+  for (const QString& filePath : std::as_const(chosen)) {
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile()) {
+      recordError(ui::tr("无法读取所选图片文件。"));
+      continue;
+    }
+    if (info.size() <= 0) {
+      recordError(ui::tr("图片文件为空或已损坏。"));
+      continue;
+    }
+    if (info.size() > kMaxSingleImageBytes) {
+      recordError(ui::tr("单张图片超过 %1 上限。").arg(formatBytes(kMaxSingleImageBytes)));
+      continue;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+      recordError(ui::tr("无法读取所选图片文件。"));
+      continue;
+    }
+    const QByteArray bytes = file.read(kMaxSingleImageBytes + 1);
+    file.close();
+    if (bytes.isEmpty() || bytes.size() > kMaxSingleImageBytes) {
+      recordError(ui::tr("单张图片超过 %1 上限。").arg(formatBytes(kMaxSingleImageBytes)));
+      continue;
+    }
+    const QString mime = sniffRasterMime(bytes);
+    if (mime.isEmpty()) {
+      recordError(ui::tr("仅支持 PNG、JPEG、GIF、WebP 和 BMP 格式的图片。"));
+      continue;
+    }
+    QByteArray copy = bytes;
+    QBuffer buffer(&copy);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setDecideFormatFromContent(true);
+    const QSize size = reader.size();
+    if (!size.isValid() || size.width() <= 0 || size.height() <= 0 ||
+        size.width() > kMaxImageDimension || size.height() > kMaxImageDimension ||
+        qint64(size.width()) * size.height() > kMaxImagePixels) {
+      recordError(ui::tr("图片尺寸无效或超出安全上限。"));
+      continue;
+    }
+    QString alt = info.completeBaseName().trimmed();
+    if (alt.isEmpty()) alt = QStringLiteral("image");
+    const QString dataUri = QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()));
+    const qint64 addedBytes = escapeAltText(alt).toUtf8().size() + dataUri.size() + 8;
+    if (projectedUtf8 + addedBytes > kMaxOutputUtf8Bytes) {
+      recordError(ui::tr("预计结果超过 %1 安全上限，请减少选择的图片数量。").arg(formatBytes(kMaxOutputUtf8Bytes)));
+      continue;
+    }
+    projectedUtf8 += addedBytes;
+    const QString sha256Hex =
+        QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    prepared.push_back({alt, dataUri, sha256Hex, size, bytes.size()});
+  }
+
+  if (prepared.isEmpty()) {
+    if (!firstError.isEmpty()) {
+      QMessageBox::warning(parent, ui::tr("内嵌图片"), firstError);
+    }
+    return {};
+  }
+  if (skipped > 0) {
+    QMessageBox::information(
+        parent,
+        ui::tr("内嵌图片"),
+        ui::tr("已内嵌 %1 张图片，另有 %2 张因格式不支持、超过限制或无法读取已跳过。")
+            .arg(prepared.size())
+            .arg(skipped));
+  }
+  return prepared;
+}
+
+void setFilePickerForTesting(std::function<QStringList(QWidget* parent, const QString& startDir)> picker) {
+  QMutexLocker lock(&pickerMutex());
+  pickerHook() = std::move(picker);
 }
 
 }  // namespace image_transfer

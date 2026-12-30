@@ -2303,3 +2303,81 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   menu.exec(event->globalPos());
 }
 
+bool DocumentView::insertEmbeddedImages(const QVector<EmbeddedImage>& images) {
+  if (images.isEmpty() || !document_ || empty_ || previewMode_ || readOnly_) return false;
+  clampToContent(cursor_, document_);
+  skipListMarker(cursor_);
+  if (cursor_.hasSelection() && prepareSelectionEdit(cursor_) == SelectionEdit::Refused) {
+    cursor_.setPosition(cursor_.selectionEnd());
+  }
+  auto acceptsInlineImage = [&](const QTextBlock& block) {
+    if (!block.isValid() || !blockEditable(block)) return false;
+    if (block.blockFormat().intProperty(RoleProperty) == RoleCode) return false;
+    if (isFrontMatterBlock(block)) return false;
+    return true;
+  };
+  if (!acceptsInlineImage(cursor_.block())) {
+    QTextBlock fallback;
+    for (QTextBlock b = cursor_.block().next(); b.isValid(); b = b.next()) {
+      if (acceptsInlineImage(b)) {
+        fallback = b;
+        break;
+      }
+    }
+    if (!fallback.isValid()) {
+      for (QTextBlock b = document_->lastBlock(); b.isValid(); b = b.previous()) {
+        if (acceptsInlineImage(b)) {
+          fallback = b;
+          break;
+        }
+      }
+    }
+    if (!fallback.isValid()) return false;
+    cursor_ = QTextCursor(fallback);
+    cursor_.movePosition(QTextCursor::EndOfBlock);
+  }
+
+  typingContinuation_ = false;
+  cursor_.beginEditBlock();
+  if (cursor_.hasSelection()) deleteBackward();
+  if (cursor_.hasSelection()) {
+    cursor_.endEditBlock();
+    return false;
+  }
+  const bool inTable = cursor_.blockFormat().hasProperty(TableRowProperty);
+  for (int i = 0; i < images.size(); ++i) {
+    const EmbeddedImage& img = images.at(i);
+    if (img.dataUri.isEmpty() || !img.size.isValid()) continue;
+    relaxFixedLineHeight(cursor_);
+    const QString path = QStringLiteral("data-image:") + img.sha256Hex;
+    const QString key = normalizedImagePath(path);
+    authorizedImages_.insert(key);
+    imageSources_.insert(key, img.dataUri);
+    imageSizes_.insert(key, img.size);
+    imageStats_.insert(key, ImageStat{true, img.binaryBytes, QStringLiteral("inline:") + img.sha256Hex});
+
+    QTextImageFormat imageFormat;
+    imageFormat.setName(path);
+    const QSizeF fitted = fitImageSize(img.size, contentWidth());
+    imageFormat.setWidth(fitted.width());
+    imageFormat.setHeight(fitted.height());
+    imageFormat.setProperty(ImageWidthProperty, fitted.width());
+    imageFormat.setProperty(ImageHeightProperty, fitted.height());
+    imageFormat.setProperty(ImageSourceProperty, img.dataUri);
+    imageFormat.setProperty(ImageAltProperty, img.alt);
+    imageFormat.setProperty(ImageTitleProperty, QString());
+    imageFormat.setProperty(ImagePathProperty, path);
+    imageFormat.setObjectType(SafeInlineImageObjectType);
+
+    cursor_.insertText(QString(QChar::ObjectReplacementCharacter), imageFormat);
+    if (i + 1 < images.size()) {
+      cursor_.insertText(QString(inTable ? QChar::Space : QChar::LineSeparator), bodyFormat());
+    }
+  }
+  normalizeBlockImage(cursor_);
+  cursor_.endEditBlock();
+  refreshAfterEdit();
+  emit contentEdited();
+  return true;
+}
+

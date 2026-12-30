@@ -989,6 +989,56 @@ class FidelityRegressions : public QObject {
     QVERIFY(!view.document()->isUndoAvailable());
     QCOMPARE(save(view, source), source);
   }
+
+  void selectedTaskCheckboxHidesUnderlyingGlyph() {
+    const QString source = QStringLiteral("- [x] 任务一\n- [x] 任务二\n");
+    DocumentView view;
+    view.resize(640, 400);
+    view.show();
+    load(view, source);
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.restoreSelectionState({0, view.document()->characterCount() - 1});
+    const QImage shot = view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    QVERIFY(!shot.isNull());
+
+    QTextBlock block;
+    for (QTextBlock b = view.document()->begin(); b.isValid(); b = b.next()) {
+      if (b.blockFormat().hasProperty(QTextFormat::UserProperty + 36)) {
+        block = b;
+        break;
+      }
+    }
+    QVERIFY(block.isValid());
+    const auto fragment = block.begin().fragment();
+    QVERIFY(fragment.isValid());
+    const auto* layout = block.layout();
+    QVERIFY(layout && layout->lineCount() > 0);
+    const QTextLine line = layout->lineAt(0);
+    const QRectF bounds = view.document()->documentLayout()->blockBoundingRect(block);
+    const int markerEnd = fragment.position() + fragment.length() - block.position();
+    const qreal size = 14.0;
+    const qreal left = qMax<qreal>(2.0, bounds.left() + line.cursorToX(markerEnd) - size - 6.0);
+    const qreal centerY = bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
+
+    const qreal dpr = shot.devicePixelRatio();
+    const int vxLeft = qRound((view.contentLeft() + left) * dpr);
+    const int vyTop = qRound((view.topPadding() + centerY - size / 2.0) * dpr);
+    const int vyBottom = qRound((view.topPadding() + centerY + size / 2.0) * dpr);
+    const QColor fg = view.palette().color(QPalette::HighlightedText);
+    const QColor bg = view.palette().color(QPalette::Highlight);
+    // Pixels immediately to the left of the custom rounded checkbox must not
+    // show the underlying Unicode ballot-box glyph painted in HighlightedText.
+    int leakedFgPixels = 0;
+    for (int y = qMax(0, vyTop); y <= qMin(shot.height() - 1, vyBottom); ++y) {
+      for (int x = qMax(0, vxLeft - qRound(6 * dpr)); x < qMax(0, vxLeft - qRound(2 * dpr)); ++x) {
+        const QColor px = shot.pixelColor(x, y);
+        const int distFg = qAbs(px.red() - fg.red()) + qAbs(px.green() - fg.green()) + qAbs(px.blue() - fg.blue());
+        const int distBg = qAbs(px.red() - bg.red()) + qAbs(px.green() - bg.green()) + qAbs(px.blue() - bg.blue());
+        if (distFg < 45 && distFg < distBg) ++leakedFgPixels;
+      }
+    }
+    QCOMPARE(leakedFgPixels, 0);
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"
