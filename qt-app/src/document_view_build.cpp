@@ -381,6 +381,27 @@ struct DocumentView::BuildContext {
   Qt::Alignment currentAlignment;
 
   bool loadLocalImage(const QString& src, QString& outPath, QSize& outSize) {
+    if (QStringView(src).trimmed().startsWith(u"data:", Qt::CaseInsensitive)) {
+      const auto data = bridge::readImage(view.documentPath_, src);
+      if (!data.ok()) return false;
+      const QString modifiedAt = data.status.value(QStringLiteral("modifiedAt")).toString();
+      if (!modifiedAt.startsWith(QLatin1String("inline:"))) return false;
+      const QString path = QStringLiteral("data-image:") + modifiedAt.mid(7);
+      const QString key = normalizedImagePath(path);
+      QSize size = view.imageSizes_.value(key);
+      if (!size.isValid()) {
+        size = readImageSize(data.rawView());
+        if (!size.isValid()) return false;
+      }
+      view.authorizedImages_.insert(key);
+      view.imageSources_.insert(key, src);
+      view.imageSizes_.insert(key, size);
+      view.imageStats_.insert(
+          key, ImageStat{true, data.status.value(QStringLiteral("size")).toInteger(data.size), modifiedAt});
+      outPath = path;
+      outSize = size;
+      return true;
+    }
     const QJsonObject resolved = bridge::resolveImage(view.documentPath_, src);
     if (!resolved.value(QStringLiteral("ok")).toBool()) return false;
     const QString path = resolved.value(QStringLiteral("path")).toString();

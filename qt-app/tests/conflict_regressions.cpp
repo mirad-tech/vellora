@@ -10,6 +10,7 @@
 #include "document_view.h"
 #include "file_tree_panel.h"
 #include "main_window.h"
+#include "revisions.h"
 #include "single_instance.h"
 #include "source_view.h"
 #include "test_helpers.h"
@@ -132,6 +133,233 @@ class ConflictRegressions : public QObject {
   void stopPrompts() { promptTimer_.stop(); promptTimer_.disconnect(); }
  private slots:
   void initTestCase() { QVERIFY(files_.isValid()); QApplication::setQuitOnLastWindowClosed(false); }
+  void reloadDefaultAndHistoryPreferenceRoundTrip() {
+    QSettings store(files_.filePath("prefs.ini"), QSettings::IniFormat);
+    auto prefs = app_settings::loadPreferences(store);
+    QCOMPARE(prefs.externalChange, app_settings::ExternalChange::Reload);
+    QVERIFY(prefs.keepHistory);
+    prefs.externalChange = app_settings::ExternalChange::Ask;
+    prefs.keepHistory = false;
+    app_settings::savePreferences(store, prefs);
+    QCOMPARE(app_settings::loadPreferences(store), prefs);
+    app_settings::savePreferences(store, {});
+    QVERIFY(store.allKeys().isEmpty());
+  }
+  void cleanReloadKeepsPosition_data() { overwriteRetry_data(); }
+  void cleanReloadKeepsPosition() {
+    QFETCH(bool, source);
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QByteArray text;
+    for (int i = 0; i < 160; ++i)
+      text += "## Heading " + QByteArray::number(i) + "\n\nA paragraph.\n\n";
+    const QString path = fixture(text);
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.rememberReadingPosition = false;
+    w.setPreferences(prefs);
+    w.show();
+    w.openPath(path, source);
+    waitIdle(w);
+    auto* bar = source ? w.currentSourceView()->verticalScrollBar() : w.currentDocumentView()->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 100);
+    bar->setValue(bar->maximum() / 2);
+    QCoreApplication::processEvents();
+    const int previous = bar->value();
+    // Atomic replacement drops the original watch on some file systems.
+    QSaveFile replacement(path);
+    QVERIFY(replacement.open(QIODevice::WriteOnly));
+    QCOMPARE(replacement.write(text + "external\n"), text.size() + 9);
+    QVERIFY(replacement.commit());
+    QTRY_VERIFY(draft(w, source).contains("external"));
+    waitIdle(w);
+    QCOMPARE(w.currentSourceView()->isVisible(), source);
+    QTRY_VERIFY(qAbs(bar->value() - previous) < bar->maximum() / 20);
+    QVERIFY(!w.tabDirty(0));
+    writeBytes(path, text + "second change\n");
+    QTRY_VERIFY(draft(w, source).contains("second change"));
+    waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+  }
+  void restoreHistoryProtectsDraft_data() { overwriteRetry_data(); }
+  void restoreHistoryProtectsDraft() {
+    QFETCH(bool, source);
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    revisions::setRootOverrideForTesting(isolated.path() + "/versions");
+    const auto cleanup = qScopeGuard([this] {
+      stopPrompts();
+      revisions::setRootOverrideForTesting({});
+    });
+    const QByteArray original = "# Title\r\n\r\nbody\r\n";
+    const QString path = fixture(original);
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSaveDelaySeconds = 1;
+    w.setPreferences(prefs);
+    w.show();
+    w.openPath(path, source);
+    waitIdle(w);
+    edit(w, source);
+    save(w);
+    const QByteArray saved = readBytes(path);
+    QVERIFY(saved != original);
+    const auto versions = revisions::list(path);
+    QCOMPARE(versions.size(), 1);
+    QCOMPARE(revisions::read(path, versions.first().id).value_or(QString()).toUtf8(), original);
+    if (source) QTest::keyClicks(w.currentSourceView(), "SECOND");
+    else QTest::keyClicks(w.currentDocumentView(), "SECOND");
+    QVERIFY(draft(w, source).contains("SECOND"));
+
+    QMenu menu;
+    if (source) emit w.currentSourceView()->documentToolsRequested(&menu);
+    else emit w.currentDocumentView()->documentToolsRequested(&menu);
+    QAction* history = nullptr;
+    for (auto* action : menu.actions())
+      if (action->text() == QStringLiteral("历史版本…")) history = action;
+    QVERIFY(history && history->isEnabled());
+    answerPrompts({QStringLiteral("确认恢复")});
+    QTimer driver;
+    connect(&driver, &QTimer::timeout, &w, [&] {
+      auto* dialog = w.findChild<QDialog*>("revisionHistoryDialog");
+      if (!dialog || !dialog->isVisible()) return;
+      driver.stop();
+      auto* restore = dialog->findChild<QPushButton*>("revisionRestoreButton");
+      if (!restore || !restore->isEnabled()) qFatal("history restore unavailable");
+      restore->click();
+    });
+    driver.start(20);
+    history->trigger();
+    QTRY_VERIFY(!driver.isActive());
+    waitIdle(w);
+    QVERIFY(w.tabDirty(0));
+    QCOMPARE(w.currentSourceView()->isVisible(), source);
+    QCOMPARE(draft(w, source), source ? QString("# Title\n\nbody\n") : QString::fromUtf8(original));
+    const auto snapshots = revisions::list(path);
+    QCOMPARE(snapshots.size(), 2);
+    QVERIFY(revisions::read(path, snapshots.first().id).value_or(QString()).contains("SECOND"));
+    QTest::qWait(1250);
+    QCOMPARE(readBytes(path), saved);
+    save(w);
+    QCOMPARE(readBytes(path), original);
+    QVERIFY(!w.tabDirty(0));
+  }
+  void imageToolsRoundTripInOpenDraft() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QByteArray original = "![dot](dot.png)\n";
+    const QString path = fixture(original);
+    const QString png = files_.filePath("dot.png");
+    QImage dot(8, 8, QImage::Format_RGB32);
+    dot.fill(Qt::red);
+    QVERIFY(dot.save(png));
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSave = app_settings::AutoSave::Off;
+    w.setPreferences(prefs);
+    w.show();
+    w.openPath(path, true);
+    waitIdle(w);
+    for (bool embed : {true, false}) {
+      QMenu menu;
+      emit w.currentSourceView()->documentToolsRequested(&menu);
+      QAction* tool = nullptr;
+      for (auto* action : menu.actions())
+        if (action->text() == (embed ? QStringLiteral("内嵌本地图片…") : QStringLiteral("提取内嵌图片…")))
+          tool = action;
+      QVERIFY(tool && tool->isEnabled());
+      bool accepted = false;
+      QTimer driver;
+      connect(&driver, &QTimer::timeout, &w, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto* list = dialog->findChild<QListWidget*>("imageTransferList");
+        auto* apply = dialog->findChild<QPushButton*>("primaryButton");
+        if (!list || list->count() != 1 || !apply || !apply->isEnabled()) {
+          dialog->reject();
+          return;
+        }
+        apply->click();
+        accepted = dialog->result() == QDialog::Accepted;
+        if (!accepted) dialog->reject();
+      });
+      driver.start(20);
+      tool->trigger();
+      QTRY_VERIFY(accepted);
+      driver.stop();
+      waitIdle(w);
+      QCOMPARE(readBytes(path), original);
+      QVERIFY(w.tabDirty(0));
+      QCOMPARE(w.currentSourceView()->collapsedBase64ImageCount(), embed ? 1 : 0);
+      QCOMPARE(draft(w, true).contains("data:image/png;base64,"), embed);
+    }
+    const QString rel = QFileInfo(path).completeBaseName() + ".assets/dot.png";
+    QCOMPARE(draft(w, true), QStringLiteral("![dot](%1)\n").arg(rel));
+    QCOMPARE(readBytes(files_.filePath(rel)), readBytes(png));
+    save(w);
+    QCOMPARE(readBytes(path), draft(w, true).toUtf8());
+  }
+  void conflictCompareAndSaveAs_data() {
+    QTest::addColumn<bool>("watch");
+    QTest::newRow("watch") << true;
+    QTest::newRow("save") << false;
+  }
+  void conflictCompareAndSaveAs() {
+    QFETCH(bool, watch);
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    MainWindow w;
+    if (watch) w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSave = app_settings::AutoSave::Off;
+    w.setPreferences(prefs);
+    const QString path = fixture();
+    const QString copy = path + ".copy.md";
+    w.saveAsPathHook = [copy] { return copy; };
+    w.show();
+    w.openPath(path, true);
+    waitIdle(w);
+    edit(w, true);
+    const QString local = draft(w, true);
+    writeBytes(path, "from disk\n");
+    bool compared = false, saved = false;
+    QTimer driver;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    connect(&driver, &QTimer::timeout, &w, [&] {
+      if (elapsed.elapsed() > 6000) qFatal("conflict/compare timeout");
+      if (saved) return;
+      for (auto* card : w.findChildren<ModalDialog*>()) {
+        if (!card->isVisible()) continue;
+        auto* compare = button(card, QStringLiteral("查看差异"));
+        auto* saveCopy = button(card, QStringLiteral("另存为…"));
+        if (!compare || !saveCopy) qFatal("missing conflict actions");
+        QTimer::singleShot(20, &w, [&] {
+          auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+          if (!dialog) qFatal("missing comparison window");
+          compared = true;
+          dialog->reject();
+        });
+        compare->click();
+        QCOMPARE(readBytes(path), QByteArray("from disk\n"));
+        QCOMPARE(draft(w, true), local);
+        saved = true;
+        saveCopy->click();
+        return;
+      }
+    });
+    driver.start(25);
+    if (!watch) save(w);
+    QTRY_VERIFY(saved);
+    driver.stop();
+    QVERIFY(compared);
+    QCOMPARE(readBytes(path), QByteArray("from disk\n"));
+    QCOMPARE(readBytes(copy), local.toUtf8());
+    QVERIFY(!w.tabDirty(0));
+  }
   void overwriteRetry_data() { QTest::addColumn<bool>("source"); QTest::newRow("document")<<false; QTest::newRow("source")<<true; }
   void overwriteRetry() {
     QFETCH(bool, source);
@@ -428,7 +656,9 @@ class ConflictRegressions : public QObject {
     answerPrompts({QStringLiteral("保留当前内容")});
     MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
     // Auto-save after a one-second pause, external changes asked about.
-    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1; w.setPreferences(prefs);
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1;
+    prefs.externalChange = app_settings::ExternalChange::Ask;
+    w.setPreferences(prefs);
     w.openPath(path, true); waitIdle(w); QTest::qWait(500);
     // Just opened, then the file touched with the same bytes (what activating
     // the window checks too): nothing changed.

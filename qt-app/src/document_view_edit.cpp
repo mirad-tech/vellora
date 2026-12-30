@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "motion.h"
+#include "share_card.h"
 #include "shortcuts.h"
 #include "theme.h"
 #include "ui_text.h"
@@ -1337,6 +1338,49 @@ QString DocumentView::selectedStatsText() const {
   return text;
 }
 
+QString DocumentView::selectedShareCardText() const {
+  if (isComposing() || !cursor_.hasSelection() || empty_ || !document_) return {};
+  const int start = cursor_.selectionStart();
+  const int end = cursor_.selectionEnd();
+  if (start >= end) return {};
+  QString out;
+  // Include one extra character so the renderer can signal truncation.
+  constexpr int limit = share_card::Limits::kMaxTextChars + 1;
+  for (QTextBlock block = document_->findBlock(start);
+       block.isValid() && block.position() < end; block = block.next()) {
+    const QTextBlockFormat bf = block.blockFormat();
+    if (bf.boolProperty(DisplayMutedProperty)) continue;
+    if (!out.isEmpty()) out.append(QLatin1Char('\n'));
+    if (out.size() >= limit) break;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const QTextFragment fragment = it.fragment();
+      if (!fragment.isValid()) continue;
+      const int fragStart = qMax(start, fragment.position());
+      const int fragEnd = qMin(end, fragment.position() + fragment.length());
+      if (fragStart >= fragEnd) continue;
+      const QTextCharFormat cf = fragment.charFormat();
+      if (cf.hasProperty(ImageSourceProperty) || cf.objectType() == SafeInlineImageObjectType ||
+          cf.isImageFormat()) {
+        continue;
+      }
+      if (cf.hasProperty(QTextFormat::ForegroundBrush) &&
+          cf.foreground().style() != Qt::NoBrush && cf.foreground().color().alpha() == 0) {
+        continue;
+      }
+      QTextCursor range(document_);
+      range.setPosition(fragStart);
+      range.setPosition(fragStart + qMin(fragEnd - fragStart, limit - int(out.size())), QTextCursor::KeepAnchor);
+      QString slice = range.selectedText();
+      slice.remove(QChar::ObjectReplacementCharacter);
+      slice.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+      slice.replace(QChar::LineSeparator, QLatin1Char('\n'));
+      out.append(slice);
+      if (out.size() >= limit) return out;
+    }
+  }
+  return out;
+}
+
 static void intersectCharFormat(QTextCharFormat& target, const QTextCharFormat& other) {
   const auto properties = target.properties();
   for (auto it = properties.cbegin(); it != properties.cend(); ++it) {
@@ -2176,6 +2220,15 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
             QKeyEvent press(QEvent::KeyPress, c.key(), c.keyboardModifiers()); keyPressEvent(&press);
           });
       });
+  if (!previewMode_ && exportWidth_ <= 0 && !isComposing() && cursor_.hasSelection()) {
+    const QString text = selectedShareCardText();
+    if (!text.trimmed().isEmpty()) {
+      menu.addSeparator();
+      connect(menu.addAction(ui::tr("生成分享卡片")), &QAction::triggered, this, [this, text] {
+        share_card::show(window(), text);
+      });
+    }
+  }
   const QString href = linkAtCursor(cursor_);
   if (!href.isEmpty()) {
     menu.addSeparator();
@@ -2245,6 +2298,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     connect(menu.addAction(ui::tr("导出为 HTML…")), &QAction::triggered, this, [this] { emit exportRequested(0); });
     connect(menu.addAction(ui::tr("导出为 PDF…")), &QAction::triggered, this, [this] { emit exportRequested(1); });
     connect(menu.addAction(ui::tr("导出为 PNG…")), &QAction::triggered, this, [this] { emit exportRequested(2); });
+    emit documentToolsRequested(&menu);
   }
   menu.exec(event->globalPos());
 }

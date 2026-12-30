@@ -7,6 +7,7 @@
 #include <QCloseEvent>
 #include <QCryptographicHash>
 #include <QCursor>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -51,7 +52,9 @@
 #include "export.h"
 #include "file_tree_panel.h"
 #include "heap_trim.h"
+#include "image_transfer.h"
 #include "motion.h"
+#include "revisions.h"
 #include "settings_page.h"
 #include "whats_new.h"
 #include "source_view.h"
@@ -595,6 +598,7 @@ void MainWindow::openPath(const QString& path, bool sourceMode, bool offerSave, 
 }
 
 void MainWindow::noteDocumentEdited() {
+  restoredDraft_ = false;
   ++searchDocumentRevision_;
   resumeSearch_.clear();
   failure_.clear();
@@ -715,6 +719,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
   toolbar_->repaint();
 }
 void MainWindow::resetSessionState() {
+  restoredDraft_ = false;
   declinedDiskContent_.reset();
   dirtyTimer_.stop();
   maximumDirtyTimer_.stop();
@@ -1050,6 +1055,8 @@ void MainWindow::refreshIdentity() {
       // A failed save outranks export progress: it needs the user.
       : !failure_.isEmpty() ? failure_
       : !exportStatus_.isEmpty() ? exportStatus_
+      : dirty_ && declinedDiskContent_ ? ui::tr("外部版本有变化，请手动保存")
+      : dirty_ && restoredDraft_ ? ui::tr("已恢复为草稿，继续编辑或手动保存")
       : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
@@ -1077,6 +1084,48 @@ void MainWindow::refreshIdentity() {
   watchDocument();
 }
 
+bool MainWindow::recordVersion(const QString& markdown) const {
+  return !settingsEnabled_ || !preferences_.keepHistory || revisions::record(documentPath_, markdown);
+}
+
+void MainWindow::applyReload(QJsonObject payload) {
+  const bool source = !documentMode_;
+  int offset = source ? sourceView_->visibleTopOffset() : 0;
+  const auto heading = std::upper_bound(sourceHeadingPositions_.cbegin(), sourceHeadingPositions_.cend(), offset);
+  const int index = int(heading - sourceHeadingPositions_.cbegin()) - 1;
+  const int relative = offset - sourceHeadingPositions_.value(index);
+  const auto headingHash = source && offset > 0 && index >= 0 && outlineSynced_
+      ? readingHeadingHash(headings_[index].toObject().value("id").toString()) : QString();
+  const auto anchor = source ? DocumentView::ReadingPositionAnchor{} : documentView_->readingPositionAnchor();
+  if (payload.value("document").toObject().value("content").toString() != savedMarkdown_)
+    recordVersion(savedMarkdown_);
+  applyDocument(std::move(payload), !source);
+  // Reloading the same open tab keeps its position even when storing reading
+  // positions across sessions has been disabled.
+  if (source) {
+    const int moved = findReadingHeading(headings_, headingHash);
+    if (moved >= 0) {
+      const int start = sourceHeadingPositions_[moved];
+      const int end = sourceHeadingPositions_.value(moved + 1, sourceView_->document()->characterCount());
+      offset = relative < end - start ? start + relative : start;
+    }
+    documentMode_ = false;
+    sourceVisited_ = true;
+    toolbar_->setMode(kModeSource);
+    stack_->setCurrentWidget(sourceView_);
+    sourceView_->setFocus();
+    const quint64 token = ++readingRestoreToken_;
+    QTimer::singleShot(0, this, [this, token, offset] {
+      if (token != readingRestoreToken_ || documentMode_ || dirty_ || compositionActive()) return;
+      sourceView_->restoreReadingOffset(offset);
+      updateActiveHeading();
+    });
+  } else if (!preferences_.rememberReadingPosition && !anchor.atTop) {
+    documentView_->restoreReadingPositionAnchor(anchor);
+  }
+  heap_trim::releaseSoon(this);
+}
+
 bool MainWindow::save(QString conflictToken) {
   if (documentPath_.isEmpty() || isBusy() || !collectDraft()) return false;
   const QString path = documentPath_;
@@ -1089,6 +1138,9 @@ bool MainWindow::save(QString conflictToken) {
     if (!reload && !collectDraft(false))
       return QJsonObject{{"ok", false}, {"message", failure_}};
     const QString content = draftMarkdown_;
+    // A confirmed overwrite replaces an external file, not our older baseline.
+    const auto external = !reload && !token.isEmpty() && settingsEnabled_ && preferences_.keepHistory
+                              ? diskMarkdown() : std::nullopt;
     QJsonObject result;
     {
       QScopedValueRollback<bool> busy(busy_, true);
@@ -1107,12 +1159,14 @@ bool MainWindow::save(QString conflictToken) {
         // The caller only reads ok/code/message: hand the plan to the view alone.
         QJsonObject payload = result;
         result.remove(QStringLiteral("plan"));
-        applyDocument(std::move(payload));
-        heap_trim::releaseSoon(this);
+        applyReload(std::move(payload));
         // The draft's links are gone: the index reads the file as it is.
         wikiIndexFor(path)->updateFile(path);
       } else {
+        const QString& previous = external ? *external : savedMarkdown_;
+        if (previous != content) recordVersion(previous);
         savedMarkdown_ = content;
+        restoredDraft_ = false;
         declinedDiskContent_.reset();
         savedFeedback_ = true;
         wikiIndexFor(path)->updateFile(path);
@@ -1138,8 +1192,18 @@ bool MainWindow::save(QString conflictToken) {
   if (result.value("ok").toBool()) return !dirty_;
   if (result.value("code").toString() == QStringLiteral("FILE_CHANGED") &&
       !result.value("conflictToken").toString().isEmpty()) {
-    QScopedValueRollback<bool> modal(modalOpen_, true);
-    const int answer = ModalDialog::resolveConflict(this, result, attempt, current);
+    int answer;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      answer = ModalDialog::resolveConflict(this, result, attempt, current, [this, current] {
+        if (!current()) return;
+        const auto disk = diskMarkdown();
+        if (disk) revisions::showDiff(this, normalizedLines(*disk), normalizedLines(draftMarkdown_));
+        else ModalDialog::ask(this, ui::tr("查看差异"), ui::tr("无法读取外部版本，或文件超过 32 MiB。"),
+                              ui::tr("知道了"), {});
+      });
+    }
+    if (answer == 4 && current()) return saveAs(true);
     // Kept editing: the file is still changed on disk, and the watcher's
     // "changed elsewhere" follows a few hundred milliseconds later. The
     // dimming holds for it instead of clearing and coming back.
@@ -1189,7 +1253,7 @@ bool MainWindow::recoverMissingDocument() {
   return false;
 }
 
-bool MainWindow::saveAs() {
+bool MainWindow::saveAs(bool requireNewFile) {
   if (documentPath_.isEmpty() || isBusy()) return false;
   const QString path = documentPath_;
   const quint64 expectedSession = session_;
@@ -1200,7 +1264,9 @@ bool MainWindow::saveAs() {
 #endif
   {
     QScopedValueRollback<bool> modal(modalOpen_, true);
-    QFileDialog dialog(this, ui::tr("另存为"), path, ui::tr("Markdown 文件 (*.md *.markdown)"));
+    const QFileInfo info(path);
+    const QString suggested = requireNewFile ? info.dir().filePath(info.completeBaseName() + QStringLiteral("-copy.md")) : path;
+    QFileDialog dialog(this, ui::tr("另存为"), suggested, ui::tr("Markdown 文件 (*.md *.markdown)"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setFileMode(QFileDialog::AnyFile);
     // "notes" becomes notes.md, and the overwrite question is about that file.
@@ -1210,10 +1276,14 @@ bool MainWindow::saveAs() {
   }
   restoreFocusAfterDialog();
   if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return false;
-  return saveTo(QFileInfo(target).absoluteFilePath());
+  if (requireNewFile && (QFileInfo::exists(target) || FileTreePanel::samePath(path, target))) {
+    showError(ui::tr("请选择新的文件名，避免覆盖已有版本。"));
+    return false;
+  }
+  return saveTo(QFileInfo(target).absoluteFilePath(), requireNewFile);
 }
 
-bool MainWindow::saveTo(const QString& target) {
+bool MainWindow::saveTo(const QString& target, bool requireNewFile) {
   if (documentPath_.isEmpty() || target.isEmpty() || isBusy() || !collectDraft())
     return false;
   const auto fail = [this](const QString& message) {
@@ -1226,7 +1296,7 @@ bool MainWindow::saveTo(const QString& target) {
   QString path = target;
   // Open in another tab: never two tabs on one file.
   if (!releaseOtherTab(path)) return false;
-  if (!QFileInfo::exists(path)) {
+  if (requireNewFile || !QFileInfo::exists(path)) {
     // Created empty and only if still absent, through the core as the file
     // panel does; the draft is written by the ordinary save below.
     const QFileInfo info(path);
@@ -1295,6 +1365,7 @@ void MainWindow::showExportMenu() {
   QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
   QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
   QAction* png = menu.addAction(ui::tr("导出为 PNG…"));
+  appendDocumentTools(&menu);
   // Under the top bar's right-hand buttons, where Save is.
   const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
   QAction* chosen = nullptr;
@@ -1306,6 +1377,92 @@ void MainWindow::showExportMenu() {
   else if (chosen == pdf) exportDocument(1);
   else if (chosen == png) exportDocument(2);
   else restoreFocusAfterDialog();
+}
+
+void MainWindow::appendDocumentTools(QMenu* menu) {
+  if (documentPath_.isEmpty()) return;
+  const auto add = [this, menu](const QString& text, DocumentTool tool) {
+    auto* action = menu->addAction(text);
+    action->setEnabled(!exportJob_ && !isOperationBusy());
+    // Run after the menu releases its modal guard. Never apply a menu
+    // opened on a previous document to a newly activated tab.
+    connect(action, &QAction::triggered, this, [this, tool, session = session_] {
+      QTimer::singleShot(0, this, [this, tool, session] {
+        if (session_ == session) runDocumentTool(tool);
+      });
+    });
+  };
+  menu->addSeparator();
+  add(ui::tr("内嵌本地图片…"), DocumentTool::EmbedImages);
+  add(ui::tr("提取内嵌图片…"), DocumentTool::ExtractImages);
+  menu->addSeparator();
+  add(ui::tr("历史版本…"), DocumentTool::History);
+}
+
+void MainWindow::runDocumentTool(DocumentTool tool) {
+  afterComposition([this, tool] {
+    if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
+    const auto session = session_;
+    const QString path = documentPath_;
+    const QString before = draftMarkdown_;
+    // Extraction creates files. Check the unsaved draft can be retained
+    // before allowing the dialog to write any images.
+    const auto protectDraft = [&] {
+      if (!dirty_ || (preferences_.keepHistory && recordVersion(before))) return true;
+      showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
+      return false;
+    };
+    if (tool == DocumentTool::ExtractImages && !protectDraft()) return;
+    std::optional<QString> updated;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      updated = tool == DocumentTool::History
+          ? revisions::browse(this, path, before)
+          : image_transfer::run(this, path, before, tool == DocumentTool::EmbedImages);
+    }
+    restoreFocusAfterDialog();
+    if (!updated || *updated == before || session_ != session || path != documentPath_ || isBusy() ||
+        !collectDraft() || draftMarkdown_ != before) return;
+    // Rebuilding a document invalidates its segment undo stack. Do not drop
+    // a live, unsaved draft if it could not be protected first.
+    if (tool != DocumentTool::ExtractImages && !protectDraft()) return;
+    replaceDraft(*updated, tool == DocumentTool::History);
+  });
+}
+
+void MainWindow::replaceDraft(const QString& markdown, bool restored) {
+  // Keep the Rust session and its disk baseline: the next save must still
+  // detect edits made by another process while the dialog was open.
+  runAsyncPlan(markdown, [this, markdown, restored](QJsonObject result) {
+    const auto anchor = documentView_->readingPositionAnchor();
+    const int offset = documentMode_ ? 0 : sourceView_->visibleTopOffset();
+    {
+      QScopedValueRollback<bool> applying(applying_, true);
+      cancelPendingReadingRestore();
+      closeSearch();
+      draftMarkdown_ = documentBaselineMarkdown_ = documentViewMarkdown_ = sourceBaselineMarkdown_ = markdown;
+      const auto outline = result.value("plan").toObject().value("outline");
+      applyDocumentPlan(result, markdown);
+      sourceView_->setMarkdown(markdown);
+      refreshOutline(QJsonObject{{"outline", outline}});
+      if (!anchor.atTop) documentView_->restoreReadingPositionAnchor(anchor);
+      if (!documentMode_) sourceView_->restoreReadingOffset(offset);
+      sourceVisited_ = !documentMode_;
+      sourceSelectionStart_ = sourceSelectionEnd_ = 0;
+      documentScroll_ = documentView_->scrollValue();
+      dirty_ = draftMarkdown_ != savedMarkdown_;
+    }
+    noteDocumentEdited();
+    // A restore is for review. Normal auto-save resumes on the next edit.
+    if (restored && dirty_) {
+      restoredDraft_ = true;
+      autoSaveTimer_.stop();
+    }
+    refreshBacklinks();
+    focusActiveView();
+    heap_trim::releaseSoon(this);
+    finishAsync();
+  });
 }
 
 void MainWindow::exportDocument(int format) {

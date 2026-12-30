@@ -10,6 +10,7 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/document_stats.cpp \
         $$PWD/../src/export.cpp \
         $$PWD/../src/file_tree_panel.cpp \
+        $$PWD/../src/revisions.cpp \
         $$PWD/../src/main_window.cpp \
         $$PWD/../src/main_window_settings.cpp \
         $$PWD/../src/main_window_sidebar.cpp \
@@ -30,6 +31,7 @@ isEmpty(VELLORA_TEST_LIB) {
         $$PWD/../src/document_stats.h \
         $$PWD/../src/export.h \
         $$PWD/../src/file_tree_panel.h \
+        $$PWD/../src/revisions.h \
         $$PWD/../src/main_window.h \
         $$PWD/../src/settings_page.h \
         $$PWD/../src/source_view.h \

@@ -21,12 +21,14 @@
 
 #include "app_settings.h"
 #include "app_update.h"
+#include "bridge.h"
 #include "chrome.h"
 #include "document_stats.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
 #include "motion.h"
 #include "remote_images.h"
+#include "revisions.h"
 #include "settings_page.h"
 #include "source_view.h"
 #include "tab_strip.h"
@@ -47,9 +49,10 @@ void MainWindow::scheduleAutoSave() {
 
 void MainWindow::autoSaveNow() {
   if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off || closingWindow_) return;
-  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_) return;
+  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_ ||
+      declinedDiskContent_ || restoredDraft_) return;
   // Busy, a prompt, an IME composition or an open formula editor: try again once it is over.
-  if (isBusy() || (documentMode_ && documentView_->mathEditorOpen())) {
+  if (isBusy() || QApplication::activeModalWidget() || (documentMode_ && documentView_->mathEditorOpen())) {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
     return;
   }
@@ -73,7 +76,7 @@ bool MainWindow::autoSavePaused() const {
 
 bool MainWindow::autoSaveBeforeLeaving() {
   if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return false;
-  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty()) return false;
+  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || restoredDraft_ || declinedDiskContent_) return false;
   autoSaveTimer_.stop();
   return save();
 }
@@ -117,23 +120,34 @@ QString comparableText(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
 }
 
-QString diskText(const QString& path, bool* ok) {
-  QFile file(path);
-  *ok = file.open(QIODevice::ReadOnly);
-  if (!*ok) return QString();
+}  // namespace
+
+std::optional<QString> MainWindow::diskMarkdown() const {
+  // Do not follow a link substituted for the open file, or allocate an
+  // unbounded buffer if an external tool replaces it with a large binary.
+  constexpr qint64 limit = 32 * 1024 * 1024;
+  const QFileInfo info(documentPath_);
+  if (!info.isFile() || !FileTreePanel::samePath(info.canonicalFilePath(), documentPath_) ||
+      info.size() > limit) return std::nullopt;
+  QFile file(documentPath_);
+  if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+  const QByteArray bytes = file.read(info.size() + 1);
+  if (bytes.size() != info.size() || file.error() != QFile::NoError || !file.atEnd()) return std::nullopt;
   // Decoded as the core reads it, a leading BOM kept as U+FEFF, so exactly one
   // is dropped from each side.
-  QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom);
-  return comparableText(utf8(file.readAll()));
+  QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom | QStringDecoder::Flag::Stateless);
+  const QString text = utf8(bytes);
+  if (utf8.hasError()) return std::nullopt;
+  return text;
 }
-}  // namespace
 
 std::optional<QString> MainWindow::changedDiskText() const {
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return std::nullopt;
-  bool ok = false;
-  const QString disk = diskText(documentPath_, &ok);
+  auto contents = diskMarkdown();
+  if (!contents) return std::nullopt;
+  const QString disk = comparableText(std::move(*contents));
   // Gone, unreadable, unchanged, or already declined: nothing to act on.
-  if (!ok || disk == comparableText(savedMarkdown_) || (declinedDiskContent_ && disk == *declinedDiskContent_))
+  if (disk == comparableText(savedMarkdown_) || (declinedDiskContent_ && disk == *declinedDiskContent_))
     return std::nullopt;
   return disk;
 }
@@ -149,13 +163,13 @@ void MainWindow::checkExternalChange() {
   watchDocument();
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return;
   // An open formula owns an uncommitted draft that collectDraft(false) cannot see.
-  if (isBusy() || (documentMode_ && documentView_->mathEditorOpen())) {
+  if (isBusy() || QApplication::activeModalWidget() || (documentMode_ && documentView_->mathEditorOpen())) {
     externalChangeTimer_.start(500);
     return;
   }
   const auto disk = changedDiskText();
   if (!disk) return;
-  collectDraft(false);
+  if (!collectDraft(false)) return;
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
     reloadFromDisk();
     return;
@@ -164,13 +178,30 @@ void MainWindow::checkExternalChange() {
       ? ui::tr("“%1”已被其他程序修改。\n\n你还有未保存的更改，重新加载会丢失这些更改。").arg(documentName_)
       : ui::tr("“%1”已被其他程序修改。要重新加载吗？").arg(documentName_);
   int answer = 0;
+  const quint64 session = session_;
   {
     QScopedValueRollback<bool> prompt(externalPromptOpen_, true);
-    answer = ask(ui::tr("文件已在别处修改"), message,
-                 dirty_ ? ui::tr("放弃更改并重新加载") : ui::tr("重新加载"), ui::tr("保留当前内容"), dirty_);
+    QScopedValueRollback<bool> modal(modalOpen_, true);
+    answer = ModalDialog::ask(this, ui::tr("文件已在别处修改"), message,
+        dirty_ ? ui::tr("放弃更改并重新加载") : ui::tr("重新加载"), ui::tr("保留当前内容"), dirty_,
+        ui::tr("另存为…"), [this, before = *disk] { revisions::showDiff(this, before, comparableText(draftMarkdown_)); });
   }
-  if (answer == 2) reloadFromDisk();
-  else declinedDiskContent_ = *disk;
+  if (session != session_) return;
+  if (answer == 3 && saveAs(true)) return;
+  if (answer == 2) {
+    // An editor can have written again while the comparison was visible.
+    if (dirty_ && changedDiskText() != disk) {
+      externalChangeTimer_.start();
+      return;
+    }
+    reloadFromDisk();
+  } else if (session == session_) {
+    declinedDiskContent_ = *disk;
+    autoSaveTimer_.stop();
+    refreshIdentity();
+    // Writes during the modal may have replaced the watched inode.
+    externalChangeTimer_.start();
+  }
 }
 
 void MainWindow::reloadFromDisk() {
@@ -180,7 +211,12 @@ void MainWindow::reloadFromDisk() {
   const QString path = documentPath_;
   // The file changed elsewhere: its links and headings in the index too.
   wikiIndexFor(path)->updateFile(path);
-  startOpenFile(path, !documentMode_);
+  runWorker(opening_, [path] { return bridge::openDocument(path); }, [this](QJsonObject result) {
+    opening_ = false;
+    if (result.value("ok").toBool()) applyReload(std::move(result));
+    else showOpenError(result.value("message").toString());
+    finishAsync();
+  });
 }
 
 // ---------------------------------------------------------------- Settings

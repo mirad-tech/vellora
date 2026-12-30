@@ -148,6 +148,8 @@ class DocumentView : public QAbstractScrollArea {
   // Plain text across the full selection for document statistics, excluding
   // markers, object placeholders, code, front matter, and raw source.
   QString selectedStatsText() const;
+  // Visible selection text up to the share-card limit, preserving indentation.
+  QString selectedShareCardText() const;
   QJsonObject selectionMime() const;
   bool isComposing() const { return !preedit_.isEmpty(); }
   bool replaceCurrent(const QString& replacement);
@@ -293,6 +295,7 @@ class DocumentView : public QAbstractScrollArea {
   // The context menu's Export as HTML (0), PDF (1) or PNG (2).
   void exportRequested(int format);
   void documentStatsRequested();
+  void documentToolsRequested(QMenu* menu);
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.

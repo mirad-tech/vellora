@@ -1674,13 +1674,9 @@ void ModalDialog::fitToParent() {
   // preferred width (which differs between otherwise equivalent short prompts).
   ensurePolished();
   const int availableHeight = parentWidget() ? qMax(1, parentWidget()->height() - 32) : 800;
-  const int cardWidth = parentWidget() ? qMin(440, qMax(1, parentWidget()->width() - 32)) : 440;
-  setFixedWidth(cardWidth);
   auto* outer = qobject_cast<QVBoxLayout*>(layout());
   const int margin = availableHeight < 260 ? 12 : 24;
   outer->setContentsMargins(margin, margin, margin, margin);
-  const int textWidth = qMax(1, cardWidth - 2 * margin - 2 * frameWidth());
-  const int titleHeight = fitLabelHeight(titleLabel_, textWidth, 24);
   int buttonsWidth = 0, buttonsCount = 0;
   for (int i = 0; i < buttonRow_->count(); ++i) {
     if (auto* widget = buttonRow_->itemAt(i)->widget()) {
@@ -1693,6 +1689,11 @@ void ModalDialog::fitToParent() {
       widget->ensurePolished(); buttonsWidth += widget->sizeHint().width(); ++buttonsCount;
     }
   }
+  const int preferredWidth = buttonsCount >= 4 ? 640 : 440;
+  const int cardWidth = parentWidget() ? qMin(preferredWidth, qMax(1, parentWidget()->width() - 32)) : preferredWidth;
+  setFixedWidth(cardWidth);
+  const int textWidth = qMax(1, cardWidth - 2 * margin - 2 * frameWidth());
+  const int titleHeight = fitLabelHeight(titleLabel_, textWidth, 24);
   const bool stacked = buttonsWidth + qMax(0, buttonsCount - 1) * buttonRow_->spacing() > textWidth;
   buttonRow_->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
   const int actionHeight = stacked ? buttonsCount * 32 + qMax(0, buttonsCount - 1) * buttonRow_->spacing() : 32;
@@ -1896,9 +1897,17 @@ int ModalCard::run(QWidget* parent, const std::function<ModalCard*(QWidget*)>& m
       });
 }
 
+QPushButton* ModalDialog::addCompareButton(const std::function<void()>& compare) {
+  auto* button = new QPushButton(ui::tr("查看差异"), this);
+  button->setFixedHeight(32);
+  buttonRow_->insertWidget(0, button);
+  connect(button, &QPushButton::clicked, this, compare);
+  return button;
+}
+
 int ModalDialog::ask(QWidget* parent, const QString& title, const QString& message,
                      const QString& primary, const QString& secondary, bool destructive,
-                     const QString& tertiary) {
+                     const QString& tertiary, const std::function<void()>& compare) {
   const int result = runCardSession(
       parent,
       [&](Scrim* scrim) {
@@ -1911,6 +1920,7 @@ int ModalDialog::ask(QWidget* parent, const QString& title, const QString& messa
           QObject::connect(tertiaryButton, &QPushButton::clicked, dialog, [dialog] { dialog->finish(3); });
           dialog->buttonRow_->insertWidget(0, tertiaryButton);
         }
+        if (compare) dialog->addCompareButton(compare);
         return dialog;
       },
       [&](Scrim* scrim, ModalCard* card, QEventLoop& loop) {
@@ -1925,7 +1935,7 @@ int ModalDialog::ask(QWidget* parent, const QString& title, const QString& messa
 
 int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
     const std::function<QJsonObject(bool, const QString&)>& resolve,
-    const std::function<bool()>& current) {
+    const std::function<bool()>& current, const std::function<void()>& compare) {
   QTimer stale;
   int step = 0;  // choose, overwrite, reload (must outlive runCardSession)
   return runCardSession(
@@ -1944,12 +1954,17 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
         auto* reload = new QPushButton(ui::tr("重新加载"), dialog);
         reload->setFixedHeight(32);
         dialog->buttonRow_->insertWidget(dialog->buttonRow_->count() - 1, reload);
+        auto* saveAs = new QPushButton(ui::tr("另存为…"), dialog);
+        saveAs->setFixedHeight(32);
+        dialog->buttonRow_->insertWidget(0, saveAs);
+        QObject::connect(saveAs, &QPushButton::clicked, dialog, [dialog] { dialog->finish(4); });
+        auto* diff = compare ? dialog->addCompareButton(compare) : nullptr;
         auto* feedback = makeWrappedLabel(QString(), dialog->bodyText_, "conflictError");
         feedback->hide();
         dialog->bodyTextLayout_->addWidget(feedback);
         QObject::disconnect(confirm, nullptr, dialog, nullptr);
         confirm->setDefault(false);
-        const auto choose = [dialog, feedback, confirm, reload, cancel, &step, &conflict](int next) {
+        const auto choose = [dialog, feedback, confirm, reload, cancel, diff, saveAs, &step, &conflict](int next) {
           step = next;
           feedback->clear(); feedback->hide();
           const QString message = step == 1 ? ui::tr("确认用当前草稿覆盖检测到的外部版本？")
@@ -1960,6 +1975,8 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
           confirm->setText(step == 1 ? ui::tr("确认覆盖")
               : step == 2 ? ui::tr("放弃草稿并重新加载") : ui::tr("覆盖外部版本"));
           reload->setVisible(step == 0);
+          saveAs->setVisible(step == 0);
+          if (diff) diff->setVisible(step == 0);
           dialog->fitToParent();
           cancel->setFocus(Qt::OtherFocusReason);
         };

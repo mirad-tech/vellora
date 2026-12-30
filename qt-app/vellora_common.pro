@@ -33,6 +33,9 @@ SOURCES += \
     $$PWD/src/document_view_wiki.cpp \
     $$PWD/src/export.cpp \
     $$PWD/src/file_tree_panel.cpp \
+    $$PWD/src/image_transfer.cpp \
+    $$PWD/src/revisions.cpp \
+    $$PWD/src/share_card.cpp \
     $$PWD/src/main_window.cpp \
     $$PWD/src/main_window_sidebar.cpp \
     $$PWD/src/main_window_tabs.cpp \
@@ -64,6 +67,9 @@ HEADERS += \
     $$PWD/src/hairline.h \
     $$PWD/src/heap_trim.h \
     $$PWD/src/image_decode.h \
+    $$PWD/src/image_transfer.h \
+    $$PWD/src/revisions.h \
+    $$PWD/src/share_card.h \
     $$PWD/src/main_window.h \
     $$PWD/src/math_render.h \
     $$PWD/src/motion.h \

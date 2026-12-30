@@ -51,6 +51,9 @@ HEADERS += \
         src/document_view_wiki.cpp \
         src/export.cpp \
         src/file_tree_panel.cpp \
+        src/image_transfer.cpp \
+        src/revisions.cpp \
+        src/share_card.cpp \
         src/main_window.cpp \
         src/main_window_sidebar.cpp \
         src/main_window_tabs.cpp \
@@ -81,6 +84,9 @@ HEADERS += \
         src/hairline.h \
         src/heap_trim.h \
         src/image_decode.h \
+        src/image_transfer.h \
+        src/revisions.h \
+        src/share_card.h \
         src/main_window.h \
         src/motion.h \
         src/remote_images.h \

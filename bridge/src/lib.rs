@@ -20,7 +20,7 @@ pub(crate) fn state() -> &'static SessionState {
   SESSION.get_or_init(SessionState::default)
 }
 
-fn str_to_c(text: String) -> *mut c_char {
+pub(crate) fn str_to_c(text: String) -> *mut c_char {
   CString::new(text).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
 }
 
@@ -154,9 +154,13 @@ macro_rules! ffi_cmd {
   };
 }
 
+mod image_transfer;
 mod plan;
 mod wiki;
 
+pub use image_transfer::{
+  vellora_image_transfer_embed_n, vellora_image_transfer_extract_n, vellora_image_transfer_scan_n,
+};
 use plan::{export_html_json, plan_blocks, write_plan};
 use wiki::relative_targets;
 pub use wiki::{
@@ -345,12 +349,23 @@ fn splice_json_impl(content: &str, raw: &str) -> Value {
 }
 
 ffi_cmd! {
-  /// Validates and resolves a local image against the open document.
+  /// Validates and resolves a local image or an inline `data:image/...;base64,...`
+  /// URI against the open document.
   ///
   /// # Safety
   ///
   /// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
   fn vellora_image(document_path, src) => {
+    if image_transfer::is_data_uri(&src) {
+      let data = image_transfer::inspect_data_image(&src)?;
+      return Ok(json!({
+        "ok": true,
+        "path": data.path_id,
+        "mime": data.mime,
+        "bytes": data.size,
+        "modifiedAt": data.modified_at,
+      }));
+    }
     let data = ok_or_error(image_access::authorize_local_image(&document_path, &src, None))?;
     Ok(json!({
       "ok": true,
@@ -363,13 +378,22 @@ ffi_cmd! {
 }
 
 ffi_cmd! {
-  /// Queries validated metadata `{ok, size, modifiedAt}` for a local image without
-  /// reading payload bytes or returning a filesystem path.
+  /// Queries validated metadata `{ok, size, modifiedAt}` for a local image or
+  /// inline `data:image` URI without reading full payload bytes or returning a
+  /// filesystem path.
   ///
   /// # Safety
   ///
   /// `document_path` and `src` must each either be null or point to a valid NUL-terminated C string.
   fn vellora_image_stat(document_path, src) => {
+    if image_transfer::is_data_uri(&src) {
+      let data = image_transfer::inspect_data_image(&src)?;
+      return Ok(json!({
+        "ok": true,
+        "size": data.size,
+        "modifiedAt": data.modified_at,
+      }));
+    }
     let data = ok_or_error(image_access::authorize_local_image(&document_path, &src, None))?;
     Ok(json!({
       "ok": true,
@@ -408,6 +432,24 @@ pub unsafe extern "C" fn vellora_image_read(
     }
     let document_path = unsafe { from_c(document_path) }?;
     let src = unsafe { from_c(src) }?;
+    if image_transfer::is_data_uri(&src) {
+      let decoded = image_transfer::decode_data_image(&src)?;
+      let boxed = decoded.bytes.into_boxed_slice();
+      let byte_len = boxed.len();
+      if !boxed.is_empty() {
+        let raw = Box::into_raw(boxed) as *mut u8;
+        unsafe {
+          *data = raw;
+          *len = byte_len;
+        }
+      }
+      return Ok(json!({
+        "ok": true,
+        "mime": decoded.mime,
+        "size": byte_len,
+        "modifiedAt": decoded.modified_at,
+      }));
+    }
     let resolved = ok_or_error(image_access::read_local_image(&document_path, &src, None))?;
     let boxed = resolved.bytes.into_boxed_slice();
     let byte_len = boxed.len();
@@ -599,7 +641,7 @@ pub type DeleteEntryFn = unsafe extern "C" fn(path: *const c_char, permanent: i3
 const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
 
 /// The shell does not parse `\\?\` paths, so it gets the ordinary spelling.
-fn shell_path(path: &std::path::Path) -> String {
+pub(crate) fn shell_path(path: &std::path::Path) -> String {
   let text = path.to_string_lossy();
   if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
     return format!(r"\\{rest}");

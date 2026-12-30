@@ -1933,6 +1933,8 @@ bool DocumentView::refreshImagesOnFocus() {
   bool changed = false;
   for (const auto& key : paintedImages_) {
     const QString src = imageSources_.value(key);
+    // Embedded bytes only change when the document itself is rebuilt.
+    if (QStringView(src).trimmed().startsWith(u"data:", Qt::CaseInsensitive)) continue;
     const QJsonObject stat = bridge::statImage(documentPath_, src);
     const ImageStat current =
         stat.value("ok").toBool()

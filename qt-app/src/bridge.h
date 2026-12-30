@@ -48,6 +48,11 @@ QJsonObject saveDocument(const QString& path, const QString& content, const QStr
 ImageReadResult readImage(const QString& documentPath, const QString& source);
 QJsonObject statImage(const QString& documentPath, const QString& source);
 QJsonObject resolveImage(const QString& documentPath, const QString& source);
+// Image embed / extract workflow (AST-guided, offline-only, bounded memory).
+QJsonObject scanImageTransfer(const QString& documentPath, const QString& markdown, bool embed);
+QJsonObject embedImages(const QString& documentPath, const QString& markdown, const QJsonArray& ids);
+QJsonObject extractImages(const QString& documentPath, const QString& targetDir,
+                          const QString& markdown, const QJsonArray& ids);
 QJsonObject inspectLink(const QString& documentPath, const QString& href);
 QJsonObject openLink(const QString& documentPath, const QString& href);
 QJsonObject spliceSegments(const QString& content, const QJsonArray& edits);

@@ -1,0 +1,1804 @@
+#include "revisions.h"
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QColor>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDialog>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHash>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPalette>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QStringList>
+#include <QStringView>
+#include <QTemporaryDir>
+#include <QStringDecoder>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextEdit>
+#include <QTextFormat>
+#include <QVBoxLayout>
+#include <QWidget>
+#include <QtGlobal>
+
+#include <algorithm>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "app_settings.h"
+#include "chrome.h"
+#include "file_tree_panel.h"
+#include "theme.h"
+#include "ui_text.h"
+
+namespace revisions {
+namespace {
+
+constexpr int kBucketHashLen = 32;
+constexpr int kContentHashLen = 32;
+constexpr int kTimestampHexLen = 16;
+constexpr int kSeqHexLen = 4;
+constexpr int kRevisionIdLen = kTimestampHexLen + 1 + kSeqHexLen + 1 + kContentHashLen;
+constexpr int kMaxCachedBuckets = 64;
+constexpr int kMaxCachedPaths = 64;
+constexpr int kGlobalPruneWriteInterval = 16;
+
+// Hard budgets for bounded line diff and UI rendering to keep latency and peak memory small.
+constexpr qsizetype kMaxDiffInputChars = 2 * 1024 * 1024;
+constexpr int kMaxSplitLines = 20000;
+constexpr int kMaxDiffSpan = 8000;
+constexpr int kMaxMyersDistance = 600;
+constexpr int kMaxOutputLines = 4000;
+constexpr int kFoldContextLines = 3;
+constexpr qsizetype kMaxDisplayLineChars = 2048;
+constexpr qsizetype kMaxPreviewChars = 512 * 1024;
+constexpr qsizetype kMaxPreviewLineChars = 8192;
+
+struct ParsedRevision {
+  QString id;
+  QString fileName;
+  QString contentHash;
+  qint64 savedAtMs = 0;
+  quint16 seq = 0;
+  qint64 byteSize = 0;
+};
+
+struct BucketCache {
+  QString latestId;
+  QString latestHash;
+  qint64 latestBytes = -1;
+  qint64 latestSavedAtMs = 0;
+  quint16 latestSeq = 0;
+  int count = 0;
+  qint64 totalBytes = 0;
+  quint64 touchOrder = 0;
+};
+
+struct StoreState {
+  QMutex mutex;
+  QString rootOverride;
+  std::optional<Limits> limitsOverride;
+  std::function<QString(QWidget*, const QString&)> saveTargetPicker;
+  QHash<QString, BucketCache> buckets;
+  QHash<QString, QString> pathToBucket;
+  quint64 touchCounter = 0;
+  int writesSinceGlobalPrune = 0;
+  qint64 bytesSinceGlobalPrune = 0;
+#ifdef VELLORA_CONFLICT_TEST_HOOKS
+  std::unique_ptr<QTemporaryDir> testTempRoot;
+#endif
+};
+
+StoreState& state() {
+  static StoreState s;
+  return s;
+}
+
+Limits effectiveLimitsLocked(const StoreState& s) {
+  Limits limits = s.limitsOverride.value_or(Limits{});
+  limits.maxPerFile = qMax(1, limits.maxPerFile);
+  limits.maxBytesPerFile = qMax<qint64>(0, limits.maxBytesPerFile);
+  limits.maxTotalBytes = qMax<qint64>(0, limits.maxTotalBytes);
+  limits.maxSnapshotBytes = qMax<qint64>(0, limits.maxSnapshotBytes);
+  return limits;
+}
+
+QString effectiveRootLocked(StoreState& s) {
+  if (!s.rootOverride.isEmpty()) return QDir::cleanPath(s.rootOverride);
+  if (app_settings::isPortable()) {
+    const QString ini = app_settings::iniPath();
+    if (!ini.isEmpty()) {
+      return QDir(QFileInfo(ini).absolutePath()).filePath(QStringLiteral("revisions"));
+    }
+  }
+#ifdef VELLORA_CONFLICT_TEST_HOOKS
+  // Test builds never touch the real per-user data directory unless explicitly
+  // configured in portable mode or overridden via setRootOverrideForTesting().
+  if (!s.testTempRoot || !s.testTempRoot->isValid()) {
+    s.testTempRoot = std::make_unique<QTemporaryDir>();
+  }
+  if (s.testTempRoot->isValid()) {
+    return QDir(s.testTempRoot->path()).filePath(QStringLiteral("revisions"));
+  }
+#endif
+  QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  if (base.isEmpty()) base = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+  if (base.isEmpty()) base = QDir::home().filePath(QStringLiteral(".vellora"));
+  return QDir(base).filePath(QStringLiteral("revisions"));
+}
+
+void tightenDirPermissions(const QString& dirPath) {
+#ifndef Q_OS_WIN
+  QFile::setPermissions(dirPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+#else
+  Q_UNUSED(dirPath);
+#endif
+}
+
+void tightenFilePermissions(const QString& filePath) {
+#ifndef Q_OS_WIN
+  QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#else
+  Q_UNUSED(filePath);
+#endif
+}
+
+bool ensurePrivateDir(const QString& dirPath) {
+  QDir dir(dirPath);
+  if (dir.exists()) return true;
+  if (!QDir().mkpath(dirPath)) return false;
+  tightenDirPermissions(dirPath);
+  return true;
+}
+
+QString normalizedForKey(const QString& path) {
+  if (path.trimmed().isEmpty()) return {};
+  QString normal = FileTreePanel::normalizedPath(path);
+  if (normal.isEmpty()) return {};
+  const QString canonical = FileTreePanel::canonicalExisting(normal);
+  if (!canonical.isEmpty()) normal = canonical;
+  else normal = FileTreePanel::expandedPath(normal);
+  if (app_settings::isPortable()) {
+    const QString stored = app_settings::storePath(normal);
+    if (!stored.isEmpty() && QDir::isRelativePath(stored)) {
+      normal = QDir::cleanPath(stored);
+    }
+  }
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  return normal.toCaseFolded();
+#else
+  return normal;
+#endif
+}
+
+QString bucketHashForPath(const QString& path, bool useCache) {
+  if (path.trimmed().isEmpty()) return {};
+  const QString cacheKey = (app_settings::isPortable() ? QStringLiteral("P:") : QStringLiteral("N:")) + path;
+  if (useCache) {
+    QMutexLocker lock(&state().mutex);
+    const auto it = state().pathToBucket.constFind(cacheKey);
+    if (it != state().pathToBucket.constEnd()) return it.value();
+  }
+  const QString key = normalizedForKey(path);
+  if (key.isEmpty()) return {};
+  const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
+  const QString hash = QString::fromLatin1(digest.left(kBucketHashLen));
+  if (useCache) {
+    QMutexLocker lock(&state().mutex);
+    if (state().pathToBucket.size() >= kMaxCachedPaths) state().pathToBucket.clear();
+    state().pathToBucket.insert(cacheKey, hash);
+  }
+  return hash;
+}
+
+bool isLowerHex(QStringView view) {
+  for (QChar ch : view) {
+    const ushort u = ch.unicode();
+    const bool ok = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+    if (!ok) return false;
+  }
+  return !view.isEmpty();
+}
+
+bool safeBucket(const QString& root, const QString& bucket) {
+  const QFileInfo base(root);
+  const QFileInfo child(QDir(root).filePath(bucket));
+  return !root.isEmpty() && !base.isSymLink() && !base.isJunction() &&
+         !child.isSymLink() && !child.isJunction();
+}
+
+bool isValidRevisionId(const QString& id) {
+  if (id.size() != kRevisionIdLen) return false;
+  if (id.at(kTimestampHexLen) != QLatin1Char('-') ||
+      id.at(kTimestampHexLen + 1 + kSeqHexLen) != QLatin1Char('-')) {
+    return false;
+  }
+  const QStringView view(id);
+  return isLowerHex(view.mid(0, kTimestampHexLen)) &&
+         isLowerHex(view.mid(kTimestampHexLen + 1, kSeqHexLen)) &&
+         isLowerHex(view.mid(kTimestampHexLen + 1 + kSeqHexLen + 1, kContentHashLen));
+}
+
+QString hashFromRevisionId(const QString& id) {
+  return id.mid(kTimestampHexLen + 1 + kSeqHexLen + 1, kContentHashLen);
+}
+
+QString contentHashHex(const QByteArray& bytes) {
+  return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().left(kContentHashLen));
+}
+
+std::optional<ParsedRevision> parseRevisionFile(const QFileInfo& info) {
+  const QString name = info.fileName();
+  if (!name.endsWith(QLatin1String(".rev"))) return std::nullopt;
+  const QString id = name.left(name.size() - 4);
+  if (!isValidRevisionId(id)) return std::nullopt;
+  bool okTs = false;
+  bool okSeq = false;
+  const quint64 ts = id.mid(0, kTimestampHexLen).toULongLong(&okTs, 16);
+  const quint16 seq = static_cast<quint16>(id.mid(kTimestampHexLen + 1, kSeqHexLen).toUInt(&okSeq, 16));
+  if (!okTs || !okSeq) return std::nullopt;
+  ParsedRevision rev;
+  rev.id = id;
+  rev.fileName = name;
+  rev.contentHash = hashFromRevisionId(id);
+  rev.savedAtMs = static_cast<qint64>(ts);
+  rev.seq = seq;
+  rev.byteSize = qMax<qint64>(0, info.size());
+  return rev;
+}
+
+QString makeRevisionId(qint64 savedAtMs, quint16 seq, const QString& contentHash) {
+  const quint64 ts = savedAtMs > 0 ? static_cast<quint64>(savedAtMs) : 0ULL;
+  return QString::number(ts, 16).rightJustified(kTimestampHexLen, QLatin1Char('0')) + QLatin1Char('-') +
+         QString::number(seq, 16).rightJustified(kSeqHexLen, QLatin1Char('0')) + QLatin1Char('-') + contentHash;
+}
+
+QVector<ParsedRevision> scanBucketDir(const QString& bucketDir) {
+  QVector<ParsedRevision> items;
+  QDir dir(bucketDir);
+  if (!dir.exists()) return items;
+  const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
+  items.reserve(files.size());
+  for (const QFileInfo& info : files) {
+    if (auto parsed = parseRevisionFile(info)) {
+      items.push_back(std::move(*parsed));
+    }
+  }
+  std::sort(items.begin(), items.end(), [](const ParsedRevision& a, const ParsedRevision& b) {
+    if (a.savedAtMs != b.savedAtMs) return a.savedAtMs > b.savedAtMs;
+    if (a.seq != b.seq) return a.seq > b.seq;
+    return a.id > b.id;
+  });
+  return items;
+}
+
+BucketCache cacheFromItems(const QVector<ParsedRevision>& items, quint64 touchOrder) {
+  BucketCache cache;
+  cache.touchOrder = touchOrder;
+  cache.count = static_cast<int>(items.size());
+  for (const ParsedRevision& item : items) cache.totalBytes += item.byteSize;
+  if (!items.isEmpty()) {
+    const ParsedRevision& newest = items.first();
+    cache.latestId = newest.id;
+    cache.latestHash = newest.contentHash;
+    cache.latestBytes = newest.byteSize;
+    cache.latestSavedAtMs = newest.savedAtMs;
+    cache.latestSeq = newest.seq;
+  }
+  return cache;
+}
+
+void evictCacheIfFullLocked(StoreState& s) {
+  while (s.buckets.size() >= kMaxCachedBuckets) {
+    auto oldest = s.buckets.begin();
+    for (auto it = s.buckets.begin(); it != s.buckets.end(); ++it) {
+      if (it.value().touchOrder < oldest.value().touchOrder) oldest = it;
+    }
+    if (oldest == s.buckets.end()) break;
+    s.buckets.erase(oldest);
+  }
+}
+
+void pruneBucket(const QString& bucketDir, const Limits& limits, const QString& protectedId,
+                 QVector<ParsedRevision>& items) {
+  qint64 totalBytes = 0;
+  for (const ParsedRevision& item : items) totalBytes += item.byteSize;
+  // `items` is newest-first; remove from the back (oldest first).
+  for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i) {
+    if (static_cast<int>(items.size()) <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) break;
+    if (items.at(i).id == protectedId) continue;
+    const QString filePath = QDir(bucketDir).filePath(items.at(i).fileName);
+    if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
+      totalBytes -= items.at(i).byteSize;
+      items.removeAt(i);
+    }
+  }
+}
+
+struct GlobalItem {
+  QString bucketHash;
+  QString filePath;
+  qint64 savedAtMs = 0;
+  quint16 seq = 0;
+  qint64 byteSize = 0;
+};
+
+void pruneGlobalLocked(StoreState& s, const QString& rootDir, const Limits& limits,
+                       const QString& protectedFilePath) {
+  QDir root(rootDir);
+  if (!root.exists()) return;
+  QVector<GlobalItem> all;
+  qint64 grandTotal = 0;
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
+    const QDir dir(sub.absoluteFilePath());
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo& fi : files) {
+      auto parsed = parseRevisionFile(fi);
+      if (!parsed) continue;
+      GlobalItem item;
+      item.bucketHash = bucket;
+      item.filePath = fi.absoluteFilePath();
+      item.savedAtMs = parsed->savedAtMs;
+      item.seq = parsed->seq;
+      item.byteSize = parsed->byteSize;
+      grandTotal += item.byteSize;
+      all.push_back(std::move(item));
+    }
+  }
+  if (grandTotal <= limits.maxTotalBytes) return;
+  // Oldest first.
+  std::sort(all.begin(), all.end(), [](const GlobalItem& a, const GlobalItem& b) {
+    if (a.savedAtMs != b.savedAtMs) return a.savedAtMs < b.savedAtMs;
+    if (a.seq != b.seq) return a.seq < b.seq;
+    return a.filePath < b.filePath;
+  });
+  QHash<QString, bool> touchedBuckets;
+  for (const GlobalItem& item : all) {
+    if (grandTotal <= limits.maxTotalBytes) break;
+    if (!protectedFilePath.isEmpty() && FileTreePanel::samePath(item.filePath, protectedFilePath)) continue;
+    if (QFile::remove(item.filePath) || !QFileInfo::exists(item.filePath)) {
+      grandTotal -= item.byteSize;
+      touchedBuckets.insert(item.bucketHash, true);
+    }
+  }
+  for (auto it = touchedBuckets.cbegin(); it != touchedBuckets.cend(); ++it) {
+    const QString bucketDir = root.filePath(it.key());
+    s.buckets.remove(it.key());
+    QDir dir(bucketDir);
+    if (dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files).isEmpty()) {
+      root.rmdir(it.key());
+    }
+  }
+}
+
+bool writeAtomicUtf8(const QString& targetPath, const QByteArray& bytes) {
+  const QString parentDir = QFileInfo(targetPath).absolutePath();
+  if (!parentDir.isEmpty() && !QDir().mkpath(parentDir)) return false;
+  QSaveFile file(targetPath);
+  if (!file.open(QIODevice::WriteOnly)) return false;
+  if (!bytes.isEmpty() && file.write(bytes) != bytes.size()) {
+    file.cancelWriting();
+    return false;
+  }
+  return file.commit();
+}
+
+bool isSameTargetFile(const QString& a, const QString& b) {
+  if (FileTreePanel::samePath(a, b)) return true;
+  const QString ca = FileTreePanel::canonicalExisting(FileTreePanel::normalizedPath(a));
+  const QString cb = FileTreePanel::canonicalExisting(FileTreePanel::normalizedPath(b));
+  return !ca.isEmpty() && !cb.isEmpty() && FileTreePanel::samePath(ca, cb);
+}
+
+// ---------------------------------------------------------------- Bounded line diff
+
+struct SplitLinesResult {
+  QVector<QString> lines;
+  bool capped = false;
+};
+
+SplitLinesResult splitLinesBounded(const QString& text, int maxLines) {
+  SplitLinesResult out;
+  if (text.isEmpty() || maxLines <= 0) return out;
+  const qsizetype len = text.size();
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < len; ++i) {
+    const QChar c = text.at(i);
+    if (c == QLatin1Char('\n') || c == QLatin1Char('\r')) {
+      if (static_cast<int>(out.lines.size()) >= maxLines) {
+        out.capped = true;
+        return out;
+      }
+      out.lines.push_back(text.mid(start, i - start));
+      if (c == QLatin1Char('\r') && i + 1 < len && text.at(i + 1) == QLatin1Char('\n')) ++i;
+      start = i + 1;
+    }
+  }
+  if (start < len) {
+    if (static_cast<int>(out.lines.size()) >= maxLines) {
+      out.capped = true;
+    } else {
+      out.lines.push_back(text.mid(start));
+    }
+  }
+  return out;
+}
+
+int countLinesFast(const QString& text) {
+  if (text.isEmpty()) return 0;
+  int count = 0;
+  const qsizetype len = text.size();
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < len; ++i) {
+    const QChar c = text.at(i);
+    if (c == QLatin1Char('\n') || c == QLatin1Char('\r')) {
+      ++count;
+      if (c == QLatin1Char('\r') && i + 1 < len && text.at(i + 1) == QLatin1Char('\n')) ++i;
+      start = i + 1;
+    }
+  }
+  if (start < len) ++count;
+  return count;
+}
+
+// Runs Myers shortest edit script bounded by `maxD`. Returns false when the
+// edit distance exceeds `maxD` so the caller can degrade cleanly.
+bool myersBounded(const QVector<QString>& a, int aStart, int n,
+                  const QVector<QString>& b, int bStart, int m,
+                  int maxD, QVector<DiffLine>& middleOut) {
+  if (n == 0) {
+    middleOut.reserve(m);
+    for (int j = 0; j < m; ++j) {
+      middleOut.push_back({DiffLine::Kind::Added, 0, bStart + j + 1, b.at(bStart + j)});
+    }
+    return true;
+  }
+  if (m == 0) {
+    middleOut.reserve(n);
+    for (int i = 0; i < n; ++i) {
+      middleOut.push_back({DiffLine::Kind::Removed, aStart + i + 1, 0, a.at(aStart + i)});
+    }
+    return true;
+  }
+
+  const int limitD = qMin(maxD, n + m);
+  const int offset = limitD;
+  std::vector<int> v(static_cast<size_t>(2 * limitD + 1), -1);
+  std::vector<std::vector<int>> trace;
+  trace.reserve(static_cast<size_t>(limitD + 1));
+
+  // d = 0
+  int x0 = 0;
+  while (x0 < n && x0 < m && a.at(aStart + x0) == b.at(bStart + x0)) ++x0;
+  v[static_cast<size_t>(offset)] = x0;
+  trace.push_back({x0});
+
+  int foundD = (x0 == n && x0 == m) ? 0 : -1;
+  for (int d = 1; d <= limitD && foundD < 0; ++d) {
+    std::vector<int> snap(static_cast<size_t>(d + 1), -1);
+    for (int k = -d; k <= d; k += 2) {
+      const int downVal = (k < d) ? v[static_cast<size_t>(k + 1 + offset)] : -1;
+      const int rightVal = (k > -d) ? v[static_cast<size_t>(k - 1 + offset)] : -1;
+      const bool canDown = (downVal >= 0) && (downVal - k <= m);
+      const bool canRight = (rightVal >= 0) && (rightVal + 1 <= n);
+      if (!canDown && !canRight) {
+        v[static_cast<size_t>(k + offset)] = -1;
+        continue;
+      }
+      const bool down = canDown && (!canRight || rightVal < downVal);
+      int x = down ? downVal : (rightVal + 1);
+      int y = x - k;
+      while (x < n && y < m && a.at(aStart + x) == b.at(bStart + y)) {
+        ++x;
+        ++y;
+      }
+      v[static_cast<size_t>(k + offset)] = x;
+      snap[static_cast<size_t>((k + d) / 2)] = x;
+      if (x == n && y == m) {
+        foundD = d;
+        break;
+      }
+    }
+    trace.push_back(std::move(snap));
+  }
+
+  if (foundD < 0) return false;
+
+  // Backtrack from (n, m) to (0, 0).
+  QVector<DiffLine> reversed;
+  reversed.reserve(n + m);
+  int x = n;
+  int y = m;
+  for (int d = foundD; d >= 1; --d) {
+    const int k = x - y;
+    const auto& prev = trace[static_cast<size_t>(d - 1)];
+    auto getPrev = [&](int diag) -> int {
+      const int idx = (diag + (d - 1)) / 2;
+      if (idx < 0 || idx >= static_cast<int>(prev.size())) return -1;
+      return prev[static_cast<size_t>(idx)];
+    };
+    const int downVal = (k < d) ? getPrev(k + 1) : -1;
+    const int rightVal = (k > -d) ? getPrev(k - 1) : -1;
+    const bool canDown = (downVal >= 0) && (downVal - k <= m);
+    const bool canRight = (rightVal >= 0) && (rightVal + 1 <= n);
+    if (!canDown && !canRight) return false;
+    const bool down = canDown && (!canRight || rightVal < downVal);
+    const int prevX = down ? downVal : rightVal;
+    const int prevY = down ? (downVal - (k + 1)) : (rightVal - (k - 1));
+    const int midX = down ? prevX : (prevX + 1);
+    const int midY = down ? (prevY + 1) : prevY;
+
+    while (x > midX && y > midY) {
+      --x;
+      --y;
+      reversed.push_back({DiffLine::Kind::Context, aStart + x + 1, bStart + y + 1, a.at(aStart + x)});
+    }
+    if (down) {
+      --y;
+      reversed.push_back({DiffLine::Kind::Added, 0, bStart + y + 1, b.at(bStart + y)});
+    } else {
+      --x;
+      reversed.push_back({DiffLine::Kind::Removed, aStart + x + 1, 0, a.at(aStart + x)});
+    }
+  }
+  while (x > 0 && y > 0) {
+    --x;
+    --y;
+    reversed.push_back({DiffLine::Kind::Context, aStart + x + 1, bStart + y + 1, a.at(aStart + x)});
+  }
+  if (x != 0 || y != 0) return false;
+
+  std::reverse(reversed.begin(), reversed.end());
+  middleOut = std::move(reversed);
+  return true;
+}
+
+// Collapses long unchanged spans when an exact diff has more lines than
+// `kMaxOutputLines`, and hard-caps the remaining lines if still oversized.
+void capOrFoldDiffLines(DiffResult& result) {
+  if (static_cast<int>(result.lines.size()) <= kMaxOutputLines) return;
+
+  const int total = static_cast<int>(result.lines.size());
+  std::vector<bool> keep(static_cast<size_t>(total), false);
+  bool anyChange = false;
+  for (int i = 0; i < total; ++i) {
+    if (result.lines.at(i).kind != DiffLine::Kind::Context) {
+      anyChange = true;
+      const int lo = qMax(0, i - kFoldContextLines);
+      const int hi = qMin(total - 1, i + kFoldContextLines);
+      for (int k = lo; k <= hi; ++k) keep[static_cast<size_t>(k)] = true;
+    }
+  }
+
+  QVector<DiffLine> compact;
+  compact.reserve(qMin(total, kMaxOutputLines + 1));
+  if (!anyChange) {
+    const int limit = qMin(total, kMaxOutputLines);
+    for (int i = 0; i < limit; ++i) compact.push_back(result.lines.at(i));
+    if (total > kMaxOutputLines) {
+      compact.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+      result.truncated = true;
+    }
+    result.lines = std::move(compact);
+    return;
+  }
+
+  bool inGap = false;
+  for (int i = 0; i < total; ++i) {
+    if (keep[static_cast<size_t>(i)]) {
+      inGap = false;
+      if (static_cast<int>(compact.size()) >= kMaxOutputLines) {
+        result.truncated = true;
+        break;
+      }
+      compact.push_back(result.lines.at(i));
+    } else if (!inGap) {
+      inGap = true;
+      if (static_cast<int>(compact.size()) < kMaxOutputLines) {
+        compact.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+      }
+    }
+  }
+  result.lines = std::move(compact);
+}
+
+void buildDegradedRange(const QVector<QString>& a, int prefix, int aMidLen,
+                        const QVector<QString>& b, int bMidLen, int suffix,
+                        DiffResult& result) {
+  result.truncated = true;
+  result.removed = aMidLen;
+  result.added = bMidLen;
+
+  const int preShow = qMin(prefix, kFoldContextLines);
+  const int preStart = prefix - preShow;
+  if (preStart > 0) {
+    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+  }
+  for (int i = preStart; i < prefix; ++i) {
+    result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
+  }
+
+  const int budget = qMax(2, kMaxOutputLines - static_cast<int>(result.lines.size()) - kFoldContextLines - 2);
+  const int halfBudget = budget / 2;
+  int remShow = qMin(aMidLen, halfBudget);
+  int addShow = qMin(bMidLen, budget - remShow);
+  if (remShow < aMidLen && addShow == bMidLen) {
+    remShow = qMin(aMidLen, budget - addShow);
+  } else if (addShow < bMidLen && remShow == aMidLen) {
+    addShow = qMin(bMidLen, budget - remShow);
+  }
+
+  for (int i = 0; i < remShow; ++i) {
+    result.lines.push_back({DiffLine::Kind::Removed, prefix + i + 1, 0, a.at(prefix + i)});
+  }
+  if (remShow < aMidLen) {
+    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+  }
+  for (int j = 0; j < addShow; ++j) {
+    result.lines.push_back({DiffLine::Kind::Added, 0, prefix + j + 1, b.at(prefix + j)});
+  }
+  if (addShow < bMidLen) {
+    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+  }
+
+  const int sufShow = qMin(suffix, kFoldContextLines);
+  const int aSufStart = static_cast<int>(a.size()) - suffix;
+  const int bSufStart = static_cast<int>(b.size()) - suffix;
+  for (int i = 0; i < sufShow; ++i) {
+    result.lines.push_back({DiffLine::Kind::Context, aSufStart + i + 1, bSufStart + i + 1, a.at(aSufStart + i)});
+  }
+  if (sufShow < suffix) {
+    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+  }
+}
+
+// ---------------------------------------------------------------- UI helpers
+
+QString formatByteSize(qint64 bytes) {
+  if (bytes <= 0) return QStringLiteral("0 B");
+  if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
+  if (bytes < 1024 * 1024) return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+  return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
+}
+
+QString formatTimestamp(qint64 ms) {
+  return QDateTime::fromMSecsSinceEpoch(ms).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+}
+
+QString suggestedSavePath(const QString& originalPath, qint64 savedAtMs) {
+  const QFileInfo info(originalPath);
+  QString base = info.completeBaseName();
+  if (base.isEmpty()) base = QStringLiteral("document");
+  QString suffix = info.suffix();
+  if (suffix.isEmpty()) suffix = QStringLiteral("md");
+  const QString stamp =
+      QDateTime::fromMSecsSinceEpoch(savedAtMs).toLocalTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+  QString dir = info.absolutePath();
+  if (dir.isEmpty()) dir = QDir::homePath();
+  return QDir(dir).filePath(QStringLiteral("%1-%2.%3").arg(base, stamp, suffix));
+}
+
+QString diffSummaryText(const DiffResult& diff) {
+  if (diff.identical) return ui::tr("与当前版本一致");
+  if (diff.lineEndingOnly) return ui::tr("仅换行符不同");
+  return ui::tr("+%1 / -%2 行").arg(diff.added).arg(diff.removed);
+}
+
+QString conflictSummaryText(const DiffResult& diff) {
+  if (diff.identical) return ui::tr("内容无变化");
+  if (diff.lineEndingOnly) return ui::tr("仅换行符不同");
+  return ui::tr("+%1 / -%2 行").arg(diff.added).arg(diff.removed);
+}
+
+QColor diffAddedBg() { return theme::pick(QColor(26, 127, 55, 30), QColor(63, 185, 80, 44)); }
+QColor diffAddedFg() { return theme::pick(QColor("#14532d"), QColor("#86efac")); }
+QColor diffRemovedBg() { return theme::pick(QColor(209, 36, 47, 28), QColor(248, 81, 73, 44)); }
+QColor diffRemovedFg() { return theme::pick(QColor("#88131d"), QColor("#fca5a5")); }
+
+QString sharedDialogCss() {
+  const QString btnRadius = QString::number(theme::radiusControl());
+  const QString rowRadius = QString::number(theme::radiusRow());
+  QColor warnTint = theme::callout(4);
+  warnTint.setAlphaF(theme::isDark() ? 0.16 : 0.12);
+  const QString border = theme::rgbaCss(theme::border());
+
+  const QString surfaceCss =
+      QStringLiteral(
+          "QDialog { background: %1; color: %2; }"
+          "QLabel { color: %2; background: transparent; }"
+          "QLabel[muted=\"true\"] { color: %3; }"
+          "QLabel[banner=\"true\"] {"
+          "  background: %4; color: %2; border: 1px solid %5; border-radius: %6px; padding: 6px 10px;"
+          "}"
+          "QSplitter::handle { background: %5; width: 1px; }")
+          .arg(theme::bg().name(), theme::text().name(), theme::muted().name(), theme::rgbaCss(warnTint), border,
+               btnRadius);
+
+  const QString listAndEditorCss =
+      QStringLiteral(
+          "QListWidget {"
+          "  background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 4px; outline: none;"
+          "}"
+          "QListWidget::item { border-radius: %5px; padding: 8px 10px; margin: 1px 0; color: %2; }"
+          "QListWidget::item:hover { background: %6; }"
+          "QListWidget::item:selected { background: %7; color: %2; }"
+          "QPlainTextEdit {"
+          "  background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 6px 8px;"
+          "  selection-background-color: %8; selection-color: %2;"
+          "}"
+          "QPlainTextEdit[diffView=\"true\"] { color: %9; }")
+          .arg(theme::surface().name(), theme::text().name(), border, btnRadius, rowRadius,
+               theme::rgbaCss(theme::hover()), theme::rgbaCss(theme::pressed()), theme::selectionBg().name(),
+               theme::muted().name());
+
+  const QString buttonCss =
+      QStringLiteral(
+          "QPushButton {"
+          "  background: %1; color: %2; border: none; border-radius: %3px; padding: 0 14px; font-weight: 500;"
+          "}"
+          "QPushButton:hover { background: %4; }"
+          "QPushButton:disabled { color: %5; background: %1; }"
+          "QPushButton[primary=\"true\"] { background: %6; color: %7; }"
+          "QPushButton[primary=\"true\"]:hover { background: %8; }"
+          "QPushButton[primary=\"true\"]:disabled { background: %1; color: %5; }")
+          .arg(theme::rgbaCss(theme::secondaryFill()), theme::text().name(), btnRadius,
+               theme::rgbaCss(theme::secondaryFillHover()), theme::disabled().name(), theme::primaryFill().name(),
+               theme::raised().name(), theme::primaryFillHover().name());
+
+  const QString dangerAndSegmentCss =
+      QStringLiteral(
+          "QPushButton[destructive=\"true\"] { background: %1; color: %2; }"
+          "QPushButton[destructive=\"true\"]:hover { background: %3; }"
+          "QPushButton[destructive=\"true\"]:disabled { background: %4; color: %5; }"
+          "QFrame[segmentTrack=\"true\"] { background: %6; border-radius: %7px; padding: 2px; }"
+          "QPushButton[segment=\"true\"] {"
+          "  background: transparent; color: %8; border: none; border-radius: %9px; padding: 0 12px; font-weight: 500;"
+          "}"
+          "QPushButton[segment=\"true\"]:hover { color: %10; }"
+          "QPushButton[segment=\"true\"][active=\"true\"] { background: %11; color: %10; }")
+          .arg(theme::dangerBg().name(), theme::dangerText().name(), theme::dangerBgHover().name(),
+               theme::rgbaCss(theme::secondaryFill()), theme::disabled().name(),
+               theme::rgbaCss(theme::segmentedTrack()), btnRadius, theme::muted().name(), rowRadius)
+          .arg(theme::text().name(), theme::segmentedThumb().name());
+
+  return surfaceCss + listAndEditorCss + buttonCss + dangerAndSegmentCss + theme::verticalScrollBarCss(true) +
+         theme::horizontalScrollBarCss();
+}
+
+// Clips huge single lines (e.g. embedded Base64 data URIs) for display so
+// QPlainTextEdit layout stays responsive without altering the stored text.
+QString clipDisplayLine(const QString& line, qsizetype maxChars, bool& clipped) {
+  if (line.size() <= maxChars) return line;
+  clipped = true;
+  const qsizetype omitted = line.size() - maxChars;
+  return line.left(maxChars) + QStringLiteral(" ... ") + ui::tr("[已省略 %1 字符]").arg(omitted);
+}
+
+bool applyDiffToEditor(QPlainTextEdit* edit, const DiffResult& diff) {
+  edit->setUndoRedoEnabled(false);
+  edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+  edit->setFont(theme::monoFont(13));
+  edit->setPlaceholderText(QString());
+
+  int maxLine = 0;
+  for (const DiffLine& line : diff.lines) {
+    maxLine = qMax(maxLine, qMax(line.beforeLine, line.afterLine));
+  }
+  const int numWidth = qMax(2, static_cast<int>(QString::number(maxLine).size()));
+  const QString blankNum(numWidth, QLatin1Char(' '));
+
+  bool anyLineClipped = false;
+  QString text;
+  qsizetype approxChars = 0;
+  for (const DiffLine& line : diff.lines) {
+    approxChars += qMin(line.text.size(), kMaxDisplayLineChars + 32) + numWidth * 2 + 6;
+  }
+  text.reserve(approxChars);
+
+  for (qsizetype i = 0; i < diff.lines.size(); ++i) {
+    if (i > 0) text += QLatin1Char('\n');
+    const DiffLine& line = diff.lines.at(i);
+    if (line.kind == DiffLine::Kind::Context && line.beforeLine == 0 && line.afterLine == 0) {
+      text += blankNum + QLatin1Char(' ') + blankNum + QLatin1String("   ") + line.text;
+      continue;
+    }
+    const QString leftNum = line.beforeLine > 0 ? QString::number(line.beforeLine).rightJustified(numWidth) : blankNum;
+    const QString rightNum = line.afterLine > 0 ? QString::number(line.afterLine).rightJustified(numWidth) : blankNum;
+    const QChar sign = line.kind == DiffLine::Kind::Added     ? QLatin1Char('+')
+                       : line.kind == DiffLine::Kind::Removed ? QLatin1Char('-')
+                                                              : QLatin1Char(' ');
+    text += leftNum + QLatin1Char(' ') + rightNum + QLatin1Char(' ') + sign + QLatin1Char(' ') +
+            clipDisplayLine(line.text, kMaxDisplayLineChars, anyLineClipped);
+  }
+
+  edit->setPlainText(text);
+
+  // Context lines use the widget's muted text colour; only changed/ellipsis lines
+  // allocate ExtraSelection entries to keep memory and paint overhead low.
+  QList<QTextEdit::ExtraSelection> selections;
+  const QColor addBg = diffAddedBg();
+  const QColor addFg = diffAddedFg();
+  const QColor remBg = diffRemovedBg();
+  const QColor remFg = diffRemovedFg();
+  const QColor faintFg = theme::faint();
+
+  QTextBlock block = edit->document()->begin();
+  for (qsizetype i = 0; i < diff.lines.size() && block.isValid(); ++i, block = block.next()) {
+    const DiffLine& line = diff.lines.at(i);
+    if (line.kind == DiffLine::Kind::Context && (line.beforeLine != 0 || line.afterLine != 0)) {
+      continue;
+    }
+    QTextEdit::ExtraSelection sel;
+    QTextCursor cursor(block);
+    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    sel.cursor = cursor;
+    sel.format.setProperty(QTextFormat::FullWidthSelection, true);
+    if (line.kind == DiffLine::Kind::Added) {
+      sel.format.setBackground(addBg);
+      sel.format.setForeground(addFg);
+    } else if (line.kind == DiffLine::Kind::Removed) {
+      sel.format.setBackground(remBg);
+      sel.format.setForeground(remFg);
+    } else {
+      sel.format.setForeground(faintFg);
+    }
+    selections.push_back(std::move(sel));
+  }
+  edit->setExtraSelections(selections);
+  return anyLineClipped;
+}
+
+bool applyPreviewToEditor(QPlainTextEdit* edit, const QString& content) {
+  edit->setUndoRedoEnabled(false);
+  edit->setFont(theme::monoFont(13));
+  if (content.isEmpty()) {
+    edit->clear();
+    edit->setPlaceholderText(ui::tr("（空文件）"));
+    return false;
+  }
+  edit->setPlaceholderText(QString());
+
+  bool clipped = false;
+  const qsizetype limit = qMin(content.size(), kMaxPreviewChars);
+  if (limit < content.size()) clipped = true;
+
+  // Clip individual huge lines (e.g. Base64 data URIs) while preserving normal text verbatim.
+  QString out;
+  out.reserve(limit + 64);
+  qsizetype lineStart = 0;
+  for (qsizetype i = 0; i < limit; ++i) {
+    const QChar c = content.at(i);
+    if (c == QLatin1Char('\n') || c == QLatin1Char('\r')) {
+      const qsizetype lineLen = i - lineStart;
+      if (lineLen > kMaxPreviewLineChars) {
+        out += clipDisplayLine(content.mid(lineStart, lineLen), kMaxPreviewLineChars, clipped);
+      } else {
+        out += QStringView(content).mid(lineStart, lineLen);
+      }
+      out += c;
+      if (c == QLatin1Char('\r') && i + 1 < limit && content.at(i + 1) == QLatin1Char('\n')) {
+        out += content.at(++i);
+      }
+      lineStart = i + 1;
+    }
+  }
+  if (lineStart < limit) {
+    const qsizetype lineLen = limit - lineStart;
+    if (lineLen > kMaxPreviewLineChars) {
+      out += clipDisplayLine(content.mid(lineStart, lineLen), kMaxPreviewLineChars, clipped);
+    } else {
+      out += QStringView(content).mid(lineStart, lineLen);
+    }
+  }
+  if (limit < content.size()) {
+    out += QLatin1Char('\n') + ui::tr("…（预览已截断，恢复或另存仍保留完整内容）");
+  }
+  edit->setPlainText(out);
+  return clipped;
+}
+
+QPushButton* makeDialogButton(const QString& text, QWidget* parent, const char* objectName,
+                              bool primary = false, bool destructive = false) {
+  auto* button = new QPushButton(text, parent);
+  if (objectName) button->setObjectName(QString::fromLatin1(objectName));
+  button->setFixedHeight(theme::controlHeight());
+  button->setCursor(Qt::PointingHandCursor);
+  button->setFont(theme::uiFont(13, QFont::Medium));
+  if (primary) button->setProperty("primary", true);
+  if (destructive) button->setProperty("destructive", true);
+  return button;
+}
+
+void centerOnParent(QDialog* dialog, QWidget* parent) {
+  if (!parent) return;
+  QWidget* host = parent->window();
+  if (!host || !host->isVisible()) return;
+  const QRect hostRect = host->frameGeometry();
+  dialog->move(hostRect.center() - QPoint(dialog->width() / 2, dialog->height() / 2));
+}
+
+// ---------------------------------------------------------------- Standalone diff dialog
+
+class DiffDialog final : public QDialog {
+ public:
+  DiffDialog(QWidget* parent, const QString& before, const QString& after)
+      : QDialog(parent), diff_(computeDiff(before, after)) {
+    setObjectName(QStringLiteral("revisionDiffDialog"));
+    setWindowTitle(ui::tr("版本差异"));
+    setModal(true);
+    setMinimumSize(640, 420);
+    resize(840, 560);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
+
+    auto* header = new QHBoxLayout;
+    header->setSpacing(10);
+    legendBefore_ = new QLabel(ui::tr("− 磁盘版本"), this);
+    legendBefore_->setFont(theme::uiFont(12, QFont::Medium));
+    legendAfter_ = new QLabel(ui::tr("+ 本地草稿"), this);
+    legendAfter_->setFont(theme::uiFont(12, QFont::Medium));
+    statsLabel_ = new QLabel(conflictSummaryText(diff_), this);
+    statsLabel_->setObjectName(QStringLiteral("diffStatsLabel"));
+    statsLabel_->setProperty("muted", true);
+    statsLabel_->setFont(theme::uiFont(12, QFont::Medium));
+    header->addWidget(legendBefore_);
+    header->addWidget(legendAfter_);
+    header->addStretch(1);
+    header->addWidget(statsLabel_);
+    root->addLayout(header);
+
+    degradedBanner_ = new QLabel(this);
+    degradedBanner_->setObjectName(QStringLiteral("diffDegradedBanner"));
+    degradedBanner_->setProperty("banner", true);
+    degradedBanner_->setWordWrap(true);
+    degradedBanner_->setFont(theme::uiFont(12));
+    degradedBanner_->setVisible(false);
+    root->addWidget(degradedBanner_);
+
+    diffView_ = new QPlainTextEdit(this);
+    diffView_->setObjectName(QStringLiteral("diffView"));
+    diffView_->setProperty("diffView", true);
+    diffView_->setReadOnly(true);
+    root->addWidget(diffView_, 1);
+
+    auto* footer = new QHBoxLayout;
+    footer->addStretch(1);
+    auto* closeButton = makeDialogButton(ui::trWith("关闭", "dialog"), this, "diffCloseButton", true);
+    closeButton->setDefault(true);
+    connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
+    footer->addWidget(closeButton);
+    root->addLayout(footer);
+
+    applyTheme();
+    theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+    centerOnParent(this, parent);
+  }
+
+ private:
+  void applyTheme() {
+    setStyleSheet(sharedDialogCss());
+    legendBefore_->setStyleSheet(
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
+            .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg())));
+    legendAfter_->setStyleSheet(
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
+            .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg())));
+    const bool lineClipped = applyDiffToEditor(diffView_, diff_);
+    if (diff_.lines.isEmpty()) {
+      diffView_->setPlaceholderText(ui::tr("（空文件）"));
+    }
+    if (diff_.truncated) {
+      degradedBanner_->setText(ui::tr("文件较大或差异较多，已切换为精简对比展示。"));
+      degradedBanner_->setVisible(true);
+    } else if (lineClipped) {
+      degradedBanner_->setText(ui::tr("部分超长行已省略展示。"));
+      degradedBanner_->setVisible(true);
+    } else {
+      degradedBanner_->setVisible(false);
+    }
+  }
+
+  DiffResult diff_;
+  QLabel* legendBefore_ = nullptr;
+  QLabel* legendAfter_ = nullptr;
+  QLabel* statsLabel_ = nullptr;
+  QLabel* degradedBanner_ = nullptr;
+  QPlainTextEdit* diffView_ = nullptr;
+};
+
+// ---------------------------------------------------------------- Revision history dialog
+
+class HistoryDialog final : public QDialog {
+ public:
+  HistoryDialog(QWidget* parent, const QString& path, const QString& current)
+      : QDialog(parent), path_(path), current_(current), currentBytes_(current.toUtf8().size()),
+        currentLines_(countLinesFast(current)) {
+    setObjectName(QStringLiteral("revisionHistoryDialog"));
+    setWindowTitle(ui::tr("历史版本"));
+    setModal(true);
+    setMinimumSize(680, 440);
+    resize(960, 620);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
+
+    // Top bar: file name + count + view mode toggle
+    auto* topBar = new QHBoxLayout;
+    topBar->setSpacing(10);
+    const QString displayName = QFileInfo(path_).fileName();
+    auto* titleLabel = new QLabel(displayName.isEmpty() ? ui::tr("未命名文档") : displayName, this);
+    titleLabel->setTextFormat(Qt::PlainText);
+    titleLabel->setFont(theme::uiFont(15, QFont::DemiBold));
+    countLabel_ = new QLabel(this);
+    countLabel_->setProperty("muted", true);
+    countLabel_->setFont(theme::uiFont(12));
+    topBar->addWidget(titleLabel);
+    topBar->addWidget(countLabel_);
+    topBar->addStretch(1);
+
+    auto* segmentTrack = new QFrame(this);
+    segmentTrack->setProperty("segmentTrack", true);
+    auto* segLayout = new QHBoxLayout(segmentTrack);
+    segLayout->setContentsMargins(2, 2, 2, 2);
+    segLayout->setSpacing(2);
+    diffTab_ = new QPushButton(ui::tr("差异对比"), segmentTrack);
+    diffTab_->setObjectName(QStringLiteral("revisionDiffTab"));
+    diffTab_->setProperty("segment", true);
+    diffTab_->setFixedHeight(26);
+    diffTab_->setCursor(Qt::PointingHandCursor);
+    diffTab_->setFont(theme::uiFont(12, QFont::Medium));
+    previewTab_ = new QPushButton(ui::tr("全文预览"), segmentTrack);
+    previewTab_->setObjectName(QStringLiteral("revisionPreviewTab"));
+    previewTab_->setProperty("segment", true);
+    previewTab_->setFixedHeight(26);
+    previewTab_->setCursor(Qt::PointingHandCursor);
+    previewTab_->setFont(theme::uiFont(12, QFont::Medium));
+    segLayout->addWidget(diffTab_);
+    segLayout->addWidget(previewTab_);
+    topBar->addWidget(segmentTrack);
+    root->addLayout(topBar);
+
+    // Main split view
+    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+
+    auto* leftPane = new QWidget(splitter);
+    auto* leftLayout = new QVBoxLayout(leftPane);
+    leftLayout->setContentsMargins(0, 0, 8, 0);
+    leftLayout->setSpacing(8);
+
+    listWidget_ = new QListWidget(leftPane);
+    listWidget_->setObjectName(QStringLiteral("revisionList"));
+    listWidget_->setFont(theme::uiFont(13));
+    listWidget_->setSelectionMode(QAbstractItemView::SingleSelection);
+    listWidget_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    leftLayout->addWidget(listWidget_, 1);
+
+    clearButton_ = makeDialogButton(ui::tr("清理历史"), leftPane, "revisionClearButton", false, true);
+    leftLayout->addWidget(clearButton_);
+
+    auto* rightPane = new QWidget(splitter);
+    auto* rightLayout = new QVBoxLayout(rightPane);
+    rightLayout->setContentsMargins(8, 0, 0, 0);
+    rightLayout->setSpacing(8);
+
+    auto* detailHeader = new QHBoxLayout;
+    detailHeader->setSpacing(8);
+    detailTitle_ = new QLabel(rightPane);
+    detailTitle_->setFont(theme::uiFont(13, QFont::Medium));
+    statsLabel_ = new QLabel(rightPane);
+    statsLabel_->setObjectName(QStringLiteral("revisionStatsLabel"));
+    statsLabel_->setProperty("muted", true);
+    statsLabel_->setFont(theme::uiFont(12, QFont::Medium));
+    detailHeader->addWidget(detailTitle_);
+    detailHeader->addStretch(1);
+    detailHeader->addWidget(statsLabel_);
+    rightLayout->addLayout(detailHeader);
+
+    degradedBanner_ = new QLabel(rightPane);
+    degradedBanner_->setObjectName(QStringLiteral("revisionDegradedBanner"));
+    degradedBanner_->setProperty("banner", true);
+    degradedBanner_->setWordWrap(true);
+    degradedBanner_->setFont(theme::uiFont(12));
+    degradedBanner_->setVisible(false);
+    rightLayout->addWidget(degradedBanner_);
+
+    stack_ = new QStackedWidget(rightPane);
+    diffView_ = new QPlainTextEdit(stack_);
+    diffView_->setObjectName(QStringLiteral("revisionDiffView"));
+    diffView_->setProperty("diffView", true);
+    diffView_->setReadOnly(true);
+    previewView_ = new QPlainTextEdit(stack_);
+    previewView_->setObjectName(QStringLiteral("revisionPreviewView"));
+    previewView_->setReadOnly(true);
+    previewView_->setUndoRedoEnabled(false);
+    previewView_->setFont(theme::monoFont(13));
+    stack_->addWidget(diffView_);
+    stack_->addWidget(previewView_);
+    rightLayout->addWidget(stack_, 1);
+
+    splitter->addWidget(leftPane);
+    splitter->addWidget(rightPane);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({240, 680});
+    root->addWidget(splitter, 1);
+
+    // Bottom action bar
+    auto* footer = new QHBoxLayout;
+    footer->setSpacing(8);
+    saveAsButton_ = makeDialogButton(ui::tr("另存为…"), this, "revisionSaveAsButton");
+    statusFeedback_ = new QLabel(this);
+    statusFeedback_->setProperty("muted", true);
+    statusFeedback_->setFont(theme::uiFont(12));
+    closeButton_ = makeDialogButton(ui::trWith("关闭", "dialog"), this, "revisionCloseButton");
+    restoreButton_ = makeDialogButton(ui::tr("恢复为草稿"), this, "revisionRestoreButton", true);
+    footer->addWidget(saveAsButton_);
+    footer->addWidget(statusFeedback_, 1);
+    footer->addWidget(closeButton_);
+    footer->addWidget(restoreButton_);
+    root->addLayout(footer);
+
+    connect(diffTab_, &QPushButton::clicked, this, [this] { setViewMode(0); });
+    connect(previewTab_, &QPushButton::clicked, this, [this] { setViewMode(1); });
+    connect(listWidget_, &QListWidget::currentRowChanged, this, [this](int row) { selectRow(row); });
+    connect(clearButton_, &QPushButton::clicked, this, [this] { confirmAndClear(); });
+    connect(saveAsButton_, &QPushButton::clicked, this, [this] { saveSelectedAs(); });
+    connect(restoreButton_, &QPushButton::clicked, this, [this] { confirmAndRestore(); });
+    connect(closeButton_, &QPushButton::clicked, this, &QDialog::reject);
+
+    // Apply theme before loading entries so diff rendering happens once.
+    setViewMode(0);
+    applyTheme();
+    reloadEntries();
+    theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+    centerOnParent(this, parent);
+  }
+
+  std::optional<QString> restoredContent() const { return restored_; }
+
+ protected:
+  void closeEvent(QCloseEvent* event) override {
+    // Avoid tearing down this dialog while a nested ModalCard prompt is active.
+    for (auto* card : findChildren<ModalCard*>()) {
+      if (card->isVisible()) {
+        card->close();
+        event->ignore();
+        return;
+      }
+    }
+    QDialog::closeEvent(event);
+  }
+
+  void keyPressEvent(QKeyEvent* event) override {
+    if (event->key() == Qt::Key_Escape) {
+      for (auto* card : findChildren<ModalCard*>()) {
+        if (card->isVisible()) {
+          card->close();
+          event->accept();
+          return;
+        }
+      }
+    }
+    QDialog::keyPressEvent(event);
+  }
+
+ private:
+  void applyTheme() {
+    setStyleSheet(sharedDialogCss());
+    previewView_->setFont(theme::monoFont(13));
+    if (hasValidDiff_ && diffRendered_) {
+      diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_);
+      updateBanner();
+    } else {
+      diffView_->setFont(theme::monoFont(13));
+    }
+  }
+
+  void updateBanner() {
+    if (stack_->currentIndex() == 0) {
+      if (hasValidDiff_ && currentDiff_.truncated) {
+        degradedBanner_->setText(ui::tr("文件较大或差异较多，已切换为精简对比展示。"));
+        degradedBanner_->setVisible(true);
+      } else if (hasValidDiff_ && diffLineClipped_) {
+        degradedBanner_->setText(ui::tr("部分超长行已省略展示，恢复或另存仍保留完整内容。"));
+        degradedBanner_->setVisible(true);
+      } else {
+        degradedBanner_->setVisible(false);
+      }
+    } else {
+      if (previewClipped_) {
+        degradedBanner_->setText(ui::tr("内容较长或包含超长行，预览已精简，恢复或另存仍保留完整内容。"));
+        degradedBanner_->setVisible(true);
+      } else {
+        degradedBanner_->setVisible(false);
+      }
+    }
+  }
+
+  void ensureDiffRendered() {
+    if (diffRendered_ || !hasValidDiff_) return;
+    diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_);
+    if (currentDiff_.lines.isEmpty()) {
+      diffView_->setPlaceholderText(ui::tr("（空文件）"));
+    }
+    diffRendered_ = true;
+  }
+
+  void ensurePreviewRendered() {
+    if (previewLoaded_) return;
+    if (selectedEntry_) {
+      if (!selectedContent_) {
+        previewView_->clear();
+        previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        previewClipped_ = false;
+      } else {
+        previewClipped_ = applyPreviewToEditor(previewView_, *selectedContent_);
+      }
+    } else {
+      previewClipped_ = applyPreviewToEditor(previewView_, current_);
+    }
+    previewLoaded_ = true;
+  }
+
+  void setViewMode(int index) {
+    stack_->setCurrentIndex(index);
+    diffTab_->setProperty("active", index == 0);
+    previewTab_->setProperty("active", index == 1);
+    repolish(diffTab_);
+    repolish(previewTab_);
+    if (index == 0) {
+      ensureDiffRendered();
+    } else {
+      ensurePreviewRendered();
+    }
+    updateBanner();
+  }
+
+  void reloadEntries() {
+    entries_ = list(path_);
+    selectedContent_.reset();
+    selectedEntry_.reset();
+    currentDiff_ = {};
+    hasValidDiff_ = false;
+    diffRendered_ = false;
+    diffLineClipped_ = false;
+    previewLoaded_ = false;
+    previewClipped_ = false;
+    statusFeedback_->clear();
+
+    const int defaultRow = entries_.isEmpty() ? 0 : 1;
+
+    listWidget_->blockSignals(true);
+    listWidget_->clear();
+
+    auto* currentItem = new QListWidgetItem(
+        ui::tr("当前版本") + QLatin1Char('\n') +
+            ui::tr("正在编辑的内容 · %1").arg(currentBytes_ == 0 ? ui::tr("空文件") : formatByteSize(currentBytes_)),
+        listWidget_);
+    currentItem->setData(Qt::UserRole, QString());
+
+    for (const Entry& entry : entries_) {
+      const QString sizeText = entry.byteSize == 0 ? ui::tr("空文件") : formatByteSize(entry.byteSize);
+      auto* item = new QListWidgetItem(formatTimestamp(entry.savedAtMs) + QLatin1Char('\n') + sizeText, listWidget_);
+      item->setData(Qt::UserRole, entry.id);
+    }
+    listWidget_->setCurrentRow(defaultRow);
+    listWidget_->blockSignals(false);
+
+    if (entries_.isEmpty()) {
+      countLabel_->setText(ui::tr("暂无历史版本"));
+    } else {
+      countLabel_->setText(ui::tr("共 %n 个历史版本", static_cast<int>(entries_.size())));
+    }
+    clearButton_->setEnabled(!entries_.isEmpty());
+
+    selectRow(defaultRow);
+  }
+
+  void selectRow(int row) {
+    statusFeedback_->clear();
+    selectedContent_.reset();
+    selectedEntry_.reset();
+    currentDiff_ = {};
+    hasValidDiff_ = false;
+    diffRendered_ = false;
+    diffLineClipped_ = false;
+    previewLoaded_ = false;
+    previewClipped_ = false;
+    // Release previous view buffers before loading the newly selected revision.
+    diffView_->clear();
+    diffView_->setExtraSelections({});
+    previewView_->clear();
+
+    if (row <= 0 || row > static_cast<int>(entries_.size())) {
+      detailTitle_->setText(ui::tr("当前版本"));
+      statsLabel_->setText(ui::tr("%n 行", currentLines_));
+      diffView_->setPlaceholderText(entries_.isEmpty()
+                                        ? ui::tr("暂无历史版本。")
+                                        : ui::tr("选择左侧历史版本以查看与当前版本的差异。"));
+      if (stack_->currentIndex() == 1) {
+        ensurePreviewRendered();
+      }
+      updateBanner();
+      restoreButton_->setEnabled(false);
+      saveAsButton_->setEnabled(false);
+      return;
+    }
+
+    const Entry& entry = entries_.at(row - 1);
+    selectedEntry_ = entry;
+    detailTitle_->setText(ui::tr("历史版本（%1）").arg(formatTimestamp(entry.savedAtMs)));
+
+    // On-demand read: only the currently selected snapshot body is loaded.
+    auto body = read(path_, entry.id);
+    if (!body) {
+      statsLabel_->setText(ui::tr("无法读取"));
+      diffView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+      previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+      updateBanner();
+      restoreButton_->setEnabled(false);
+      saveAsButton_->setEnabled(false);
+      return;
+    }
+
+    selectedContent_ = std::move(*body);
+    currentDiff_ = computeDiff(*selectedContent_, current_);
+    hasValidDiff_ = true;
+
+    statsLabel_->setText(diffSummaryText(currentDiff_));
+    // Populate only the currently visible tab; the other populates lazily on click.
+    if (stack_->currentIndex() == 0) {
+      ensureDiffRendered();
+    } else {
+      ensurePreviewRendered();
+    }
+    updateBanner();
+
+    restoreButton_->setEnabled(true);
+    saveAsButton_->setEnabled(true);
+  }
+
+  void confirmAndRestore() {
+    if (!selectedContent_ || !selectedEntry_) return;
+    const QString message = ui::tr("将用 %1 的历史版本替换当前草稿，不会立即写入磁盘。你可以继续编辑或手动保存。")
+                                .arg(formatTimestamp(selectedEntry_->savedAtMs));
+    if (ModalDialog::ask(this, ui::tr("恢复为草稿"), message, ui::tr("确认恢复"), ui::tr("取消")) != 2) return;
+    restored_ = *selectedContent_;
+    accept();
+  }
+
+  void saveSelectedAs() {
+    if (!selectedContent_ || !selectedEntry_) return;
+    const QString suggested = suggestedSavePath(path_, selectedEntry_->savedAtMs);
+    QString target;
+    std::function<QString(QWidget*, const QString&)> picker;
+    {
+      QMutexLocker lock(&state().mutex);
+      picker = state().saveTargetPicker;
+    }
+    if (picker) {
+      target = picker(this, suggested);
+    } else {
+      QFileDialog dialog(this, ui::tr("另存历史版本"), suggested, ui::tr("Markdown 文件 (*.md *.markdown)"));
+      dialog.setAcceptMode(QFileDialog::AcceptSave);
+      dialog.setFileMode(QFileDialog::AnyFile);
+      dialog.setDefaultSuffix(QStringLiteral("md"));
+      dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+#ifdef Q_OS_LINUX
+      dialog.resize(dialog.size().expandedTo(QSize(760, 480)));
+#endif
+      if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
+    }
+    if (target.isEmpty()) return;
+
+    const QString targetAbs = QFileInfo(target).absoluteFilePath();
+    if (!path_.isEmpty() && isSameTargetFile(targetAbs, path_)) {
+      ModalDialog::ask(this, ui::tr("无法覆盖原文件"),
+                       ui::tr("另存历史版本必须选择新文件，不能覆盖当前原始文件。"),
+                       ui::tr("知道了"), QString());
+      return;
+    }
+
+    if (QFileInfo::exists(targetAbs)) {
+      const QString msg = ui::tr("“%1”已存在，是否覆盖？").arg(QFileInfo(targetAbs).fileName());
+      if (ModalDialog::ask(this, ui::tr("覆盖现有文件"), msg, ui::tr("覆盖"), ui::tr("取消"), true) != 2) return;
+    }
+
+    if (!writeAtomicUtf8(targetAbs, selectedContent_->toUtf8())) {
+      ModalDialog::ask(this, ui::tr("另存失败"),
+                       ui::tr("无法写入目标文件，请检查路径和写入权限。"),
+                       ui::tr("知道了"), QString());
+      return;
+    }
+
+    statusFeedback_->setText(ui::tr("已另存为“%1”").arg(QFileInfo(targetAbs).fileName()));
+  }
+
+  void confirmAndClear() {
+    if (entries_.isEmpty()) return;
+    if (ModalDialog::ask(this, ui::tr("清理历史"),
+                         ui::tr("将删除此文档的所有本机历史快照，且无法撤销。"),
+                         ui::tr("确认清理"), ui::tr("取消"), true) != 2) {
+      return;
+    }
+    clear(path_);
+    reloadEntries();
+  }
+
+  QString path_;
+  QString current_;
+  qint64 currentBytes_ = 0;
+  int currentLines_ = 0;
+  QVector<Entry> entries_;
+  std::optional<Entry> selectedEntry_;
+  std::optional<QString> selectedContent_;
+  DiffResult currentDiff_;
+  bool hasValidDiff_ = false;
+  bool diffRendered_ = false;
+  bool diffLineClipped_ = false;
+  bool previewLoaded_ = false;
+  bool previewClipped_ = false;
+  std::optional<QString> restored_;
+
+  QLabel* countLabel_ = nullptr;
+  QPushButton* diffTab_ = nullptr;
+  QPushButton* previewTab_ = nullptr;
+  QListWidget* listWidget_ = nullptr;
+  QPushButton* clearButton_ = nullptr;
+  QLabel* detailTitle_ = nullptr;
+  QLabel* statsLabel_ = nullptr;
+  QLabel* degradedBanner_ = nullptr;
+  QStackedWidget* stack_ = nullptr;
+  QPlainTextEdit* diffView_ = nullptr;
+  QPlainTextEdit* previewView_ = nullptr;
+  QPushButton* saveAsButton_ = nullptr;
+  QLabel* statusFeedback_ = nullptr;
+  QPushButton* closeButton_ = nullptr;
+  QPushButton* restoreButton_ = nullptr;
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------- Public API
+
+QString storageRoot() {
+  QMutexLocker lock(&state().mutex);
+  return effectiveRootLocked(state());
+}
+
+bool record(const QString& path, const QString& markdown) {
+  const QString bucket = bucketHashForPath(path, true);
+  if (bucket.isEmpty()) return false;
+
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  const Limits limits = effectiveLimitsLocked(s);
+  if (markdown.size() > limits.maxSnapshotBytes) return false;
+  const QByteArray bytes = markdown.toUtf8();
+  if (bytes.size() > limits.maxSnapshotBytes || bytes.size() > limits.maxBytesPerFile ||
+      bytes.size() > limits.maxTotalBytes) {
+    return false;
+  }
+
+  const QString rootDir = effectiveRootLocked(s);
+  if (!safeBucket(rootDir, bucket)) return false;
+  const QString contentHash = contentHashHex(bytes);
+  const QString bucketDir = QDir(rootDir).filePath(bucket);
+
+  // Fast O(1) deduplication path via bounded metadata cache (zero directory scan).
+  auto cached = s.buckets.find(bucket);
+  if (cached != s.buckets.end()) {
+    cached.value().touchOrder = ++s.touchCounter;
+    if (!cached.value().latestId.isEmpty()) {
+      const QString latestPath = QDir(bucketDir).filePath(cached.value().latestId + QLatin1String(".rev"));
+      if (QFileInfo::exists(latestPath)) {
+        if (cached.value().latestHash == contentHash && cached.value().latestBytes == bytes.size()) {
+          return true;
+        }
+      } else {
+        // Directory was externally modified; drop stale cache entry.
+        s.buckets.erase(cached);
+        cached = s.buckets.end();
+      }
+    }
+  }
+
+  QVector<ParsedRevision> scanned;
+  if (cached == s.buckets.end()) {
+    scanned = scanBucketDir(bucketDir);
+    evictCacheIfFullLocked(s);
+    BucketCache bc = cacheFromItems(scanned, ++s.touchCounter);
+    if (!bc.latestId.isEmpty() && bc.latestHash == contentHash && bc.latestBytes == bytes.size()) {
+      s.buckets.insert(bucket, std::move(bc));
+      return true;
+    }
+    cached = s.buckets.insert(bucket, std::move(bc));
+  }
+
+  if (!ensurePrivateDir(rootDir) || !ensurePrivateDir(bucketDir)) return false;
+
+  qint64 savedAtMs = QDateTime::currentMSecsSinceEpoch();
+  if (savedAtMs < 0) savedAtMs = 0;
+  quint16 seq = 0;
+  if (!cached.value().latestId.isEmpty() && savedAtMs <= cached.value().latestSavedAtMs) {
+    savedAtMs = cached.value().latestSavedAtMs;
+    if (cached.value().latestSeq < 0xFFFFu) {
+      seq = static_cast<quint16>(cached.value().latestSeq + 1u);
+    } else {
+      ++savedAtMs;
+      seq = 0;
+    }
+  }
+
+  const QString id = makeRevisionId(savedAtMs, seq, contentHash);
+  const QString filePath = QDir(bucketDir).filePath(id + QLatin1String(".rev"));
+  if (!writeAtomicUtf8(filePath, bytes)) return false;
+  tightenFilePermissions(filePath);
+
+  BucketCache& bc = cached.value();
+  bc.latestId = id;
+  bc.latestHash = contentHash;
+  bc.latestBytes = bytes.size();
+  bc.latestSavedAtMs = savedAtMs;
+  bc.latestSeq = seq;
+  bc.count += 1;
+  bc.totalBytes += bytes.size();
+  bc.touchOrder = ++s.touchCounter;
+
+  bool prunedBucket = false;
+  if (bc.count > limits.maxPerFile || bc.totalBytes > limits.maxBytesPerFile) {
+    QVector<ParsedRevision> items = scanBucketDir(bucketDir);
+    pruneBucket(bucketDir, limits, id, items);
+    bc = cacheFromItems(items, ++s.touchCounter);
+    prunedBucket = true;
+  }
+
+  s.writesSinceGlobalPrune += 1;
+  s.bytesSinceGlobalPrune += bytes.size();
+  const qint64 globalByteTrigger = qMax<qint64>(1, limits.maxTotalBytes / 16);
+  const bool needGlobalPrune = prunedBucket || s.writesSinceGlobalPrune >= kGlobalPruneWriteInterval ||
+                               s.bytesSinceGlobalPrune >= globalByteTrigger;
+  if (needGlobalPrune) {
+    s.writesSinceGlobalPrune = 0;
+    s.bytesSinceGlobalPrune = 0;
+    pruneGlobalLocked(s, rootDir, limits, filePath);
+  }
+
+  return true;
+}
+
+QVector<Entry> list(const QString& path) {
+  const QString bucket = bucketHashForPath(path, false);
+  if (bucket.isEmpty()) return {};
+  QString bucketDir;
+  {
+    QMutexLocker lock(&state().mutex);
+    const QString root = effectiveRootLocked(state());
+    if (!safeBucket(root, bucket)) return {};
+    bucketDir = QDir(root).filePath(bucket);
+  }
+  const QVector<ParsedRevision> items = scanBucketDir(bucketDir);
+  QVector<Entry> entries;
+  entries.reserve(items.size());
+  for (const ParsedRevision& item : items) {
+    entries.push_back({item.id, item.savedAtMs, item.byteSize});
+  }
+  return entries;
+}
+
+std::optional<QString> read(const QString& path, const QString& id) {
+  if (!isValidRevisionId(id)) return std::nullopt;
+  const QString bucket = bucketHashForPath(path, false);
+  if (bucket.isEmpty()) return std::nullopt;
+  QString filePath;
+  qint64 maxBytes = 0;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    maxBytes = effectiveLimitsLocked(s).maxSnapshotBytes;
+    const QString root = effectiveRootLocked(s);
+    if (!safeBucket(root, bucket)) return std::nullopt;
+    filePath = QDir(QDir(root).filePath(bucket)).filePath(id + QLatin1String(".rev"));
+  }
+  QFile file(filePath);
+  const QFileInfo info(filePath);
+  if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly)) return std::nullopt;
+  if (file.size() > maxBytes) return std::nullopt;
+
+  // Bounded read (+1 sentinel byte) guards against files growing past the cap.
+  const QByteArray data = file.read(maxBytes + 1);
+  if (data.size() > maxBytes) return std::nullopt;
+  if (contentHashHex(data) != hashFromRevisionId(id)) return std::nullopt;
+
+  QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom | QStringDecoder::Flag::Stateless);
+  const QString text = utf8(data);
+  if (utf8.hasError()) return std::nullopt;
+  return text;
+}
+
+bool clear(const QString& path) {
+  const QString bucket = bucketHashForPath(path, false);
+  if (bucket.isEmpty()) return false;
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  s.buckets.remove(bucket);
+  s.pathToBucket.clear();
+  const QString rootDir = effectiveRootLocked(s);
+  if (!safeBucket(rootDir, bucket)) return false;
+  const QString bucketDir = QDir(rootDir).filePath(bucket);
+  QDir dir(bucketDir);
+  if (!dir.exists()) return true;
+  bool ok = true;
+  const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
+  for (const QFileInfo& fi : files) {
+    if (!parseRevisionFile(fi)) continue;
+    if (!QFile::remove(fi.absoluteFilePath())) ok = false;
+  }
+  QDir(rootDir).rmdir(bucket);
+  return ok;
+}
+
+DiffResult computeDiff(const QString& before, const QString& after) {
+  DiffResult result;
+  if (before == after) {
+    result.identical = true;
+    const bool oversized = before.size() > kMaxDiffInputChars;
+    const QString view = oversized ? before.left(kMaxDiffInputChars / 4) : before;
+    const SplitLinesResult split = splitLinesBounded(view, kMaxOutputLines);
+    result.lines.reserve(split.lines.size() + (oversized || split.capped ? 1 : 0));
+    for (int i = 0; i < static_cast<int>(split.lines.size()); ++i) {
+      result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, split.lines.at(i)});
+    }
+    if (oversized || split.capped) {
+      result.truncated = true;
+      result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
+    }
+    return result;
+  }
+
+  // Oversized input hard guard: avoid splitting multi-megabyte payloads in full.
+  if (before.size() > kMaxDiffInputChars || after.size() > kMaxDiffInputChars) {
+    const SplitLinesResult aSample = splitLinesBounded(before.left(kMaxDiffInputChars / 4), kMaxOutputLines);
+    const SplitLinesResult bSample = splitLinesBounded(after.left(kMaxDiffInputChars / 4), kMaxOutputLines);
+    int prefix = 0;
+    const int minSample = static_cast<int>(qMin(aSample.lines.size(), bSample.lines.size()));
+    const int safePrefixLimit = qMax(0, minSample - 1);
+    while (prefix < safePrefixLimit && aSample.lines.at(prefix) == bSample.lines.at(prefix)) ++prefix;
+    const int totalA = countLinesFast(before);
+    const int totalB = countLinesFast(after);
+    buildDegradedRange(aSample.lines, prefix, qMax(0, static_cast<int>(aSample.lines.size()) - prefix), bSample.lines,
+                       qMax(0, static_cast<int>(bSample.lines.size()) - prefix), 0, result);
+    result.removed = qMax(0, totalA - prefix);
+    result.added = qMax(0, totalB - prefix);
+    return result;
+  }
+
+  const SplitLinesResult aSplit = splitLinesBounded(before, kMaxSplitLines);
+  const SplitLinesResult bSplit = splitLinesBounded(after, kMaxSplitLines);
+
+  // Guard against newline-dense texts (e.g. hundreds of thousands of short/empty lines).
+  if (aSplit.capped || bSplit.capped) {
+    int prefix = 0;
+    const int minSample = static_cast<int>(qMin(aSplit.lines.size(), bSplit.lines.size()));
+    const int safePrefixLimit = qMax(0, minSample - 1);
+    while (prefix < safePrefixLimit && aSplit.lines.at(prefix) == bSplit.lines.at(prefix)) ++prefix;
+    const int totalA = countLinesFast(before);
+    const int totalB = countLinesFast(after);
+    buildDegradedRange(aSplit.lines, prefix, qMax(0, static_cast<int>(aSplit.lines.size()) - prefix), bSplit.lines,
+                       qMax(0, static_cast<int>(bSplit.lines.size()) - prefix), 0, result);
+    result.removed = qMax(0, totalA - prefix);
+    result.added = qMax(0, totalB - prefix);
+    return result;
+  }
+
+  const QVector<QString>& a = aSplit.lines;
+  const QVector<QString>& b = bSplit.lines;
+
+  int prefix = 0;
+  const int minLen = static_cast<int>(qMin(a.size(), b.size()));
+  while (prefix < minLen && a.at(prefix) == b.at(prefix)) ++prefix;
+
+  int suffix = 0;
+  const int maxSuffix = minLen - prefix;
+  while (suffix < maxSuffix && a.at(a.size() - 1 - suffix) == b.at(b.size() - 1 - suffix)) ++suffix;
+
+  const int aMidLen = static_cast<int>(a.size()) - prefix - suffix;
+  const int bMidLen = static_cast<int>(b.size()) - prefix - suffix;
+
+  if (aMidLen == 0 && bMidLen == 0) {
+    result.lineEndingOnly = true;
+    result.lines.reserve(a.size());
+    for (int i = 0; i < static_cast<int>(a.size()); ++i) {
+      result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
+    }
+    capOrFoldDiffLines(result);
+    return result;
+  }
+
+  QVector<DiffLine> middle;
+  const bool withinSpan = (aMidLen + bMidLen) <= kMaxDiffSpan;
+  if (!withinSpan || !myersBounded(a, prefix, aMidLen, b, prefix, bMidLen, kMaxMyersDistance, middle)) {
+    buildDegradedRange(a, prefix, aMidLen, b, bMidLen, suffix, result);
+    return result;
+  }
+
+  result.lines.reserve(prefix + static_cast<int>(middle.size()) + suffix);
+  for (int i = 0; i < prefix; ++i) {
+    result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
+  }
+  for (DiffLine& line : middle) {
+    if (line.kind == DiffLine::Kind::Added) ++result.added;
+    else if (line.kind == DiffLine::Kind::Removed) ++result.removed;
+    result.lines.push_back(std::move(line));
+  }
+  const int aSufStart = static_cast<int>(a.size()) - suffix;
+  const int bSufStart = static_cast<int>(b.size()) - suffix;
+  for (int i = 0; i < suffix; ++i) {
+    result.lines.push_back({DiffLine::Kind::Context, aSufStart + i + 1, bSufStart + i + 1, a.at(aSufStart + i)});
+  }
+
+  capOrFoldDiffLines(result);
+  return result;
+}
+
+std::optional<QString> browse(QWidget* parent, const QString& path, const QString& current) {
+  HistoryDialog dialog(parent, path, current);
+  if (dialog.exec() == QDialog::Accepted) return dialog.restoredContent();
+  return std::nullopt;
+}
+
+void showDiff(QWidget* parent, const QString& before, const QString& after) {
+  DiffDialog dialog(parent, before, after);
+  dialog.exec();
+}
+
+void setRootOverrideForTesting(const QString& directory) {
+  QMutexLocker lock(&state().mutex);
+  state().rootOverride = directory;
+  state().buckets.clear();
+  state().pathToBucket.clear();
+  state().writesSinceGlobalPrune = 0;
+  state().bytesSinceGlobalPrune = 0;
+}
+
+void setLimitsForTesting(std::optional<Limits> limits) {
+  QMutexLocker lock(&state().mutex);
+  state().limitsOverride = limits;
+  state().buckets.clear();
+  state().writesSinceGlobalPrune = 0;
+  state().bytesSinceGlobalPrune = 0;
+}
+
+void setSaveTargetPickerForTesting(std::function<QString(QWidget* parent, const QString& suggestedPath)> picker) {
+  QMutexLocker lock(&state().mutex);
+  state().saveTargetPicker = std::move(picker);
+}
+
+}  // namespace revisions
