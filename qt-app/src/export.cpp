@@ -30,6 +30,7 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QSaveFile>
+#include <QScreen>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QStackedWidget>
@@ -1508,8 +1509,8 @@ qreal pngScaleForIndex(int index) {
 }
 
 constexpr qsizetype kMaxExportPreviewChars = 24 * 1024;
-constexpr int kMaxPdfPreviewPages = 3;
-constexpr qreal kMaxContinuousPreviewHeight = 1600.0;
+constexpr int kMaxPdfPreviewPages = 4;
+constexpr qreal kMaxContinuousPreviewHeight = 2400.0;
 
 QString previewMarkdownSlice(const QString& markdown, bool& truncated) {
   truncated = false;
@@ -1581,9 +1582,9 @@ class ExportPreviewCanvas final : public QWidget {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     if (pages_.isEmpty()) return;
 
-    const int padX = 20;
-    const int padY = 18;
-    const int gap = 18;
+    const int padX = 16;
+    const int padY = 12;
+    const int gap = 14;
     const int captionH = 20;
     const int maxW = qMax(180, width() - padX * 2);
     int y = padY;
@@ -1630,9 +1631,9 @@ class ExportPreviewCanvas final : public QWidget {
 
  private:
   void updateCanvasSize() {
-    const int padX = 20;
-    const int padY = 18;
-    const int gap = 18;
+    const int padX = 16;
+    const int padY = 12;
+    const int gap = 14;
     const int captionH = 20;
     const int maxW = qMax(180, availableWidth_ - padX * 2);
     int totalH = padY * 2;
@@ -1667,7 +1668,19 @@ class ExportDialog final : public QDialog {
     setWindowTitle(ui::tr("导出"));
     setModal(true);
     setMinimumSize(780, 520);
-    resize(980, 640);
+    QRect avail;
+    if (parent && parent->window() && parent->window()->screen()) {
+      avail = parent->window()->screen()->availableGeometry();
+    } else if (QScreen* primary = QGuiApplication::primaryScreen()) {
+      avail = primary->availableGeometry();
+    }
+    if (avail.isValid() && avail.width() >= 820 && avail.height() >= 600) {
+      const int targetW = qBound(860, qMin(1080, qRound(avail.width() * 0.72)), avail.width() - 48);
+      const int targetH = qBound(640, qRound(avail.height() * 0.88), avail.height() - 40);
+      resize(targetW, targetH);
+    } else {
+      resize(1000, 820);
+    }
 
     // Parse only a bounded prefix once for fast, low-memory live preview.
     const QString previewSource = previewMarkdownSlice(markdown_, previewTruncated_);
@@ -1691,8 +1704,8 @@ class ExportDialog final : public QDialog {
     previewPane_ = new QWidget(this);
     previewPane_->setObjectName(QStringLiteral("exportPreviewPane"));
     auto* previewLayout = new QVBoxLayout(previewPane_);
-    previewLayout->setContentsMargins(16, 14, 16, 14);
-    previewLayout->setSpacing(10);
+    previewLayout->setContentsMargins(12, 10, 12, 10);
+    previewLayout->setSpacing(6);
 
     auto* previewHeader = new QHBoxLayout;
     previewHeader->setContentsMargins(0, 0, 0, 0);
@@ -1957,7 +1970,15 @@ class ExportDialog final : public QDialog {
       schedulePreview();
     });
 
-    if (parent) {
+    if (avail.isValid()) {
+      QPoint center = avail.center();
+      if (parent) {
+        if (QWidget* host = parent->window(); host && host->isVisible()) center = host->frameGeometry().center();
+      }
+      const int x = qBound(avail.left() + 16, center.x() - width() / 2, qMax(avail.left() + 16, avail.right() - width() - 16));
+      const int y = qBound(avail.top() + 12, center.y() - height() / 2, qMax(avail.top() + 12, avail.bottom() - height() - 12));
+      move(x, y);
+    } else if (parent) {
       if (QWidget* host = parent->window(); host && host->isVisible()) {
         const QRect hostRect = host->frameGeometry();
         move(hostRect.center() - QPoint(width() / 2, height() / 2));
