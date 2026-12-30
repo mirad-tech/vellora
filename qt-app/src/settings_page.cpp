@@ -1589,8 +1589,11 @@ void SettingsPage::buildEditing() {
              {ui::tr("询问"), ui::tr("自动重新加载")}, "externalChangeChoice",
              &app_settings::Preferences::externalChange);
   addToggleRow(card, ui::tr("保留本地历史版本"),
-               ui::tr("将旧版本保存在本机。关闭后停止记录，已有版本可在“历史版本”中清除。"),
+               ui::tr("将旧版本保存在本机。关闭时可选择清除已有版本。"),
                "keepHistoryToggle", &app_settings::Preferences::keepHistory);
+  auto* clearHistory = actionButton(ui::tr("清除全部"), card, 32, "clearHistoryButton");
+  connect(clearHistory, &QPushButton::clicked, this, &SettingsPage::clearHistoryRequested);
+  addRow(card, ui::tr("清除全部历史版本"), QString(), clearHistory);
 
   card = section(body, layout, ui::tr("打开、移动与删除"));
   addEnumRow(card, ui::tr("默认查看方式"), QStringLiteral(" "),

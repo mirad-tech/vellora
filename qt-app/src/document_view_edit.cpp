@@ -1024,12 +1024,20 @@ bool DocumentView::handleClipboardAndHistoryKey(QKeyEvent* event, bool editable)
     return true;
   }
   if (event->matches(QKeySequence::Undo) && !(control && shift && event->key() == Qt::Key_Z)) {
+    if (!readOnly_ && !document_->isUndoAvailable() && replacementHistory_ && !replacementIsRedo_) {
+      emit replacementRequested(*replacementHistory_, true);
+      return true;
+    }
     document_->undo(&cursor_);
     finishCaretAction();
     return true;
   }
   if (!readOnly_ &&
       (event->matches(QKeySequence::Redo) || (control && shift && event->key() == Qt::Key_Z))) {
+    if (!document_->isRedoAvailable() && replacementHistory_ && replacementIsRedo_) {
+      emit replacementRequested(*replacementHistory_, false);
+      return true;
+    }
     document_->redo(&cursor_);
     finishCaretAction();
     return true;
@@ -2211,7 +2219,8 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   // which only Windows binds to Redo.
   const bool editing = !readOnly_ && !isComposing();
   doc_layout::addStandardEditActions(
-      menu, {editing && document_->isUndoAvailable(), editing && document_->isRedoAvailable(),
+      menu, {editing && (document_->isUndoAvailable() || (replacementHistory_ && !replacementIsRedo_)),
+             editing && (document_->isRedoAvailable() || (replacementHistory_ && replacementIsRedo_)),
              editing && cursor_.hasSelection(), cursor_.hasSelection(),
              editing && !QApplication::clipboard()->text().isEmpty(), true},
       [this](QAction* action, QKeySequence::StandardKey standard, int) {
@@ -2295,7 +2304,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
             [this] { emit documentStatsRequested(); });
     menu.addSeparator();
-    connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, [this] { emit exportRequested(-1); });
+    connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, &DocumentView::exportRequested);
     emit documentToolsRequested(&menu);
   }
   menu.exec(event->globalPos());

@@ -225,8 +225,8 @@ Preferences loadPreferences(const QSettings& settings) {
   else if (autoSave == QStringLiteral("leave")) preferences.autoSave = AutoSave::OnLeave;
   const int delay = settings.value(kAutoSaveDelayKey, 3).toInt();
   preferences.autoSaveDelaySeconds = (delay == 1 || delay == 10) ? delay : 3;
-  if (settings.value(kExternalChangeKey).toString() == QStringLiteral("ask"))
-    preferences.externalChange = ExternalChange::Ask;
+  if (settings.value(kExternalChangeKey).toString() == QStringLiteral("reload"))
+    preferences.externalChange = ExternalChange::Reload;
   preferences.keepHistory = settings.value(kKeepHistoryKey, true).toBool();
   const QString view = settings.value(kDefaultViewKey).toString();
   if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
@@ -285,7 +285,7 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
                                                     : QStringLiteral("pause"));
   store(kAutoSaveDelayKey, preferences.autoSaveDelaySeconds == defaults.autoSaveDelaySeconds,
         preferences.autoSaveDelaySeconds);
-  store(kExternalChangeKey, preferences.externalChange == defaults.externalChange, QStringLiteral("ask"));
+  store(kExternalChangeKey, preferences.externalChange == defaults.externalChange, QStringLiteral("reload"));
   store(kKeepHistoryKey, preferences.keepHistory == defaults.keepHistory, false);
   store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
         preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));

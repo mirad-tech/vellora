@@ -1,5 +1,8 @@
 #include "image_transfer.h"
 
+#include <algorithm>
+
+#include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QCryptographicHash>
@@ -9,6 +12,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -23,10 +27,16 @@
 #include <QMessageBox>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPair>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
+#include <QStyle>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -91,7 +101,6 @@ struct ScanItem {
   int height = 0;
   qint64 binaryBytes = 0;
   qint64 currentRefBytes = 0;
-  qint64 projectedRefBytes = 0;
   qint64 usageBytes = 0;
   qint64 inlineFrameBytes = 0;
   QString reasonCode;
@@ -139,8 +148,136 @@ QString stripExtendedPrefix(QString path) {
   return path;
 }
 
-// Checks whether `candidateDir` is inside `documentDir` (lexical + canonical
-// existing ancestor). Final authoritative confinement is still enforced in Rust.
+constexpr Qt::CaseSensitivity pathCaseSensitivity() {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+  return Qt::CaseInsensitive;
+#else
+  return Qt::CaseSensitive;
+#endif
+}
+
+bool isPathInsideDir(const QString& child, const QString& parent) {
+  const QString c = QDir::cleanPath(stripExtendedPrefix(child));
+  const QString p = QDir::cleanPath(stripExtendedPrefix(parent));
+  if (c.isEmpty() || p.isEmpty()) return false;
+  const Qt::CaseSensitivity cs = pathCaseSensitivity();
+  if (c.compare(p, cs) == 0) return true;
+  const QString prefix = p.endsWith(QLatin1Char('/')) ? p : (p + QLatin1Char('/'));
+  return c.startsWith(prefix, cs);
+}
+
+void paintCheckIndicator(QPainter& painter, const QRectF& rect, Qt::CheckState state, bool enabled, bool hovered) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+
+  const qreal side = qMin<qreal>(16.0, qMin(rect.width(), rect.height()));
+  const QRectF box(rect.center().x() - side / 2.0, rect.center().y() - side / 2.0, side, side);
+  constexpr qreal kRadius = 3.5;
+
+  if (state == Qt::Checked || state == Qt::PartiallyChecked) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(enabled ? theme::primaryFill() : theme::disabled());
+    painter.drawRoundedRect(box, kRadius, kRadius);
+
+    QPen markPen(theme::raised(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(markPen);
+    painter.setBrush(Qt::NoBrush);
+    if (state == Qt::Checked) {
+      QPainterPath tick;
+      tick.moveTo(box.left() + side * 0.24, box.top() + side * 0.52);
+      tick.lineTo(box.left() + side * 0.43, box.top() + side * 0.70);
+      tick.lineTo(box.left() + side * 0.77, box.top() + side * 0.31);
+      painter.drawPath(tick);
+    } else {
+      const qreal y = box.center().y();
+      painter.drawLine(QPointF(box.left() + side * 0.26, y), QPointF(box.right() - side * 0.26, y));
+    }
+  } else {
+    const QColor borderColor = !enabled ? theme::border()
+                                        : (hovered ? theme::text() : theme::borderStrong());
+    painter.setPen(QPen(borderColor, 1.3));
+    painter.setBrush(enabled && hovered ? QBrush(theme::hover()) : QBrush(Qt::NoBrush));
+    painter.drawRoundedRect(box.adjusted(0.65, 0.65, -0.65, -0.65), kRadius, kRadius);
+  }
+
+  painter.restore();
+}
+
+class StyledCheckBox final : public QCheckBox {
+ public:
+  explicit StyledCheckBox(const QString& text, QWidget* parent = nullptr) : QCheckBox(text, parent) {
+    setAttribute(Qt::WA_Hover, true);
+    setCursor(Qt::PointingHandCursor);
+  }
+
+  QSize sizeHint() const override {
+    const QFontMetrics fm(font());
+    return QSize(16 + 8 + fm.horizontalAdvance(text()) + 4, qMax(20, fm.height() + 4));
+  }
+
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const bool enabled = isEnabled();
+    const bool hovered = enabled && underMouse();
+    const QRectF boxRect(0.0, (height() - 16.0) / 2.0, 16.0, 16.0);
+    paintCheckIndicator(painter, boxRect, checkState(), enabled, hovered);
+
+    painter.setFont(font());
+    painter.setPen(enabled ? theme::text() : theme::disabled());
+    const QRect textRect(24, 0, qMax(0, width() - 24), height());
+    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text());
+  }
+};
+
+class ImageItemDelegate final : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+    QStyleOptionViewItem opt(option);
+    initStyleOption(&opt, index);
+    opt.state &= ~QStyle::State_HasFocus;
+
+    const QStyle* style = opt.widget ? opt.widget->style() : QApplication::style();
+    const bool hasCheck = (opt.features & QStyleOptionViewItem::HasCheckIndicator) != 0;
+    const QRect checkRect =
+        hasCheck ? style->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &opt, opt.widget) : QRect();
+    const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget);
+
+    QStyleOptionViewItem bgOpt(opt);
+    bgOpt.text.clear();
+    bgOpt.icon = QIcon();
+    bgOpt.features &= ~(QStyleOptionViewItem::HasCheckIndicator | QStyleOptionViewItem::HasDisplay |
+                        QStyleOptionViewItem::HasDecoration);
+    style->drawControl(QStyle::CE_ItemViewItem, &bgOpt, painter, opt.widget);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    const bool enabled = (opt.state & QStyle::State_Enabled) != 0;
+    if (hasCheck && !checkRect.isEmpty()) {
+      const bool hovered = enabled && (opt.state & QStyle::State_MouseOver) != 0;
+      paintCheckIndicator(*painter, QRectF(checkRect), opt.checkState, enabled, hovered);
+    }
+
+    if (!textRect.isEmpty() && !opt.text.isEmpty()) {
+      painter->setFont(opt.font);
+      painter->setPen(enabled ? theme::text() : theme::faint());
+      painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, opt.text);
+    }
+
+    painter->restore();
+  }
+};
+
+// Checks whether `rawFolder` is inside `documentPath`'s directory (accepting
+// both the raw and canonical document root for symlinked workspaces, while
+// strictly enforcing canonical ancestor confinement). Final authoritative
+// confinement is still enforced in Rust.
 struct FolderCheck {
   bool valid = false;
   QString relativePrefix;  // e.g. "" or "doc.assets/"
@@ -158,10 +295,9 @@ FolderCheck validateExtractFolder(const QString& documentPath, const QString& ra
 
   const QFileInfo docInfo(documentPath);
   const QDir docDirObj = docInfo.dir();
-  QString docDir = docDirObj.canonicalPath();
-  if (docDir.isEmpty()) docDir = QDir::cleanPath(docDirObj.absolutePath());
-  docDir = QDir::cleanPath(stripExtendedPrefix(docDir));
-  if (docDir.isEmpty() || !QFileInfo::exists(docDir)) {
+  const QString rawDocDir = QDir::cleanPath(stripExtendedPrefix(docDirObj.absolutePath()));
+  const QString canonicalDocDir = QDir::cleanPath(stripExtendedPrefix(docDirObj.canonicalPath()));
+  if (canonicalDocDir.isEmpty() || !QFileInfo(canonicalDocDir).isDir()) {
     return {false, {}, ui::tr("无法访问当前文档所在目录。")};
   }
 
@@ -171,49 +307,59 @@ FolderCheck validateExtractFolder(const QString& documentPath, const QString& ra
     return {false, {}, ui::tr("提取文件夹必须位于当前文档所在目录内。")};
   }
 
-  const QString normalizedInput = QDir::fromNativeSeparators(trimmed);
-  const QString combined = QFileInfo(normalizedInput).isAbsolute()
-                               ? QDir::cleanPath(stripExtendedPrefix(normalizedInput))
-                               : QDir::cleanPath(docDir + QLatin1Char('/') + normalizedInput);
-
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-  constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
-#else
-  constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
+  const QString normalizedInput = stripExtendedPrefix(trimmed);
+#ifdef Q_OS_WIN
+  // Reject drive-root-relative paths like "\foo" or "/foo".
+  if (normalizedInput.startsWith(QLatin1Char('/')) && !normalizedInput.startsWith(QLatin1String("//"))) {
+    return {false, {}, ui::tr("提取文件夹必须位于当前文档所在目录内。")};
+  }
 #endif
 
-  const auto isInside = [&](const QString& child, const QString& parent) -> bool {
-    const QString c = QDir::cleanPath(child);
-    const QString p = QDir::cleanPath(parent);
-    if (c.compare(p, cs) == 0) return true;
-    const QString prefix = p.endsWith(QLatin1Char('/')) ? p : (p + QLatin1Char('/'));
-    return c.startsWith(prefix, cs);
-  };
+  const QString baseDocDir = !rawDocDir.isEmpty() ? rawDocDir : canonicalDocDir;
+  const QString combined = QFileInfo(normalizedInput).isAbsolute()
+                               ? QDir::cleanPath(normalizedInput)
+                               : QDir::cleanPath(baseDocDir + QLatin1Char('/') + normalizedInput);
 
-  if (!isInside(combined, docDir)) {
+  if (!isPathInsideDir(combined, canonicalDocDir) && !isPathInsideDir(combined, rawDocDir)) {
     return {false, {},
             ui::tr("提取文件夹必须位于当前 Markdown 文件所在目录内，否则文档无法加载相对路径图片。")};
   }
 
-  // Check deepest existing ancestor for symlink escape or non-directory collision.
+  // Walk upward to the deepest existing ancestor (including dangling symlinks)
+  // and verify canonical containment against the real document directory.
   QString probe = combined;
-  while (!probe.isEmpty() && !QFileInfo::exists(probe)) {
-    const QString parent = QFileInfo(probe).path();
-    if (parent == probe) break;
+  QStringList missingSegments;
+  while (!probe.isEmpty()) {
+    const QFileInfo probeInfo(probe);
+    if (probeInfo.exists() || probeInfo.isSymLink()) break;
+    const QString seg = probeInfo.fileName();
+    if (!seg.isEmpty()) missingSegments.append(seg);
+    const QString parent = QDir::cleanPath(probeInfo.path());
+    if (parent.isEmpty() || parent == probe) break;
     probe = parent;
   }
-  if (QFileInfo::exists(probe)) {
-    const QFileInfo probeInfo(probe);
-    if (!probeInfo.isDir()) {
-      return {false, {}, ui::tr("目标路径已存在且不是文件夹。")};
-    }
-    const QString canonicalProbe = QDir::cleanPath(stripExtendedPrefix(probeInfo.canonicalFilePath()));
-    if (!canonicalProbe.isEmpty() && !isInside(canonicalProbe, docDir)) {
-      return {false, {}, ui::tr("提取文件夹（含符号链接目标）超出了当前文档目录边界。")};
-    }
+
+  const QFileInfo probeInfo(probe);
+  if (!probeInfo.exists() && !probeInfo.isSymLink()) {
+    return {false, {}, ui::tr("提取文件夹必须位于当前文档所在目录内。")};
+  }
+  if (probeInfo.isSymLink() && !probeInfo.exists()) {
+    return {false, {}, ui::tr("提取文件夹（含符号链接目标）超出了当前文档目录边界。")};
+  }
+  if (!probeInfo.isDir()) {
+    return {false, {}, ui::tr("目标路径已存在且不是文件夹。")};
+  }
+  const QString canonicalProbe = QDir::cleanPath(stripExtendedPrefix(probeInfo.canonicalFilePath()));
+  if (canonicalProbe.isEmpty() || !isPathInsideDir(canonicalProbe, canonicalDocDir)) {
+    return {false, {}, ui::tr("提取文件夹（含符号链接目标）超出了当前文档目录边界。")};
   }
 
-  QString rel = QDir(docDir).relativeFilePath(combined);
+  QString resolvedTarget = canonicalProbe;
+  for (int i = missingSegments.size() - 1; i >= 0; --i) {
+    resolvedTarget = QDir::cleanPath(resolvedTarget + QLatin1Char('/') + missingSegments.at(i));
+  }
+
+  QString rel = QDir(canonicalDocDir).relativeFilePath(resolvedTarget);
   if (rel == QLatin1String(".")) {
     rel.clear();
   } else if (rel == QLatin1String("..") || rel.startsWith(QLatin1String("../"))) {
@@ -261,24 +407,22 @@ QByteArray percentEncodePreviewPath(const QString& relPath) {
 
 class ImageTransferDialog final : public QDialog {
  public:
-  ImageTransferDialog(QWidget* parent, const QString& documentPath, const QString& markdown, bool embed,
-                      const QJsonObject& scan)
+  ImageTransferDialog(QWidget* parent, const QString& documentPath, const QString& markdown, const QJsonObject& scan)
       : QDialog(parent),
         documentPath_(documentPath),
         markdown_(markdown),
-        embed_(embed),
         originalUtf8Bytes_(scan.value(QStringLiteral("originalUtf8Bytes")).toInteger()),
-        maxOutputUtf8Bytes_(scan.value(QStringLiteral("maxOutputUtf8Bytes")).toInteger(64 * 1024 * 1024)),
         truncated_(scan.value(QStringLiteral("truncated")).toBool()) {
     parseScanItems(scan.value(QStringLiteral("items")).toArray());
     buildUi();
     applyTheme();
     theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+    theme::onWindowActivityChanged(this, [this] { applyTheme(); });
     populateList();
     updateState();
   }
 
-  std::optional<QString> resultMarkdown() const { return resultMarkdown_; }
+  std::optional<ExtractResult> result() const { return result_; }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
@@ -314,7 +458,6 @@ class ImageTransferDialog final : public QDialog {
       item.height = obj.value(QStringLiteral("height")).toInt(0);
       item.binaryBytes = obj.value(QStringLiteral("binaryBytes")).toInteger(0);
       item.currentRefBytes = obj.value(QStringLiteral("currentRefBytes")).toInteger(0);
-      item.projectedRefBytes = obj.value(QStringLiteral("projectedRefBytes")).toInteger(0);
       item.usageBytes = obj.value(QStringLiteral("usageBytes")).toInteger(0);
       item.inlineFrameBytes = obj.value(QStringLiteral("inlineFrameBytes")).toInteger(0);
       item.reasonCode = obj.value(QStringLiteral("reasonCode")).toString();
@@ -328,7 +471,7 @@ class ImageTransferDialog final : public QDialog {
   }
 
   void buildUi() {
-    setWindowTitle(embed_ ? ui::tr("内嵌图片") : ui::tr("提取图片"));
+    setWindowTitle(ui::tr("提取图片"));
     setModal(true);
     resize(600, 520);
     setMinimumSize(480, 380);
@@ -338,20 +481,19 @@ class ImageTransferDialog final : public QDialog {
     root->setSpacing(12);
 
     // Header
-    titleLabel_ = new QLabel(embed_ ? ui::tr("将本地图片内嵌到文档") : ui::tr("将内嵌图片提取到文件夹"), this);
+    titleLabel_ = new QLabel(ui::tr("将内嵌图片提取到文件夹"), this);
     titleLabel_->setFont(theme::uiFont(16, QFont::DemiBold));
     root->addWidget(titleLabel_);
 
     subtitleLabel_ = new QLabel(
-        embed_ ? ui::tr("勾选需要转为 Base64 的本地图片。远程图片默认不联网下载，代码示例不会改动。")
-               : ui::tr("勾选需要提取的 Base64 内嵌图片。已有同名文件会自动重命名，不会覆盖。"),
+        ui::tr("勾选需要提取的 Base64 内嵌图片。已有同名文件会自动重命名，不会覆盖。"),
         this);
     subtitleLabel_->setFont(theme::uiFont(12));
     subtitleLabel_->setWordWrap(true);
     root->addWidget(subtitleLabel_);
 
     // Extract target folder picker
-    if (!embed_) {
+    {
       auto* folderBox = new QVBoxLayout;
       folderBox->setContentsMargins(0, 0, 0, 0);
       folderBox->setSpacing(6);
@@ -397,7 +539,7 @@ class ImageTransferDialog final : public QDialog {
     selectRow->setContentsMargins(0, 0, 0, 0);
     selectRow->setSpacing(8);
 
-    selectAllCheck_ = new QCheckBox(ui::tr("全选"), this);
+    selectAllCheck_ = new StyledCheckBox(ui::tr("全选"), this);
     selectAllCheck_->setFont(theme::uiFont(13));
     selectAllCheck_->setTristate(true);
     selectAllCheck_->setEnabled(selectableCount_ > 0);
@@ -426,13 +568,11 @@ class ImageTransferDialog final : public QDialog {
     list_->setUniformItemSizes(false);
     list_->setWordWrap(true);
     list_->setSpacing(2);
+    list_->setItemDelegate(new ImageItemDelegate(list_));
     list_->installEventFilter(this);
     root->addWidget(list_, 1);
 
-    emptyLabel_ = new QLabel(
-        embed_ ? ui::tr("当前文档中未检测到图片引用（代码示例与注释中的内容已自动忽略）。")
-               : ui::tr("当前文档中未检测到可提取的内嵌 Base64 图片。"),
-        this);
+    emptyLabel_ = new QLabel(ui::tr("当前文档中未检测到可提取的内嵌 Base64 图片。"), this);
     emptyLabel_->setFont(theme::uiFont(13));
     emptyLabel_->setAlignment(Qt::AlignCenter);
     emptyLabel_->setWordWrap(true);
@@ -456,6 +596,7 @@ class ImageTransferDialog final : public QDialog {
     summaryLayout->setSpacing(4);
 
     sizeEstimateLabel_ = new QLabel(this);
+    sizeEstimateLabel_->setObjectName(QStringLiteral("sizeEstimateLabel"));
     sizeEstimateLabel_->setFont(theme::uiFont(13, QFont::Medium));
     sizeEstimateLabel_->setWordWrap(true);
     summaryLayout->addWidget(sizeEstimateLabel_);
@@ -489,7 +630,7 @@ class ImageTransferDialog final : public QDialog {
     cancelButton_->setCursor(Qt::PointingHandCursor);
     footer->addWidget(cancelButton_);
 
-    applyButton_ = new QPushButton(embed_ ? ui::tr("内嵌图片") : ui::tr("提取图片"), this);
+    applyButton_ = new QPushButton(ui::tr("提取图片"), this);
     applyButton_->setObjectName(QStringLiteral("primaryButton"));
     applyButton_->setFont(theme::uiFont(13, QFont::Medium));
     applyButton_->setFixedHeight(theme::controlHeight());
@@ -520,25 +661,24 @@ class ImageTransferDialog final : public QDialog {
             "QDialog { background: %1; color: %2; }"
             "QLabel { color: %2; }"
             "QLineEdit { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; }"
-            "QLineEdit:focus { border-color: %6; }"
+            "QLineEdit:focus { outline: 0; }"
             "#imageTransferList { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 4px; outline: none; }"
             "#imageTransferList::item { padding: 6px 8px; border-radius: 6px; }"
-            "#imageTransferList::item:selected { background: %7; color: %2; }"
-            "#imageTransferList::item:hover:!selected { background: %8; }"
-            "#summaryCard { background: %9; border: 1px solid %4; border-radius: %5px; }"
-            "#errorBanner { background: %10; color: %11; border-radius: %5px; padding: 8px 10px; }"
-            "#secondaryButton, QPushButton { background: %12; color: %2; border: 0; border-radius: %5px; padding: 0 14px; }"
-            "#secondaryButton:hover, QPushButton:hover { background: %13; }"
-            "#secondaryButton:disabled, QPushButton:disabled { color: %14; }"
-            "#primaryButton { background: %15; color: %16; border: 0; border-radius: %5px; padding: 0 16px; }"
-            "#primaryButton:hover { background: %17; }"
-            "#primaryButton:disabled { background: %12; color: %14; }")
+            "#imageTransferList::item:selected { background: %6; color: %2; }"
+            "#imageTransferList::item:hover:!selected { background: %7; }"
+            "#summaryCard { background: %8; border: 1px solid %4; border-radius: %5px; }"
+            "#errorBanner { background: %9; color: %10; border-radius: %5px; padding: 8px 10px; }"
+            "#secondaryButton, QPushButton { background: %11; color: %2; border: 0; border-radius: %5px; padding: 0 14px; outline: none; }"
+            "#secondaryButton:hover, QPushButton:hover { background: %12; }"
+            "#secondaryButton:disabled, QPushButton:disabled { color: %13; }"
+            "#primaryButton { background: %14; color: %15; border: 0; border-radius: %5px; padding: 0 16px; outline: none; }"
+            "#primaryButton:hover { background: %16; }"
+            "#primaryButton:disabled { background: %11; color: %13; }")
             .arg(theme::raised().name(),
                  theme::text().name(),
                  theme::surface().name(),
                  theme::rgbaCss(theme::border()),
                  QString::number(theme::radiusControl()),
-                 theme::rgbaCss(theme::borderStrong()),
                  theme::selectionBg().name(),
                  theme::rgbaCss(theme::hover()),
                  theme::bg().name(),
@@ -560,6 +700,9 @@ class ImageTransferDialog final : public QDialog {
     if (truncatedLabel_) truncatedLabel_->setStyleSheet(mutedCss);
     if (folderHintLabel_)
       folderHintLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(theme::dangerText().name()));
+    if (sizeNoteLabel_) sizeNoteLabel_->setStyleSheet(mutedCss);
+    if (selectAllCheck_) selectAllCheck_->update();
+    if (list_) list_->viewport()->update();
   }
 
   void populateList() {
@@ -570,9 +713,8 @@ class ImageTransferDialog final : public QDialog {
       auto* row = new QListWidgetItem(list_);
       row->setData(Qt::UserRole, i);
 
-      QString title = QStringLiteral("L%1 · %2").arg(item.line + 1).arg(
-          embed_ ? item.displaySource
-                 : (item.suggestedName.isEmpty() ? item.displaySource : item.suggestedName));
+      QString title = QStringLiteral("L%1 · %2").arg(
+          item.line + 1).arg(item.suggestedName.isEmpty() ? item.displaySource : item.suggestedName);
       const QString badge = syntaxBadge(item.syntax);
       if (!badge.isEmpty()) title += QStringLiteral("  [%1]").arg(badge);
 
@@ -584,12 +726,7 @@ class ImageTransferDialog final : public QDialog {
         if (item.width > 0 && item.height > 0)
           parts << QStringLiteral("%1×%2").arg(item.width).arg(item.height);
         parts << formatBytes(item.binaryBytes);
-        if (embed_) {
-          const qint64 delta = item.projectedRefBytes - item.currentRefBytes;
-          parts << ui::tr("预计 %1").arg(formatSignedDelta(delta));
-        } else {
-          parts << ui::tr("原内嵌 %1").arg(formatBytes(item.currentRefBytes));
-        }
+        parts << ui::tr("原内嵌 %1").arg(formatBytes(item.currentRefBytes));
         if (!item.alt.trimmed().isEmpty()) {
           const QString trimmedAlt = item.alt.trimmed();
           const QString shortAlt = trimmedAlt.size() > 32 ? (trimmedAlt.left(32) + QStringLiteral("…")) : trimmedAlt;
@@ -601,7 +738,6 @@ class ImageTransferDialog final : public QDialog {
       } else {
         detail = item.reason.isEmpty() ? ui::tr("不可转换") : item.reason;
         row->setFlags(Qt::ItemIsSelectable);  // disabled, non-checkable
-        row->setForeground(theme::faint());
       }
 
       row->setText(title + QLatin1Char('\n') + detail);
@@ -672,14 +808,24 @@ class ImageTransferDialog final : public QDialog {
       }
     }
 
+    QHash<QPair<QString, QString>, qint64> dedupProjectedBytes;
     QSet<QString> accountedDefs;
     qint64 delta = 0;
 
     for (int idx : selected) {
       const ScanItem& item = items_.at(idx);
-      qint64 projectedDestBytes = item.projectedRefBytes;
-      if (!embed_) {
-        const QString name = item.suggestedName.isEmpty() ? QStringLiteral("image.png") : item.suggestedName;
+      const QString name = item.suggestedName.isEmpty() ? QStringLiteral("image.png") : item.suggestedName;
+      qint64 projectedDestBytes = 0;
+      if (!item.contentHash.isEmpty() && !item.mime.isEmpty()) {
+        const QPair<QString, QString> dedupKey{item.contentHash, item.mime};
+        const auto it = dedupProjectedBytes.constFind(dedupKey);
+        if (it != dedupProjectedBytes.constEnd()) {
+          projectedDestBytes = it.value();
+        } else {
+          projectedDestBytes = percentEncodePreviewPath(extractRelPrefix + name).size();
+          dedupProjectedBytes.insert(dedupKey, projectedDestBytes);
+        }
+      } else {
         projectedDestBytes = percentEncodePreviewPath(extractRelPrefix + name).size();
       }
 
@@ -701,9 +847,13 @@ class ImageTransferDialog final : public QDialog {
   }
 
   void browseFolder() {
+    const QString docDir = documentPath_.isEmpty() ? QString() : QFileInfo(documentPath_).absolutePath();
     QString startDir = folderEdit_->text().trimmed();
+    if (!startDir.isEmpty() && QFileInfo(startDir).isRelative() && !docDir.isEmpty()) {
+      startDir = QDir(docDir).filePath(startDir);
+    }
     if (startDir.isEmpty() || !QFileInfo::exists(startDir)) {
-      startDir = documentPath_.isEmpty() ? QDir::homePath() : QFileInfo(documentPath_).absolutePath();
+      startDir = docDir.isEmpty() ? QDir::homePath() : docDir;
     }
     const QString chosen =
         QFileDialog::getExistingDirectory(this, ui::tr("选择图片提取文件夹"), startDir,
@@ -739,17 +889,12 @@ class ImageTransferDialog final : public QDialog {
     if (unavailableNum > 0) summary += ui::tr("（另有 %1 项不可转换）").arg(unavailableNum);
     countLabel_->setText(summary);
 
-    FolderCheck folderCheck{true, {}, {}};
-    if (!embed_) {
-      folderCheck = validateExtractFolder(documentPath_, folderEdit_->text());
-      if (!folderCheck.valid) {
-        folderHintLabel_->setText(folderCheck.error);
-        folderHintLabel_->show();
-      } else {
-        folderHintLabel_->hide();
-      }
-    } else if (documentPath_.trimmed().isEmpty() && !items_.isEmpty()) {
-      showBannerError(ui::tr("当前文档尚未保存，无法解析本地相对路径图片。请先保存文档。"));
+    const FolderCheck folderCheck = validateExtractFolder(documentPath_, folderEdit_->text());
+    if (!folderCheck.valid) {
+      folderHintLabel_->setText(folderCheck.error);
+      folderHintLabel_->show();
+    } else {
+      folderHintLabel_->hide();
     }
 
     const qint64 afterBytes = estimateAfterUtf8Bytes(selected, folderCheck.relativePrefix);
@@ -758,13 +903,7 @@ class ImageTransferDialog final : public QDialog {
         ui::tr("预计 UTF-8 大小：%1 → %2（%3）")
             .arg(formatBytes(originalUtf8Bytes_), formatBytes(afterBytes), formatSignedDelta(delta)));
 
-    const bool exceedsLimit = embed_ && afterBytes > maxOutputUtf8Bytes_;
-    if (exceedsLimit) {
-      sizeNoteLabel_->setText(
-          ui::tr("预计结果超过 %1 安全上限，请减少勾选的图片数量。").arg(formatBytes(maxOutputUtf8Bytes_)));
-      sizeNoteLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(theme::dangerText().name()));
-      sizeNoteLabel_->show();
-    } else if (!embed_ && selectedNum > 0 && folderCheck.valid) {
+    if (selectedNum > 0 && folderCheck.valid) {
       const QString prefixHint = folderCheck.relativePrefix.isEmpty()
                                      ? ui::tr("当前文档目录")
                                      : folderCheck.relativePrefix;
@@ -775,13 +914,12 @@ class ImageTransferDialog final : public QDialog {
       sizeNoteLabel_->hide();
     }
 
-    const bool canApply = selectedNum > 0 && !exceedsLimit && folderCheck.valid;
+    const bool canApply = selectedNum > 0 && folderCheck.valid;
     applyButton_->setEnabled(canApply);
     if (selectedNum > 0) {
-      applyButton_->setText(embed_ ? ui::tr("内嵌所选 (%1)").arg(selectedNum)
-                                   : ui::tr("提取所选 (%1)").arg(selectedNum));
+      applyButton_->setText(ui::tr("提取所选 (%1)").arg(selectedNum));
     } else {
-      applyButton_->setText(embed_ ? ui::tr("内嵌图片") : ui::tr("提取图片"));
+      applyButton_->setText(ui::tr("提取图片"));
     }
   }
 
@@ -796,12 +934,10 @@ class ImageTransferDialog final : public QDialog {
     }
     if (ids.isEmpty()) return;
 
-    if (!embed_) {
-      const FolderCheck check = validateExtractFolder(documentPath_, folderEdit_->text());
-      if (!check.valid) {
-        showBannerError(check.error);
-        return;
-      }
+    const FolderCheck check = validateExtractFolder(documentPath_, folderEdit_->text());
+    if (!check.valid) {
+      showBannerError(check.error);
+      return;
     }
 
     applyButton_->setEnabled(false);
@@ -814,8 +950,7 @@ class ImageTransferDialog final : public QDialog {
     });
 
     const QJsonObject reply =
-        embed_ ? bridge::embedImages(documentPath_, markdown_, ids)
-               : bridge::extractImages(documentPath_, folderEdit_->text().trimmed(), markdown_, ids);
+        bridge::extractImages(documentPath_, folderEdit_->text().trimmed(), markdown_, ids);
 
     if (!reply.value(QStringLiteral("ok")).toBool()) {
       const QString msg = reply.value(QStringLiteral("message")).toString();
@@ -837,7 +972,18 @@ class ImageTransferDialog final : public QDialog {
       return;
     }
 
-    resultMarkdown_ = reply.value(QStringLiteral("content")).toString();
+    ExtractResult extracted;
+    extracted.content = reply.value(QStringLiteral("content")).toString();
+    extracted.createdDir = reply.value(QStringLiteral("createdDir")).toString();
+    const auto files = reply.value("files").toArray();
+    const auto hashes = reply.value("fileHashes").toArray();
+    for (qsizetype i = 0; i < files.size(); ++i) {
+      const QString filePath = files.at(i).toString();
+      const auto sha256 = QByteArray::fromHex(hashes.at(i).toString().toLatin1());
+      if (!filePath.isEmpty()) extracted.writtenFiles.append({filePath, sha256});
+    }
+    result_ = std::move(extracted);
+
     if (skipped > 0) {
       QMessageBox::information(
           this,
@@ -849,16 +995,14 @@ class ImageTransferDialog final : public QDialog {
 
   QString documentPath_;
   QString markdown_;
-  bool embed_ = true;
   qint64 originalUtf8Bytes_ = 0;
-  qint64 maxOutputUtf8Bytes_ = 64 * 1024 * 1024;
   bool truncated_ = false;
   int selectableCount_ = 0;
   bool updatingList_ = false;
 
   QVector<ScanItem> items_;
   QHash<QString, int> refGroupTotals_;
-  std::optional<QString> resultMarkdown_;
+  std::optional<ExtractResult> result_;
 
   QLabel* titleLabel_ = nullptr;
   QLabel* subtitleLabel_ = nullptr;
@@ -881,20 +1025,105 @@ class ImageTransferDialog final : public QDialog {
 
 }  // namespace
 
-std::optional<QString> run(QWidget* parent, const QString& path, const QString& markdown, bool embed) {
-  const QJsonObject scan = bridge::scanImageTransfer(path, markdown, embed);
+std::optional<ExtractResult> run(QWidget* parent, const QString& documentPath, const QString& markdown) {
+  const QJsonObject scan = bridge::scanImageTransfer(documentPath, markdown);
   if (!scan.value(QStringLiteral("ok")).toBool()) {
     const QString message = scan.value(QStringLiteral("message")).toString();
     QMessageBox::warning(
         parent,
-        embed ? ui::tr("内嵌图片") : ui::tr("提取图片"),
+        ui::tr("提取图片"),
         message.isEmpty() ? ui::tr("扫描文档中的图片失败。") : message);
     return std::nullopt;
   }
 
-  ImageTransferDialog dialog(parent, path, markdown, embed, scan);
+  ImageTransferDialog dialog(parent, documentPath, markdown, scan);
   if (dialog.exec() != QDialog::Accepted) return std::nullopt;
-  return dialog.resultMarkdown();
+  return dialog.result();
+}
+
+QStringList rollbackExtracted(const ExtractResult& result) {
+  QStringList remaining;
+  QSet<QString> candidateDirs;
+
+  QString stopDir;
+  if (!result.createdDir.trimmed().isEmpty()) {
+    const QFileInfo stopInfo(result.createdDir);
+    if (!stopInfo.isSymLink() && !stopInfo.isJunction() && stopInfo.isDir()) {
+      const QString canonical = QDir::cleanPath(stripExtendedPrefix(stopInfo.canonicalFilePath()));
+      if (canonical.compare(QDir::cleanPath(stripExtendedPrefix(result.createdDir)), pathCaseSensitivity()) == 0)
+        stopDir = canonical;
+    }
+  }
+
+  const Qt::CaseSensitivity cs = pathCaseSensitivity();
+  const auto collectDirsUpToStop = [&](const QString& startDir) {
+    if (stopDir.isEmpty() || startDir.isEmpty()) return;
+    QString cur = QDir::cleanPath(stripExtendedPrefix(startDir));
+    const QFileInfo startInfo(cur);
+    if (startInfo.exists() && !startInfo.isSymLink()) {
+      const QString canonical = QDir::cleanPath(stripExtendedPrefix(startInfo.canonicalFilePath()));
+      if (!canonical.isEmpty()) cur = canonical;
+    }
+    while (!cur.isEmpty() && isPathInsideDir(cur, stopDir)) {
+      candidateDirs.insert(cur);
+      if (cur.compare(stopDir, cs) == 0) break;
+      const QString parent = QDir::cleanPath(QFileInfo(cur).path());
+      if (parent.isEmpty() || parent == cur) break;
+      cur = parent;
+    }
+  };
+
+  for (const auto& written : result.writtenFiles) {
+    const QString& rawPath = written.path;
+    const QFileInfo info(rawPath);
+    if (!info.exists() && !info.isSymLink()) {
+      collectDirsUpToStop(info.absolutePath());
+      continue;
+    }
+    // Rust returns canonical paths and hashes of the bytes it wrote. A
+    // redirected parent, missing hash or changed contents must prevent removal.
+    QFile file(rawPath);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (info.isSymLink() || !info.isFile() ||
+        stripExtendedPrefix(info.canonicalFilePath()).compare(stripExtendedPrefix(rawPath), cs) != 0 ||
+        written.sha256.size() != 32 || !file.open(QIODevice::ReadOnly) ||
+        !hash.addData(&file) || hash.result() != written.sha256) {
+      remaining.append(rawPath);
+      continue;
+    }
+    file.close();
+
+    const QString parentDir = info.absolutePath();
+    if (!QFile::remove(rawPath)) {
+      if (QFileInfo::exists(rawPath)) remaining.append(rawPath);
+      continue;
+    }
+    collectDirsUpToStop(parentDir);
+  }
+
+  if (!stopDir.isEmpty()) {
+    candidateDirs.insert(stopDir);
+    QStringList dirs = candidateDirs.values();
+    std::sort(dirs.begin(), dirs.end(), [](const QString& a, const QString& b) {
+      const int depthA = a.count(QLatin1Char('/'));
+      const int depthB = b.count(QLatin1Char('/'));
+      if (depthA != depthB) return depthA > depthB;
+      return a.size() > b.size();
+    });
+    for (const QString& dirPath : std::as_const(dirs)) {
+      const QFileInfo dirInfo(dirPath);
+      if (dirInfo.isSymLink() || dirInfo.isJunction() || !dirInfo.isDir()) continue;
+      const QDir dir(dirPath);
+      if (!dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).isEmpty()) {
+        continue;
+      }
+      if (!QDir().rmdir(dirPath) && QFileInfo::exists(dirPath)) {
+        remaining.append(dirPath);
+      }
+    }
+  }
+
+  return remaining;
 }
 
 QString formatEmbeddedMarkdown(const QVector<PreparedEmbeddedImage>& images, const QString& lineEnding) {

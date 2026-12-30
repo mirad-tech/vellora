@@ -938,6 +938,284 @@ class ImeRawRegressions : public QObject {
     QVERIFY(labels.contains(ui::tr("生成分享卡片")));
     QCOMPARE(view.markdown(), source);
   }
+  void sourceViewImePreeditCommitAndCancelPreserveBase64Fold() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(8000, QLatin1Char('A')) + QStringLiteral("==");
+    const QString source = QStringLiteral("prefix ![img](data:image/png;base64,") + payload + QStringLiteral(") suffix\n");
+
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    view.setFocus();
+    QApplication::processEvents();
+
+    const int payloadStart = source.indexOf(payload);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    auto blockLineCount = [&]() {
+      QTextBlock block = view.document()->begin();
+      if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(view.document()->documentLayout())) {
+        plain->ensureBlockLayout(block);
+        plain->blockBoundingRect(block);
+      }
+      return block.layout() ? block.layout()->lineCount() : 0;
+    };
+    auto hasFoldFormatAt = [&](int expectedStart) {
+      const QTextBlock block = view.document()->begin();
+      const auto formats = block.layout()->formats();
+      for (const auto& range : formats) {
+        if (range.start == expectedStart && range.length == 1 &&
+            range.format.foreground().color() == Qt::transparent) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    QVERIFY(blockLineCount() <= 2);
+    QVERIFY(hasFoldFormatAt(payloadStart));
+
+    auto activeChipRect = [&](int innerPos) {
+      QTextCursor hit(view.document());
+      hit.setPosition(innerPos);
+      hit.setPosition(innerPos + 4, QTextCursor::KeepAnchor);
+      QTextEdit::ExtraSelection sel;
+      sel.cursor = hit;
+      sel.format.setBackground(theme::searchCurrentBg());
+      sel.format.setForeground(theme::searchCurrentText());
+      view.setExtraSelections({sel});
+      const auto rects = view.activeSearchMatchRects();
+      view.setExtraSelections({});
+      for (const QRectF& r : rects) {
+        if (r.width() >= 4.0) return r;
+      }
+      return QRectF();
+    };
+    const QRectF chipBefore = activeChipRect(payloadStart + 4);
+    QVERIFY(chipBefore.isValid());
+
+    // Place caret before the folded image and simulate Chinese IME preedit updates + Esc cancel.
+    QTextCursor cursor(view.document());
+    cursor.setPosition(7);  // right after "prefix "
+    view.setTextCursor(cursor);
+
+    auto sendPreedit = [&](const QString& text) {
+      QTextCharFormat underline;
+      underline.setUnderlineStyle(QTextCharFormat::SingleUnderline);
+      QList<QInputMethodEvent::Attribute> attrs;
+      if (!text.isEmpty()) {
+        attrs.append({QInputMethodEvent::TextFormat, 0, int(text.size()), underline});
+        attrs.append({QInputMethodEvent::Cursor, int(text.size()), 1, QVariant()});
+      }
+      QInputMethodEvent ev(text, attrs);
+      QApplication::sendEvent(&view, &ev);
+      QApplication::processEvents();
+    };
+
+    sendPreedit(QStringLiteral("ni"));
+    QVERIFY(view.isComposing());
+    QCOMPARE(view.document()->begin().layout()->preeditAreaText(), QStringLiteral("ni"));
+    QVERIFY2(blockLineCount() <= 2, "IME preedit must not expand folded Base64 line");
+    QVERIFY(hasFoldFormatAt(payloadStart + 2));
+    {
+      bool hasPreeditUnderline = false;
+      for (const auto& range : view.document()->begin().layout()->formats()) {
+        if (range.start == 7 && range.length == 2 &&
+            range.format.underlineStyle() == QTextCharFormat::SingleUnderline) {
+          hasPreeditUnderline = true;
+          break;
+        }
+      }
+      QVERIFY2(hasPreeditUnderline, "Preedit underline format must be preserved alongside fold formats");
+    }
+    const QRectF chipDuringPreedit = activeChipRect(payloadStart + 4);
+    QVERIFY(chipDuringPreedit.isValid());
+    QVERIFY2(chipDuringPreedit.left() > chipBefore.left(),
+             qPrintable(QStringLiteral("chipBefore=%1 chipDuring=%2").arg(chipBefore.left()).arg(chipDuringPreedit.left())));
+
+    sendPreedit(QStringLiteral("nihao"));
+    QVERIFY2(blockLineCount() <= 2, "Subsequent preedit keystrokes must keep Base64 folded");
+    QVERIFY(hasFoldFormatAt(payloadStart + 5));
+
+    // Esc cancel (empty preedit + empty commit) does not emit contentsChange; fold must recover.
+    sendPreedit(QString());
+    QVERIFY(!view.isComposing());
+    QCOMPARE(view.markdown(), source);
+    QVERIFY2(blockLineCount() <= 2, "Esc cancel must restore folded Base64 layout");
+    QVERIFY(hasFoldFormatAt(payloadStart));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    const QRectF chipAfterCancel = activeChipRect(payloadStart + 4);
+    QVERIFY(chipAfterCancel.isValid());
+    QVERIFY2(qAbs(chipAfterCancel.left() - chipBefore.left()) < 0.5,
+             qPrintable(QStringLiteral("chipBefore=%1 chipAfterCancel=%2").arg(chipBefore.left()).arg(chipAfterCancel.left())));
+
+    // Commit Chinese text before the folded image: fold shifts cleanly without expanding.
+    sendPreedit(QStringLiteral("zhongwen"));
+    QInputMethodEvent commit;
+    commit.setCommitString(QStringLiteral("中文"));
+    QApplication::sendEvent(&view, &commit);
+    QApplication::processEvents();
+    QVERIFY(!view.isComposing());
+    QString expectedAfterCommit = source;
+    expectedAfterCommit.insert(7, QStringLiteral("中文"));
+    QCOMPARE(view.markdown(), expectedAfterCommit);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    QVERIFY2(blockLineCount() <= 2, "IME commit must preserve Base64 folding");
+    QVERIFY(hasFoldFormatAt(payloadStart + 2));
+
+    // IME composition/commit when caret was placed inside the folded payload must not corrupt it.
+    const int newPayloadStart = view.markdown().indexOf(payload);
+    cursor.setPosition(newPayloadStart + 40);
+    view.setTextCursor(cursor);
+    sendPreedit(QStringLiteral("ce"));
+    QInputMethodEvent commit2;
+    commit2.setCommitString(QStringLiteral("测"));
+    QApplication::sendEvent(&view, &commit2);
+    QApplication::processEvents();
+    QVERIFY(view.markdown().contains(payload));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    QVERIFY(blockLineCount() <= 2);
+  }
+  void sourceViewFoldedBase64ProtectedFromSilentDeletionAndPartialEdits() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(1024, QLatin1Char('B')) + QStringLiteral("==");
+    const QString uri = QStringLiteral("data:image/png;base64,") + payload;
+    const QString source = QStringLiteral("top line\nbefore ![pic](") + uri + QStringLiteral(") after\nbottom line\n");
+
+    struct PasteableSourceView : public SourceView {
+      using SourceView::insertFromMimeData;
+    };
+    PasteableSourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    view.setFocus();
+    QApplication::processEvents();
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    const int uriStart = source.indexOf(uri);
+    const int payloadStart = source.indexOf(payload);
+    const int payloadEnd = payloadStart + int(payload.size());
+    const QString expectedDeleted = source.left(uriStart) + source.mid(payloadEnd);
+
+    // 1. Backspace at payloadEnd first selects the full data URI instead of silently trimming Base64.
+    QTextCursor cursor(view.document());
+    cursor.setPosition(payloadEnd);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Backspace);
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.textCursor().selectionStart(), uriStart);
+    QCOMPARE(view.textCursor().selectionEnd(), payloadEnd);
+    QCOMPARE(view.selectedText(), uri);
+
+    // Second Backspace atomically deletes the entire data URI, and Undo restores it cleanly.
+    QTest::keyClick(&view, Qt::Key_Backspace);
+    QCOMPARE(view.markdown(), expectedDeleted);
+    QCOMPARE(view.base64ImageCount(), 0);
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    // 2. Delete at payloadStart first selects the full data URI, then deletes atomically on second press.
+    cursor.setPosition(payloadStart);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Delete);
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.textCursor().selectionStart(), uriStart);
+    QCOMPARE(view.textCursor().selectionEnd(), payloadEnd);
+    QTest::keyClick(&view, Qt::Key_Delete);
+    QCOMPARE(view.markdown(), expectedDeleted);
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    // 3. Ctrl+Backspace from right after ')' must not silently bite into the folded Base64 payload.
+    cursor.setPosition(payloadEnd + 1);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Backspace, Qt::ControlModifier);
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.textCursor().selectionStart(), uriStart);
+    QCOMPARE(view.textCursor().selectionEnd(), payloadEnd);
+
+    // 4. Partial selection inside the folded payload expands to [uriStart, payloadEnd] on destructive edits.
+    cursor.setPosition(payloadStart + 10);
+    cursor.setPosition(payloadEnd - 10, QTextCursor::KeepAnchor);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Backspace);
+    QCOMPARE(view.markdown(), expectedDeleted);
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+
+    cursor.setPosition(uriStart - 1);
+    cursor.setPosition(payloadStart + 30, QTextCursor::KeepAnchor);
+    view.setTextCursor(cursor);
+    QMimeData mime;
+    mime.setText(QStringLiteral("(assets/pic.png"));
+    view.insertFromMimeData(&mime);
+    QCOMPARE(view.markdown(), source.left(uriStart - 1) + QStringLiteral("(assets/pic.png") + source.mid(payloadEnd));
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+
+    // 5. Caret navigation (Up/Down/Ctrl+Left) never rests inside (payloadStart, payloadEnd).
+    cursor.setPosition(payloadEnd);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Left, Qt::ControlModifier);
+    const int afterCtrlLeft = view.textCursor().position();
+    QVERIFY2(afterCtrlLeft <= payloadStart || afterCtrlLeft >= payloadEnd,
+             qPrintable(QStringLiteral("caret landed inside folded span: %1").arg(afterCtrlLeft)));
+
+    cursor.setPosition(source.indexOf(QStringLiteral("bottom line")) + 4);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Up);
+    const int afterUp = view.textCursor().position();
+    QVERIFY2(afterUp <= payloadStart || afterUp >= payloadEnd,
+             qPrintable(QStringLiteral("Up caret landed inside folded span: %1").arg(afterUp)));
+
+    cursor.setPosition(4);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Down);
+    const int afterDown = view.textCursor().position();
+    QVERIFY2(afterDown <= payloadStart || afterDown >= payloadEnd,
+             qPrintable(QStringLiteral("Down caret landed inside folded span: %1").arg(afterDown)));
+  }
+  void sourceViewReplaceAllUndoableSupportsUndoRedoAndFoldRefresh() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(1024, QLatin1Char('C')) + QStringLiteral("==");
+    const QString original = QStringLiteral("# Doc\n\n![pic](data:image/png;base64,") + payload + QStringLiteral(")\n\nEnd\n");
+    const QString extracted = QStringLiteral("# Doc\n\n![pic](images/pic.png)\n\nEnd\n");
+
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(original);
+    view.show();
+    QApplication::processEvents();
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    QVERIFY(!view.document()->isUndoAvailable());
+
+    QTextCursor cursor(view.document());
+    cursor.setPosition(original.size() - 1);
+    view.setTextCursor(cursor);
+
+    view.replaceAllUndoable(extracted);
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), extracted);
+    QCOMPARE(view.base64ImageCount(), 0);
+    QVERIFY(view.document()->isUndoAvailable());
+    QVERIFY(view.textCursor().position() <= extracted.size());
+
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), original);
+    QCOMPARE(view.base64ImageCount(), 1);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    view.redo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), extracted);
+    QCOMPARE(view.base64ImageCount(), 0);
+  }
 };
 QTEST_MAIN(ImeRawRegressions)
 #include "ime_raw_regressions.moc"

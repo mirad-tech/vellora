@@ -156,6 +156,7 @@ class SettingsPage : public QWidget {
 
  signals:
   void preferencesChanged(const app_settings::Preferences& preferences);
+  void clearHistoryRequested();
   void checkForUpdatesRequested();
   // Download the new version, or (once downloaded) restart to install it.
   void updateActionRequested();

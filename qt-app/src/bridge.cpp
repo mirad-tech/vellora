@@ -34,8 +34,6 @@ void vellora_free_bytes(uint8_t* data, size_t len);
 char* vellora_image_stat(const char* documentPath, const char* src);
 char* vellora_image(const char* documentPath, const char* src);
 char* vellora_image_transfer_scan_n(const char* documentPath, const uint8_t* content, size_t contentLen, int embed);
-char* vellora_image_transfer_embed_n(const char* documentPath, const uint8_t* content, size_t contentLen,
-                                     const char* selectedIds);
 char* vellora_image_transfer_extract_n(const char* documentPath, const char* targetDir, const uint8_t* content,
                                        size_t contentLen, const char* selectedIds);
 char* vellora_inspect_link(const char* documentPath, const char* href);
@@ -292,16 +290,9 @@ QJsonObject statImage(const QString& documentPath, const QString& source) {
 QJsonObject resolveImage(const QString& documentPath, const QString& source) {
   return call(vellora_image, documentPath, source);
 }
-QJsonObject scanImageTransfer(const QString& documentPath, const QString& markdown, bool embed) {
+QJsonObject scanImageTransfer(const QString& documentPath, const QString& markdown) {
   const QByteArray raw = utf8(markdown);
-  return consume(vellora_image_transfer_scan_n(utf8(documentPath).constData(), bytes(raw), length(raw),
-                                               embed ? 1 : 0));
-}
-QJsonObject embedImages(const QString& documentPath, const QString& markdown, const QJsonArray& ids) {
-  const QByteArray raw = utf8(markdown);
-  const QByteArray payload = compactJson(ids);
-  return consume(vellora_image_transfer_embed_n(utf8(documentPath).constData(), bytes(raw), length(raw),
-                                                payload.constData()));
+  return consume(vellora_image_transfer_scan_n(utf8(documentPath).constData(), bytes(raw), length(raw), 0));
 }
 QJsonObject extractImages(const QString& documentPath, const QString& targetDir,
                           const QString& markdown, const QJsonArray& ids) {

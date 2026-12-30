@@ -264,6 +264,12 @@ struct ActiveImage {
   alt: String,
 }
 
+struct RawRefDef {
+  dest: String,
+  title: Option<String>,
+  span: Range<usize>,
+}
+
 /// Scans `source` and returns all real Markdown and HTML `<img>` occurrences
 /// along with their exact source byte ranges.
 pub fn scan(source: &str) -> ScanResult {
@@ -271,18 +277,19 @@ pub fn scan(source: &str) -> ScanResult {
   let masked = crate::parse::mask_display_math(&map.body);
   let parser = Parser::new_ext(&masked, crate::parse::options());
 
-  let mut known_defs: HashMap<String, (String, Option<String>)> = HashMap::new();
+  let mut known_defs: HashMap<String, RawRefDef> = HashMap::new();
   for (label, def) in parser.reference_definitions().iter() {
     let key = normalize_ref_label(label);
-    known_defs
-      .entry(key)
-      .or_insert_with(|| (def.dest.to_string(), def.title.as_ref().map(|t| t.to_string())));
+    known_defs.entry(key).or_insert_with(|| RawRefDef {
+      dest: def.dest.to_string(),
+      title: def.title.as_ref().map(|t| t.to_string()),
+      span: def.span.clone(),
+    });
   }
 
   let mut occurrences: Vec<ImageOccurrence> = Vec::new();
   let mut truncated = false;
   let mut link_ref_keys: HashSet<String> = HashSet::new();
-  let mut non_def_ranges: Vec<Range<usize>> = Vec::new();
 
   let mut active_image: Option<ActiveImage> = None;
   // A single Base64 definition can be referenced thousands of times. Bound
@@ -319,14 +326,12 @@ pub fn scan(source: &str) -> ScanResult {
     match event {
       Event::Start(Tag::CodeBlock(_)) => {
         in_code_block += 1;
-        non_def_ranges.push(range);
       }
       Event::End(TagEnd::CodeBlock) => {
         in_code_block = in_code_block.saturating_sub(1);
       }
       Event::Start(Tag::HtmlBlock) => {
         suppressed_html.clear();
-        non_def_ranges.push(range);
       }
       Event::End(TagEnd::HtmlBlock) => {
         suppressed_html.clear();
@@ -343,9 +348,6 @@ pub fn scan(source: &str) -> ScanResult {
         | Tag::List(_),
       ) => {
         suppressed_html.clear();
-        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Table(_))) {
-          non_def_ranges.push(range);
-        }
       }
       Event::End(
         TagEnd::Paragraph
@@ -391,20 +393,34 @@ pub fn scan(source: &str) -> ScanResult {
         };
         scan_html_imgs(slice, range.start, &map, &mut suppressed_html, &mut occurrences, &mut truncated);
       }
-      Event::InlineMath(_) | Event::DisplayMath(_) => {
-        non_def_ranges.push(range);
-      }
       _ => {}
     }
   }
 
   let wanted_refs: HashSet<String> = occurrences.iter().filter_map(|occ| occ.ref_key.clone()).collect();
 
-  let mut definitions = if wanted_refs.is_empty() {
-    HashMap::new()
-  } else {
-    scan_reference_definitions(&map, &non_def_ranges, &known_defs, &wanted_refs, &link_ref_keys)
-  };
+  let mut definitions: HashMap<String, ReferenceDefinition> = HashMap::new();
+  for key in &wanted_refs {
+    let Some(raw_def) = known_defs.get(key) else {
+      continue;
+    };
+    let Some((raw_label, dest_body_range)) =
+      parse_reference_def_dest(&map.body, &raw_def.span, &raw_def.dest)
+    else {
+      continue;
+    };
+    definitions.insert(
+      key.clone(),
+      ReferenceDefinition {
+        key: key.clone(),
+        label: raw_label.to_string(),
+        dest: raw_def.dest.clone(),
+        title: raw_def.title.clone(),
+        dest_range: map.source_range(dest_body_range),
+        shared_with_link: link_ref_keys.contains(key),
+      },
+    );
+  }
 
   for occ in &mut occurrences {
     if occ.syntax == ImageSyntax::Reference {
@@ -419,7 +435,6 @@ pub fn scan(source: &str) -> ScanResult {
     }
   }
 
-  definitions.retain(|key, _| wanted_refs.contains(key));
   if truncated {
     // Unseen uses must keep their original target. Only rewrite selected uses.
     for def in definitions.values_mut() {
@@ -842,163 +857,161 @@ fn decode_single_entity(entity: &str) -> Option<char> {
   }
 }
 
-fn offset_in_ranges(offset: usize, ranges: &[Range<usize>]) -> bool {
-  ranges.iter().any(|r| offset >= r.start && offset < r.end)
-}
-
-fn scan_reference_definitions(
-  map: &SourceMap,
-  non_def_ranges: &[Range<usize>],
-  known_defs: &HashMap<String, (String, Option<String>)>,
-  wanted_refs: &HashSet<String>,
-  link_ref_keys: &HashSet<String>,
-) -> HashMap<String, ReferenceDefinition> {
-  let mut defs: HashMap<String, ReferenceDefinition> = HashMap::new();
-  let bytes = map.body.as_bytes();
-
-  for &line_start in &map.body_lines {
-    if line_start >= bytes.len() || offset_in_ranges(line_start, non_def_ranges) {
+fn unescape_markdown_dest(raw: &str) -> String {
+  let mut out = String::with_capacity(raw.len());
+  let bytes = raw.as_bytes();
+  let mut i = 0usize;
+  while i < bytes.len() {
+    if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_punctuation() {
+      out.push(bytes[i + 1] as char);
+      i += 2;
       continue;
     }
-    let mut i = line_start;
-    // Allow optional blockquote markers (`> `) before link reference definitions.
+    if bytes[i] == b'&' {
+      if let Some(semi_rel) = raw[i + 1..].find(';') {
+        if semi_rel <= 12 {
+          let entity = &raw[i + 1..i + 1 + semi_rel];
+          if let Some(decoded) = decode_single_entity(entity) {
+            out.push(decoded);
+            i = i + 2 + semi_rel;
+            continue;
+          }
+        }
+      }
+    }
+    let ch = raw[i..].chars().next().unwrap();
+    out.push(ch);
+    i += ch.len_utf8();
+  }
+  out
+}
+
+/// Locates the exact destination byte range (in `body` coordinates) inside the
+/// `pulldown-cmark` reference definition `span`, returning `None` if parsing
+/// fails or the parsed destination disagrees with `expected_dest`.
+fn parse_reference_def_dest<'a>(
+  body: &'a str,
+  span: &Range<usize>,
+  expected_dest: &str,
+) -> Option<(&'a str, Range<usize>)> {
+  let slice = body.get(span.clone())?;
+  let bytes = slice.as_bytes();
+  if bytes.first() != Some(&b'[') {
+    return None;
+  }
+
+  // Parse CommonMark link label `[...]` (may span lines; no unescaped `[`).
+  let label_start = 1usize;
+  let mut i = label_start;
+  let mut label_end = None;
+  while i < bytes.len() {
+    match bytes[i] {
+      b'\\' => {
+        if i + 1 < bytes.len() {
+          i += 2;
+        } else {
+          return None;
+        }
+      }
+      b'[' => return None,
+      b']' => {
+        label_end = Some(i);
+        break;
+      }
+      _ => i += 1,
+    }
+  }
+  let label_end = label_end?;
+  if bytes.get(label_end + 1) != Some(&b':') {
+    return None;
+  }
+  let raw_label = &slice[label_start..label_end];
+
+  // Skip spaces/tabs and at most one newline (+ optional blockquote prefixes).
+  let mut k = label_end + 2;
+  while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+    k += 1;
+  }
+  if k < bytes.len() && bytes[k] == b'\n' {
+    k += 1;
     loop {
       let mut spaces = 0usize;
-      while i < bytes.len() && bytes[i] == b' ' && spaces < 3 {
-        i += 1;
+      while k < bytes.len() && bytes[k] == b' ' && spaces < 3 {
+        k += 1;
         spaces += 1;
       }
-      if i < bytes.len() && bytes[i] == b'>' {
-        i += 1;
-        if i < bytes.len() && bytes[i] == b' ' {
-          i += 1;
+      if k < bytes.len() && bytes[k] == b'>' {
+        k += 1;
+        if k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+          k += 1;
         }
         continue;
       }
       break;
     }
-    if i >= bytes.len() || bytes[i] != b'[' {
-      continue;
-    }
-    // Parse CommonMark link label `[...]` (up to 999 chars, no unescaped `[`).
-    let label_start = i + 1;
-    let mut j = label_start;
-    let mut label_end = None;
-    while j < bytes.len() && j - label_start <= 999 {
-      match bytes[j] {
-        b'\\' => j += 2,
-        b'[' => break,
-        b']' => {
-          label_end = Some(j);
-          break;
-        }
-        _ => j += 1,
-      }
-    }
-    let Some(label_end) = label_end else {
-      continue;
-    };
-    if bytes.get(label_end + 1) != Some(&b':') {
-      continue;
-    }
-    let raw_label = &map.body[label_start..label_end];
-    let key = normalize_ref_label(raw_label);
-    if !wanted_refs.contains(&key) || defs.contains_key(&key) {
-      continue;
-    }
-    let Some((expected_dest, expected_title)) = known_defs.get(&key) else {
-      continue;
-    };
-
-    // Skip spaces/tabs and at most one newline (+ optional quote prefixes).
-    let mut k = label_end + 2;
     while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
       k += 1;
     }
-    if k < bytes.len() && bytes[k] == b'\n' {
-      k += 1;
-      loop {
-        let mut spaces = 0usize;
-        while k < bytes.len() && bytes[k] == b' ' && spaces < 3 {
-          k += 1;
-          spaces += 1;
-        }
-        if k < bytes.len() && bytes[k] == b'>' {
-          k += 1;
-          if k < bytes.len() && bytes[k] == b' ' {
-            k += 1;
-          }
-          continue;
-        }
-        break;
-      }
-      while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
-        k += 1;
-      }
-    }
-    if k >= bytes.len() {
-      continue;
-    }
-    let dest_range = if bytes[k] == b'<' {
-      let start = k;
-      k += 1;
-      let mut found = None;
-      while k < bytes.len() {
-        match bytes[k] {
-          b'\\' => k += 2,
-          b'\n' | b'<' => break,
-          b'>' => {
-            found = Some(start..(k + 1));
-            break;
-          }
-          _ => k += 1,
-        }
-      }
-      found
-    } else {
-      let start = k;
-      let mut parens = 0usize;
-      while k < bytes.len() {
-        match bytes[k] {
-          b'\\' if k + 1 < bytes.len() => k += 2,
-          b'(' => {
-            parens += 1;
-            k += 1;
-          }
-          b')' => {
-            if parens == 0 {
-              break;
-            }
-            parens -= 1;
-            k += 1;
-          }
-          b if b <= 0x20 || b == 0x7F => break,
-          _ => k += 1,
-        }
-      }
-      (k > start).then_some(start..k)
-    };
-
-    let Some(dest_range) = dest_range else {
-      continue;
-    };
-    if offset_in_ranges(dest_range.start, non_def_ranges) {
-      continue;
-    }
-    defs.insert(
-      key.clone(),
-      ReferenceDefinition {
-        key: key.clone(),
-        label: raw_label.to_string(),
-        dest: expected_dest.clone(),
-        title: expected_title.clone(),
-        dest_range: map.source_range(dest_range),
-        shared_with_link: link_ref_keys.contains(&key),
-      },
-    );
+  }
+  if k >= bytes.len() {
+    return None;
   }
 
-  defs
+  let (dest_rel_range, raw_dest) = if bytes[k] == b'<' {
+    let start = k;
+    k += 1;
+    let mut end = None;
+    while k < bytes.len() {
+      match bytes[k] {
+        b'\\' => {
+          if k + 1 < bytes.len() {
+            k += 2;
+          } else {
+            return None;
+          }
+        }
+        b'\n' | b'\r' | b'<' => return None,
+        b'>' => {
+          end = Some(k);
+          break;
+        }
+        _ => k += 1,
+      }
+    }
+    let end = end?;
+    (start..(end + 1), &slice[(start + 1)..end])
+  } else {
+    let start = k;
+    let mut parens = 0usize;
+    while k < bytes.len() {
+      match bytes[k] {
+        b'\\' if k + 1 < bytes.len() => k += 2,
+        b'(' => {
+          parens += 1;
+          k += 1;
+        }
+        b')' => {
+          if parens == 0 {
+            break;
+          }
+          parens -= 1;
+          k += 1;
+        }
+        b if b <= 0x20 || b == 0x7F => break,
+        _ => k += 1,
+      }
+    }
+    if k == start || parens != 0 {
+      return None;
+    }
+    (start..k, &slice[start..k])
+  };
+
+  if raw_dest != expected_dest && unescape_markdown_dest(raw_dest) != expected_dest {
+    return None;
+  }
+
+  Some((raw_label, (span.start + dest_rel_range.start)..(span.start + dest_rel_range.end)))
 }
 
 /// Applies targeted replacements `(occurrence_id, new_dest)` to `source`,
@@ -1230,5 +1243,60 @@ mod tests {
   fn encodes_relative_paths_safely_and_keeps_unicode() {
     assert_eq!(encode_relative_path("assets/架构图 1 (final).png"), "assets/架构图%201%20%28final%29.png");
     assert_eq!(encode_relative_path("sub\\pic#1?v=2.jpg"), "sub/pic%231%3Fv=2.jpg");
+  }
+
+  #[test]
+  fn multiline_title_with_fake_refdef_does_not_corrupt_other_definition() {
+    let md = concat!(
+      "[other]: https://example.com \"line 1\n",
+      "[img]: fake.png\n",
+      "line 3\"\n\n",
+      "![pic][img]\n\n",
+      "[img]: data:image/png;base64,AAAA \"real\"\n",
+    );
+    let scanned = scan(md);
+    assert_eq!(scanned.occurrences.len(), 1);
+    assert_eq!(scanned.occurrences[0].syntax, ImageSyntax::Reference);
+    assert_eq!(scanned.occurrences[0].src, "data:image/png;base64,AAAA");
+    let def = &scanned.definitions["img"];
+    assert_eq!(&md[def.dest_range.clone()], "data:image/png;base64,AAAA");
+
+    let updated = apply_replacements(md, &scanned, &[(0, "images/pic.png".into())]).unwrap();
+    let expected = concat!(
+      "[other]: https://example.com \"line 1\n",
+      "[img]: fake.png\n",
+      "line 3\"\n\n",
+      "![pic][img]\n\n",
+      "[img]: images/pic.png \"real\"\n",
+    );
+    assert_eq!(updated, expected);
+  }
+
+  #[test]
+  fn refdef_supports_multiline_label_angle_dest_and_blockquote() {
+    let md = concat!(
+      "![one][multi line] and ![two][quoted]\n\n",
+      "[multi\n",
+      "line]:\n",
+      "  <data:image/png;base64,BBBB> \"t1\"\n\n",
+      "> [quoted]:\n",
+      "> data:image/png;base64,CCCC \"t2\"\n",
+    );
+    let scanned = scan(md);
+    assert_eq!(scanned.occurrences.len(), 2);
+    assert_eq!(&md[scanned.definitions["multi line"].dest_range.clone()], "<data:image/png;base64,BBBB>");
+    assert_eq!(&md[scanned.definitions["quoted"].dest_range.clone()], "data:image/png;base64,CCCC");
+
+    let updated =
+      apply_replacements(md, &scanned, &[(0, "img/one.png".into()), (1, "img/two.png".into())]).unwrap();
+    let expected = concat!(
+      "![one][multi line] and ![two][quoted]\n\n",
+      "[multi\n",
+      "line]:\n",
+      "  img/one.png \"t1\"\n\n",
+      "> [quoted]:\n",
+      "> img/two.png \"t2\"\n",
+    );
+    assert_eq!(updated, expected);
   }
 }

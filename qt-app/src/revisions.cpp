@@ -12,6 +12,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QKeyEvent>
@@ -25,25 +27,30 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollBar>
+#include <QSet>
 #include <QShowEvent>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStringDecoder>
 #include <QStringList>
 #include <QStringView>
 #include <QTemporaryDir>
-#include <QStringDecoder>
 #include <QTextBlock>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextEdit>
 #include <QTextFormat>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWaitCondition>
 #include <QWidget>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QtGlobal>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -63,8 +70,24 @@ constexpr int kTimestampHexLen = 16;
 constexpr int kSeqHexLen = 4;
 constexpr int kRevisionIdLen = kTimestampHexLen + 1 + kSeqHexLen + 1 + kContentHashLen;
 constexpr int kMaxCachedBuckets = 64;
-constexpr int kMaxCachedPaths = 64;
 constexpr int kGlobalPruneWriteInterval = 16;
+constexpr qint64 kAutoSaveCoalesceWindowMs = 60LL * 1000;
+constexpr QLatin1StringView kMetaFileName(".meta");
+constexpr qint64 kMaxMetaFileBytes = 64 * 1024;
+
+// Tiered (GFS-style) retention thresholds relative to newest snapshot timestamp.
+constexpr int kTier0KeepCount = 10;
+constexpr qint64 kMinuteMs = 60LL * 1000;
+constexpr qint64 kFiveMinMs = 5LL * kMinuteMs;
+constexpr qint64 kHourMs = 60LL * kMinuteMs;
+constexpr qint64 kDayMs = 24LL * kHourMs;
+constexpr qint64 kSevenDaysMs = 7LL * kDayMs;
+constexpr qint64 kThirtyDaysMs = 30LL * kDayMs;
+
+// Dialog in-memory LRU cache caps and small-diff fast-path threshold.
+constexpr int kMaxDialogCacheEntries = 16;
+constexpr qsizetype kMaxDialogCacheChars = 16 * 1024 * 1024;
+constexpr qsizetype kSyncDiffFastPathChars = 32 * 1024;
 
 // Hard budgets for bounded line diff and UI rendering to keep latency and peak memory small.
 constexpr qsizetype kMaxDiffInputChars = 2 * 1024 * 1024;
@@ -92,6 +115,8 @@ struct BucketCache {
   qint64 latestBytes = -1;
   qint64 latestSavedAtMs = 0;
   quint16 latestSeq = 0;
+  bool latestIsAutoSave = false;
+  bool metaWritten = false;
   int count = 0;
   qint64 totalBytes = 0;
   quint64 touchOrder = 0;
@@ -99,17 +124,35 @@ struct BucketCache {
 
 struct StoreState {
   QMutex mutex;
+  QWaitCondition bgPruneDone;
+  QThreadPool bgPool;
   QString rootOverride;
   std::optional<Limits> limitsOverride;
   std::function<QString(QWidget*, const QString&)> saveTargetPicker;
   QHash<QString, BucketCache> buckets;
-  QHash<QString, QString> pathToBucket;
   quint64 touchCounter = 0;
   int writesSinceGlobalPrune = 0;
   qint64 bytesSinceGlobalPrune = 0;
+  bool bgPruneRunning = false;
+  bool bgPrunePending = false;
+  std::atomic<quint64> bgPruneGeneration{0};
+  QString pendingPruneRoot;
+  Limits pendingPruneLimits;
+  QString pendingPruneProtectedPath;
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::unique_ptr<QTemporaryDir> testTempRoot;
 #endif
+
+  StoreState() { bgPool.setMaxThreadCount(1); }
+  ~StoreState() {
+    {
+      QMutexLocker lock(&mutex);
+      bgPruneGeneration.fetch_add(1, std::memory_order_release);
+      bgPrunePending = false;
+      while (bgPruneRunning) bgPruneDone.wait(&mutex);
+    }
+    bgPool.waitForDone();
+  }
 };
 
 StoreState& state() {
@@ -174,13 +217,43 @@ bool ensurePrivateDir(const QString& dirPath) {
   return true;
 }
 
+QString canonicalizeLongestExistingPrefix(const QString& normal) {
+  if (normal.isEmpty()) return {};
+  const QString direct = FileTreePanel::canonicalExisting(normal);
+  if (!direct.isEmpty()) return direct;
+  QString prefix = normal;
+  QString rest;
+  while (true) {
+    const qsizetype slash = prefix.lastIndexOf(QLatin1Char('/'));
+    if (slash <= 0) break;
+    if (slash == 2 && prefix.size() >= 3 && prefix.at(1) == QLatin1Char(':')) {
+      rest.prepend(prefix.mid(slash));
+      prefix = prefix.left(3);
+      const QString resolved = FileTreePanel::canonicalExisting(prefix);
+      if (!resolved.isEmpty()) {
+        QString base = resolved;
+        if (base.endsWith(QLatin1Char('/')) && rest.startsWith(QLatin1Char('/'))) base.chop(1);
+        return FileTreePanel::normalizedPath(base + rest);
+      }
+      break;
+    }
+    rest.prepend(prefix.mid(slash));
+    prefix = prefix.left(slash);
+    const QString resolved = FileTreePanel::canonicalExisting(prefix);
+    if (!resolved.isEmpty()) {
+      QString base = resolved;
+      if (base.endsWith(QLatin1Char('/')) && rest.startsWith(QLatin1Char('/'))) base.chop(1);
+      return FileTreePanel::normalizedPath(base + rest);
+    }
+  }
+  return FileTreePanel::expandedPath(normal);
+}
+
 QString normalizedForKey(const QString& path) {
   if (path.trimmed().isEmpty()) return {};
   QString normal = FileTreePanel::normalizedPath(path);
   if (normal.isEmpty()) return {};
-  const QString canonical = FileTreePanel::canonicalExisting(normal);
-  if (!canonical.isEmpty()) normal = canonical;
-  else normal = FileTreePanel::expandedPath(normal);
+  normal = canonicalizeLongestExistingPrefix(normal);
   if (app_settings::isPortable()) {
     const QString stored = app_settings::storePath(normal);
     if (!stored.isEmpty() && QDir::isRelativePath(stored)) {
@@ -194,24 +267,57 @@ QString normalizedForKey(const QString& path) {
 #endif
 }
 
-QString bucketHashForPath(const QString& path, bool useCache) {
-  if (path.trimmed().isEmpty()) return {};
-  const QString cacheKey = (app_settings::isPortable() ? QStringLiteral("P:") : QStringLiteral("N:")) + path;
-  if (useCache) {
-    QMutexLocker lock(&state().mutex);
-    const auto it = state().pathToBucket.constFind(cacheKey);
-    if (it != state().pathToBucket.constEnd()) return it.value();
-  }
-  const QString key = normalizedForKey(path);
+QString normalizedDirKey(const QString& dirPath) {
+  QString key = normalizedForKey(dirPath);
   if (key.isEmpty()) return {};
-  const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
-  const QString hash = QString::fromLatin1(digest.left(kBucketHashLen));
-  if (useCache) {
-    QMutexLocker lock(&state().mutex);
-    if (state().pathToBucket.size() >= kMaxCachedPaths) state().pathToBucket.clear();
-    state().pathToBucket.insert(cacheKey, hash);
+  const bool isWindowsDriveRoot = key.size() == 3 && key.at(1) == QLatin1Char(':') && key.at(2) == QLatin1Char('/');
+  while (key.size() > 1 && key.endsWith(QLatin1Char('/')) && !isWindowsDriveRoot) {
+    key.chop(1);
+    if (key.size() == 3 && key.at(1) == QLatin1Char(':') && key.at(2) == QLatin1Char('/')) break;
   }
-  return hash;
+  return key;
+}
+
+QString bucketHashForNormalizedKey(const QString& normalizedKey) {
+  if (normalizedKey.isEmpty()) return {};
+  const QByteArray digest = QCryptographicHash::hash(normalizedKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+  return QString::fromLatin1(digest.left(kBucketHashLen));
+}
+
+QString joinNormalizedKey(const QString& dirKey, const QString& rel) {
+  if (dirKey.isEmpty() || dirKey == QLatin1String(".")) return rel;
+  if (dirKey.endsWith(QLatin1Char('/'))) return dirKey + rel;
+  return dirKey + QLatin1Char('/') + rel;
+}
+
+bool writeAtomicUtf8(const QString& targetPath, const QByteArray& bytes);
+
+// Index only hashes of parent directories. On a move, recover relative
+// names from the actual files at their new location, never from storage.
+void writeBucketMeta(const QString& bucketDir, const QString& fullKey) {
+  if (bucketDir.isEmpty() || fullKey.isEmpty()) return;
+  QByteArray payload;
+  for (qsizetype pos = fullKey.indexOf('/'); pos >= 0; pos = fullKey.indexOf('/', pos + 1)) {
+    if (pos == 0 || (pos == 2 && fullKey.at(1) == ':')) continue;
+    payload += bucketHashForNormalizedKey(fullKey.left(pos)).toLatin1() + '\n';
+  }
+  const QString metaPath = QDir(bucketDir).filePath(QString(kMetaFileName));
+  if (writeAtomicUtf8(metaPath, payload)) {
+    tightenFilePermissions(metaPath);
+  }
+}
+
+QList<QByteArray> bucketAncestors(const QString& bucketDir) {
+  const QString metaPath = QDir(bucketDir).filePath(QString(kMetaFileName));
+  const QFileInfo info(metaPath);
+  if (!info.isFile() || info.isSymLink() || info.size() <= 0 || info.size() > kMaxMetaFileBytes) {
+    return {};
+  }
+  QFile file(metaPath);
+  if (!file.open(QIODevice::ReadOnly)) return {};
+  const QByteArray raw = file.read(kMaxMetaFileBytes + 1);
+  if (raw.size() > kMaxMetaFileBytes) return {};
+  return raw.split('\n');
 }
 
 bool isLowerHex(QStringView view) {
@@ -322,20 +428,133 @@ void evictCacheIfFullLocked(StoreState& s) {
   }
 }
 
+struct RetentionSlot {
+  int tier = 0;
+  qint64 slot = 0;
+  bool operator==(const RetentionSlot& other) const { return tier == other.tier && slot == other.slot; }
+};
+
+size_t qHash(const RetentionSlot& key, size_t seed = 0) {
+  return qHashMulti(seed, key.tier, key.slot);
+}
+
+RetentionSlot retentionSlotForAge(qint64 savedAtMs, qint64 ageMs) {
+  if (ageMs < kFiveMinMs) return {1, savedAtMs / kMinuteMs};
+  if (ageMs < kHourMs) return {2, savedAtMs / kFiveMinMs};
+  if (ageMs < kDayMs) return {3, savedAtMs / kHourMs};
+  if (ageMs < kThirtyDaysMs) return {4, savedAtMs / kDayMs};
+  return {5, savedAtMs / kSevenDaysMs};
+}
+
 void pruneBucket(const QString& bucketDir, const Limits& limits, const QString& protectedId,
                  QVector<ParsedRevision>& items) {
+  if (items.isEmpty()) return;
   qint64 totalBytes = 0;
   for (const ParsedRevision& item : items) totalBytes += item.byteSize;
-  // `items` is newest-first; remove from the back (oldest first).
-  for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i) {
-    if (static_cast<int>(items.size()) <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) break;
-    if (items.at(i).id == protectedId) continue;
-    const QString filePath = QDir(bucketDir).filePath(items.at(i).fileName);
-    if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
-      totalBytes -= items.at(i).byteSize;
-      items.removeAt(i);
+  const int n = static_cast<int>(items.size());
+  if (n <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) return;
+
+  // `items` is sorted newest-first. Classify each snapshot into GFS-style time
+  // buckets relative to `newestMs`:
+  // - Tier 0: newest 10 snapshots are preserved as fine-grained recovery points.
+  // - Tier 1 (< 5m, index >= 10): 1-minute buckets (slots already covered by Tier 0
+  //   count as redundant so dense saves in the last few minutes thin out before
+  //   evicting older hourly/daily checkpoints).
+  // - Tier 2 (5m..1h): 5-minute buckets, 1 representative each.
+  // - Tier 3 (1h..24h): 1-hour buckets, 1 representative each.
+  // - Tier 4 (24h..30d): 1-day buckets, 1 representative each.
+  // - Tier 5 (> 30d): 7-day buckets, 1 representative each.
+  const qint64 newestMs = items.first().savedAtMs;
+  QSet<RetentionSlot> seenSlots;
+  QHash<RetentionSlot, int> slotCounts;
+  std::vector<RetentionSlot> itemSlot(static_cast<size_t>(n));
+  std::vector<bool> isRepresentative(static_cast<size_t>(n), false);
+
+  for (int i = 0; i < n; ++i) {
+    const qint64 ageMs = qMax<qint64>(0, newestMs - items.at(i).savedAtMs);
+    if (i < kTier0KeepCount) {
+      isRepresentative[static_cast<size_t>(i)] = true;
+      if (ageMs < kFiveMinMs) {
+        const RetentionSlot s{1, items.at(i).savedAtMs / kMinuteMs};
+        itemSlot[static_cast<size_t>(i)] = s;
+        seenSlots.insert(s);
+        slotCounts[s] += 1;
+      } else {
+        itemSlot[static_cast<size_t>(i)] = {0, i};
+      }
+      continue;
+    }
+    const RetentionSlot s = retentionSlotForAge(items.at(i).savedAtMs, ageMs);
+    itemSlot[static_cast<size_t>(i)] = s;
+    slotCounts[s] += 1;
+    if (!seenSlots.contains(s)) {
+      seenSlots.insert(s);
+      isRepresentative[static_cast<size_t>(i)] = true;
     }
   }
+
+  std::vector<bool> removed(static_cast<size_t>(n), false);
+  std::vector<bool> unremovable(static_cast<size_t>(n), false);
+  int liveCount = n;
+
+  // Phase 1: Evict in-bucket redundant snapshots first, thinning the densest
+  // buckets first and breaking ties by oldest snapshot first.
+  while (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile) {
+    int victim = -1;
+    int victimDensity = -1;
+    for (int i = 0; i < n; ++i) {
+      const size_t idx = static_cast<size_t>(i);
+      if (removed[idx] || unremovable[idx] || isRepresentative[idx]) continue;
+      if (items.at(i).id == protectedId) continue;
+      const int density = slotCounts.value(itemSlot[idx], 1);
+      if (victim < 0 || density > victimDensity ||
+          (density == victimDensity &&
+           (items.at(i).savedAtMs < items.at(victim).savedAtMs ||
+            (items.at(i).savedAtMs == items.at(victim).savedAtMs &&
+             (items.at(i).seq < items.at(victim).seq ||
+              (items.at(i).seq == items.at(victim).seq && i > victim)))))) {
+        victim = i;
+        victimDensity = density;
+      }
+    }
+    if (victim < 0) break;
+    const QString filePath = QDir(bucketDir).filePath(items.at(victim).fileName);
+    if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
+      const size_t idx = static_cast<size_t>(victim);
+      removed[idx] = true;
+      --liveCount;
+      totalBytes -= items.at(victim).byteSize;
+      slotCounts[itemSlot[idx]] = qMax(0, slotCounts.value(itemSlot[idx]) - 1);
+    } else {
+      unremovable[static_cast<size_t>(victim)] = true;
+    }
+  }
+
+  // Phase 2: Only if still over quota after removing all in-bucket redundancy,
+  // evict the oldest representative snapshots while always keeping `protectedId`.
+  if (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile) {
+    for (int i = n - 1; i >= 0; --i) {
+      if (liveCount <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) break;
+      const size_t idx = static_cast<size_t>(i);
+      if (removed[idx] || unremovable[idx]) continue;
+      if (items.at(i).id == protectedId) continue;
+      const QString filePath = QDir(bucketDir).filePath(items.at(i).fileName);
+      if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
+        removed[idx] = true;
+        --liveCount;
+        totalBytes -= items.at(i).byteSize;
+      } else {
+        unremovable[idx] = true;
+      }
+    }
+  }
+
+  QVector<ParsedRevision> kept;
+  kept.reserve(liveCount);
+  for (int i = 0; i < n; ++i) {
+    if (!removed[static_cast<size_t>(i)]) kept.push_back(std::move(items[i]));
+  }
+  items = std::move(kept);
 }
 
 struct GlobalItem {
@@ -346,14 +565,30 @@ struct GlobalItem {
   qint64 byteSize = 0;
 };
 
-void pruneGlobalLocked(StoreState& s, const QString& rootDir, const Limits& limits,
-                       const QString& protectedFilePath) {
+void removeMetaAndEmptyBucketDir(const QString& rootDir, const QString& bucket) {
+  const QString bucketDir = QDir(rootDir).filePath(bucket);
+  QDir dir(bucketDir);
+  if (!dir.exists()) return;
+  if (!dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks).isEmpty()) return;
+  const QString metaPath = dir.filePath(QString(kMetaFileName));
+  if (QFileInfo::exists(metaPath)) QFile::remove(metaPath);
+  QDir(rootDir).rmdir(bucket);
+}
+
+// Runs off-thread without holding `state().mutex`, aborting promptly if
+// `isCancelled()` flips (e.g. clearAll / test root override / shutdown).
+QHash<QString, bool> pruneGlobalOffThread(const QString& rootDir, const Limits& limits,
+                                          const QString& protectedFilePath,
+                                          const std::function<bool()>& isCancelled) {
+  QHash<QString, bool> touchedBuckets;
   QDir root(rootDir);
-  if (!root.exists()) return;
+  if (!root.exists() || QFileInfo(rootDir).isSymLink() || QFileInfo(rootDir).isJunction() || isCancelled())
+    return touchedBuckets;
   QVector<GlobalItem> all;
   qint64 grandTotal = 0;
   const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
   for (const QFileInfo& sub : subdirs) {
+    if (isCancelled()) return touchedBuckets;
     const QString bucket = sub.fileName();
     if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
     const QDir dir(sub.absoluteFilePath());
@@ -371,16 +606,15 @@ void pruneGlobalLocked(StoreState& s, const QString& rootDir, const Limits& limi
       all.push_back(std::move(item));
     }
   }
-  if (grandTotal <= limits.maxTotalBytes) return;
+  if (grandTotal <= limits.maxTotalBytes || isCancelled()) return touchedBuckets;
   // Oldest first.
   std::sort(all.begin(), all.end(), [](const GlobalItem& a, const GlobalItem& b) {
     if (a.savedAtMs != b.savedAtMs) return a.savedAtMs < b.savedAtMs;
     if (a.seq != b.seq) return a.seq < b.seq;
     return a.filePath < b.filePath;
   });
-  QHash<QString, bool> touchedBuckets;
   for (const GlobalItem& item : all) {
-    if (grandTotal <= limits.maxTotalBytes) break;
+    if (grandTotal <= limits.maxTotalBytes || isCancelled()) break;
     if (!protectedFilePath.isEmpty() && FileTreePanel::samePath(item.filePath, protectedFilePath)) continue;
     if (QFile::remove(item.filePath) || !QFileInfo::exists(item.filePath)) {
       grandTotal -= item.byteSize;
@@ -388,13 +622,149 @@ void pruneGlobalLocked(StoreState& s, const QString& rootDir, const Limits& limi
     }
   }
   for (auto it = touchedBuckets.cbegin(); it != touchedBuckets.cend(); ++it) {
-    const QString bucketDir = root.filePath(it.key());
-    s.buckets.remove(it.key());
-    QDir dir(bucketDir);
-    if (dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files).isEmpty()) {
-      root.rmdir(it.key());
-    }
+    if (isCancelled()) break;
+    removeMetaAndEmptyBucketDir(rootDir, it.key());
   }
+  return touchedBuckets;
+}
+
+void scheduleGlobalPruneLocked(StoreState& s, const QString& rootDir, const Limits& limits,
+                               const QString& protectedFilePath) {
+  s.pendingPruneRoot = rootDir;
+  s.pendingPruneLimits = limits;
+  s.pendingPruneProtectedPath = protectedFilePath;
+  s.bgPrunePending = true;
+  if (s.bgPruneRunning) return;
+  s.bgPruneRunning = true;
+  s.bgPool.start([] {
+    StoreState& st = state();
+    for (;;) {
+      QString rootDir;
+      Limits limits;
+      QString protectedPath;
+      quint64 gen = 0;
+      {
+        QMutexLocker lock(&st.mutex);
+        if (!st.bgPrunePending) {
+          st.bgPruneRunning = false;
+          st.bgPruneDone.wakeAll();
+          return;
+        }
+        st.bgPrunePending = false;
+        rootDir = st.pendingPruneRoot;
+        limits = st.pendingPruneLimits;
+        protectedPath = st.pendingPruneProtectedPath;
+        gen = st.bgPruneGeneration.load(std::memory_order_acquire);
+      }
+      const QHash<QString, bool> touched = pruneGlobalOffThread(
+          rootDir, limits, protectedPath,
+          [&st, gen] { return st.bgPruneGeneration.load(std::memory_order_acquire) != gen; });
+      if (!touched.isEmpty()) {
+        QMutexLocker lock(&st.mutex);
+        if (st.bgPruneGeneration.load(std::memory_order_acquire) == gen) {
+          for (auto it = touched.cbegin(); it != touched.cend(); ++it) {
+            st.buckets.remove(it.key());
+          }
+        }
+      }
+    }
+  });
+}
+
+void waitBackgroundTasksLocked(StoreState& s) {
+  while (s.bgPruneRunning || s.bgPrunePending) {
+    s.bgPruneDone.wait(&s.mutex);
+  }
+}
+
+void cancelAndFlushBackgroundTasks() {
+  StoreState& s = state();
+  QMutexLocker lock(&s.mutex);
+  s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
+  s.bgPrunePending = false;
+  while (s.bgPruneRunning) {
+    s.bgPruneDone.wait(&s.mutex);
+  }
+}
+
+bool clearBucketDir(const QString& rootDir, const QString& bucket) {
+  if (!safeBucket(rootDir, bucket)) return false;
+  const QString bucketDir = QDir(rootDir).filePath(bucket);
+  QDir dir(bucketDir);
+  if (!dir.exists()) return true;
+  bool ok = true;
+  const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
+  for (const QFileInfo& fi : files) {
+    if (!parseRevisionFile(fi)) continue;
+    if (!QFile::remove(fi.absoluteFilePath())) ok = false;
+  }
+  const QString metaPath = dir.filePath(QString(kMetaFileName));
+  if (QFileInfo::exists(metaPath)) {
+    QFile::remove(metaPath);
+  }
+  QDir(rootDir).rmdir(bucket);
+  return ok;
+}
+
+bool moveOrCopyFile(const QString& fromPath, const QString& toPath) {
+  if (QFile::rename(fromPath, toPath)) return true;
+  if (!QFile::copy(fromPath, toPath)) return false;
+  tightenFilePermissions(toPath);
+  QFile::remove(fromPath);
+  return true;
+}
+
+bool rekeyBucketLocked(StoreState& s, const QString& rootDir, const Limits& limits, const QString& oldBucket,
+                       const QString& newBucket, const QString& newFullKey) {
+  if (oldBucket.isEmpty() || newBucket.isEmpty()) return false;
+  if (!safeBucket(rootDir, oldBucket) || !safeBucket(rootDir, newBucket)) return false;
+
+  const QString oldDirPath = QDir(rootDir).filePath(oldBucket);
+  const QString newDirPath = QDir(rootDir).filePath(newBucket);
+  QDir oldDir(oldDirPath);
+  if (!oldDir.exists()) {
+    s.buckets.remove(oldBucket);
+    return true;
+  }
+
+  if (oldBucket == newBucket) {
+    if (!newFullKey.isEmpty()) writeBucketMeta(newDirPath, newFullKey);
+    s.buckets.remove(oldBucket);
+    return true;
+  }
+
+  const QVector<ParsedRevision> oldItems = scanBucketDir(oldDirPath);
+  if (oldItems.isEmpty()) {
+    removeMetaAndEmptyBucketDir(rootDir, oldBucket);
+    s.buckets.remove(oldBucket);
+    return true;
+  }
+
+  bool ok = true;
+  if (!QDir(newDirPath).exists() && QDir(rootDir).rename(oldBucket, newBucket)) {
+    if (!newFullKey.isEmpty()) writeBucketMeta(newDirPath, newFullKey);
+  } else {
+    if (!ensurePrivateDir(rootDir) || !ensurePrivateDir(newDirPath)) return false;
+    for (const ParsedRevision& rev : oldItems) {
+      const QString src = oldDir.filePath(rev.fileName);
+      const QString dst = QDir(newDirPath).filePath(rev.fileName);
+      if (QFileInfo::exists(dst)) {
+        if (!QFile::remove(src)) ok = false;
+      } else if (!moveOrCopyFile(src, dst)) {
+        ok = false;
+      }
+    }
+    removeMetaAndEmptyBucketDir(rootDir, oldBucket);
+    QVector<ParsedRevision> merged = scanBucketDir(newDirPath);
+    if (!merged.isEmpty()) {
+      pruneBucket(newDirPath, limits, merged.first().id, merged);
+    }
+    if (!newFullKey.isEmpty()) writeBucketMeta(newDirPath, newFullKey);
+  }
+
+  s.buckets.remove(oldBucket);
+  s.buckets.remove(newBucket);
+  return ok;
 }
 
 bool writeAtomicUtf8(const QString& targetPath, const QByteArray& bytes) {
@@ -974,8 +1344,17 @@ void centerOnParent(QDialog* dialog, QWidget* parent) {
 
 class DiffDialog final : public QDialog {
  public:
-  DiffDialog(QWidget* parent, const QString& before, const QString& after)
-      : QDialog(parent), diff_(computeDiff(before, after)) {
+  DiffDialog(QWidget* parent, const QString& before, const QString& after) : QDialog(parent) {
+    const bool useAsync = (before.size() + after.size()) > kSyncDiffFastPathChars;
+    QFuture<DiffResult> pendingFuture;
+    if (useAsync) {
+      // Launch background diff immediately so it runs in parallel with UI construction.
+      pendingFuture = QtConcurrent::run([before, after] { return computeDiff(before, after); });
+    } else {
+      diff_ = computeDiff(before, after);
+      diffLoaded_ = true;
+    }
+
     setObjectName(QStringLiteral("revisionDiffDialog"));
     setWindowTitle(ui::tr("版本差异"));
     setModal(true);
@@ -992,7 +1371,7 @@ class DiffDialog final : public QDialog {
     legendBefore_->setFont(theme::uiFont(12, QFont::Medium));
     legendAfter_ = new QLabel(ui::tr("+ 本地草稿"), this);
     legendAfter_->setFont(theme::uiFont(12, QFont::Medium));
-    statsLabel_ = new QLabel(conflictSummaryText(diff_), this);
+    statsLabel_ = new QLabel(diffLoaded_ ? conflictSummaryText(diff_) : ui::tr("正在计算差异…"), this);
     statsLabel_->setObjectName(QStringLiteral("diffStatsLabel"));
     statsLabel_->setProperty("muted", true);
     statsLabel_->setFont(theme::uiFont(12, QFont::Medium));
@@ -1014,6 +1393,7 @@ class DiffDialog final : public QDialog {
     diffView_->setObjectName(QStringLiteral("diffView"));
     diffView_->setProperty("diffView", true);
     diffView_->setReadOnly(true);
+    if (!diffLoaded_) diffView_->setPlaceholderText(ui::tr("正在计算差异…"));
     root->addWidget(diffView_, 1);
 
     auto* footer = new QHBoxLayout;
@@ -1024,29 +1404,45 @@ class DiffDialog final : public QDialog {
     footer->addWidget(closeButton);
     root->addLayout(footer);
 
-    applyTheme(true);
+    applyTheme(diffLoaded_);
     theme::onColorSchemeChanged(this, [this] { applyTheme(false); });
     centerOnParent(this, parent);
+
+    if (useAsync) {
+      // Child QFutureWatcher auto-disconnects if the dialog is destroyed before completion.
+      auto* watcher = new QFutureWatcher<DiffResult>(this);
+      connect(watcher, &QFutureWatcher<DiffResult>::finished, this, [this, watcher] {
+        QFuture<DiffResult> future = watcher->future();
+        DiffResult computed = (future.isValid() && future.resultCount() > 0) ? future.takeResult() : DiffResult{};
+        watcher->deleteLater();
+        diff_ = std::move(computed);
+        diffLoaded_ = true;
+        statsLabel_->setText(conflictSummaryText(diff_));
+        renderDiff(true);
+        if (isVisible() && initialScrollPending_) {
+          initialScrollPending_ = false;
+          QTimer::singleShot(0, this, [this] {
+            if (diffLoaded_) scrollDiffToFirstChange(diffView_, diff_);
+          });
+        }
+      });
+      watcher->setFuture(pendingFuture);
+    }
   }
 
  protected:
   void showEvent(QShowEvent* event) override {
     QDialog::showEvent(event);
-    if (initialScrollPending_) {
+    if (initialScrollPending_ && diffLoaded_) {
       initialScrollPending_ = false;
-      QTimer::singleShot(0, this, [this] { scrollDiffToFirstChange(diffView_, diff_); });
+      QTimer::singleShot(0, this, [this] {
+        if (diffLoaded_) scrollDiffToFirstChange(diffView_, diff_);
+      });
     }
   }
 
  private:
-  void applyTheme(bool initial = false) {
-    setStyleSheet(sharedDialogCss());
-    legendBefore_->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
-            .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg())));
-    legendAfter_->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
-            .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg())));
+  void renderDiff(bool initial) {
     const int savedScroll = diffView_->verticalScrollBar() ? diffView_->verticalScrollBar()->value() : 0;
     const bool lineClipped = applyDiffToEditor(diffView_, diff_, initial);
     if (!initial && diffView_->verticalScrollBar()) {
@@ -1066,7 +1462,23 @@ class DiffDialog final : public QDialog {
     }
   }
 
+  void applyTheme(bool initial = false) {
+    setStyleSheet(sharedDialogCss());
+    legendBefore_->setStyleSheet(
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
+            .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg())));
+    legendAfter_->setStyleSheet(
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
+            .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg())));
+    if (diffLoaded_) {
+      renderDiff(initial);
+    } else {
+      diffView_->setFont(theme::monoFont(13));
+    }
+  }
+
   DiffResult diff_;
+  bool diffLoaded_ = false;
   bool initialScrollPending_ = true;
   QLabel* legendBefore_ = nullptr;
   QLabel* legendAfter_ = nullptr;
@@ -1082,6 +1494,21 @@ class HistoryDialog final : public QDialog {
   HistoryDialog(QWidget* parent, const QString& path, const QString& current)
       : QDialog(parent), path_(path), current_(current), currentBytes_(current.toUtf8().size()),
         currentLines_(countLinesFast(current)) {
+    // Start listing & preloading the newest snapshot off-thread immediately so
+    // disk I/O and diff computation overlap with widget/theme construction.
+    QFuture<InitialLoadResult> initialFuture = QtConcurrent::run([path = path_, current = current_] {
+      InitialLoadResult res;
+      res.entries = list(path);
+      if (!res.entries.isEmpty()) {
+        res.firstId = res.entries.first().id;
+        res.firstBody = read(path, res.firstId);
+        if (res.firstBody) {
+          res.firstDiff = computeDiff(*res.firstBody, current);
+        }
+      }
+      return res;
+    });
+
     setObjectName(QStringLiteral("revisionHistoryDialog"));
     setWindowTitle(ui::tr("历史版本"));
     setModal(true);
@@ -1220,7 +1647,7 @@ class HistoryDialog final : public QDialog {
     // Apply theme before loading entries so diff rendering happens once.
     setViewMode(0);
     applyTheme();
-    reloadEntries();
+    startInitialLoad(std::move(initialFuture));
     theme::onColorSchemeChanged(this, [this] { applyTheme(); });
     centerOnParent(this, parent);
   }
@@ -1230,7 +1657,7 @@ class HistoryDialog final : public QDialog {
  protected:
   void showEvent(QShowEvent* event) override {
     QDialog::showEvent(event);
-    if (initialScrollPending_) {
+    if (initialScrollPending_ && hasValidDiff_ && diffRendered_) {
       initialScrollPending_ = false;
       QTimer::singleShot(0, this, [this] {
         if (stack_->currentIndex() == 0 && hasValidDiff_ && diffRendered_) {
@@ -1300,6 +1727,67 @@ class HistoryDialog final : public QDialog {
     }
   }
 
+  struct CachedRevision {
+    QString content;
+    DiffResult diff;
+    qsizetype approxChars = 0;
+    quint64 touchOrder = 0;
+  };
+
+  struct InitialLoadResult {
+    QVector<Entry> entries;
+    QString firstId;
+    std::optional<QString> firstBody;
+    DiffResult firstDiff;
+  };
+
+  struct RevisionLoadResult {
+    quint64 requestId = 0;
+    QString id;
+    std::optional<QString> body;
+    DiffResult diff;
+  };
+
+  static qsizetype estimateCacheChars(const QString& content, const DiffResult& diff) {
+    qsizetype total = content.size();
+    for (const DiffLine& line : diff.lines) total += line.text.size();
+    return total;
+  }
+
+  CachedRevision* findCache(const QString& id) {
+    auto it = revisionCache_.find(id);
+    if (it == revisionCache_.end()) return nullptr;
+    it.value().touchOrder = ++cacheTouchCounter_;
+    return &it.value();
+  }
+
+  void putCache(const QString& id, const QString& content, const DiffResult& diff) {
+    if (id.isEmpty()) return;
+    const qsizetype chars = estimateCacheChars(content, diff);
+    if (chars > kMaxDialogCacheChars) return;
+    if (auto existing = revisionCache_.find(id); existing != revisionCache_.end()) {
+      cachedChars_ = qMax<qsizetype>(0, cachedChars_ - existing.value().approxChars);
+      revisionCache_.erase(existing);
+    }
+    while (!revisionCache_.isEmpty() &&
+           (revisionCache_.size() >= kMaxDialogCacheEntries || cachedChars_ + chars > kMaxDialogCacheChars)) {
+      auto oldest = revisionCache_.begin();
+      for (auto it = revisionCache_.begin(); it != revisionCache_.end(); ++it) {
+        if (it.value().touchOrder < oldest.value().touchOrder) oldest = it;
+      }
+      if (oldest == revisionCache_.end()) break;
+      cachedChars_ = qMax<qsizetype>(0, cachedChars_ - oldest.value().approxChars);
+      revisionCache_.erase(oldest);
+    }
+    CachedRevision entry;
+    entry.content = content;
+    entry.diff = diff;
+    entry.approxChars = chars;
+    entry.touchOrder = ++cacheTouchCounter_;
+    cachedChars_ += chars;
+    revisionCache_.insert(id, std::move(entry));
+  }
+
   void ensureDiffRendered() {
     if (diffRendered_ || !hasValidDiff_) return;
     diffLineClipped_ = applyDiffToEditor(diffView_, currentDiff_, true);
@@ -1307,15 +1795,24 @@ class HistoryDialog final : public QDialog {
       diffView_->setPlaceholderText(ui::tr("（空文件）"));
     }
     diffRendered_ = true;
-    QTimer::singleShot(0, this, [this] {
-      if (stack_->currentIndex() == 0 && hasValidDiff_ && diffRendered_) {
-        scrollDiffToFirstChange(diffView_, currentDiff_);
-      }
-    });
+    if (isVisible()) {
+      initialScrollPending_ = false;
+      QTimer::singleShot(0, this, [this] {
+        if (stack_->currentIndex() == 0 && hasValidDiff_ && diffRendered_) {
+          scrollDiffToFirstChange(diffView_, currentDiff_);
+        }
+      });
+    }
   }
 
   void ensurePreviewRendered() {
     if (previewLoaded_) return;
+    if (loadingEntries_ || loadingRevision_) {
+      previewView_->clear();
+      previewView_->setPlaceholderText(ui::tr("正在加载历史版本…"));
+      previewClipped_ = false;
+      return;
+    }
     if (selectedEntry_) {
       if (!selectedContent_) {
         previewView_->clear();
@@ -1344,20 +1841,7 @@ class HistoryDialog final : public QDialog {
     updateBanner();
   }
 
-  void reloadEntries() {
-    entries_ = list(path_);
-    selectedContent_.reset();
-    selectedEntry_.reset();
-    currentDiff_ = {};
-    hasValidDiff_ = false;
-    diffRendered_ = false;
-    diffLineClipped_ = false;
-    previewLoaded_ = false;
-    previewClipped_ = false;
-    statusFeedback_->clear();
-
-    const int defaultRow = entries_.isEmpty() ? 0 : 1;
-
+  void populateListWidget(int defaultRow) {
     listWidget_->blockSignals(true);
     listWidget_->clear();
 
@@ -1381,11 +1865,93 @@ class HistoryDialog final : public QDialog {
       countLabel_->setText(ui::tr("共 %n 个历史版本", static_cast<int>(entries_.size())));
     }
     clearButton_->setEnabled(!entries_.isEmpty());
+  }
 
-    selectRow(defaultRow);
+  void startInitialLoad(QFuture<InitialLoadResult> future) {
+    const quint64 reqId = ++requestId_;
+    loadingEntries_ = true;
+    loadingRevision_ = false;
+    entries_.clear();
+    revisionCache_.clear();
+    cachedChars_ = 0;
+    selectedContent_.reset();
+    selectedEntry_.reset();
+    currentDiff_ = {};
+    hasValidDiff_ = false;
+    diffRendered_ = false;
+    diffLineClipped_ = false;
+    previewLoaded_ = false;
+    previewClipped_ = false;
+    statusFeedback_->clear();
+
+    listWidget_->blockSignals(true);
+    listWidget_->clear();
+    listWidget_->blockSignals(false);
+    countLabel_->setText(ui::tr("正在加载…"));
+    detailTitle_->setText(ui::tr("正在加载…"));
+    statsLabel_->clear();
+    diffView_->clear();
+    diffView_->setExtraSelections({});
+    diffView_->setPlaceholderText(ui::tr("正在加载历史版本…"));
+    previewView_->clear();
+    previewView_->setPlaceholderText(ui::tr("正在加载历史版本…"));
+    clearButton_->setEnabled(false);
+    restoreButton_->setEnabled(false);
+    saveAsButton_->setEnabled(false);
+    updateBanner();
+
+    auto* watcher = new QFutureWatcher<InitialLoadResult>(this);
+    connect(watcher, &QFutureWatcher<InitialLoadResult>::finished, this, [this, watcher, reqId] {
+      QFuture<InitialLoadResult> f = watcher->future();
+      InitialLoadResult res = (f.isValid() && f.resultCount() > 0) ? f.takeResult() : InitialLoadResult{};
+      watcher->deleteLater();
+      if (reqId != requestId_) return;
+      loadingEntries_ = false;
+      entries_ = std::move(res.entries);
+      if (!res.firstId.isEmpty() && res.firstBody.has_value()) {
+        putCache(res.firstId, *res.firstBody, res.firstDiff);
+      }
+      const int defaultRow = entries_.isEmpty() ? 0 : 1;
+      populateListWidget(defaultRow);
+      if (defaultRow == 1 && !res.firstBody.has_value()) {
+        // First snapshot disappeared or was unreadable; surface error immediately without re-reading.
+        ++requestId_;
+        selectedEntry_ = entries_.first();
+        detailTitle_->setText(ui::tr("历史版本（%1）").arg(formatTimestamp(selectedEntry_->savedAtMs)));
+        statsLabel_->setText(ui::tr("无法读取"));
+        diffView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        updateBanner();
+        restoreButton_->setEnabled(false);
+        saveAsButton_->setEnabled(false);
+        return;
+      }
+      selectRow(defaultRow);
+    });
+    watcher->setFuture(future);
+  }
+
+  void applyLoadedRevision(QString body, DiffResult diff) {
+    loadingRevision_ = false;
+    selectedContent_ = std::move(body);
+    currentDiff_ = std::move(diff);
+    hasValidDiff_ = true;
+    statsLabel_->setText(diffSummaryText(currentDiff_));
+    // Populate only the currently visible tab; the other populates lazily on click.
+    if (stack_->currentIndex() == 0) {
+      ensureDiffRendered();
+    } else {
+      ensurePreviewRendered();
+    }
+    updateBanner();
+    restoreButton_->setEnabled(true);
+    saveAsButton_->setEnabled(true);
   }
 
   void selectRow(int row) {
+    const quint64 reqId = ++requestId_;
+    loadingEntries_ = false;
+    loadingRevision_ = false;
     statusFeedback_->clear();
     selectedContent_.reset();
     selectedEntry_.reset();
@@ -1419,33 +1985,53 @@ class HistoryDialog final : public QDialog {
     selectedEntry_ = entry;
     detailTitle_->setText(ui::tr("历史版本（%1）").arg(formatTimestamp(entry.savedAtMs)));
 
-    // On-demand read: only the currently selected snapshot body is loaded.
-    auto body = read(path_, entry.id);
-    if (!body) {
-      statsLabel_->setText(ui::tr("无法读取"));
-      diffView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
-      previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
-      updateBanner();
-      restoreButton_->setEnabled(false);
-      saveAsButton_->setEnabled(false);
+    if (auto* cached = findCache(entry.id)) {
+      applyLoadedRevision(cached->content, cached->diff);
       return;
     }
 
-    selectedContent_ = std::move(*body);
-    currentDiff_ = computeDiff(*selectedContent_, current_);
-    hasValidDiff_ = true;
-
-    statsLabel_->setText(diffSummaryText(currentDiff_));
-    // Populate only the currently visible tab; the other populates lazily on click.
-    if (stack_->currentIndex() == 0) {
-      ensureDiffRendered();
-    } else {
-      ensurePreviewRendered();
-    }
+    // Async on-demand read + diff off the UI thread; keep list & close responsive.
+    loadingRevision_ = true;
+    statsLabel_->setText(ui::tr("正在加载…"));
+    diffView_->setPlaceholderText(ui::tr("正在加载历史版本…"));
+    previewView_->setPlaceholderText(ui::tr("正在加载历史版本…"));
     updateBanner();
+    restoreButton_->setEnabled(false);
+    saveAsButton_->setEnabled(false);
 
-    restoreButton_->setEnabled(true);
-    saveAsButton_->setEnabled(true);
+    const QString path = path_;
+    const QString id = entry.id;
+    const QString current = current_;
+    auto* watcher = new QFutureWatcher<RevisionLoadResult>(this);
+    connect(watcher, &QFutureWatcher<RevisionLoadResult>::finished, this, [this, watcher] {
+      QFuture<RevisionLoadResult> future = watcher->future();
+      RevisionLoadResult res =
+          (future.isValid() && future.resultCount() > 0) ? future.takeResult() : RevisionLoadResult{};
+      watcher->deleteLater();
+      if (res.requestId != requestId_) return;
+      loadingRevision_ = false;
+      if (!res.body) {
+        statsLabel_->setText(ui::tr("无法读取"));
+        diffView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        updateBanner();
+        restoreButton_->setEnabled(false);
+        saveAsButton_->setEnabled(false);
+        return;
+      }
+      putCache(res.id, *res.body, res.diff);
+      applyLoadedRevision(std::move(*res.body), std::move(res.diff));
+    });
+    watcher->setFuture(QtConcurrent::run([reqId, path, id, current] {
+      RevisionLoadResult res;
+      res.requestId = reqId;
+      res.id = id;
+      res.body = read(path, id);
+      if (res.body) {
+        res.diff = computeDiff(*res.body, current);
+      }
+      return res;
+    }));
   }
 
   void confirmAndRestore() {
@@ -1481,7 +2067,7 @@ class HistoryDialog final : public QDialog {
     }
     if (target.isEmpty()) return;
 
-    const QString targetAbs = QFileInfo(target).absoluteFilePath();
+    const QString targetAbs = QFileInfo(path_).absoluteDir().absoluteFilePath(target);
     if (!path_.isEmpty() && isSameTargetFile(targetAbs, path_)) {
       ModalDialog::ask(this, ui::tr("无法覆盖原文件"),
                        ui::tr("另存历史版本必须选择新文件，不能覆盖当前原始文件。"),
@@ -1511,8 +2097,18 @@ class HistoryDialog final : public QDialog {
                          ui::tr("确认清理"), ui::tr("取消"), true) != 2) {
       return;
     }
-    clear(path_);
-    reloadEntries();
+    if (!clear(path_)) {
+      statusFeedback_->setText(ui::tr("部分历史版本无法清除，请检查文件权限。"));
+      return;
+    }
+    ++requestId_;
+    loadingEntries_ = false;
+    loadingRevision_ = false;
+    entries_.clear();
+    revisionCache_.clear();
+    cachedChars_ = 0;
+    populateListWidget(0);
+    selectRow(0);
   }
 
   QString path_;
@@ -1520,6 +2116,12 @@ class HistoryDialog final : public QDialog {
   qint64 currentBytes_ = 0;
   int currentLines_ = 0;
   QVector<Entry> entries_;
+  QHash<QString, CachedRevision> revisionCache_;
+  qsizetype cachedChars_ = 0;
+  quint64 cacheTouchCounter_ = 0;
+  quint64 requestId_ = 0;
+  bool loadingEntries_ = false;
+  bool loadingRevision_ = false;
   std::optional<Entry> selectedEntry_;
   std::optional<QString> selectedContent_;
   DiffResult currentDiff_;
@@ -1557,8 +2159,9 @@ QString storageRoot() {
   return effectiveRootLocked(state());
 }
 
-bool record(const QString& path, const QString& markdown) {
-  const QString bucket = bucketHashForPath(path, true);
+bool record(const QString& path, const QString& markdown, SaveKind kind) {
+  const QString normalizedKey = normalizedForKey(path);
+  const QString bucket = bucketHashForNormalizedKey(normalizedKey);
   if (bucket.isEmpty()) return false;
 
   QMutexLocker lock(&state().mutex);
@@ -1584,6 +2187,11 @@ bool record(const QString& path, const QString& markdown) {
       const QString latestPath = QDir(bucketDir).filePath(cached.value().latestId + QLatin1String(".rev"));
       if (QFileInfo::exists(latestPath)) {
         if (cached.value().latestHash == contentHash && cached.value().latestBytes == bytes.size()) {
+          if (!cached.value().metaWritten && !normalizedKey.isEmpty()) {
+            const QString metaPath = QDir(bucketDir).filePath(QString(kMetaFileName));
+            if (!QFileInfo::exists(metaPath)) writeBucketMeta(bucketDir, normalizedKey);
+            cached.value().metaWritten = true;
+          }
           return true;
         }
       } else {
@@ -1599,7 +2207,12 @@ bool record(const QString& path, const QString& markdown) {
     scanned = scanBucketDir(bucketDir);
     evictCacheIfFullLocked(s);
     BucketCache bc = cacheFromItems(scanned, ++s.touchCounter);
+    bc.metaWritten = QFileInfo::exists(QDir(bucketDir).filePath(QString(kMetaFileName)));
     if (!bc.latestId.isEmpty() && bc.latestHash == contentHash && bc.latestBytes == bytes.size()) {
+      if (!bc.metaWritten && !normalizedKey.isEmpty()) {
+        writeBucketMeta(bucketDir, normalizedKey);
+        bc.metaWritten = true;
+      }
       s.buckets.insert(bucket, std::move(bc));
       return true;
     }
@@ -1610,9 +2223,16 @@ bool record(const QString& path, const QString& markdown) {
 
   qint64 savedAtMs = QDateTime::currentMSecsSinceEpoch();
   if (savedAtMs < 0) savedAtMs = 0;
+  const QString prevLatestId = cached.value().latestId;
+  const qint64 prevLatestSavedAtMs = cached.value().latestSavedAtMs;
+  // Anchor the interval to an actual recovery point. Sliding the timestamp
+  // on every keystroke would collapse an entire editing session into one save.
+  if (kind == SaveKind::AutoSave && cached.value().latestIsAutoSave && savedAtMs >= prevLatestSavedAtMs &&
+      savedAtMs - prevLatestSavedAtMs < kAutoSaveCoalesceWindowMs) return true;
+
   quint16 seq = 0;
-  if (!cached.value().latestId.isEmpty() && savedAtMs <= cached.value().latestSavedAtMs) {
-    savedAtMs = cached.value().latestSavedAtMs;
+  if (!prevLatestId.isEmpty() && savedAtMs <= prevLatestSavedAtMs) {
+    savedAtMs = prevLatestSavedAtMs;
     if (cached.value().latestSeq < 0xFFFFu) {
       seq = static_cast<quint16>(cached.value().latestSeq + 1u);
     } else {
@@ -1627,39 +2247,54 @@ bool record(const QString& path, const QString& markdown) {
   tightenFilePermissions(filePath);
 
   BucketCache& bc = cached.value();
+  if (!bc.metaWritten && !normalizedKey.isEmpty()) {
+    writeBucketMeta(bucketDir, normalizedKey);
+    bc.metaWritten = true;
+  }
+
   bc.latestId = id;
   bc.latestHash = contentHash;
   bc.latestBytes = bytes.size();
   bc.latestSavedAtMs = savedAtMs;
   bc.latestSeq = seq;
+  bc.latestIsAutoSave = (kind == SaveKind::AutoSave);
   bc.count += 1;
   bc.totalBytes += bytes.size();
   bc.touchOrder = ++s.touchCounter;
 
-  bool prunedBucket = false;
   if (bc.count > limits.maxPerFile || bc.totalBytes > limits.maxBytesPerFile) {
     QVector<ParsedRevision> items = scanBucketDir(bucketDir);
     pruneBucket(bucketDir, limits, id, items);
     bc = cacheFromItems(items, ++s.touchCounter);
-    prunedBucket = true;
+    bc.latestIsAutoSave = (kind == SaveKind::AutoSave && bc.latestId == id);
+    bc.metaWritten = true;
   }
 
+  // Per-file pruning never forces a synchronous global scan; global quota pruning
+  // runs serially on a dedicated background worker so saving never stalls the UI.
   s.writesSinceGlobalPrune += 1;
   s.bytesSinceGlobalPrune += bytes.size();
   const qint64 globalByteTrigger = qMax<qint64>(1, limits.maxTotalBytes / 16);
-  const bool needGlobalPrune = prunedBucket || s.writesSinceGlobalPrune >= kGlobalPruneWriteInterval ||
-                               s.bytesSinceGlobalPrune >= globalByteTrigger;
+  const bool needGlobalPrune =
+      s.writesSinceGlobalPrune >= kGlobalPruneWriteInterval || s.bytesSinceGlobalPrune >= globalByteTrigger;
   if (needGlobalPrune) {
     s.writesSinceGlobalPrune = 0;
     s.bytesSinceGlobalPrune = 0;
-    pruneGlobalLocked(s, rootDir, limits, filePath);
+    scheduleGlobalPruneLocked(s, rootDir, limits, filePath);
   }
 
   return true;
 }
 
+void flushBackgroundTasks() {
+  StoreState& s = state();
+  QMutexLocker lock(&s.mutex);
+  waitBackgroundTasksLocked(s);
+}
+
 QVector<Entry> list(const QString& path) {
-  const QString bucket = bucketHashForPath(path, false);
+  flushBackgroundTasks();
+  const QString bucket = bucketHashForNormalizedKey(normalizedForKey(path));
   if (bucket.isEmpty()) return {};
   QString bucketDir;
   {
@@ -1679,7 +2314,7 @@ QVector<Entry> list(const QString& path) {
 
 std::optional<QString> read(const QString& path, const QString& id) {
   if (!isValidRevisionId(id)) return std::nullopt;
-  const QString bucket = bucketHashForPath(path, false);
+  const QString bucket = bucketHashForNormalizedKey(normalizedForKey(path));
   if (bucket.isEmpty()) return std::nullopt;
   QString filePath;
   qint64 maxBytes = 0;
@@ -1708,25 +2343,140 @@ std::optional<QString> read(const QString& path, const QString& id) {
 }
 
 bool clear(const QString& path) {
-  const QString bucket = bucketHashForPath(path, false);
+  flushBackgroundTasks();
+  const QString bucket = bucketHashForNormalizedKey(normalizedForKey(path));
   if (bucket.isEmpty()) return false;
   QMutexLocker lock(&state().mutex);
   StoreState& s = state();
   s.buckets.remove(bucket);
-  s.pathToBucket.clear();
   const QString rootDir = effectiveRootLocked(s);
-  if (!safeBucket(rootDir, bucket)) return false;
-  const QString bucketDir = QDir(rootDir).filePath(bucket);
-  QDir dir(bucketDir);
-  if (!dir.exists()) return true;
-  bool ok = true;
-  const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
-  for (const QFileInfo& fi : files) {
-    if (!parseRevisionFile(fi)) continue;
-    if (!QFile::remove(fi.absoluteFilePath())) ok = false;
+  return clearBucketDir(rootDir, bucket);
+}
+
+bool hasAny() {
+  flushBackgroundTasks();
+  QString rootDir;
+  {
+    QMutexLocker lock(&state().mutex);
+    rootDir = effectiveRootLocked(state());
   }
-  QDir(rootDir).rmdir(bucket);
+  QDir root(rootDir);
+  if (!root.exists()) return false;
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
+    const QDir dir(sub.absoluteFilePath());
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.rev")}, QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo& fi : files) {
+      if (parseRevisionFile(fi)) return true;
+    }
+  }
+  return false;
+}
+
+bool clearAll() {
+  cancelAndFlushBackgroundTasks();
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  s.buckets.clear();
+  s.writesSinceGlobalPrune = 0;
+  s.bytesSinceGlobalPrune = 0;
+  const QString rootDir = effectiveRootLocked(s);
+  QDir root(rootDir);
+  if (!root.exists()) return true;
+  bool ok = true;
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
+    if (!clearBucketDir(rootDir, bucket)) ok = false;
+  }
   return ok;
+}
+
+bool rekey(const QString& oldPath, const QString& newPath) {
+  flushBackgroundTasks();
+  const QString newKey = normalizedForKey(newPath);
+  const QString oldBucket = bucketHashForNormalizedKey(normalizedForKey(oldPath));
+  const QString newBucket = bucketHashForNormalizedKey(newKey);
+  if (oldBucket.isEmpty() || newBucket.isEmpty()) return false;
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  const QString rootDir = effectiveRootLocked(s);
+  const Limits limits = effectiveLimitsLocked(s);
+  return rekeyBucketLocked(s, rootDir, limits, oldBucket, newBucket, newKey);
+}
+
+int clearForDirectory(const QString& dirPath) {
+  flushBackgroundTasks();
+  const QString dirKey = normalizedDirKey(dirPath);
+  if (dirKey.isEmpty()) return 0;
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  const QString rootDir = effectiveRootLocked(s);
+  QDir root(rootDir);
+  if (!root.exists()) return 0;
+  int cleared = 0;
+  const QByteArray tag = bucketHashForNormalizedKey(dirKey).toLatin1();
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
+    if (!bucketAncestors(sub.absoluteFilePath()).contains(tag)) continue;
+    s.buckets.remove(bucket);
+    if (clearBucketDir(rootDir, bucket)) ++cleared;
+  }
+  return cleared;
+}
+
+int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
+  flushBackgroundTasks();
+  const QString oldDirKey = normalizedDirKey(oldDir);
+  const QString newDirKey = normalizedDirKey(newDir);
+  if (oldDirKey.isEmpty() || newDirKey.isEmpty() || oldDirKey == newDirKey) return 0;
+  QMutexLocker lock(&state().mutex);
+  StoreState& s = state();
+  const QString rootDir = effectiveRootLocked(s);
+  const Limits limits = effectiveLimitsLocked(s);
+  QDir root(rootDir);
+  if (!root.exists()) return 0;
+
+  const QByteArray tag = bucketHashForNormalizedKey(oldDirKey).toLatin1();
+  QSet<QByteArray> branches;
+  QSet<QString> matches;
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (bucket.size() != kBucketHashLen || !isLowerHex(bucket) || sub.isJunction()) continue;
+    const auto ancestors = bucketAncestors(sub.absoluteFilePath());
+    if (!ancestors.contains(tag)) continue;
+    matches.insert(bucket);
+    for (const auto& ancestor : ancestors) branches.insert(ancestor);
+  }
+
+  int moved = 0;
+  const QDir base(newDir);
+  QStringList pending{newDir};
+  while (!pending.isEmpty() && !matches.isEmpty()) {
+    const auto children = QDir(pending.takeLast()).entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::NoSort);
+    for (const auto& child : children) {
+      if (child.isJunction()) continue;
+      QString rel = base.relativeFilePath(child.absoluteFilePath());
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+      rel = rel.toCaseFolded();
+#endif
+      const QString oldBucket = bucketHashForNormalizedKey(joinNormalizedKey(oldDirKey, rel));
+      if (child.isDir()) {
+        if (branches.contains(oldBucket.toLatin1())) pending.append(child.absoluteFilePath());
+      } else if (matches.remove(oldBucket)) {
+        const QString key = joinNormalizedKey(newDirKey, rel);
+        if (rekeyBucketLocked(s, rootDir, limits, oldBucket, bucketHashForNormalizedKey(key), key)) ++moved;
+      }
+    }
+  }
+  return moved;
 }
 
 DiffResult computeDiff(const QString& before, const QString& after) {
@@ -1844,15 +2594,16 @@ void showDiff(QWidget* parent, const QString& before, const QString& after) {
 }
 
 void setRootOverrideForTesting(const QString& directory) {
+  cancelAndFlushBackgroundTasks();
   QMutexLocker lock(&state().mutex);
   state().rootOverride = directory;
   state().buckets.clear();
-  state().pathToBucket.clear();
   state().writesSinceGlobalPrune = 0;
   state().bytesSinceGlobalPrune = 0;
 }
 
 void setLimitsForTesting(std::optional<Limits> limits) {
+  cancelAndFlushBackgroundTasks();
   QMutexLocker lock(&state().mutex);
   state().limitsOverride = limits;
   state().buckets.clear();

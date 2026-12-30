@@ -1,13 +1,14 @@
-// Native image embed & extract workflow for Markdown documents.
-// Scans real Markdown/HTML image references through the Rust bridge (never
-// touching code blocks/spans, math, comments, or frontmatter), lets the user
-// select individual, multiple, or all eligible images with live UTF-8 size
-// estimation, and returns the updated Markdown or std::nullopt on cancel / no-op.
+// Native image insertion & extraction workflow for Markdown documents.
+// Scans real Markdown/HTML embedded image references through the Rust bridge
+// (never touching code blocks/spans, math, comments, or frontmatter), lets the
+// user select individual, multiple, or all eligible images with live UTF-8 size
+// estimation, and returns the extraction result or std::nullopt on cancel / no-op.
 #pragma once
 
 #include <functional>
 #include <optional>
 
+#include <QByteArray>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -25,7 +26,22 @@ struct PreparedEmbeddedImage {
   qint64 binaryBytes = 0;
 };
 
-std::optional<QString> run(QWidget* parent, const QString& path, const QString& markdown, bool embed);
+struct ExtractResult {
+  struct WrittenFile {
+    QString path;
+    QByteArray sha256;
+  };
+  QString content;
+  QVector<WrittenFile> writtenFiles;
+  QString createdDir;
+};
+
+std::optional<ExtractResult> run(QWidget* parent, const QString& documentPath, const QString& markdown);
+
+// Removes files written by an aborted extraction only if unchanged since
+// extraction, then removes empty parent directories up to createdDir.
+// Returns any paths that could not be removed.
+QStringList rollbackExtracted(const ExtractResult& result);
 
 // Opens a system file picker for local raster images (PNG/JPEG/GIF/WebP/BMP),
 // validates magic bytes, pixel dimensions and size budgets, and returns Base64

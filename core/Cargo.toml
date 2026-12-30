@@ -2,6 +2,7 @@
 name = "vellora-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Vellora native security and file-session core (no UI, no Tauri)"

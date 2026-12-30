@@ -632,6 +632,11 @@ QJsonObject MainWindow::runTreeMutation(bool folder, const QString& rebaseFrom,
                                         std::function<QJsonObject()> op) {
   if (folder) fileTree_->suspendWatching();
   const QJsonObject result = op();
+  if (settingsEnabled_ && !rebaseFrom.isEmpty() && result.value("ok").toBool()) {
+    const QString to = result.value("path").toString();
+    if (folder) revisions::rekeyForDirectory(rebaseFrom, to);
+    else revisions::rekey(rebaseFrom, to);
+  }
   if (folder) {
     const bool ok = result.value("ok").toBool() && !rebaseFrom.isEmpty();
     fileTree_->resumeWatching(ok ? rebaseFrom : QString(), ok ? result.value("path").toString() : QString());
@@ -1084,8 +1089,10 @@ void MainWindow::refreshIdentity() {
   watchDocument();
 }
 
-bool MainWindow::recordVersion(const QString& markdown) const {
-  return !settingsEnabled_ || !preferences_.keepHistory || revisions::record(documentPath_, markdown);
+bool MainWindow::recordVersion(const QString& markdown, bool automatic) const {
+  return !settingsEnabled_ || !preferences_.keepHistory ||
+         revisions::record(documentPath_, markdown, automatic ? revisions::SaveKind::AutoSave
+                                                             : revisions::SaveKind::Manual);
 }
 
 void MainWindow::applyReload(QJsonObject payload) {
@@ -1097,8 +1104,10 @@ void MainWindow::applyReload(QJsonObject payload) {
   const auto headingHash = source && offset > 0 && index >= 0 && outlineSynced_
       ? readingHeadingHash(headings_[index].toObject().value("id").toString()) : QString();
   const auto anchor = source ? DocumentView::ReadingPositionAnchor{} : documentView_->readingPositionAnchor();
-  if (payload.value("document").toObject().value("content").toString() != savedMarkdown_)
-    recordVersion(savedMarkdown_);
+  const int caret = sourceView_->textCursor().position();
+  const int selection = sourceView_->textCursor().anchor();
+  const bool recorded = payload.value("document").toObject().value("content").toString() == draftMarkdown_ ||
+                        recordVersion(draftMarkdown_);
   applyDocument(std::move(payload), !source);
   // Reloading the same open tab keeps its position even when storing reading
   // positions across sessions has been disabled.
@@ -1113,6 +1122,11 @@ void MainWindow::applyReload(QJsonObject payload) {
     sourceVisited_ = true;
     toolbar_->setMode(kModeSource);
     stack_->setCurrentWidget(sourceView_);
+    QTextCursor cursor(sourceView_->document());
+    const int last = cursor.document()->characterCount() - 1;
+    cursor.setPosition(qMin(selection, last));
+    cursor.setPosition(qMin(caret, last), QTextCursor::KeepAnchor);
+    sourceView_->setTextCursor(cursor);
     sourceView_->setFocus();
     const quint64 token = ++readingRestoreToken_;
     QTimer::singleShot(0, this, [this, token, offset] {
@@ -1123,17 +1137,30 @@ void MainWindow::applyReload(QJsonObject payload) {
   } else if (!preferences_.rememberReadingPosition && !anchor.atTop) {
     documentView_->restoreReadingPositionAnchor(anchor);
   }
+  if (!recorded) {
+    failure_ = ui::tr("已重新加载，但未能保存之前的历史版本。");
+  } else if (!exportJob_) {
+    exportStatus_ = ui::tr("已从磁盘重新加载");
+    const auto notice = ++exportNotice_;
+    QTimer::singleShot(3000, this, [this, notice] {
+      if (notice == exportNotice_ && !exportJob_) {
+        exportStatus_.clear();
+        refreshIdentity();
+      }
+    });
+  }
+  refreshIdentity();
   heap_trim::releaseSoon(this);
 }
 
-bool MainWindow::save(QString conflictToken) {
+bool MainWindow::save(QString conflictToken, bool automatic) {
   if (documentPath_.isEmpty() || isBusy() || !collectDraft()) return false;
   const QString path = documentPath_;
   const quint64 expectedSession = session_;
   const auto current = [this, path, expectedSession] {
     return session_ == expectedSession && documentPath_ == path;
   };
-  const auto attempt = [this, path, current](bool reload, const QString& token) -> QJsonObject {
+  const auto attempt = [this, path, current, automatic](bool reload, const QString& token) -> QJsonObject {
     if (!current() || busy_ || compositionActive()) return {};
     if (!reload && !collectDraft(false))
       return QJsonObject{{"ok", false}, {"message", failure_}};
@@ -1164,7 +1191,9 @@ bool MainWindow::save(QString conflictToken) {
         wikiIndexFor(path)->updateFile(path);
       } else {
         const QString& previous = external ? *external : savedMarkdown_;
-        if (previous != content) recordVersion(previous);
+        if (previous != content && (external || !previous.isEmpty() ||
+            (settingsEnabled_ && preferences_.keepHistory && !revisions::list(path).isEmpty())))
+          recordVersion(previous, automatic && token.isEmpty());
         savedMarkdown_ = content;
         restoredDraft_ = false;
         declinedDiskContent_.reset();
@@ -1267,6 +1296,7 @@ bool MainWindow::saveAs(bool requireNewFile) {
     const QFileInfo info(path);
     const QString suggested = requireNewFile ? info.dir().filePath(info.completeBaseName() + QStringLiteral("-copy.md")) : path;
     QFileDialog dialog(this, ui::tr("另存为"), suggested, ui::tr("Markdown 文件 (*.md *.markdown)"));
+    if (requireNewFile) dialog.setOption(QFileDialog::DontConfirmOverwrite);
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setFileMode(QFileDialog::AnyFile);
     // "notes" becomes notes.md, and the overwrite question is about that file.
@@ -1357,28 +1387,6 @@ void MainWindow::widenFileDialog(QFileDialog& dialog) {
 
 // ---------------------------------------------------------------- Export
 
-void MainWindow::showExportMenu() {
-  if (documentPath_.isEmpty() || modalOpen_) return;
-  QMenu menu(this);
-  menu.setObjectName(QStringLiteral("exportMenu"));
-  styleMenu(&menu);
-  QAction* html = menu.addAction(ui::tr("导出为 HTML…"));
-  QAction* pdf = menu.addAction(ui::tr("导出为 PDF…"));
-  QAction* png = menu.addAction(ui::tr("导出为 PNG…"));
-  appendDocumentTools(&menu);
-  // Under the top bar's right-hand buttons, where Save is.
-  const QPoint at = toolbar_->mapToGlobal(QPoint(qMax(0, toolbar_->width() - 192), toolbar_->height() - 4));
-  QAction* chosen = nullptr;
-  {
-    QScopedValueRollback<bool> modal(modalOpen_, true);
-    chosen = menu.exec(at);
-  }
-  if (chosen == html) exportDocument(0);
-  else if (chosen == pdf) exportDocument(1);
-  else if (chosen == png) exportDocument(2);
-  else restoreFocusAfterDialog();
-}
-
 void MainWindow::appendDocumentTools(QMenu* menu) {
   if (documentPath_.isEmpty()) return;
   const auto add = [this, menu](const QString& text, DocumentTool tool) {
@@ -1446,45 +1454,69 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       replaceDraft(updated, false);
       return;
     }
-    // Extraction creates files. Check the unsaved draft can be retained
-    // before allowing the dialog to write any images.
-    const auto protectDraft = [&] {
-      if (!dirty_ || (preferences_.keepHistory && recordVersion(before))) return true;
-      showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
-      return false;
-    };
-    if (tool == DocumentTool::ExtractImages && !protectDraft()) return;
+    std::optional<image_transfer::ExtractResult> extraction;
     std::optional<QString> updated;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
-      updated = tool == DocumentTool::History
-          ? revisions::browse(this, path, before)
-          : image_transfer::run(this, path, before, false);
+      if (tool == DocumentTool::History) updated = revisions::browse(this, path, before);
+      else {
+        extraction = image_transfer::run(this, path, before);
+        if (extraction) updated = extraction->content;
+      }
     }
     restoreFocusAfterDialog();
-    if (!updated || *updated == before || session_ != session || path != documentPath_ || isBusy() ||
-        !collectDraft() || draftMarkdown_ != before) return;
-    // Rebuilding a document invalidates its segment undo stack. Do not drop
-    // a live, unsaved draft if it could not be protected first.
-    if (tool != DocumentTool::ExtractImages && !protectDraft()) return;
-    replaceDraft(*updated, tool == DocumentTool::History);
+    if (!updated) return;
+    auto rollback = [this, extraction] {
+      if (!extraction) return;
+      const QStringList left = image_transfer::rollbackExtracted(*extraction);
+      if (!left.isEmpty()) showError(ui::tr("未能更新文档，以下提取文件仍在磁盘上：\n%1").arg(left.join('\n')));
+    };
+    if (*updated == before || session_ != session || path != documentPath_ || isBusy() ||
+        !collectDraft() || draftMarkdown_ != before) {
+      rollback();
+      return;
+    }
+    if (tool == DocumentTool::History && dirty_ && !recordVersion(before)) {
+      showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
+      return;
+    }
+    if (extraction && !documentMode_) {
+      sourceView_->replaceAllUndoable(normalizedLines(*updated));
+      sourceView_->setFocus();
+      return;
+    }
+    replaceDraft(*updated, tool == DocumentTool::History, false, std::move(rollback));
   });
 }
 
-void MainWindow::replaceDraft(const QString& markdown, bool restored) {
+void MainWindow::replaceDraft(const QString& markdown, bool restored, bool undoing, std::function<void()> rollback) {
   // Keep the Rust session and its disk baseline: the next save must still
   // detect edits made by another process while the dialog was open.
-  runAsyncPlan(markdown, [this, markdown, restored](QJsonObject result) {
+  runWorker(planning_, [markdown] { return bridge::planFor(markdown); },
+            [this, markdown, restored, undoing, rollback = std::move(rollback)](QJsonObject result) {
+    planning_ = false;
+    if (!result.value("ok").toBool()) {
+      if (rollback) rollback();
+      showError(result.value("message").toString());
+      finishAsync();
+      return;
+    }
     const auto anchor = documentView_->readingPositionAnchor();
     const int offset = documentMode_ ? 0 : sourceView_->visibleTopOffset();
     {
       QScopedValueRollback<bool> applying(applying_, true);
       cancelPendingReadingRestore();
       closeSearch();
+      const QString before = draftMarkdown_;
       draftMarkdown_ = documentBaselineMarkdown_ = documentViewMarkdown_ = sourceBaselineMarkdown_ = markdown;
       const auto outline = result.value("plan").toObject().value("outline");
       applyDocumentPlan(result, markdown);
-      sourceView_->setMarkdown(markdown);
+      if (documentMode_) {
+        documentView_->setReplacementHistory(before, undoing);
+        sourceView_->setMarkdown(markdown);
+      } else {
+        sourceView_->replaceAllUndoable(normalizedLines(markdown));
+      }
       refreshOutline(QJsonObject{{"outline", outline}});
       if (!anchor.atTop) documentView_->restoreReadingPositionAnchor(anchor);
       if (!documentMode_) sourceView_->restoreReadingOffset(offset);
@@ -1537,26 +1569,8 @@ void MainWindow::openExportDialog() {
     }
     restoreFocusAfterDialog();
     if (!chosen || session_ != expectedSession || documentPath_ != path || isBusy() || exportJob_) return;
-    lastExportFormat_ = int(chosen->format);
-    if (chosen->saveAsDefaults) {
-      app_settings::Preferences updated = preferences_;
-      updated.exportPaper = chosen->options.paper == exporting::Paper::Letter ? app_settings::ExportPaper::Letter
-                                                                              : app_settings::ExportPaper::A4;
-      updated.exportMargin = chosen->options.marginMillimeters < 16.0 ? app_settings::ExportMargin::Narrow
-          : chosen->options.marginMillimeters > 22.5                  ? app_settings::ExportMargin::Wide
-                                                                      : app_settings::ExportMargin::Standard;
-      updated.exportEmbedImages = chosen->options.embedImages;
-      updated.exportPrintLight = chosen->options.printLight;
-      updated.pngScale = chosen->options.pngScale < 1.5 ? app_settings::PngScale::One
-          : chosen->options.pngScale > 2.5              ? app_settings::PngScale::Three
-                                                        : app_settings::PngScale::Two;
-      setPreferences(updated);
-    }
-    if (chosen->targetPath.isEmpty()) {
-      exportDocument(lastExportFormat_, &chosen->options);
-      return;
-    }
-    const QString target = QFileInfo(chosen->targetPath).absoluteFilePath();
+    const QString target = chosen->targetPath;
+    if (target.isEmpty()) return;
     if (const QString refusal = exporting::targetRefusalFor(chosen->format, path, target); !refusal.isEmpty()) {
       showError(refusal);
       return;
@@ -1569,61 +1583,20 @@ void MainWindow::openExportDialog() {
             ui::tr("取消")) != 2)
       return;
     if (session_ != expectedSession || documentPath_ != path) return;
-    exportTo(lastExportFormat_, target, &chosen->options);
-  });
-}
-
-void MainWindow::exportDocument(int format, const exporting::Options* overrideOptions) {
-  if (documentPath_.isEmpty() || modalOpen_) return;
-  if (exportJob_) {
-    showError(ui::tr("正在导出，请等当前导出完成。"));
-    return;
-  }
-  const std::optional<exporting::Options> customOptions =
-      overrideOptions ? std::optional<exporting::Options>(*overrideOptions) : std::nullopt;
-  afterComposition([this, format, customOptions] {
-    if (documentPath_.isEmpty() || isBusy() || exportJob_ || !collectDraft()) return;
-    const auto kind = format == 1 ? exporting::Format::Pdf
-        : format == 2             ? exporting::Format::Png
-                                  : exporting::Format::Html;
-    const QString title = kind == exporting::Format::Pdf ? ui::tr("导出为 PDF")
-        : kind == exporting::Format::Png                 ? ui::tr("导出为 PNG")
-                                                         : ui::tr("导出为 HTML");
-    const QString filter = kind == exporting::Format::Pdf ? ui::tr("PDF 文件 (*.pdf)")
-        : kind == exporting::Format::Png                  ? ui::tr("PNG 图片 (*.png)")
-                                                          : ui::tr("HTML 文件 (*.html *.htm)");
-    const QString suffix = kind == exporting::Format::Pdf ? QStringLiteral("pdf")
-        : kind == exporting::Format::Png                  ? QStringLiteral("png")
-                                                          : QStringLiteral("html");
-    const QString path = documentPath_;
-    const quint64 expectedSession = session_;
-    QString target;
-    {
-      QScopedValueRollback<bool> modal(modalOpen_, true);
-      QFileDialog dialog(this, title, exporting::defaultTarget(path, kind), filter);
-      dialog.setAcceptMode(QFileDialog::AcceptSave);
-      dialog.setFileMode(QFileDialog::AnyFile);
-      dialog.setDefaultSuffix(suffix);
-      // Whether to replace an existing file is asked below, after the target
-      // passed the export's own checks: a wrong extension or the open
-      // document is refused without first asking to replace it.
-      dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
-      widenFileDialog(dialog);
-      if (dialog.exec() == QDialog::Accepted) target = dialog.selectedFiles().value(0);
-    }
-    restoreFocusAfterDialog();
-    if (target.isEmpty() || session_ != expectedSession || documentPath_ != path) return;
-    target = QFileInfo(target).absoluteFilePath();
-    if (const QString refusal = exporting::targetRefusalFor(kind, path, target); !refusal.isEmpty()) {
-      showError(refusal);
-      return;
-    }
-    if (QFileInfo::exists(target) &&
-        ask(title, ui::tr("“%1”已存在。要替换它吗？").arg(QFileInfo(target).fileName()), ui::tr("替换"),
-            ui::tr("取消")) != 2)
-      return;
-    if (session_ != expectedSession || documentPath_ != path) return;
-    exportTo(format, target, customOptions ? &(*customOptions) : nullptr);
+    if (!exportTo(int(chosen->format), target, &chosen->options)) return;
+    lastExportFormat_ = int(chosen->format);
+    if (!chosen->saveAsDefaults) return;
+    auto updated = preferences_;
+    const auto& options = chosen->options;
+    updated.exportPaper = options.paper == exporting::Paper::Letter ? app_settings::ExportPaper::Letter
+                                                                    : app_settings::ExportPaper::A4;
+    updated.exportMargin = options.marginMillimeters < 16.0 ? app_settings::ExportMargin::Narrow
+        : options.marginMillimeters > 22.5 ? app_settings::ExportMargin::Wide : app_settings::ExportMargin::Standard;
+    updated.exportEmbedImages = options.embedImages;
+    updated.exportPrintLight = options.printLight;
+    updated.pngScale = options.pngScale < 1.5 ? app_settings::PngScale::One
+        : options.pngScale > 2.5 ? app_settings::PngScale::Three : app_settings::PngScale::Two;
+    setPreferences(updated);
   });
 }
 
@@ -2405,7 +2378,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Action::Settings: openSettings(); return;
     case Action::Replace: openSearchPanel(true); return;
     case Action::RevealFile: showFiles(true); return;
-    case Action::Export: showExportMenu(); return;
+    case Action::Export: openExportDialog(); return;
     case Action::ToggleSidebar: toggleSidebar(); return;
     case Action::ToggleMode: setMode(documentMode_?kModeSource:kModeDocument); return;
     case Action::Backlinks: toggleBacklinks(true); return;

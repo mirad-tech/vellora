@@ -2,8 +2,6 @@
 
 #include <QBuffer>
 #include <QButtonGroup>
-#include <QCheckBox>
-#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -34,6 +32,7 @@
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QStackedWidget>
+#include <QStyle>
 #include <QSvgGenerator>
 #include <QTimer>
 #include <QUrl>
@@ -48,6 +47,7 @@
 #include "document_view.h"
 #include "math_render.h"
 #include "remote_images.h"
+#include "settings_page.h"
 #include "theme.h"
 #include "ui_text.h"
 #include "wiki_index.h"
@@ -1543,14 +1543,11 @@ QString formatDialogTitle(Format format) {
 QString swapTargetExtension(const QString& currentPath, const QString& documentPath, Format format) {
   const QString trimmed = currentPath.trimmed();
   if (trimmed.isEmpty()) return QDir::toNativeSeparators(defaultTarget(documentPath, format));
-  const QFileInfo info(trimmed);
+  const QFileInfo info(QFileInfo(documentPath).absoluteDir(), trimmed);
   const QString base = info.completeBaseName().isEmpty()
                            ? QFileInfo(documentPath).completeBaseName()
                            : info.completeBaseName();
-  const QString dir = info.absolutePath().isEmpty()
-                          ? QFileInfo(documentPath).absolutePath()
-                          : info.absolutePath();
-  return QDir::toNativeSeparators(QDir(dir).filePath(base + QLatin1Char('.') + formatSuffix(format)));
+  return QDir::toNativeSeparators(info.dir().filePath(base + QLatin1Char('.') + formatSuffix(format)));
 }
 
 class ExportPreviewCanvas final : public QWidget {
@@ -1655,6 +1652,38 @@ class ExportPreviewCanvas final : public QWidget {
   int availableWidth_ = 540;
 };
 
+struct PreviewCacheKey {
+  bool isPaged = false;
+  int contentW = 0;
+  int contentH = 0;
+  int fullW = 0;
+  int fullH = 0;
+  int paintLeft = 0;
+  int paintTop = 0;
+  bool darkTheme = false;
+  int dprMilli = 1000;
+  int previewScaleMilli = 1000;
+
+  bool operator==(const PreviewCacheKey& other) const {
+    return isPaged == other.isPaged && contentW == other.contentW && contentH == other.contentH &&
+           fullW == other.fullW && fullH == other.fullH && paintLeft == other.paintLeft &&
+           paintTop == other.paintTop && darkTheme == other.darkTheme && dprMilli == other.dprMilli &&
+           previewScaleMilli == other.previewScaleMilli;
+  }
+};
+
+struct PreviewCacheEntry {
+  QVector<QImage> pages;
+  QVector<QString> captions;
+  int totalPages = 0;
+  int shownPages = 0;
+  qreal pageWidth = 0.0;
+  qreal rawLogicalH = 0.0;
+  bool heightClipped = false;
+};
+
+constexpr int kMaxPreviewCacheEntries = 10;
+
 class ExportDialog final : public QDialog {
  public:
   ExportDialog(QWidget* parent, const QString& documentPath, const QString& markdown,
@@ -1667,20 +1696,22 @@ class ExportDialog final : public QDialog {
     setObjectName(QStringLiteral("exportDialog"));
     setWindowTitle(ui::tr("导出"));
     setModal(true);
-    setMinimumSize(780, 520);
+
     QRect avail;
     if (parent && parent->window() && parent->window()->screen()) {
       avail = parent->window()->screen()->availableGeometry();
     } else if (QScreen* primary = QGuiApplication::primaryScreen()) {
       avail = primary->availableGeometry();
     }
-    if (avail.isValid() && avail.width() >= 820 && avail.height() >= 600) {
-      const int targetW = qBound(860, qMin(1080, qRound(avail.width() * 0.72)), avail.width() - 48);
-      const int targetH = qBound(640, qRound(avail.height() * 0.88), avail.height() - 40);
-      resize(targetW, targetH);
-    } else {
-      resize(1000, 820);
+    std::optional<QPoint> preferredCenter;
+    if (parent) {
+      if (QWidget* host = parent->window(); host && host->isVisible()) {
+        preferredCenter = host->frameGeometry().center();
+      }
     }
+    const DialogGeometry geom = computeDialogGeometry(avail, preferredCenter);
+    setMinimumSize(geom.minimumSize);
+    resize(geom.size);
 
     // Parse only a bounded prefix once for fast, low-memory live preview.
     const QString previewSource = previewMarkdownSlice(markdown_, previewTruncated_);
@@ -1702,6 +1733,7 @@ class ExportDialog final : public QDialog {
 
     // ---------------- Left: Native Preview Pane ----------------
     previewPane_ = new QWidget(this);
+    previewPane_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     previewPane_->setObjectName(QStringLiteral("exportPreviewPane"));
     auto* previewLayout = new QVBoxLayout(previewPane_);
     previewLayout->setContentsMargins(12, 10, 12, 10);
@@ -1717,6 +1749,7 @@ class ExportDialog final : public QDialog {
     previewHeader->addWidget(previewMetaLabel_, 1);
 
     previewNoteLabel_ = new QLabel(previewPane_);
+    previewNoteLabel_->setWordWrap(true);
     previewNoteLabel_->setObjectName(QStringLiteral("exportPreviewNote"));
     previewNoteLabel_->setFont(theme::uiFont(11));
     previewNoteLabel_->hide();
@@ -1737,18 +1770,31 @@ class ExportDialog final : public QDialog {
     // ---------------- Right: Settings & Export Controls ----------------
     sidePane_ = new QFrame(this);
     sidePane_->setObjectName(QStringLiteral("exportSidePane"));
-    sidePane_->setFixedWidth(332);
-    auto* side = new QVBoxLayout(sidePane_);
-    side->setContentsMargins(20, 18, 20, 18);
+    sidePane_->setFixedWidth(qMin(344, geom.size.width()));
+    auto* sideRoot = new QVBoxLayout(sidePane_);
+    sideRoot->setContentsMargins(0, 0, 0, 0);
+    sideRoot->setSpacing(0);
+
+    sideScroll_ = new QScrollArea(sidePane_);
+    sideScroll_->setObjectName(QStringLiteral("exportSideScroll"));
+    sideScroll_->setWidgetResizable(true);
+    sideScroll_->setFrameShape(QFrame::NoFrame);
+    sideScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sideScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+    auto* sideContent = new QWidget(sideScroll_);
+    sideContent->setObjectName(QStringLiteral("exportSideContent"));
+    auto* side = new QVBoxLayout(sideContent);
+    side->setContentsMargins(20, 18, 20, 14);
     side->setSpacing(14);
 
     auto* titleBox = new QVBoxLayout;
     titleBox->setContentsMargins(0, 0, 0, 0);
     titleBox->setSpacing(2);
-    auto* title = new QLabel(ui::tr("导出"), sidePane_);
+    auto* title = new QLabel(ui::tr("导出"), sideContent);
     title->setFont(theme::uiFont(16, QFont::DemiBold));
     titleBox->addWidget(title);
-    docNameLabel_ = new QLabel(QFileInfo(documentPath_).fileName(), sidePane_);
+    docNameLabel_ = new QLabel(QFileInfo(documentPath_).fileName(), sideContent);
     docNameLabel_->setObjectName(QStringLiteral("exportDocName"));
     docNameLabel_->setFont(theme::uiFont(12));
     docNameLabel_->setWordWrap(true);
@@ -1763,7 +1809,7 @@ class ExportDialog final : public QDialog {
     formatGroup_->setExclusive(true);
 
     auto addFormatButton = [&](const QString& label, const char* objName, Format fmt) {
-      auto* btn = new QPushButton(label, sidePane_);
+      auto* btn = new QPushButton(label, sideContent);
       btn->setObjectName(QString::fromLatin1(objName));
       btn->setProperty("formatTab", true);
       btn->setCheckable(true);
@@ -1780,7 +1826,7 @@ class ExportDialog final : public QDialog {
     side->addLayout(formatRow);
 
     // Format-specific options card
-    auto* card = new QFrame(sidePane_);
+    auto* card = new QFrame(sideContent);
     card->setObjectName(QStringLiteral("exportOptionsCard"));
     auto* cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(14, 12, 14, 12);
@@ -1788,35 +1834,71 @@ class ExportDialog final : public QDialog {
 
     stack_ = new QStackedWidget(card);
 
+    auto addToggleRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const QString& hintText,
+                            const char* objName, bool initialChecked, int labelFontSize = 13) {
+      QWidget* host = parentLayout->parentWidget();
+      auto* block = new QVBoxLayout;
+      block->setContentsMargins(0, 0, 0, 0);
+      block->setSpacing(4);
+
+      auto* row = new QHBoxLayout;
+      row->setContentsMargins(0, 0, 0, 0);
+      row->setSpacing(10);
+      auto* lbl = new QLabel(labelText, host);
+      lbl->setFont(theme::uiFont(labelFontSize));
+      lbl->setWordWrap(true);
+      auto* toggle = new ToggleSwitch(host);
+      toggle->setObjectName(QString::fromLatin1(objName));
+      toggle->setAccessibleName(labelText);
+      toggle->setChecked(initialChecked);
+      row->addWidget(lbl, 1);
+      row->addWidget(toggle, 0, Qt::AlignRight | Qt::AlignVCenter);
+      block->addLayout(row);
+
+      if (!hintText.isEmpty()) {
+        auto* hint = new QLabel(hintText, host);
+        hint->setProperty("hint", true);
+        hint->setFont(theme::uiFont(11));
+        hint->setWordWrap(true);
+        block->addWidget(hint);
+      }
+
+      parentLayout->addLayout(block);
+      return toggle;
+    };
+
+    auto addSelectRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const char* objName,
+                            const QStringList& items, int initialIndex) {
+      QWidget* host = parentLayout->parentWidget();
+      auto* row = new QHBoxLayout;
+      row->setContentsMargins(0, 0, 0, 0);
+      row->setSpacing(10);
+      auto* lbl = new QLabel(labelText, host);
+      lbl->setFont(theme::uiFont(13));
+      auto* select = new SelectBox(items, host);
+      select->setObjectName(QString::fromLatin1(objName));
+      select->setAccessibleName(labelText);
+      select->setCurrent(initialIndex, false);
+      row->addWidget(lbl);
+      row->addStretch(1);
+      row->addWidget(select);
+      parentLayout->addLayout(row);
+      return select;
+    };
+
     // HTML options
     auto* htmlPage = new QWidget(stack_);
     auto* htmlLayout = new QVBoxLayout(htmlPage);
     htmlLayout->setContentsMargins(0, 0, 0, 0);
-    htmlLayout->setSpacing(8);
-    embedImagesCheck_ = new QCheckBox(ui::tr("HTML 内嵌本地图片"), htmlPage);
-    embedImagesCheck_->setObjectName(QStringLiteral("exportEmbedImagesCheck"));
-    embedImagesCheck_->setFont(theme::uiFont(13));
-    embedImagesCheck_->setChecked(options_.embedImages);
-    htmlLayout->addWidget(embedImagesCheck_);
-
-    auto* embedHint = new QLabel(ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"), htmlPage);
-    embedHint->setProperty("hint", true);
-    embedHint->setFont(theme::uiFont(11));
-    embedHint->setWordWrap(true);
-    htmlLayout->addWidget(embedHint);
-
-    printLightCheck_ = new QCheckBox(ui::tr("深色 HTML 打印为浅色"), htmlPage);
-    printLightCheck_->setObjectName(QStringLiteral("exportPrintLightCheck"));
-    printLightCheck_->setFont(theme::uiFont(13));
-    printLightCheck_->setChecked(options_.printLight);
-    htmlLayout->addWidget(printLightCheck_);
-
-    auto* printHint = new QLabel(
-        ui::tr("深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。"), htmlPage);
-    printHint->setProperty("hint", true);
-    printHint->setFont(theme::uiFont(11));
-    printHint->setWordWrap(true);
-    htmlLayout->addWidget(printHint);
+    htmlLayout->setSpacing(12);
+    embedImagesToggle_ = addToggleRow(
+        htmlLayout, ui::tr("HTML 内嵌本地图片"),
+        ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
+        "exportEmbedImagesCheck", options_.embedImages);
+    printLightToggle_ = addToggleRow(
+        htmlLayout, ui::tr("深色 HTML 打印为浅色"),
+        ui::tr("深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。"),
+        "exportPrintLightCheck", options_.printLight);
     htmlLayout->addStretch(1);
     stack_->addWidget(htmlPage);
 
@@ -1826,34 +1908,14 @@ class ExportDialog final : public QDialog {
     pdfLayout->setContentsMargins(0, 0, 0, 0);
     pdfLayout->setSpacing(10);
 
-    auto addComboRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const char* objName,
-                           const QStringList& items, int initialIndex) {
-      auto* row = new QHBoxLayout;
-      row->setContentsMargins(0, 0, 0, 0);
-      row->setSpacing(10);
-      auto* lbl = new QLabel(labelText, parentLayout->parentWidget());
-      lbl->setFont(theme::uiFont(13));
-      auto* combo = new QComboBox(parentLayout->parentWidget());
-      combo->setObjectName(QString::fromLatin1(objName));
-      combo->setFont(theme::uiFont(13));
-      combo->setFixedHeight(theme::controlHeight());
-      combo->addItems(items);
-      combo->setCurrentIndex(initialIndex);
-      row->addWidget(lbl);
-      row->addStretch(1);
-      row->addWidget(combo);
-      parentLayout->addLayout(row);
-      return combo;
-    };
-
-    paperCombo_ = addComboRow(pdfLayout, ui::tr("PDF 纸张"), "exportPaperCombo",
-                              {QStringLiteral("A4"), QStringLiteral("Letter")},
-                              options_.paper == Paper::Letter ? 1 : 0);
-    marginCombo_ = addComboRow(pdfLayout, ui::tr("PDF 页边距"), "exportMarginCombo",
-                               {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")),
-                                ui::tr("标准（%1 毫米）").arg(20),
-                                ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
-                               marginIndexFor(options_.marginMillimeters));
+    paperSelect_ = addSelectRow(pdfLayout, ui::tr("PDF 纸张"), "exportPaperCombo",
+                                {QStringLiteral("A4"), QStringLiteral("Letter")},
+                                options_.paper == Paper::Letter ? 1 : 0);
+    marginSelect_ = addSelectRow(pdfLayout, ui::tr("PDF 页边距"), "exportMarginCombo",
+                                 {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")),
+                                  ui::tr("标准（%1 毫米）").arg(20),
+                                  ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
+                                 marginIndexFor(options_.marginMillimeters));
     pdfLayout->addStretch(1);
     stack_->addWidget(pdfPage);
 
@@ -1862,9 +1924,9 @@ class ExportDialog final : public QDialog {
     auto* pngLayout = new QVBoxLayout(pngPage);
     pngLayout->setContentsMargins(0, 0, 0, 0);
     pngLayout->setSpacing(8);
-    pngScaleCombo_ = addComboRow(pngLayout, ui::tr("PNG 清晰度"), "exportPngScaleCombo",
-                                 {QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("3×")},
-                                 pngScaleIndexFor(options_.pngScale));
+    pngScaleSelect_ = addSelectRow(pngLayout, ui::tr("PNG 清晰度"), "exportPngScaleCombo",
+                                   {QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("3×")},
+                                   pngScaleIndexFor(options_.pngScale));
     auto* pngHint = new QLabel(ui::tr("倍数越高图片越清晰，文件也越大。"), pngPage);
     pngHint->setProperty("hint", true);
     pngHint->setFont(theme::uiFont(11));
@@ -1880,20 +1942,20 @@ class ExportDialog final : public QDialog {
     auto* targetBox = new QVBoxLayout;
     targetBox->setContentsMargins(0, 0, 0, 0);
     targetBox->setSpacing(6);
-    auto* targetLabel = new QLabel(ui::tr("导出位置"), sidePane_);
+    auto* targetLabel = new QLabel(ui::tr("导出位置"), sideContent);
     targetLabel->setFont(theme::uiFont(12, QFont::Medium));
     targetBox->addWidget(targetLabel);
 
     auto* targetRow = new QHBoxLayout;
     targetRow->setContentsMargins(0, 0, 0, 0);
     targetRow->setSpacing(6);
-    targetEdit_ = new QLineEdit(QDir::toNativeSeparators(defaultTarget(documentPath_, format_)), sidePane_);
+    targetEdit_ = new QLineEdit(QDir::toNativeSeparators(defaultTarget(documentPath_, format_)), sideContent);
     targetEdit_->setObjectName(QStringLiteral("exportTargetEdit"));
     targetEdit_->setFont(theme::uiFont(12));
     targetEdit_->setFixedHeight(theme::controlHeight());
     targetRow->addWidget(targetEdit_, 1);
 
-    browseButton_ = new QPushButton(ui::tr("浏览…"), sidePane_);
+    browseButton_ = new QPushButton(ui::tr("浏览…"), sideContent);
     browseButton_->setObjectName(QStringLiteral("exportBrowseButton"));
     browseButton_->setProperty("secondary", true);
     browseButton_->setFont(theme::uiFont(12));
@@ -1902,7 +1964,7 @@ class ExportDialog final : public QDialog {
     targetRow->addWidget(browseButton_);
     targetBox->addLayout(targetRow);
 
-    targetErrorLabel_ = new QLabel(sidePane_);
+    targetErrorLabel_ = new QLabel(sideContent);
     targetErrorLabel_->setObjectName(QStringLiteral("exportTargetError"));
     targetErrorLabel_->setFont(theme::uiFont(11));
     targetErrorLabel_->setWordWrap(true);
@@ -1910,20 +1972,27 @@ class ExportDialog final : public QDialog {
     targetBox->addWidget(targetErrorLabel_);
     side->addLayout(targetBox);
 
-    saveDefaultsCheck_ = new QCheckBox(ui::tr("记住为默认导出设置"), sidePane_);
-    saveDefaultsCheck_->setObjectName(QStringLiteral("exportSaveDefaultsCheck"));
-    saveDefaultsCheck_->setFont(theme::uiFont(12));
-    saveDefaultsCheck_->setChecked(false);
-    side->addWidget(saveDefaultsCheck_);
-
     side->addStretch(1);
+    sideScroll_->setWidget(sideContent);
+    if (sideScroll_->viewport()) sideScroll_->viewport()->setAutoFillBackground(false);
+    sideRoot->addWidget(sideScroll_, 1);
+
+    // Fixed footer outside the scroll area so confirm/cancel are always reachable.
+    auto* footerPane = new QFrame(sidePane_);
+    footerPane->setObjectName(QStringLiteral("exportSideFooter"));
+    auto* footerRoot = new QVBoxLayout(footerPane);
+    footerRoot->setContentsMargins(20, 12, 20, 16);
+    footerRoot->setSpacing(10);
+
+    saveDefaultsToggle_ = addToggleRow(footerRoot, ui::tr("记住为默认导出设置"), QString(),
+                                       "exportSaveDefaultsCheck", false, 12);
 
     auto* footer = new QHBoxLayout;
-    footer->setContentsMargins(0, 4, 0, 0);
+    footer->setContentsMargins(0, 2, 0, 0);
     footer->setSpacing(8);
     footer->addStretch(1);
 
-    auto* cancelButton = new QPushButton(ui::tr("取消"), sidePane_);
+    auto* cancelButton = new QPushButton(ui::tr("取消"), footerPane);
     cancelButton->setObjectName(QStringLiteral("exportCancelButton"));
     cancelButton->setProperty("secondary", true);
     cancelButton->setFont(theme::uiFont(13));
@@ -1931,7 +2000,7 @@ class ExportDialog final : public QDialog {
     cancelButton->setCursor(Qt::PointingHandCursor);
     footer->addWidget(cancelButton);
 
-    confirmButton_ = new QPushButton(sidePane_);
+    confirmButton_ = new QPushButton(footerPane);
     confirmButton_->setObjectName(QStringLiteral("exportConfirmButton"));
     confirmButton_->setProperty("primary", true);
     confirmButton_->setFont(theme::uiFont(13, QFont::Medium));
@@ -1939,27 +2008,30 @@ class ExportDialog final : public QDialog {
     confirmButton_->setCursor(Qt::PointingHandCursor);
     confirmButton_->setDefault(true);
     footer->addWidget(confirmButton_);
-    side->addLayout(footer);
+    footerRoot->addLayout(footer);
 
+    sideRoot->addWidget(footerPane);
     root->addWidget(sidePane_);
 
     previewTimer_.setSingleShot(true);
-    previewTimer_.setInterval(30);
+    previewTimer_.setInterval(120);
     connect(&previewTimer_, &QTimer::timeout, this, [this] { renderPreview(); });
 
     connect(formatGroup_, &QButtonGroup::idClicked, this, [this](int id) {
       setFormat(static_cast<Format>(id));
     });
-    connect(embedImagesCheck_, &QCheckBox::toggled, this, [this] { schedulePreview(); });
-    connect(printLightCheck_, &QCheckBox::toggled, this, [this] { schedulePreview(); });
-    connect(paperCombo_, &QComboBox::currentIndexChanged, this, [this] { schedulePreview(); });
-    connect(marginCombo_, &QComboBox::currentIndexChanged, this, [this] { schedulePreview(); });
-    connect(pngScaleCombo_, &QComboBox::currentIndexChanged, this, [this] { schedulePreview(); });
+    // Options that do not affect the rendered preview bitmap update metadata only.
+    connect(embedImagesToggle_, &QAbstractButton::toggled, this, [this] { updatePreviewMeta(); });
+    connect(printLightToggle_, &QAbstractButton::toggled, this, [this] { updatePreviewMeta(); });
+    connect(pngScaleSelect_, &SelectBox::currentChanged, this, [this] { updatePreviewMeta(); });
+    // Options that change pagination trigger a debounced (or cached) preview update.
+    connect(paperSelect_, &SelectBox::currentChanged, this, [this] { schedulePreview(); });
+    connect(marginSelect_, &SelectBox::currentChanged, this, [this] { schedulePreview(); });
     connect(targetEdit_, &QLineEdit::textChanged, this, [this] { validateTarget(); });
     connect(browseButton_, &QPushButton::clicked, this, [this] { browseTarget(); });
     connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
     connect(confirmButton_, &QPushButton::clicked, this, [this] {
-      if (validateTarget()) accept();
+      if (validateTarget() && !(format_ == Format::Png && pngTooTall_)) accept();
     });
 
     if (auto* btn = formatGroup_->button(int(format_))) btn->setChecked(true);
@@ -1970,26 +2042,13 @@ class ExportDialog final : public QDialog {
       schedulePreview();
     });
 
-    if (avail.isValid()) {
-      QPoint center = avail.center();
-      if (parent) {
-        if (QWidget* host = parent->window(); host && host->isVisible()) center = host->frameGeometry().center();
-      }
-      const int x = qBound(avail.left() + 16, center.x() - width() / 2, qMax(avail.left() + 16, avail.right() - width() - 16));
-      const int y = qBound(avail.top() + 12, center.y() - height() / 2, qMax(avail.top() + 12, avail.bottom() - height() - 12));
-      move(x, y);
-    } else if (parent) {
-      if (QWidget* host = parent->window(); host && host->isVisible()) {
-        const QRect hostRect = host->frameGeometry();
-        move(hostRect.center() - QPoint(width() / 2, height() / 2));
-      }
+    if (geom.hasPosition) {
+      move(geom.position);
     }
   }
 
   DialogResult resultData() const {
-    const QString raw = targetEdit_->text().trimmed();
-    const QString resolved = raw.isEmpty() ? QString() : QFileInfo(raw).absoluteFilePath();
-    return {format_, currentOptions(), resolved, saveDefaultsCheck_->isChecked()};
+    return {format_, currentOptions(), resolvedTarget(), saveDefaultsToggle_->isChecked()};
   }
 
  protected:
@@ -2010,11 +2069,11 @@ class ExportDialog final : public QDialog {
  private:
   Options currentOptions() const {
     Options out = options_;
-    out.embedImages = embedImagesCheck_->isChecked();
-    out.printLight = printLightCheck_->isChecked();
-    out.paper = paperCombo_->currentIndex() == 1 ? Paper::Letter : Paper::A4;
-    out.marginMillimeters = marginForIndex(marginCombo_->currentIndex());
-    out.pngScale = pngScaleForIndex(pngScaleCombo_->currentIndex());
+    out.embedImages = embedImagesToggle_->isChecked();
+    out.printLight = printLightToggle_->isChecked();
+    out.paper = paperSelect_->current() == 1 ? Paper::Letter : Paper::A4;
+    out.marginMillimeters = marginForIndex(marginSelect_->current());
+    out.pngScale = pngScaleForIndex(pngScaleSelect_->current());
     return out;
   }
 
@@ -2026,39 +2085,56 @@ class ExportDialog final : public QDialog {
       targetEdit_->setText(swapTargetExtension(targetEdit_->text(), documentPath_, format));
     }
     validateTarget();
-    if (isVisible()) schedulePreview();
+    if (isVisible()) {
+      schedulePreview(true);
+    } else {
+      updateConfirmEnabled();
+    }
+  }
+
+  void updateConfirmEnabled() {
+    const bool blockedByPngHeight = format_ == Format::Png &&
+        (pngTooTall_ || !hasCurrentPreview_ || currentPreviewKey_.isPaged);
+    confirmButton_->setEnabled(targetValid_ && !blockedByPngHeight);
+  }
+
+  QString resolvedTarget() const {
+    const QString raw = targetEdit_->text().trimmed();
+    return raw.isEmpty() ? QString() : QFileInfo(documentPath_).absoluteDir().absoluteFilePath(raw);
   }
 
   bool validateTarget() {
-    const QString raw = targetEdit_->text().trimmed();
-    if (raw.isEmpty()) {
+    const QString resolved = resolvedTarget();
+    if (resolved.isEmpty()) {
       targetErrorLabel_->setText(ui::tr("请选择有效的导出文件路径。"));
       targetErrorLabel_->show();
-      confirmButton_->setEnabled(false);
+      targetValid_ = false;
+      updateConfirmEnabled();
       return false;
     }
-    const QString resolved = QFileInfo(raw).absoluteFilePath();
     const QString refusal = targetRefusalFor(format_, documentPath_, resolved);
     if (!refusal.isEmpty()) {
       targetErrorLabel_->setText(refusal);
       targetErrorLabel_->show();
-      confirmButton_->setEnabled(false);
+      targetValid_ = false;
+      updateConfirmEnabled();
       return false;
     }
     targetErrorLabel_->hide();
-    confirmButton_->setEnabled(true);
+    targetValid_ = true;
+    updateConfirmEnabled();
     return true;
   }
 
   void browseTarget() {
-    const QString current = targetEdit_->text().trimmed().isEmpty()
-                                ? defaultTarget(documentPath_, format_)
-                                : targetEdit_->text().trimmed();
+    QString current = resolvedTarget();
+    if (current.isEmpty()) current = defaultTarget(documentPath_, format_);
     QFileDialog dialog(this, formatDialogTitle(format_), current, formatFileFilter(format_));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setFileMode(QFileDialog::AnyFile);
     dialog.setDefaultSuffix(formatSuffix(format_));
     dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+    dialog.resize(qMax(dialog.width(), 720), qMax(dialog.height(), 460));
     if (dialog.exec() == QDialog::Accepted) {
       const QString picked = dialog.selectedFiles().value(0);
       if (!picked.isEmpty()) targetEdit_->setText(QDir::toNativeSeparators(picked));
@@ -2071,18 +2147,23 @@ class ExportDialog final : public QDialog {
     if (w > 0) previewCanvas_->setAvailableWidth(w);
   }
 
-  void schedulePreview() {
-    if (isVisible()) previewTimer_.start();
-  }
+  struct RenderSpec {
+    PreviewCacheKey key;
+    qreal previewScale = 1.0;
+    qreal dpr = 1.0;
+    qreal contentW = 0.0;
+    qreal contentH = 0.0;
+    qreal fullW = 0.0;
+    qreal fullH = 0.0;
+    qreal paintLeft = 0.0;
+    qreal paintTop = 0.0;
+    bool darkTheme = false;
+  };
 
-  void renderPreview() {
-    const Options opts = currentOptions();
-    const qreal dpr = qBound<qreal>(1.0, devicePixelRatioF(), 2.0);
+  RenderSpec buildRenderSpec(const Options& opts) const {
+    RenderSpec spec;
+    spec.dpr = qBound<qreal>(1.0, devicePixelRatioF(), 2.0);
     const int targetLogicalW = qBound(320, previewScroll_->viewport()->width() - 48, 620);
-
-    QVector<QImage> pages;
-    QVector<QString> captions;
-    QString note;
 
     if (format_ == Format::Pdf) {
       QPageLayout layout(QPageSize(opts.paper == Paper::Letter ? QPageSize::Letter : QPageSize::A4),
@@ -2093,13 +2174,215 @@ class ExportDialog final : public QDialog {
       layout.setMode(QPageLayout::StandardMode);
       const QRect fullPx = layout.fullRectPixels(96);
       const QRect paintPx = layout.paintRectPixels(96);
-      const qreal contentW = qMax<qreal>(160.0, paintPx.width());
-      const qreal contentH = qMax<qreal>(160.0, paintPx.height());
+      spec.fullW = fullPx.width();
+      spec.fullH = fullPx.height();
+      spec.contentW = qMax<qreal>(160.0, paintPx.width());
+      spec.contentH = qMax<qreal>(160.0, paintPx.height());
+      spec.paintLeft = paintPx.left();
+      spec.paintTop = paintPx.top();
+      spec.darkTheme = false;
+      spec.previewScale = qreal(targetLogicalW) / qMax<qreal>(1.0, spec.fullW);
+      spec.key = {true,
+                  qRound(spec.contentW),
+                  qRound(spec.contentH),
+                  qRound(spec.fullW),
+                  qRound(spec.fullH),
+                  qRound(spec.paintLeft),
+                  qRound(spec.paintTop),
+                  false,
+                  qRound(spec.dpr * 1000.0),
+                  qRound(spec.previewScale * 1000.0)};
+    } else {
+      spec.darkTheme = theme::isDark();
+      spec.fullW = theme::documentMaxWidth();
+      spec.fullH = 0.0;
+      spec.paintLeft = theme::documentPaddingInline();
+      spec.paintTop = kPngPadTop;
+      spec.contentW = qMax<qreal>(160.0, spec.fullW - spec.paintLeft * 2.0);
+      spec.contentH = 0.0;
+      spec.previewScale = qreal(targetLogicalW) / qMax<qreal>(1.0, spec.fullW);
+      spec.key = {false,
+                  qRound(spec.contentW),
+                  0,
+                  qRound(spec.fullW),
+                  0,
+                  qRound(spec.paintLeft),
+                  qRound(spec.paintTop),
+                  spec.darkTheme,
+                  qRound(spec.dpr * 1000.0),
+                  qRound(spec.previewScale * 1000.0)};
+    }
+    return spec;
+  }
 
+  const PreviewCacheEntry* findCachedPreview(const PreviewCacheKey& key) {
+    for (int i = 0; i < previewCache_.size(); ++i) {
+      if (previewCache_.at(i).first == key) {
+        if (i != previewCache_.size() - 1) {
+          auto item = std::move(previewCache_[i]);
+          previewCache_.removeAt(i);
+          previewCache_.push_back(std::move(item));
+        }
+        return &previewCache_.constLast().second;
+      }
+    }
+    return nullptr;
+  }
+
+  const PreviewCacheEntry& storeCachedPreview(const PreviewCacheKey& key, PreviewCacheEntry entry) {
+    for (int i = 0; i < previewCache_.size(); ++i) {
+      if (previewCache_.at(i).first == key) {
+        previewCache_.removeAt(i);
+        break;
+      }
+    }
+    while (previewCache_.size() >= kMaxPreviewCacheEntries) {
+      previewCache_.removeFirst();
+    }
+    previewCache_.push_back({key, std::move(entry)});
+    return previewCache_.constLast().second;
+  }
+
+  void applyCachedEntry(const PreviewCacheKey& key, const PreviewCacheEntry& entry) {
+    currentPreviewKey_ = key;
+    currentPreview_ = entry;
+    hasCurrentPreview_ = true;
+    syncCanvasWidth();
+    previewCanvas_->setPages(entry.pages, entry.captions);
+    updatePreviewMeta();
+  }
+
+  void schedulePreview(bool preferCachedImmediate = true) {
+    if (!isVisible()) return;
+    if (preferCachedImmediate) {
+      const RenderSpec spec = buildRenderSpec(currentOptions());
+      if (const PreviewCacheEntry* cached = findCachedPreview(spec.key)) {
+        previewTimer_.stop();
+        applyCachedEntry(spec.key, *cached);
+        return;
+      }
+    }
+    if (format_ != Format::Png && pngTooTall_) {
+      pngTooTall_ = false;
+      updateConfirmEnabled();
+    }
+    previewTimer_.start();
+  }
+
+  void setMetaWarningState(bool warning) {
+    if (previewMetaLabel_->property("warning").toBool() == warning) return;
+    previewMetaLabel_->setProperty("warning", warning);
+    if (previewMetaLabel_->style()) {
+      previewMetaLabel_->style()->unpolish(previewMetaLabel_);
+      previewMetaLabel_->style()->polish(previewMetaLabel_);
+    }
+    previewMetaLabel_->update();
+  }
+
+  void updatePreviewMeta() {
+    if (!hasCurrentPreview_) {
+      pngTooTall_ = false;
+      setMetaWarningState(false);
+      updateConfirmEnabled();
+      return;
+    }
+
+    const Options opts = currentOptions();
+    const bool wantPaged = format_ == Format::Pdf;
+    // Wait for matching bitmap render if format mode differs from the cached entry.
+    if (currentPreviewKey_.isPaged != wantPaged) {
+      pngTooTall_ = false;
+      setMetaWarningState(false);
+      updateConfirmEnabled();
+      return;
+    }
+
+    QString note;
+    bool warning = false;
+
+    if (format_ == Format::Pdf) {
+      pngTooTall_ = false;
+      const int totalPages = currentPreview_.totalPages;
+      const int showPages = currentPreview_.shownPages;
+      const QString paperName = opts.paper == Paper::Letter ? QStringLiteral("Letter") : QStringLiteral("A4");
+      const QString pageCountText =
+          previewTruncated_ ? ui::tr("至少 %n 页", totalPages) : ui::tr("约 %n 页", totalPages);
+      previewMetaLabel_->setText(
+          ui::tr("PDF · %1 · 页边距 %2 mm · %3")
+              .arg(paperName, QString::number(opts.marginMillimeters, 'g', 4), pageCountText));
+      if (previewTruncated_) {
+        note = ui::tr("仅预览前段内容，导出包含全文");
+      } else if (totalPages > showPages) {
+        note = ui::tr("仅预览前 %1 页，导出包含全部 %n 页", totalPages).arg(showPages);
+      }
+    } else if (format_ == Format::Png) {
+      const qreal pngScale = qBound<qreal>(1.0, opts.pngScale, 3.0);
+      const int physW = qCeil(currentPreview_.pageWidth * pngScale);
+      const int rawPhysH = qCeil(currentPreview_.rawLogicalH * pngScale);
+      const QString scaleText = QStringLiteral("%1×").arg(QString::number(pngScale, 'g', 2));
+      if (rawPhysH > kMaxPngHeight) {
+        pngTooTall_ = true;
+        warning = true;
+        previewMetaLabel_->setText(
+            ui::tr("PNG %1 · %2 × %3 px（超出高度上限，无法导出，请降低清晰度或改用 PDF/HTML）")
+                .arg(scaleText)
+                .arg(physW)
+                .arg(rawPhysH));
+        if (previewTruncated_) {
+          note = ui::tr("仅预览前段内容，按预览片段估算已超出高度上限");
+        }
+      } else if (previewTruncated_) {
+        pngTooTall_ = false;
+        previewMetaLabel_->setText(
+            ui::tr("PNG %1 · 宽度 %2 px（按预览片段估算约 %3 px）")
+                .arg(scaleText)
+                .arg(physW)
+                .arg(rawPhysH));
+        note = ui::tr("仅预览前段内容，导出包含全文");
+      } else {
+        pngTooTall_ = false;
+        previewMetaLabel_->setText(ui::tr("PNG %1 · 约 %2 × %3 px").arg(scaleText).arg(physW).arg(rawPhysH));
+        if (currentPreview_.heightClipped) note = ui::tr("预览仅展示顶部区域，导出包含全文");
+      }
+    } else {
+      pngTooTall_ = false;
+      const bool dark = currentPreviewKey_.darkTheme;
+      const QString imgMode = opts.embedImages ? ui::tr("内嵌本地图片") : ui::tr("相对路径图片");
+      const QString printMode =
+          dark ? (opts.printLight ? ui::tr("打印切换浅色") : ui::tr("打印保持深色")) : ui::tr("浅色排版");
+      previewMetaLabel_->setText(ui::tr("HTML · %1 · %2").arg(imgMode, printMode));
+      if (previewTruncated_) {
+        note = ui::tr("仅预览前段内容，导出包含全文");
+      } else if (currentPreview_.heightClipped) {
+        note = ui::tr("预览仅展示顶部区域，导出包含全文");
+      }
+    }
+
+    setMetaWarningState(warning);
+    updateConfirmEnabled();
+    if (note.isEmpty()) {
+      previewNoteLabel_->hide();
+    } else {
+      previewNoteLabel_->setText(note);
+      previewNoteLabel_->show();
+    }
+  }
+
+  void renderPreview() {
+    previewTimer_.stop();
+    const Options opts = currentOptions();
+    const RenderSpec spec = buildRenderSpec(opts);
+    if (const PreviewCacheEntry* cached = findCachedPreview(spec.key)) {
+      applyCachedEntry(spec.key, *cached);
+      return;
+    }
+
+    PreviewCacheEntry entry;
+    if (spec.key.isPaged) {
       theme::LightScope light;
       DocumentView view;
       view.setAttribute(Qt::WA_DontShowOnScreen, true);
-      view.setExportWidth(contentW);
+      view.setExportWidth(spec.contentW);
       view.setPlan(QJsonObject{{QStringLiteral("blocks"), previewBlocks_}}, documentPath_);
       const QVector<QPair<qreal, qreal>> spans = view.exportKeepTogether();
       const qreal total = view.exportHeight();
@@ -2110,8 +2393,8 @@ class ExportDialog final : public QDialog {
       };
       QVector<PageSlice> slices;
       for (qreal y = 0; y < qMax<qreal>(total, 1.0) - 0.5;) {
-        qreal end = y + contentH >= total ? total : pageEnd(spans, y, y + contentH, contentH, false);
-        if (end <= y + 0.5) end = qMin(total, y + contentH);
+        qreal end = y + spec.contentH >= total ? total : pageEnd(spans, y, y + spec.contentH, spec.contentH, false);
+        if (end <= y + 0.5) end = qMin(total, y + spec.contentH);
         slices.push_back({y, end});
         y = end;
         if (slices.size() >= 64) break;
@@ -2120,107 +2403,66 @@ class ExportDialog final : public QDialog {
 
       const int totalPages = int(slices.size());
       const int showPages = qMin(totalPages, kMaxPdfPreviewPages);
-      const qreal previewScale = qreal(targetLogicalW) / qMax<qreal>(1.0, fullPx.width());
-      const int imgLogicalW = qMax(1, qRound(fullPx.width() * previewScale));
-      const int imgLogicalH = qMax(1, qRound(fullPx.height() * previewScale));
+      const int imgLogicalW = qMax(1, qRound(spec.fullW * spec.previewScale));
+      const int imgLogicalH = qMax(1, qRound(spec.fullH * spec.previewScale));
 
       for (int i = 0; i < showPages; ++i) {
-        QImage page(qRound(imgLogicalW * dpr), qRound(imgLogicalH * dpr), QImage::Format_ARGB32_Premultiplied);
-        page.setDevicePixelRatio(dpr);
+        QImage page(qRound(imgLogicalW * spec.dpr), qRound(imgLogicalH * spec.dpr),
+                    QImage::Format_ARGB32_Premultiplied);
+        page.setDevicePixelRatio(spec.dpr);
         page.fill(Qt::white);
         QPainter p(&page);
         p.setRenderHint(QPainter::Antialiasing, true);
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        p.scale(previewScale, previewScale);
+        p.scale(spec.previewScale, spec.previewScale);
         const PageSlice s = slices.at(i);
         if (s.end > s.start + 0.5) {
-          p.translate(paintPx.left(), paintPx.top() - s.start);
-          view.paintExport(&p, QRectF(0, s.start, contentW, s.end - s.start));
+          p.translate(spec.paintLeft, spec.paintTop - s.start);
+          view.paintExport(&p, QRectF(0, s.start, spec.contentW, s.end - s.start));
         }
         p.end();
-        pages.push_back(std::move(page));
-        captions.push_back(previewTruncated_ ? ui::tr("第 %1 页").arg(i + 1)
-                                             : ui::tr("第 %1 / %2 页").arg(i + 1).arg(totalPages));
+        entry.pages.push_back(std::move(page));
+        entry.captions.push_back(previewTruncated_ ? ui::tr("第 %1 页").arg(i + 1)
+                                                   : ui::tr("第 %1 / %2 页").arg(i + 1).arg(totalPages));
       }
-
-      const QString paperName = opts.paper == Paper::Letter ? QStringLiteral("Letter") : QStringLiteral("A4");
-      const QString pageCountText =
-          previewTruncated_ ? ui::tr("至少 %1 页").arg(totalPages) : ui::tr("约 %1 页").arg(totalPages);
-      previewMetaLabel_->setText(
-          ui::tr("PDF · %1 · 页边距 %2 mm · %3")
-              .arg(paperName, QString::number(opts.marginMillimeters, 'g', 4), pageCountText));
-      if (previewTruncated_) {
-        note = ui::tr("仅预览前段内容，导出包含全文");
-      } else if (totalPages > showPages) {
-        note = ui::tr("仅预览前 %1 页，导出包含全部 %2 页").arg(showPages).arg(totalPages);
-      }
+      entry.totalPages = totalPages;
+      entry.shownPages = showPages;
     } else {
-      const bool dark = theme::isDark();
-      theme::ThemeScope themeSnapshot(dark);
-      const qreal pageWidth = theme::documentMaxWidth();
-      const qreal padX = theme::documentPaddingInline();
-      const qreal contentW = qMax<qreal>(160.0, pageWidth - padX * 2.0);
+      theme::ThemeScope themeSnapshot(spec.darkTheme);
       DocumentView view;
       view.setAttribute(Qt::WA_DontShowOnScreen, true);
-      view.setExportWidth(contentW);
+      view.setExportWidth(spec.contentW);
       view.setPlan(QJsonObject{{QStringLiteral("blocks"), previewBlocks_}}, documentPath_);
 
-      const qreal contentH = qMax<qreal>(120.0, view.exportHeight());
-      const qreal fullH = contentH + kPngPadTop + kPngPadBottom;
-      const bool heightClipped = fullH > kMaxContinuousPreviewHeight;
-      const qreal renderH = qMin(fullH, kMaxContinuousPreviewHeight);
-      const qreal previewScale = qreal(targetLogicalW) / qMax<qreal>(1.0, pageWidth);
-      const int imgLogicalW = qMax(1, qRound(pageWidth * previewScale));
-      const int imgLogicalH = qMax(1, qRound(renderH * previewScale));
+      const qreal rawContentH = view.exportHeight();
+      const qreal rawFullH = kPngPadTop + qMax<qreal>(40.0, rawContentH) + kPngPadBottom;
+      const qreal visualContentH = qMax<qreal>(120.0, rawContentH);
+      const qreal visualFullH = visualContentH + kPngPadTop + kPngPadBottom;
+      const bool heightClipped = visualFullH > kMaxContinuousPreviewHeight;
+      const qreal renderH = qMin(visualFullH, kMaxContinuousPreviewHeight);
+      const int imgLogicalW = qMax(1, qRound(spec.fullW * spec.previewScale));
+      const int imgLogicalH = qMax(1, qRound(renderH * spec.previewScale));
 
-      QImage sheet(qRound(imgLogicalW * dpr), qRound(imgLogicalH * dpr), QImage::Format_ARGB32_Premultiplied);
-      sheet.setDevicePixelRatio(dpr);
+      QImage sheet(qRound(imgLogicalW * spec.dpr), qRound(imgLogicalH * spec.dpr),
+                   QImage::Format_ARGB32_Premultiplied);
+      sheet.setDevicePixelRatio(spec.dpr);
       sheet.fill(theme::surface());
       QPainter p(&sheet);
       p.setRenderHint(QPainter::Antialiasing, true);
       p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-      p.scale(previewScale, previewScale);
-      p.translate(padX, kPngPadTop);
-      view.paintExport(&p, QRectF(0, 0, contentW, qMax<qreal>(0.0, renderH - kPngPadTop)));
+      p.scale(spec.previewScale, spec.previewScale);
+      p.translate(spec.paintLeft, spec.paintTop);
+      view.paintExport(&p, QRectF(0, 0, spec.contentW, qMax<qreal>(0.0, renderH - spec.paintTop)));
       p.end();
-      pages.push_back(std::move(sheet));
 
-      if (format_ == Format::Png) {
-        const int physW = qCeil(pageWidth * opts.pngScale);
-        const int rawPhysH = qCeil(fullH * opts.pngScale);
-        const int physH = qMin(kMaxPngHeight, rawPhysH);
-        const QString scaleText = QStringLiteral("%1×").arg(QString::number(opts.pngScale, 'g', 2));
-        if (previewTruncated_) {
-          previewMetaLabel_->setText(ui::tr("PNG %1 · 宽度 %2 px").arg(scaleText).arg(physW));
-          note = ui::tr("仅预览前段内容，导出包含全文");
-        } else if (rawPhysH > kMaxPngHeight) {
-          previewMetaLabel_->setText(
-              ui::tr("PNG %1 · %2 × %3 px（超出高度上限将截断底部）").arg(scaleText).arg(physW).arg(physH));
-        } else {
-          previewMetaLabel_->setText(ui::tr("PNG %1 · 约 %2 × %3 px").arg(scaleText).arg(physW).arg(physH));
-          if (heightClipped) note = ui::tr("预览仅展示顶部区域，导出包含全文");
-        }
-      } else {
-        const QString imgMode = opts.embedImages ? ui::tr("内嵌本地图片") : ui::tr("相对路径图片");
-        const QString printMode =
-            dark ? (opts.printLight ? ui::tr("打印切换浅色") : ui::tr("打印保持深色")) : ui::tr("浅色排版");
-        previewMetaLabel_->setText(ui::tr("HTML · %1 · %2").arg(imgMode, printMode));
-        if (previewTruncated_) {
-          note = ui::tr("仅预览前段内容，导出包含全文");
-        } else if (heightClipped) {
-          note = ui::tr("预览仅展示顶部区域，导出包含全文");
-        }
-      }
+      entry.pages.push_back(std::move(sheet));
+      entry.pageWidth = spec.fullW;
+      entry.rawLogicalH = rawFullH;
+      entry.heightClipped = heightClipped;
     }
 
-    if (note.isEmpty()) {
-      previewNoteLabel_->hide();
-    } else {
-      previewNoteLabel_->setText(note);
-      previewNoteLabel_->show();
-    }
-    syncCanvasWidth();
-    previewCanvas_->setPages(std::move(pages), std::move(captions));
+    const PreviewCacheEntry& stored = storeCachedPreview(spec.key, std::move(entry));
+    applyCachedEntry(spec.key, stored);
   }
 
   void applyTheme() {
@@ -2228,26 +2470,24 @@ class ExportDialog final : public QDialog {
     const QString style =
         QStringLiteral(
             "QDialog { background: %1; color: %2; }"
-            "#exportPreviewPane { background: %13; }"
-            "#exportPreviewScroll { background: transparent; }"
+            "#exportPreviewPane { background: %11; }"
+            "#exportPreviewScroll, #exportSideScroll, #exportSideContent { background: transparent; }"
             "#exportSidePane { background: %1; border-left: 1px solid %4; }"
-            "QLabel, QCheckBox { color: %2; }"
-            "#exportDocName, #exportPreviewNote, QLabel[hint=\"true\"] { color: %14; }"
-            "#exportTargetError { color: %15; }"
+            "#exportSideFooter { background: %1; border-top: 1px solid %4; }"
+            "QLabel { color: %2; }"
+            "#exportDocName, #exportPreviewNote, QLabel[hint=\"true\"] { color: %12; }"
+            "#exportTargetError, #exportPreviewMeta[warning=\"true\"] { color: %13; }"
             "#exportOptionsCard { background: %3; border: 1px solid %4; border-radius: %5px; }"
             "QLineEdit { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 8px; }"
-            "QLineEdit:focus { border-color: %10; }"
+            "QLineEdit:focus { outline: 0; }"
             "QPushButton[formatTab=\"true\"] { background: %6; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; }"
             "QPushButton[formatTab=\"true\"]:hover { background: %7; }"
             "QPushButton[formatTab=\"true\"]:checked { background: %8; color: %9; border-color: %8; }"
-            "QComboBox { background: %1; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; min-width: 132px; }"
-            "QComboBox:hover { border-color: %10; }"
-            "QComboBox QAbstractItemView { background: %1; color: %2; selection-background-color: %11; selection-color: %2; border: 1px solid %4; }"
             "QPushButton[secondary=\"true\"] { background: %6; color: %2; border: 0; border-radius: %5px; padding: 0 12px; }"
             "QPushButton[secondary=\"true\"]:hover { background: %7; }"
             "QPushButton[primary=\"true\"] { background: %8; color: %9; border: 0; border-radius: %5px; padding: 0 16px; }"
-            "QPushButton[primary=\"true\"]:hover { background: %12; }"
-            "QPushButton[primary=\"true\"]:disabled { background: %6; color: %14; }")
+            "QPushButton[primary=\"true\"]:hover { background: %10; }"
+            "QPushButton[primary=\"true\"]:disabled { background: %6; color: %12; }")
             .arg(theme::raised().name(),
                  theme::text().name(),
                  theme::surface().name(),
@@ -2257,8 +2497,6 @@ class ExportDialog final : public QDialog {
                  theme::rgbaCss(theme::secondaryFillHover()),
                  theme::primaryFill().name(),
                  theme::raised().name(),
-                 theme::rgbaCss(theme::borderStrong()),
-                 theme::selectionBg().name(),
                  theme::primaryFillHover().name(),
                  theme::bg().name(),
                  theme::muted().name(),
@@ -2272,8 +2510,15 @@ class ExportDialog final : public QDialog {
   QJsonArray previewBlocks_;
   bool previewTruncated_ = false;
   bool initialPreviewDone_ = false;
+  bool targetValid_ = true;
+  bool pngTooTall_ = false;
   Options options_;
   Format format_ = Format::Html;
+
+  QVector<QPair<PreviewCacheKey, PreviewCacheEntry>> previewCache_;
+  PreviewCacheKey currentPreviewKey_;
+  PreviewCacheEntry currentPreview_;
+  bool hasCurrentPreview_ = false;
 
   QWidget* previewPane_ = nullptr;
   QLabel* previewMetaLabel_ = nullptr;
@@ -2282,23 +2527,53 @@ class ExportDialog final : public QDialog {
   ExportPreviewCanvas* previewCanvas_ = nullptr;
 
   QFrame* sidePane_ = nullptr;
+  QScrollArea* sideScroll_ = nullptr;
   QLabel* docNameLabel_ = nullptr;
   QButtonGroup* formatGroup_ = nullptr;
   QStackedWidget* stack_ = nullptr;
-  QCheckBox* embedImagesCheck_ = nullptr;
-  QCheckBox* printLightCheck_ = nullptr;
-  QComboBox* paperCombo_ = nullptr;
-  QComboBox* marginCombo_ = nullptr;
-  QComboBox* pngScaleCombo_ = nullptr;
+  ToggleSwitch* embedImagesToggle_ = nullptr;
+  ToggleSwitch* printLightToggle_ = nullptr;
+  SelectBox* paperSelect_ = nullptr;
+  SelectBox* marginSelect_ = nullptr;
+  SelectBox* pngScaleSelect_ = nullptr;
   QLineEdit* targetEdit_ = nullptr;
   QPushButton* browseButton_ = nullptr;
   QLabel* targetErrorLabel_ = nullptr;
-  QCheckBox* saveDefaultsCheck_ = nullptr;
+  ToggleSwitch* saveDefaultsToggle_ = nullptr;
   QPushButton* confirmButton_ = nullptr;
   QTimer previewTimer_;
 };
 
 }  // namespace
+
+DialogGeometry computeDialogGeometry(const QRect& availableGeometry,
+                                     const std::optional<QPoint>& preferredCenter) {
+  DialogGeometry geom;
+  if (availableGeometry.isValid() && availableGeometry.width() > 0 && availableGeometry.height() > 0) {
+    const int maxW = qMax(1, availableGeometry.width() - 32);
+    const int maxH = qMax(1, availableGeometry.height() - 32);
+    geom.minimumSize = QSize(qMin(780, maxW), qMin(520, maxH));
+    const int targetW = qBound(qMin(860, maxW), qMin(1080, qRound(availableGeometry.width() * 0.72)), maxW);
+    const int targetH = qBound(qMin(640, maxH), qRound(availableGeometry.height() * 0.88), maxH);
+    geom.size = QSize(targetW, targetH);
+
+    const QPoint center = preferredCenter.value_or(availableGeometry.center());
+    const int maxX = qMax(availableGeometry.left(), availableGeometry.right() - targetW + 1);
+    const int maxY = qMax(availableGeometry.top(), availableGeometry.bottom() - targetH + 1);
+    const int x = qBound(availableGeometry.left(), center.x() - targetW / 2, maxX);
+    const int y = qBound(availableGeometry.top(), center.y() - targetH / 2, maxY);
+    geom.position = QPoint(x, y);
+    geom.hasPosition = true;
+  } else {
+    geom.minimumSize = QSize(780, 520);
+    geom.size = QSize(780, 560);
+    if (preferredCenter.has_value()) {
+      geom.position = *preferredCenter - QPoint(geom.size.width() / 2, geom.size.height() / 2);
+      geom.hasPosition = true;
+    }
+  }
+  return geom;
+}
 
 std::optional<DialogResult> chooseOptions(QWidget* parent, const QString& documentPath,
                                           const QString& markdown, const Options& defaults,

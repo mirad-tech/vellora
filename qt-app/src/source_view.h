@@ -16,6 +16,8 @@ class SourceView : public QPlainTextEdit {
   explicit SourceView(QWidget* parent = nullptr);
 
   void setMarkdown(const QString& text);
+  void replaceAllUndoable(const QString& text);
+  void cut();
   void setExtraSelections(const QList<QTextEdit::ExtraSelection>& selections);
   void revealOffset(int offset);
   int visibleTopOffset() const;
@@ -49,7 +51,7 @@ class SourceView : public QPlainTextEdit {
  signals:
   void compositionStateChanged(bool composing);
   void documentStatsRequested();
-  void exportRequested(int format);
+  void exportRequested();
   void documentToolsRequested(QMenu* menu);
 
  protected:
@@ -58,10 +60,12 @@ class SourceView : public QPlainTextEdit {
   void inputMethodEvent(QInputMethodEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void mouseDoubleClickEvent(QMouseEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void leaveEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
+  void insertFromMimeData(const QMimeData* source) override;
 
  private:
   void rebuildMargins();
@@ -79,6 +83,10 @@ class SourceView : public QPlainTextEdit {
 
   void syncBase64FoldsNow();
   void refreshBase64BlockLayout(const QTextBlock& block);
+  bool tryFastUpdateBase64OnEdit(int start, int charsRemoved, int charsAdded);
+  bool clampCursorOutsideFoldedSpan(QTextCursor& cursor, int direction) const;
+  bool expandSelectionToCoverFoldedSpans(QTextCursor& cursor) const;
+  bool trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool backward, bool byWord);
   QRectF chipRectForSpan(const QTextBlock& block, int payloadStart, qreal chipWidth) const;
   ChipRef chipAtViewportPos(const QPoint& viewportPos, QTextBlock* blockOut = nullptr) const;
   bool findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
@@ -91,6 +99,8 @@ class SourceView : public QPlainTextEdit {
   QPoint pressPos_;
   QTextCursor currentSearchMatch_;
   bool composing_ = false;
+  bool inInputMethodEvent_ = false;
+  int preeditBlockNumber_ = -1;
   bool marginPending_ = false;
   int topInset_ = 32;
   int tabSpaces_ = 2;

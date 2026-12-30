@@ -1,12 +1,13 @@
 #include "share_card.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QBuffer>
 #include <QButtonGroup>
-#include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -285,11 +286,13 @@ void paintDecorativeQuotes(QPainter& painter, const QPointF& origin, const QColo
   painter.restore();
 }
 
-QSize computeOutputPixelSize(const QSize& logicalSize, Quality quality, qreal* appliedScaleOut = nullptr,
-                             bool* clampedOut = nullptr) {
+QSize computeOutputPixelSize(const QSize& logicalSize, Quality quality, qreal previewDpr = 1.0,
+                             qreal* appliedScaleOut = nullptr, bool* clampedOut = nullptr) {
   const int logicalW = qMax(1, logicalSize.width());
   const int logicalH = qMax(1, logicalSize.height());
-  const qreal desiredScale = quality == Quality::HighRes ? Limits::kExportScale : Limits::kPreviewScale;
+  const qreal clampedDpr = qBound<qreal>(1.0, previewDpr, 3.0);
+  const qreal desiredScale =
+      quality == Quality::HighRes ? Limits::kExportScale : Limits::kPreviewScale * clampedDpr;
   const qreal maxScaleW = qreal(Limits::kMaxPixelWidth) / qreal(logicalW);
   const qreal maxScaleH = qreal(Limits::kMaxPixelHeight) / qreal(logicalH);
   const double maxPixels = double(Limits::kMaxImageBytes / 4LL);
@@ -351,6 +354,69 @@ QIcon makeTemplateSwatch(Template tmpl) {
   return QIcon(pixmap);
 }
 
+// Lightweight toggle matching ToggleSwitch tokens in settings_page.cpp,
+// kept local to share_card.cpp so test_lib_docview stays independent of the app layer.
+class CardToggleSwitch final : public QAbstractButton {
+ public:
+  explicit CardToggleSwitch(QWidget* parent = nullptr) : QAbstractButton(parent) {
+    setCheckable(true);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_Hover, true);
+    setFixedSize(sizeHint());
+    theme::onColorSchemeChanged(this, [this] { update(); });
+    theme::onWindowActivityChanged(this, [this] { update(); });
+  }
+
+  QSize sizeHint() const override { return QSize(40, 24); }
+
+ protected:
+  bool event(QEvent* event) override {
+    switch (event->type()) {
+      case QEvent::Enter:
+      case QEvent::Leave:
+      case QEvent::FocusIn:
+      case QEvent::FocusOut:
+        update();
+        break;
+      default:
+        break;
+    }
+    return QAbstractButton::event(event);
+  }
+
+  void keyPressEvent(QKeyEvent* event) override {
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+      click();
+      event->accept();
+      return;
+    }
+    QAbstractButton::keyPressEvent(event);
+  }
+
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (!isEnabled()) painter.setOpacity(0.4);
+    const QRectF track(2, 2, 36, 20);
+    const bool on = isChecked();
+    painter.setPen(Qt::NoPen);
+    QColor trackColor;
+    if (on) {
+      trackColor = underMouse() ? theme::primaryFillHover() : theme::primaryFill();
+    } else {
+      trackColor = theme::faint();
+      if (underMouse()) trackColor = theme::isDark() ? trackColor.lighter(115) : trackColor.darker(115);
+    }
+    painter.setBrush(trackColor);
+    painter.drawRoundedRect(track, 10, 10);
+    const qreal knobX = on ? (track.right() - 18) : (track.left() + 2);
+    const QRectF knob(knobX, track.top() + 2, 16, 16);
+    painter.setBrush(on ? theme::surface() : (theme::isDark() ? theme::text() : theme::raised()));
+    painter.drawEllipse(knob);
+  }
+};
+
 class PreviewCanvas final : public QWidget {
  public:
   explicit PreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
@@ -368,14 +434,15 @@ class PreviewCanvas final : public QWidget {
     viewportWidth_ = qMax(160, viewportWidth);
     const int pad = 20;
     const int availW = qMax(120, viewportWidth_ - pad * 2);
-    if (image_.isNull() || image_.width() <= 0 || image_.height() <= 0) {
+    const QSizeF logical = image_.deviceIndependentSize();
+    if (image_.isNull() || logical.width() <= 0.0 || logical.height() <= 0.0) {
       setMinimumSize(viewportWidth_, 240);
       resize(viewportWidth_, 240);
       return;
     }
-    const qreal scale = qMin<qreal>(1.0, qreal(availW) / qreal(image_.width()));
-    const int drawW = qMax(1, qRound(image_.width() * scale));
-    const int drawH = qMax(1, qRound(image_.height() * scale));
+    const qreal scale = qMin<qreal>(1.0, qreal(availW) / logical.width());
+    const int drawW = qMax(1, qRound(logical.width() * scale));
+    const int drawH = qMax(1, qRound(logical.height() * scale));
     const int totalW = qMax(viewportWidth_, drawW + pad * 2);
     const int totalH = qMax(240, drawH + pad * 2);
     setMinimumSize(totalW, totalH);
@@ -388,13 +455,14 @@ class PreviewCanvas final : public QWidget {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    if (image_.isNull() || image_.width() <= 0 || image_.height() <= 0) return;
+    const QSizeF logical = image_.deviceIndependentSize();
+    if (image_.isNull() || logical.width() <= 0.0 || logical.height() <= 0.0) return;
 
     const int pad = 20;
     const int availW = qMax(120, width() - pad * 2);
-    const qreal scale = qMin<qreal>(1.0, qreal(availW) / qreal(image_.width()));
-    const qreal drawW = image_.width() * scale;
-    const qreal drawH = image_.height() * scale;
+    const qreal scale = qMin<qreal>(1.0, qreal(availW) / logical.width());
+    const qreal drawW = logical.width() * scale;
+    const qreal drawH = logical.height() * scale;
     const qreal x = (width() - drawW) * 0.5;
     const qreal y = height() > drawH + pad * 2 ? (height() - drawH) * 0.5 : qreal(pad);
     const QRectF target(x, y, drawW, drawH);
@@ -533,7 +601,7 @@ PreparedText prepareText(const QString& raw) {
   return out;
 }
 
-RenderResult render(const QString& rawText, const Options& options, Quality quality) {
+RenderResult render(const QString& rawText, const Options& options, Quality quality, qreal previewDpr) {
   RenderResult result;
   const PreparedText prepared = prepareText(rawText);
   result.longText = prepared.longText;
@@ -653,7 +721,7 @@ RenderResult render(const QString& rawText, const Options& options, Quality qual
 
   qreal scale = 1.0;
   const QSize pixelSize =
-      computeOutputPixelSize(result.logicalSize, quality, &scale, &result.heightClamped);
+      computeOutputPixelSize(result.logicalSize, quality, previewDpr, &scale, &result.heightClamped);
   const int physW = pixelSize.width();
   const int physH = pixelSize.height();
   result.appliedScale = scale;
@@ -812,6 +880,13 @@ RenderResult render(const QString& rawText, const Options& options, Quality qual
   painter.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), style.cardRadius, style.cardRadius);
   painter.end();
 
+  if (quality == Quality::Preview) {
+    // Preview keeps devicePixelRatio so PreviewCanvas maps physical pixels 1:1
+    // onto HiDPI screens at unchanged logical size. HighRes keeps 1.0 so saved
+    // PNGs and clipboard payloads preserve their full physical pixel dimensions.
+    image.setDevicePixelRatio(scale);
+  }
+
   result.image = std::move(image);
   return result;
 }
@@ -880,7 +955,7 @@ struct Dialog::Ui {
   QLabel* marginTitle = nullptr;
   QLabel* marginValue = nullptr;
   QSlider* marginSlider = nullptr;
-  QCheckBox* signatureCheck = nullptr;
+  CardToggleSwitch* signatureToggle = nullptr;
   QLineEdit* signatureEdit = nullptr;
   QLabel* statusLabel = nullptr;
   QPushButton* copyButton = nullptr;
@@ -889,6 +964,7 @@ struct Dialog::Ui {
   QTimer* previewTimer = nullptr;
   QTimer* statusTimer = nullptr;
   bool statusIsError = false;
+  qreal lastPreviewDpr = 1.0;
 };
 
 Dialog::Dialog(const QString& text, QWidget* parent)
@@ -1038,11 +1114,19 @@ void Dialog::buildUi() {
   // Section 3: Optional signature
   auto* sigSection = new QVBoxLayout;
   sigSection->setSpacing(8);
-  ui_->signatureCheck = new QCheckBox(ui::tr("显示署名"), ui_->sidePane);
-  ui_->signatureCheck->setObjectName(QStringLiteral("shareCardSignatureCheck"));
-  ui_->signatureCheck->setFont(theme::uiFont(13));
-  ui_->signatureCheck->setChecked(options_.showSignature);
-  sigSection->addWidget(ui_->signatureCheck);
+  auto* sigRow = new QHBoxLayout;
+  sigRow->setContentsMargins(0, 0, 0, 0);
+  sigRow->setSpacing(10);
+  auto* sigLabel = new QLabel(ui::tr("显示署名"), ui_->sidePane);
+  sigLabel->setObjectName(QStringLiteral("shareCardSignatureLabel"));
+  sigLabel->setFont(theme::uiFont(13));
+  ui_->signatureToggle = new CardToggleSwitch(ui_->sidePane);
+  ui_->signatureToggle->setObjectName(QStringLiteral("shareCardSignatureCheck"));
+  ui_->signatureToggle->setAccessibleName(ui::tr("显示署名"));
+  ui_->signatureToggle->setChecked(options_.showSignature);
+  sigRow->addWidget(sigLabel, 1);
+  sigRow->addWidget(ui_->signatureToggle, 0, Qt::AlignRight | Qt::AlignVCenter);
+  sigSection->addLayout(sigRow);
 
   ui_->signatureEdit = new QLineEdit(ui_->sidePane);
   ui_->signatureEdit->setObjectName(QStringLiteral("shareCardSignatureEdit"));
@@ -1053,7 +1137,7 @@ void Dialog::buildUi() {
   ui_->signatureEdit->setEnabled(options_.showSignature);
   sigSection->addWidget(ui_->signatureEdit);
 
-  connect(ui_->signatureCheck, &QCheckBox::toggled, this, [this](bool checked) {
+  connect(ui_->signatureToggle, &QAbstractButton::toggled, this, [this](bool checked) {
     options_.showSignature = checked;
     ui_->signatureEdit->setEnabled(checked);
     schedulePreviewUpdate(true);
@@ -1129,7 +1213,7 @@ void Dialog::applyTheme() {
           "QLabel#shareCardSectionTitle { color: %4; background: transparent; }"
           "QLabel#shareCardMeta { color: %5; background: transparent; }"
           "QLabel#shareCardStatus { color: %9; background: transparent; }"
-          "QCheckBox#shareCardSignatureCheck { color: %2; spacing: 8px; background: transparent; }"
+          "QLabel#shareCardSignatureLabel { color: %2; background: transparent; }"
           "QSlider#shareCardMarginSlider::groove:horizontal {"
           "  height: 4px; background: %6; border-radius: 2px; }"
           "QSlider#shareCardMarginSlider::handle:horizontal {"
@@ -1142,6 +1226,7 @@ void Dialog::applyTheme() {
       QStringLiteral(
           "QLineEdit#shareCardSignatureEdit {"
           "  background: %1; color: %2; border: 1px solid %4; border-radius: %9px; padding: 0 10px; }"
+          "QLineEdit#shareCardSignatureEdit:focus { outline: 0; }"
           "QLineEdit#shareCardSignatureEdit:disabled { color: %5; background: %3; }"
           "QPushButton#shareCardTemplateButton {"
           "  background: %6; color: %2; border: 1px solid transparent; border-radius: %9px;"
@@ -1196,8 +1281,8 @@ void Dialog::setMargin(int margin) {
 void Dialog::setShowSignature(bool enabled) {
   options_.showSignature = enabled;
   {
-    const QSignalBlocker block(ui_->signatureCheck);
-    ui_->signatureCheck->setChecked(enabled);
+    const QSignalBlocker block(ui_->signatureToggle);
+    ui_->signatureToggle->setChecked(enabled);
   }
   ui_->signatureEdit->setEnabled(enabled);
   refreshPreview();
@@ -1227,9 +1312,19 @@ void Dialog::schedulePreviewUpdate(bool immediate) {
   }
 }
 
+void Dialog::syncPreviewDpr() {
+  if (!ui_ || !ui_->previewTimer) return;
+  const qreal dpr = qBound<qreal>(1.0, devicePixelRatioF(), 3.0);
+  if (qAbs(dpr - ui_->lastPreviewDpr) > 0.01) {
+    schedulePreviewUpdate(true);
+  }
+}
+
 void Dialog::refreshPreview() {
   ui_->previewTimer->stop();
-  previewResult_ = share_card::render(sourceText_, options_, Quality::Preview);
+  const qreal dpr = qBound<qreal>(1.0, devicePixelRatioF(), 3.0);
+  ui_->lastPreviewDpr = dpr;
+  previewResult_ = share_card::render(sourceText_, options_, Quality::Preview, dpr);
   if (ui_->previewCanvas && ui_->scrollArea && ui_->scrollArea->viewport()) {
     ui_->previewCanvas->updateGeometryForViewport(ui_->scrollArea->viewport()->width());
     ui_->previewCanvas->setPreviewImage(previewResult_.image);
@@ -1335,6 +1430,24 @@ void Dialog::chooseAndSavePng() {
   saveHighResPngTo(target);
 }
 
+bool Dialog::event(QEvent* event) {
+  const bool handled = QDialog::event(event);
+  if (event) {
+    switch (event->type()) {
+      case QEvent::Show:
+      case QEvent::ScreenChangeInternal:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+      case QEvent::DevicePixelRatioChange:
+#endif
+        syncPreviewDpr();
+        break;
+      default:
+        break;
+    }
+  }
+  return handled;
+}
+
 void Dialog::keyPressEvent(QKeyEvent* event) {
   if (event->key() == Qt::Key_Escape) {
     reject();
@@ -1345,6 +1458,7 @@ void Dialog::keyPressEvent(QKeyEvent* event) {
 
 void Dialog::resizeEvent(QResizeEvent* event) {
   QDialog::resizeEvent(event);
+  syncPreviewDpr();
   if (ui_->previewCanvas && ui_->scrollArea && ui_->scrollArea->viewport()) {
     ui_->previewCanvas->updateGeometryForViewport(ui_->scrollArea->viewport()->width());
   }

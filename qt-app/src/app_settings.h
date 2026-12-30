@@ -103,7 +103,7 @@ struct Preferences {
   AutoSave autoSave = AutoSave::AfterPause;
   // 1, 3 or 10.
   int autoSaveDelaySeconds = 3;
-  ExternalChange externalChange = ExternalChange::Reload;
+  ExternalChange externalChange = ExternalChange::Ask;
   bool keepHistory = true;
   DefaultView defaultView = DefaultView::Document;
   OpenTarget openTarget = OpenTarget::CurrentTab;

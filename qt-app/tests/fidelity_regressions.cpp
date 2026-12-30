@@ -1054,6 +1054,81 @@ class FidelityRegressions : public QObject {
     QCOMPARE(leakedMarkerPixels, 0);
     QVERIFY2(selectedBodyPixels > 0, "Selected task text should paint with HighlightedText");
   }
+
+  void exportTaskCheckboxKeepsOriginalVerticalPosition() {
+    const QString source = QStringLiteral("- [x] Task One\n- [ ] Task Two\n");
+    DocumentView view;
+    view.resize(640, 400);
+    view.show();
+    load(view, source);
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QTextBlock firstTask;
+    for (QTextBlock b = view.document()->begin(); b.isValid(); b = b.next()) {
+      if (b.blockFormat().hasProperty(QTextFormat::UserProperty + 36)) {
+        firstTask = b;
+        break;
+      }
+    }
+    QVERIFY(firstTask.isValid());
+
+    // Also create a screen selection covering the task markers to verify export ignores it.
+    view.restoreSelectionState({firstTask.position(), view.document()->characterCount() - 1});
+    QPalette pal = view.palette();
+    pal.setColor(QPalette::Highlight, QColor(0x20, 0x40, 0x80));
+    pal.setColor(QPalette::HighlightedText, QColor(0xFF, 0x00, 0x80));
+    view.setPalette(pal);
+
+    QAbstractTextDocumentLayout::PaintContext screenCtx;
+    screenCtx.clip = QRectF(0, 0, view.contentWidth(), 400);
+    QAbstractTextDocumentLayout::Selection sel;
+    sel.cursor = QTextCursor(view.document());
+    sel.cursor.setPosition(firstTask.position());
+    sel.cursor.setPosition(view.document()->characterCount() - 1, QTextCursor::KeepAnchor);
+    sel.format.setBackground(QColor(0x20, 0x40, 0x80));
+    sel.format.setForeground(QColor(0xFF, 0x00, 0x80));
+    screenCtx.selections.append(sel);
+
+    QAbstractTextDocumentLayout::PaintContext exportCtx;
+    exportCtx.clip = screenCtx.clip;
+
+    const auto screenMarkers = view.hideListMarkers(screenCtx, false);
+    const auto exportMarkers = view.hideListMarkers(exportCtx, true);
+    QCOMPARE(screenMarkers.checkboxes.size(), 2);
+    QCOMPARE(exportMarkers.checkboxes.size(), 2);
+    QCOMPARE(exportCtx.selections.size(), 2);
+    QVERIFY(screenCtx.selections.size() > 2);
+
+    const QFontMetricsF metrics(theme::bodyFont(16));
+    int index = 0;
+    for (QTextBlock b = view.document()->begin(); b.isValid(); b = b.next()) {
+      if (!b.blockFormat().hasProperty(QTextFormat::UserProperty + 36)) continue;
+      const QRectF bounds = view.document()->documentLayout()->blockBoundingRect(b);
+      const QTextLine line = b.layout()->lineAt(0);
+      const qreal expectedExportCenterY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
+      const qreal expectedScreenCenterY = bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
+      QVERIFY2(qAbs(exportMarkers.checkboxes[index].rect.center().y() - expectedExportCenterY) < 0.01,
+               qPrintable(QStringLiteral("exportCenterY=%1 expected=%2")
+                              .arg(exportMarkers.checkboxes[index].rect.center().y())
+                              .arg(expectedExportCenterY)));
+      QVERIFY2(qAbs(screenMarkers.checkboxes[index].rect.center().y() - expectedScreenCenterY) < 0.01,
+               qPrintable(QStringLiteral("screenCenterY=%1 expected=%2")
+                              .arg(screenMarkers.checkboxes[index].rect.center().y())
+                              .arg(expectedScreenCenterY)));
+      QCOMPARE(exportMarkers.checkboxes[index].colour, theme::text());
+      QCOMPARE(screenMarkers.checkboxes[index].colour, QColor(0xFF, 0x00, 0x80));
+      ++index;
+    }
+    QCOMPARE(index, 2);
+
+    // Smoke-check paintExport draws cleanly with forExport = true.
+    QImage exported(qCeil(view.contentWidth()), 200, QImage::Format_ARGB32);
+    exported.fill(Qt::white);
+    QPainter painter(&exported);
+    view.paintExport(&painter, QRectF(0, 0, view.contentWidth(), 200));
+    painter.end();
+    QVERIFY(!exported.isNull());
+  }
 };
 QTEST_MAIN(FidelityRegressions)
 #include "fidelity_regressions.moc"

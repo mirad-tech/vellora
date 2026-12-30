@@ -2316,31 +2316,43 @@ class NativeRegressions : public QObject {
     }
   }
 
-  void exportShortcutOpensTheExportMenu() {
+  void exportShortcutOpensTheExportDialog() {
     const QString path = fixture("# Title\n\nBody\n");
     MainWindow w; show(w, path);
-    QStringList seen;
-    int radius = -1;
-    QTimer::singleShot(200, this, [&] {
-      if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
-        seen << menu->objectName();
-        radius = menu->property("velloraMenuRadius").toInt();
-        for (QAction* action : menu->actions()) seen << action->text();
-        menu->close();
+    QString dialogName;
+    bool hasHtml = false, hasPdf = false, hasPng = false;
+    bool sawPopupMenu = false;
+    QTimer poll;
+    poll.setInterval(20);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    connect(&poll, &QTimer::timeout, this, [&] {
+      if (qobject_cast<QMenu*>(QApplication::activePopupWidget())) sawPopupMenu = true;
+      for (QWidget* top : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(top);
+        if (!dlg || dlg->objectName() != QStringLiteral("exportDialog") || !dlg->isVisible()) continue;
+        dialogName = dlg->objectName();
+        hasHtml = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatHtml")) != nullptr;
+        hasPdf = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf")) != nullptr;
+        hasPng = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPng")) != nullptr;
+        poll.stop();
+        dlg->reject();
+        return;
       }
+      if (elapsed.elapsed() > 5000) poll.stop();
     });
+    poll.start();
     QTest::keyClick(&w, Qt::Key_E, Qt::ControlModifier | Qt::ShiftModifier);
-    QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 3000);
-    QCOMPARE(seen.value(0), QStringLiteral("exportMenu"));
-    QCOMPARE(radius, theme::menuRadius());
+    QTRY_VERIFY_WITH_TIMEOUT(!dialogName.isEmpty(), 3000);
+    poll.stop();
+    QCOMPARE(dialogName, QStringLiteral("exportDialog"));
+    QVERIFY(!sawPopupMenu);
+    QVERIFY(hasHtml && hasPdf && hasPng);
     // Closed with nothing chosen: the document has the keyboard again, so the
     // next shortcut works without a click first.
-    QTRY_VERIFY_WITH_TIMEOUT(!QApplication::activePopupWidget(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QApplication::activeModalWidget(), 3000);
     QTRY_VERIFY_WITH_TIMEOUT(w.isAncestorOf(QApplication::focusWidget()), 3000);
     QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(w.findChild<DocumentView*>()));
-    QVERIFY(seen.contains(ui::tr("导出为 HTML…")));
-    QVERIFY(seen.contains(ui::tr("导出为 PDF…")));
-    QVERIFY(seen.contains(ui::tr("导出为 PNG…")));
     QCOMPARE(shortcuts::sequence(shortcuts::Action::Export), QKeySequence(QStringLiteral("Ctrl+Shift+E")));
     // Export settings are stored like every other choice.
     QTemporaryDir store;

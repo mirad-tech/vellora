@@ -1,5 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
+#include <QDeadlineTimer>
+#include <functional>
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
@@ -7,6 +9,7 @@
 #include "file_tree_panel.h"
 #include "main_window.h"
 #include "revisions.h"
+#include "settings_page.h"
 #include "source_view.h"
 #include "tab_strip.h"
 #include "test_helpers.h"
@@ -66,6 +69,44 @@ class TabRegressions : public QObject {
     w.show();
     w.activateWindow();
     QTest::qWait(20);
+  }
+  void runWhenDialogReady(const QString& objectName, std::function<bool(QDialog*)> isReady,
+                          std::function<void(QDialog*)> action, int timeoutMs = 5000,
+                          std::function<void(QDialog*)> onTimeout = {}) {
+    auto* timer = new QTimer(this);
+    timer->setInterval(15);
+    const QDeadlineTimer deadline(timeoutMs);
+    connect(timer, &QTimer::timeout, this,
+            [timer, deadline, objectName, isReady = std::move(isReady), action = std::move(action),
+             onTimeout = std::move(onTimeout)]() mutable {
+              QDialog* dlg = nullptr;
+              for (QWidget* w : QApplication::topLevelWidgets()) {
+                if (auto* d = qobject_cast<QDialog*>(w); d && d->objectName() == objectName && d->isVisible()) {
+                  dlg = d;
+                  break;
+                }
+              }
+              if (!dlg) {
+                if (deadline.hasExpired()) {
+                  timer->stop();
+                  timer->deleteLater();
+                }
+                return;
+              }
+              if (!isReady(dlg)) {
+                if (deadline.hasExpired()) {
+                  timer->stop();
+                  timer->deleteLater();
+                  if (onTimeout) onTimeout(dlg);
+                  else dlg->reject();
+                }
+                return;
+              }
+              timer->stop();
+              timer->deleteLater();
+              action(dlg);
+            });
+    timer->start();
   }
 
  private slots:
@@ -1318,6 +1359,7 @@ class TabRegressions : public QObject {
     QVERIFY(revRoot.isValid());
     revisions::setRootOverrideForTesting(revRoot.path());
     const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
       revisions::setLimitsForTesting(std::nullopt);
       revisions::setRootOverrideForTesting(QString());
       revisions::setSaveTargetPickerForTesting({});
@@ -1416,6 +1458,7 @@ class TabRegressions : public QObject {
     for (int i = 0; i < 4; ++i) {
       QVERIFY(revisions::record(doc2, QStringLiteral("other-%1-").arg(i) + QString(16, QLatin1Char('a' + i))));
     }
+    revisions::flushBackgroundTasks();
     qint64 totalBytes = 0;
     for (const auto& e : revisions::list(doc)) totalBytes += e.byteSize;
     for (const auto& e : revisions::list(doc2)) totalBytes += e.byteSize;
@@ -1512,6 +1555,7 @@ class TabRegressions : public QObject {
     QVERIFY(revRoot.isValid());
     revisions::setRootOverrideForTesting(revRoot.path());
     const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
       revisions::setLimitsForTesting(std::nullopt);
       revisions::setRootOverrideForTesting(QString());
       revisions::setSaveTargetPickerForTesting({});
@@ -1527,19 +1571,20 @@ class TabRegressions : public QObject {
       QString seenStats;
       QString seenText;
       int selectionCount = 0;
-      QTimer::singleShot(30, this, [&] {
-        for (QWidget* w : QApplication::topLevelWidgets()) {
-          auto* dlg = qobject_cast<QDialog*>(w);
-          if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
-          if (auto* stats = dlg->findChild<QLabel*>(QStringLiteral("diffStatsLabel"))) seenStats = stats->text();
-          if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
-            seenText = view->toPlainText();
-            selectionCount = static_cast<int>(view->extraSelections().size());
-          }
-          dlg->reject();
-          return;
-        }
-      });
+      runWhenDialogReady(
+          QStringLiteral("revisionDiffDialog"),
+          [](QDialog* dlg) {
+            auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"));
+            return view && !view->toPlainText().isEmpty();
+          },
+          [&](QDialog* dlg) {
+            if (auto* stats = dlg->findChild<QLabel*>(QStringLiteral("diffStatsLabel"))) seenStats = stats->text();
+            if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
+              seenText = view->toPlainText();
+              selectionCount = static_cast<int>(view->extraSelections().size());
+            }
+            dlg->reject();
+          });
       revisions::showDiff(&host, QStringLiteral("line1\ndisk\nline3\n"), QStringLiteral("line1\ndraft\nline3\n"));
       QVERIFY(seenStats.contains(QStringLiteral("+1")) && seenStats.contains(QStringLiteral("-1")));
       QVERIFY(seenText.contains(QStringLiteral("- disk")) && seenText.contains(QStringLiteral("+ draft")));
@@ -1549,25 +1594,26 @@ class TabRegressions : public QObject {
       bool bannerVisible = false;
       qsizetype shownLen = 0;
       const QString longBase64 = QStringLiteral("data:image/png;base64,") + QString(6000, QLatin1Char('A'));
-      QTimer::singleShot(30, this, [&] {
-        for (QWidget* w : QApplication::topLevelWidgets()) {
-          auto* dlg = qobject_cast<QDialog*>(w);
-          if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
-          if (auto* banner = dlg->findChild<QLabel*>(QStringLiteral("diffDegradedBanner")))
-            bannerVisible = !banner->isHidden();
-          if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView")))
-            shownLen = view->toPlainText().size();
-          dlg->reject();
-          return;
-        }
-      });
+      runWhenDialogReady(
+          QStringLiteral("revisionDiffDialog"),
+          [](QDialog* dlg) {
+            auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"));
+            return view && !view->toPlainText().isEmpty();
+          },
+          [&](QDialog* dlg) {
+            if (auto* banner = dlg->findChild<QLabel*>(QStringLiteral("diffDegradedBanner")))
+              bannerVisible = !banner->isHidden();
+            if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView")))
+              shownLen = view->toPlainText().size();
+            dlg->reject();
+          });
       revisions::showDiff(&host, QStringLiteral("old\n"), longBase64);
       QVERIFY(bannerVisible);
       QVERIFY(shownLen < 4000);
     }
 
-    // 2. Browse history: lazy preview, save-as refusing original file, save-as new file,
-    //    restore confirmation cancel & accept, and history clearing.
+    // 2. Browse history: async initial load, lazy preview, save-as refusing original file,
+    //    save-as new file, restore confirmation cancel & accept, and history clearing.
     const QString dir = folder();
     const QString doc = write(dir + QStringLiteral("/article.md"), "# Current Disk\n");
     const QString exported = dir + QStringLiteral("/article-copy.md");
@@ -1582,53 +1628,55 @@ class TabRegressions : public QObject {
     int listCount = 0;
     QString diffStats;
 
-    QTimer::singleShot(40, this, [&] {
-      QDialog* dlg = nullptr;
-      for (QWidget* w : QApplication::topLevelWidgets()) {
-        if (auto* d = qobject_cast<QDialog*>(w); d && d->objectName() == QStringLiteral("revisionHistoryDialog")) {
-          dlg = d;
-          break;
-        }
-      }
-      if (!dlg) return;
-      auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
-      auto* stats = dlg->findChild<QLabel*>(QStringLiteral("revisionStatsLabel"));
-      auto* preview = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionPreviewView"));
-      auto* previewTab = dlg->findChild<QPushButton*>(QStringLiteral("revisionPreviewTab"));
-      auto* saveAsBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionSaveAsButton"));
-      auto* restoreBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionRestoreButton"));
-      if (!list || !stats || !preview || !previewTab || !saveAsBtn || !restoreBtn) {
-        dlg->reject();
-        return;
-      }
+    runWhenDialogReady(
+        QStringLiteral("revisionHistoryDialog"),
+        [](QDialog* dlg) {
+          auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+          auto* diffView = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"));
+          auto* saveAsBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionSaveAsButton"));
+          auto* restoreBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionRestoreButton"));
+          return list && diffView && saveAsBtn && restoreBtn && list->count() == 3 &&
+                 saveAsBtn->isEnabled() && restoreBtn->isEnabled() && !diffView->toPlainText().isEmpty();
+        },
+        [&](QDialog* dlg) {
+          auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+          auto* stats = dlg->findChild<QLabel*>(QStringLiteral("revisionStatsLabel"));
+          auto* preview = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionPreviewView"));
+          auto* previewTab = dlg->findChild<QPushButton*>(QStringLiteral("revisionPreviewTab"));
+          auto* saveAsBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionSaveAsButton"));
+          auto* restoreBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionRestoreButton"));
+          if (!list || !stats || !preview || !previewTab || !saveAsBtn || !restoreBtn) {
+            dlg->reject();
+            return;
+          }
 
-      listCount = list->count();
-      diffStats = stats->text();
-      // Preview should stay empty until the user actually clicks the preview tab.
-      previewLazyBeforeClick = preview->toPlainText().isEmpty();
-      previewTab->click();
-      previewLoadedAfterClick = preview->toPlainText().contains(QStringLiteral("# Older"));
+          listCount = list->count();
+          diffStats = stats->text();
+          // Preview should stay empty until the user actually clicks the preview tab.
+          previewLazyBeforeClick = preview->toPlainText().isEmpty();
+          previewTab->click();
+          previewLoadedAfterClick = preview->toPlainText().contains(QStringLiteral("# Older"));
 
-      // Save As targeting the original file must be refused without modifying it.
-      dialogs_.clear();
-      answer_ = QStringLiteral("知道了");
-      revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return doc; });
-      saveAsBtn->click();
-      refusedOriginal = !dialogs_.isEmpty();
+          // Save As targeting the original file must be refused without modifying it.
+          dialogs_.clear();
+          answer_ = QStringLiteral("知道了");
+          revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return doc; });
+          saveAsBtn->click();
+          refusedOriginal = !dialogs_.isEmpty();
 
-      // Save As targeting a new file writes the full unclipped snapshot content.
-      dialogs_.clear();
-      revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return exported; });
-      saveAsBtn->click();
+          // Save As targeting a new file writes the full unclipped snapshot content.
+          dialogs_.clear();
+          revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return exported; });
+          saveAsBtn->click();
 
-      // Restore confirmation: Cancel keeps dialog open, Confirm accepts and returns text.
-      answer_ = QStringLiteral("取消");
-      restoreBtn->click();
-      stayedOpenAfterCancel = dlg->isVisible();
+          // Restore confirmation: Cancel keeps dialog open, Confirm accepts and returns text.
+          answer_ = QStringLiteral("取消");
+          restoreBtn->click();
+          stayedOpenAfterCancel = dlg->isVisible();
 
-      answer_ = QStringLiteral("确认恢复");
-      restoreBtn->click();
-    });
+          answer_ = QStringLiteral("确认恢复");
+          restoreBtn->click();
+        });
 
     const auto restored = revisions::browse(&host, doc, QStringLiteral("# Current Draft\n"));
     QCOMPARE(listCount, 3);  // Current + 2 snapshots (newest + empty)
@@ -1644,21 +1692,23 @@ class TabRegressions : public QObject {
 
     // 3. Clearing history inside browse leaves only the Current item and returns nullopt.
     int countAfterClear = -1;
-    QTimer::singleShot(40, this, [&] {
-      for (QWidget* w : QApplication::topLevelWidgets()) {
-        auto* dlg = qobject_cast<QDialog*>(w);
-        if (!dlg || dlg->objectName() != QStringLiteral("revisionHistoryDialog")) continue;
-        auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
-        auto* clearBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionClearButton"));
-        if (clearBtn && list) {
-          answer_ = QStringLiteral("确认清理");
-          clearBtn->click();
-          countAfterClear = list->count();
-        }
-        dlg->reject();
-        return;
-      }
-    });
+    runWhenDialogReady(
+        QStringLiteral("revisionHistoryDialog"),
+        [](QDialog* dlg) {
+          auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+          auto* clearBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionClearButton"));
+          return list && clearBtn && list->count() > 1 && clearBtn->isEnabled();
+        },
+        [&](QDialog* dlg) {
+          auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+          auto* clearBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionClearButton"));
+          if (clearBtn && list) {
+            answer_ = QStringLiteral("确认清理");
+            clearBtn->click();
+            countAfterClear = list->count();
+          }
+          dlg->reject();
+        });
     const auto afterClear = revisions::browse(&host, doc, QStringLiteral("# Current Draft\n"));
     QVERIFY(!afterClear.has_value());
     QCOMPARE(countAfterClear, 1);
@@ -1670,7 +1720,10 @@ class TabRegressions : public QObject {
     QTemporaryDir docs;
     QVERIFY(store.isValid() && docs.isValid());
     revisions::setRootOverrideForTesting(store.path());
-    const auto restoreRoot = qScopeGuard([] { revisions::setRootOverrideForTesting({}); });
+    const auto restoreRoot = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setRootOverrideForTesting({});
+    });
 
     QStringList baseLines;
     for (int i = 1; i <= 60; ++i) baseLines << QStringLiteral("unchanged line %1").arg(i);
@@ -1688,32 +1741,36 @@ class TabRegressions : public QObject {
     host.show();
 
     int standaloneScroll = -1;
-    QTimer::singleShot(60, this, [&] {
-      for (QWidget* w : QApplication::topLevelWidgets()) {
-        auto* dlg = qobject_cast<QDialog*>(w);
-        if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
-        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
-          standaloneScroll = diff->verticalScrollBar()->value();
-        }
-        dlg->reject();
-        return;
+    auto captureDiffScroll = [&](QDialog* dlg) {
+      if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
+        standaloneScroll = diff->verticalScrollBar()->value();
       }
-    });
+      dlg->reject();
+    };
+    runWhenDialogReady(
+        QStringLiteral("revisionDiffDialog"),
+        [](QDialog* dlg) {
+          auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"));
+          return diff && diff->verticalScrollBar()->value() >= 30;
+        },
+        captureDiffScroll, 5000, captureDiffScroll);
     revisions::showDiff(&host, before, after);
     QVERIFY2(standaloneScroll >= 30, qPrintable(QStringLiteral("standaloneScroll=%1").arg(standaloneScroll)));
 
     int historyScroll = -1;
-    QTimer::singleShot(60, this, [&] {
-      for (QWidget* w : QApplication::topLevelWidgets()) {
-        auto* dlg = qobject_cast<QDialog*>(w);
-        if (!dlg || dlg->objectName() != QStringLiteral("revisionHistoryDialog")) continue;
-        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"))) {
-          historyScroll = diff->verticalScrollBar()->value();
-        }
-        dlg->reject();
-        return;
+    auto captureHistoryScroll = [&](QDialog* dlg) {
+      if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"))) {
+        historyScroll = diff->verticalScrollBar()->value();
       }
-    });
+      dlg->reject();
+    };
+    runWhenDialogReady(
+        QStringLiteral("revisionHistoryDialog"),
+        [](QDialog* dlg) {
+          auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"));
+          return diff && diff->verticalScrollBar()->value() >= 30;
+        },
+        captureHistoryScroll, 5000, captureHistoryScroll);
     QVERIFY(!revisions::browse(&host, doc, after).has_value());
     QVERIFY2(historyScroll >= 30, qPrintable(QStringLiteral("historyScroll=%1").arg(historyScroll)));
   }
@@ -1744,15 +1801,14 @@ class TabRegressions : public QObject {
         if (act->text() == ui::tr("导出…")) exportAct = act;
       }
       if (exportAct) {
-        QTimer::singleShot(40, this, [&] {
-          for (QWidget* top : QApplication::topLevelWidgets()) {
-            auto* dlg = qobject_cast<QDialog*>(top);
-            if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
-            docOpenedDialog = dlg->isVisible();
-            dlg->reject();
-            return;
-          }
-        });
+        menu->close();
+        runWhenDialogReady(
+            QStringLiteral("exportDialog"),
+            [](QDialog*) { return true; },
+            [&](QDialog* dlg) {
+              docOpenedDialog = dlg->isVisible();
+              dlg->reject();
+            });
         exportAct->trigger();
       } else {
         menu->close();
@@ -1787,54 +1843,276 @@ class TabRegressions : public QObject {
     QVERIFY(srcLabels.contains(ui::tr("导出…")));
     QVERIFY(!srcLabels.contains(ui::tr("导出为 HTML…")));
 
-    // 3. Export dialog renders live preview, switches formats, updates target extension and options.
+    // 3. Export dialog uses ToggleSwitch/SelectBox controls, debounces preview refresh (120 ms),
+    //    switches formats, and updates target extension and options.
     exporting::Options defaults;
     QString pdfConfirmText;
     QString pdfMetaText;
     QString pdfTargetText;
     QSize dialogSize;
-    QTimer::singleShot(80, this, [&] {
-      for (QWidget* top : QApplication::topLevelWidgets()) {
-        auto* dlg = qobject_cast<QDialog*>(top);
-        if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
-        dialogSize = dlg->size();
-        auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
-        auto* paper = dlg->findChild<QComboBox*>(QStringLiteral("exportPaperCombo"));
-        auto* margin = dlg->findChild<QComboBox*>(QStringLiteral("exportMarginCombo"));
-        auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
-        auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-        auto* saveDefaults = dlg->findChild<QCheckBox*>(QStringLiteral("exportSaveDefaultsCheck"));
-        auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
-        if (pdfBtn && paper && margin && targetEdit && meta && saveDefaults && confirm) {
-          pdfBtn->click();
-          paper->setCurrentIndex(1);   // Letter
-          margin->setCurrentIndex(2);  // Wide (25.4 mm)
-          saveDefaults->setChecked(true);
-          QApplication::processEvents();
-          pdfConfirmText = confirm->text();
-          pdfTargetText = targetEdit->text();
-          QTimer::singleShot(60, dlg, [dlg, meta, confirm, &pdfMetaText] {
-            pdfMetaText = meta->text();
-            confirm->click();
-          });
-        } else {
-          dlg->reject();
-        }
-        return;
-      }
-    });
+    bool customControlsOnly = false;
+    runWhenDialogReady(
+        QStringLiteral("exportDialog"),
+        [](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          return meta && !meta->text().isEmpty();
+        },
+        [&](QDialog* dlg) {
+          dialogSize = dlg->size();
+          auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
+          auto* embedImages = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportEmbedImagesCheck"));
+          auto* printLight = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportPrintLightCheck"));
+          auto* paper = dlg->findChild<SelectBox*>(QStringLiteral("exportPaperCombo"));
+          auto* margin = dlg->findChild<SelectBox*>(QStringLiteral("exportMarginCombo"));
+          auto* pngScale = dlg->findChild<SelectBox*>(QStringLiteral("exportPngScaleCombo"));
+          auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          auto* saveDefaults = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportSaveDefaultsCheck"));
+          auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+          customControlsOnly = embedImages && printLight && paper && margin && pngScale && saveDefaults &&
+                               dlg->findChildren<QComboBox*>().isEmpty() &&
+                               dlg->findChildren<QCheckBox*>().isEmpty();
+          if (pdfBtn && paper && margin && targetEdit && meta && saveDefaults && confirm) {
+            pdfBtn->click();
+            paper->setCurrent(1);   // Letter
+            margin->setCurrent(2);  // Wide (25.4 mm)
+            saveDefaults->setChecked(true);
+            QApplication::processEvents();
+            pdfConfirmText = confirm->text();
+            pdfTargetText = targetEdit->text();
+            auto* waitMeta = new QTimer(dlg);
+            waitMeta->setInterval(20);
+            const QDeadlineTimer deadline(3000);
+            connect(waitMeta, &QTimer::timeout, dlg,
+                    [dlg, waitMeta, deadline, meta, confirm, &pdfMetaText] {
+                      const QString text = meta->text();
+                      if ((text.contains(QStringLiteral("Letter")) && text.contains(QStringLiteral("25.4"))) ||
+                          deadline.hasExpired()) {
+                        waitMeta->stop();
+                        pdfMetaText = text;
+                        confirm->click();
+                      }
+                    });
+            waitMeta->start();
+          } else {
+            dlg->reject();
+          }
+        });
     const auto chosen = exporting::chooseOptions(
         &w, path, QStringLiteral("# Export Test\n\nBody paragraph.\n"), defaults, exporting::Format::Html);
     QVERIFY(chosen.has_value());
-    QVERIFY(dialogSize.width() >= 780 && dialogSize.height() >= 520);
+    QVERIFY(customControlsOnly);
+    const QRect avail = w.screen() ? w.screen()->availableGeometry()
+                                   : (QGuiApplication::primaryScreen()
+                                          ? QGuiApplication::primaryScreen()->availableGeometry()
+                                          : QRect());
+    const exporting::DialogGeometry expectedGeom = exporting::computeDialogGeometry(avail);
+    QVERIFY(dialogSize.width() >= expectedGeom.minimumSize.width());
+    QVERIFY(dialogSize.height() >= expectedGeom.minimumSize.height());
     QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF"));
     QVERIFY(pdfTargetText.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive));
-    QVERIFY(pdfMetaText.contains(QStringLiteral("Letter")));
+    QVERIFY2(pdfMetaText.contains(QStringLiteral("Letter")) && pdfMetaText.contains(QStringLiteral("25.4")),
+             qPrintable(pdfMetaText));
     QCOMPARE(chosen->format, exporting::Format::Pdf);
     QCOMPARE(chosen->options.paper, exporting::Paper::Letter);
     QCOMPARE(chosen->options.marginMillimeters, 25.4);
     QVERIFY(chosen->saveAsDefaults);
     QVERIFY(chosen->targetPath.endsWith(QStringLiteral("export-entry.pdf"), Qt::CaseInsensitive));
+  }
+
+  void exportDialogSmallScreenGeometryBounds() {
+    // 1. Standard desktop screen.
+    {
+      const QRect avail(0, 0, 1920, 1080);
+      const auto g = exporting::computeDialogGeometry(avail);
+      QCOMPARE(g.minimumSize, QSize(780, 520));
+      QCOMPARE(g.size, QSize(1080, 950));
+      QVERIFY(g.hasPosition);
+      QVERIFY(g.position.x() >= avail.left() && g.position.x() + g.size.width() - 1 <= avail.right());
+      QVERIFY(g.position.y() >= avail.top() && g.position.y() + g.size.height() - 1 <= avail.bottom());
+    }
+
+    // 2. Small / high-DPI scaled logical screens must never overflow or invert qBound ranges.
+    for (const QRect& avail : {QRect(0, 0, 800, 600), QRect(0, 0, 910, 512), QRect(100, 50, 640, 480)}) {
+      const auto g = exporting::computeDialogGeometry(avail);
+      QVERIFY(g.minimumSize.width() <= g.size.width());
+      QVERIFY(g.minimumSize.height() <= g.size.height());
+      QVERIFY(g.size.width() <= avail.width());
+      QVERIFY(g.size.height() <= avail.height());
+      QVERIFY(g.hasPosition);
+      QVERIFY(g.position.x() >= avail.left() && g.position.x() + g.size.width() - 1 <= avail.right());
+      QVERIFY(g.position.y() >= avail.top() && g.position.y() + g.size.height() - 1 <= avail.bottom());
+
+      // Out-of-bounds preferred centers remain clamped inside availableGeometry.
+      const auto topLeftClamped = exporting::computeDialogGeometry(avail, QPoint(-500, -500));
+      QCOMPARE(topLeftClamped.position, avail.topLeft());
+      const auto bottomRightClamped = exporting::computeDialogGeometry(avail, QPoint(9999, 9999));
+      QCOMPARE(bottomRightClamped.position,
+               QPoint(avail.right() - bottomRightClamped.size.width() + 1,
+                      avail.bottom() - bottomRightClamped.size.height() + 1));
+    }
+
+    // 3. Extreme tiny screen keeps safe lower floor without inverted bounds.
+    {
+      const QRect tiny(100, 50, 320, 240);
+      const auto g = exporting::computeDialogGeometry(tiny, QPoint(260, 170));
+      QCOMPARE(g.minimumSize, QSize(288, 208));
+      QCOMPARE(g.size, g.minimumSize);
+      QVERIFY(g.hasPosition);
+      QVERIFY(tiny.contains(QRect(g.position, g.size)));
+    }
+
+    // 4. Invalid screen rect falls back cleanly with optional preferredCenter.
+    {
+      const auto noCenter = exporting::computeDialogGeometry(QRect());
+      QCOMPARE(noCenter.minimumSize, QSize(780, 520));
+      QCOMPARE(noCenter.size, QSize(780, 560));
+      QVERIFY(!noCenter.hasPosition);
+
+      const auto withCenter = exporting::computeDialogGeometry(QRect(), QPoint(500, 400));
+      QVERIFY(withCenter.hasPosition);
+      QCOMPARE(withCenter.position, QPoint(500 - 780 / 2, 400 - 560 / 2));
+    }
+  }
+
+  void exportDialogPngHeightGuardAndScaleRecovery() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString docPath = dir.filePath(QStringLiteral("tall.md"));
+    // 450 short paragraphs (~1350 chars, well below 24 KiB preview slice limit):
+    // logical height ~15,000 px => exceeds 32,768 px at 3x, fits comfortably at 1x.
+    const QString tallMarkdown = QStringLiteral("P\n\n").repeated(450);
+    QVERIFY(test_helpers::writeBytes(docPath, tallMarkdown.toUtf8()));
+
+    QWidget host;
+    host.resize(1024, 720);
+    host.show();
+
+    exporting::Options defaults;
+    defaults.pngScale = 3.0;
+
+    bool warnedAt3x = false;
+    bool disabledAt3x = false;
+    bool stayedOpenOnDisabledClick = false;
+    QString metaAt3x;
+    bool enabledAt1x = false;
+    bool clearedWarningAt1x = false;
+    QString metaAt1x;
+
+    runWhenDialogReady(
+        QStringLiteral("exportDialog"),
+        [](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          return meta && !meta->text().isEmpty();
+        },
+        [&](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          auto* pngScale = dlg->findChild<SelectBox*>(QStringLiteral("exportPngScaleCombo"));
+          auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+          if (!meta || !pngScale || !confirm) {
+            dlg->reject();
+            return;
+          }
+
+          metaAt3x = meta->text();
+          warnedAt3x = meta->property("warning").toBool();
+          disabledAt3x = !confirm->isEnabled();
+          confirm->click();
+          QCoreApplication::processEvents();
+          stayedOpenOnDisabledClick = dlg->isVisible();
+
+          // Lowering PNG scale from 3x to 1x clears the warning and re-enables export.
+          pngScale->setCurrent(0);
+          QCoreApplication::processEvents();
+          metaAt1x = meta->text();
+          enabledAt1x = confirm->isEnabled();
+          clearedWarningAt1x = !meta->property("warning").toBool();
+          if (enabledAt1x) confirm->click();
+          else dlg->reject();
+        });
+
+    const auto chosen = exporting::chooseOptions(&host, docPath, tallMarkdown, defaults, exporting::Format::Png);
+    QVERIFY2(warnedAt3x, qPrintable(metaAt3x));
+    QVERIFY2(metaAt3x.contains(QStringLiteral("超出高度上限")), qPrintable(metaAt3x));
+    QVERIFY(disabledAt3x);
+    QVERIFY(stayedOpenOnDisabledClick);
+    QVERIFY2(enabledAt1x, qPrintable(metaAt1x));
+    QVERIFY2(clearedWarningAt1x, qPrintable(metaAt1x));
+    QVERIFY2(metaAt1x.contains(QStringLiteral("PNG 1×")) && !metaAt1x.contains(QStringLiteral("超出高度上限")),
+             qPrintable(metaAt1x));
+    QVERIFY(chosen.has_value());
+    QCOMPARE(chosen->format, exporting::Format::Png);
+    QCOMPARE(chosen->options.pngScale, 1.0);
+  }
+
+  void exportDialogResolvesRelativeTargetAgainstDocumentDir() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString docDir = dir.filePath(QStringLiteral("nested/doc-dir"));
+    QVERIFY(QDir().mkpath(docDir));
+    const QString docPath = QDir(docDir).filePath(QStringLiteral("note.md"));
+    const QString markdown = QStringLiteral("# Relative Target\n\nBody.\n");
+    QVERIFY(test_helpers::writeBytes(docPath, markdown.toUtf8()));
+    QVERIFY(QDir::cleanPath(docDir) != QDir::cleanPath(QDir::currentPath()));
+
+    QWidget host;
+    host.resize(1024, 720);
+    host.show();
+
+    // 1. Direct relative path resolves relative to the document's directory, not process CWD.
+    runWhenDialogReady(
+        QStringLiteral("exportDialog"),
+        [](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          return meta && !meta->text().isEmpty();
+        },
+        [](QDialog* dlg) {
+          auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
+          auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+          if (targetEdit && confirm) {
+            targetEdit->setText(QStringLiteral("exports/custom.html"));
+            QCoreApplication::processEvents();
+            if (confirm->isEnabled()) {
+              confirm->click();
+              return;
+            }
+          }
+          dlg->reject();
+        });
+    const auto htmlChosen = exporting::chooseOptions(&host, docPath, markdown, {}, exporting::Format::Html);
+    QVERIFY(htmlChosen.has_value());
+    const QString expectedHtml =
+        QDir::cleanPath(QFileInfo(docPath).absoluteDir().absoluteFilePath(QStringLiteral("exports/custom.html")));
+    QCOMPARE(QDir::cleanPath(htmlChosen->targetPath), expectedHtml);
+
+    // 2. Switching format after typing a relative path keeps it anchored to the document directory.
+    runWhenDialogReady(
+        QStringLiteral("exportDialog"),
+        [](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          return meta && !meta->text().isEmpty();
+        },
+        [](QDialog* dlg) {
+          auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
+          auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
+          auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+          if (targetEdit && pdfBtn && confirm) {
+            targetEdit->setText(QStringLiteral("sub/report.html"));
+            pdfBtn->click();
+            QCoreApplication::processEvents();
+            if (confirm->isEnabled()) {
+              confirm->click();
+              return;
+            }
+          }
+          dlg->reject();
+        });
+    const auto pdfChosen = exporting::chooseOptions(&host, docPath, markdown, {}, exporting::Format::Html);
+    QVERIFY(pdfChosen.has_value());
+    QCOMPARE(pdfChosen->format, exporting::Format::Pdf);
+    const QString expectedPdf =
+        QDir::cleanPath(QFileInfo(docPath).absoluteDir().absoluteFilePath(QStringLiteral("sub/report.pdf")));
+    QCOMPARE(QDir::cleanPath(pdfChosen->targetPath), expectedPdf);
   }
 };
 
