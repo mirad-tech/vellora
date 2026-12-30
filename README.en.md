@@ -9,10 +9,11 @@
 <p align="center">An open-source, native Markdown editor · Windows · Linux · macOS (preview)</p>
 
 <p align="center">
-  <a href="https://mirad-tech.github.io/vellora/">Website</a> ·
-  <a href="https://github.com/mirad-tech/vellora/releases/latest">Download</a> ·
+  <a href="https://github.com/mirad-tech/vellora/releases/latest"><b>Download latest</b></a> ·
+  <a href="https://mirad-tech.github.io/vellora/docs.html?lang=en">Interactive demo</a> ·
+  <a href="https://mirad-tech.github.io/vellora/?lang=en">Website</a> ·
   <a href="https://github.com/mirad-tech/vellora/issues">Report an issue</a> ·
-  <a href="README.md">简体中文</a> · English
+  <a href="README.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -24,10 +25,12 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-en.jpg">
-    <img src="site/assets/shot-light-en.jpg" alt="Vellora: a file tree on the left, a rendered document on the right" width="840">
-  </picture>
+  <a href="https://mirad-tech.github.io/vellora/docs.html?lang=en">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="site/assets/shot-dark-en.jpg">
+      <img src="site/assets/shot-light-en.jpg" alt="Open the Vellora interactive demo: a file tree on the left, a rendered document on the right" width="840">
+    </picture>
+  </a>
 </p>
 
 Vellora opens Markdown as a typeset document you can edit in place, with `F6` for the source. A C++ / Qt 6 interface on a Rust core: quick to start, light on memory, offline by default.
@@ -50,6 +53,7 @@ Grab the file for your system from the [latest release](https://github.com/mirad
 | --- | --- |
 | Windows 10 / 11 x64 | `Vellora-Setup-<version>.exe` installer, or `portable-x64.zip` |
 | Linux x86_64 / ARM64 | `x86_64.AppImage` / `aarch64.AppImage` |
+| Linux x86_64 (Flatpak) | `x86_64.flatpak` · Requires the KDE runtime from Flathub during installation |
 | macOS (Apple silicon / Intel) | `macos.dmg` (preview) |
 
 <details>
