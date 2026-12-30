@@ -3,6 +3,10 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <QPoint>
+#include <QRectF>
+#include <QTextBlock>
+#include <QMenu>
 #include <functional>
 
 
@@ -32,22 +36,59 @@ class SourceView : public QPlainTextEdit {
   void setWrapLines(bool wrap);
   // Settings > Reading width: centre the column at the new maximum width.
   void applyReadingWidth() { rebuildMargins(); }
+  // Inline Base64 image folding (visual only; underlying Markdown is never modified).
+  bool hasFoldableBase64Images() const;
+  int base64ImageCount() const;
+  int collapsedBase64ImageCount() const;
+  bool isBase64ImageFoldedAt(int position) const;
+  bool toggleBase64ImageAtPosition(int position);
+  void setAllBase64ImagesFolded(bool folded);
   // Keys go here first while a completion list is open; true when taken.
   std::function<bool(QKeyEvent*)> keyInterceptor;
 
  signals:
   void compositionStateChanged(bool composing);
   void documentStatsRequested();
+  void exportRequested(int format);
+  void documentToolsRequested(QMenu* menu);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
+  void paintEvent(QPaintEvent* event) override;
   void inputMethodEvent(QInputMethodEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
+  void mousePressEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
+  void leaveEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
 
  private:
   void rebuildMargins();
   void updateSelectionPalette();
+  class Base64FoldHighlighter;
+  struct ChipRef {
+    int blockNumber = -1;
+    quint64 key = 0;
+    bool isValid() const { return blockNumber >= 0; }
+    bool operator==(const ChipRef& other) const {
+      return blockNumber == other.blockNumber && key == other.key;
+    }
+    bool operator!=(const ChipRef& other) const { return !(*this == other); }
+  };
+
+  void syncBase64FoldsNow();
+  void refreshBase64BlockLayout(const QTextBlock& block);
+  QRectF chipRectForSpan(const QTextBlock& block, int payloadStart, qreal chipWidth) const;
+  ChipRef chipAtViewportPos(const QPoint& viewportPos, QTextBlock* blockOut = nullptr) const;
+  bool findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
+                        QTextBlock* blockOut, quint64* keyOut, bool* foldedOut) const;
+  void setSpanFolded(const QTextBlock& block, quint64 key, bool folded);
+
+  Base64FoldHighlighter* base64Highlighter_ = nullptr;
+  ChipRef hoveredChip_;
+  ChipRef pressedChip_;
+  QPoint pressPos_;
   QTextCursor currentSearchMatch_;
   bool composing_ = false;
   bool marginPending_ = false;

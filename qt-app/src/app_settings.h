@@ -103,7 +103,8 @@ struct Preferences {
   AutoSave autoSave = AutoSave::AfterPause;
   // 1, 3 or 10.
   int autoSaveDelaySeconds = 3;
-  ExternalChange externalChange = ExternalChange::Ask;
+  ExternalChange externalChange = ExternalChange::Reload;
+  bool keepHistory = true;
   DefaultView defaultView = DefaultView::Document;
   OpenTarget openTarget = OpenTarget::CurrentTab;
   // Off: deleting from the file panel removes permanently (after asking).
@@ -135,6 +136,7 @@ struct Preferences {
            checkUpdatesAtStartup == other.checkUpdatesAtStartup &&
            showNetworkImages == other.showNetworkImages && autoSave == other.autoSave &&
            autoSaveDelaySeconds == other.autoSaveDelaySeconds && externalChange == other.externalChange &&
+           keepHistory == other.keepHistory &&
            defaultView == other.defaultView && openTarget == other.openTarget && moveToTrash == other.moveToTrash &&
            confirmMove == other.confirmMove &&
            shortcuts == other.shortcuts && exportPaper == other.exportPaper &&

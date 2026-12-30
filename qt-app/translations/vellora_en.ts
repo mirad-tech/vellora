@@ -6,6 +6,549 @@
 <context>
     <name>Vellora</name>
     <message>
+        <source>已恢复为草稿，继续编辑或手动保存</source>
+        <translation>Draft restored. Edit or save manually.</translation>
+    </message>
+    <message>
+        <source>历史版本</source>
+        <translation>Version history</translation>
+    </message>
+    <message>
+        <source>历史版本（%1）</source>
+        <translation>Version from %1</translation>
+    </message>
+    <message>
+        <source>当前版本</source>
+        <translation>Current version</translation>
+    </message>
+    <message>
+        <source>未命名文档</source>
+        <translation>Untitled document</translation>
+    </message>
+    <message>
+        <source>正在编辑的内容 · %1</source>
+        <translation>Editing · %1</translation>
+    </message>
+    <message>
+        <source>空文件</source>
+        <translation>Empty file</translation>
+    </message>
+    <message>
+        <source>（空文件）</source>
+        <translation>(Empty file)</translation>
+    </message>
+    <message>
+        <source>关闭</source>
+        <comment>dialog</comment>
+        <translation>Close</translation>
+    </message>
+    <message numerus="yes">
+        <source>共 %n 个历史版本</source>
+        <translation>
+            <numerusform>%n previous version</numerusform>
+            <numerusform>%n previous versions</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 行</source>
+        <translation>
+            <numerusform>%n line</numerusform>
+            <numerusform>%n lines</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>+%1 / -%2 行</source>
+        <translation>Lines: +%1 / -%2</translation>
+    </message>
+    <message>
+        <source>+ 本地草稿</source>
+        <translation>+ Local draft</translation>
+    </message>
+    <message>
+        <source>− 磁盘版本</source>
+        <translation>− File on disk</translation>
+    </message>
+    <message>
+        <source>[已省略 %1 字符]</source>
+        <translation>[%1 characters omitted]</translation>
+    </message>
+    <message>
+        <source>…（预览已截断，恢复或另存仍保留完整内容）</source>
+        <translation>… (Preview truncated. Restore or save a copy for the full text.)</translation>
+    </message>
+    <message>
+        <source>内容较长或包含超长行，预览已精简，恢复或另存仍保留完整内容。</source>
+        <translation>This preview is shortened. Restoring or saving a copy keeps the full text.</translation>
+    </message>
+    <message>
+        <source>部分超长行已省略展示。</source>
+        <translation>Some long lines have been shortened.</translation>
+    </message>
+    <message>
+        <source>部分超长行已省略展示，恢复或另存仍保留完整内容。</source>
+        <translation>Some long lines have been shortened. Restoring or saving a copy keeps the full text.</translation>
+    </message>
+    <message>
+        <source>展开 Base64 图片</source>
+        <translation>Expand Base64 image</translation>
+    </message>
+    <message>
+        <source>展开全部 Base64 图片</source>
+        <translation>Expand all Base64 images</translation>
+    </message>
+    <message>
+        <source>折叠 Base64 图片</source>
+        <translation>Collapse Base64 image</translation>
+    </message>
+    <message>
+        <source>折叠全部 Base64 图片</source>
+        <translation>Collapse all Base64 images</translation>
+    </message>
+    <message>
+        <source>不可转换</source>
+        <translation>Cannot convert</translation>
+    </message>
+    <message>
+        <source>内嵌图片</source>
+        <translation>Embed images</translation>
+    </message>
+    <message>
+        <source>内嵌所选 (%1)</source>
+        <translation>Embed selected (%1)</translation>
+    </message>
+    <message>
+        <source>勾选需要提取的 Base64 内嵌图片。已有同名文件会自动重命名，不会覆盖。</source>
+        <translation>Select embedded Base64 images to extract. New files get unique names so existing files stay intact.</translation>
+    </message>
+    <message>
+        <source>勾选需要转为 Base64 的本地图片。远程图片默认不联网下载，代码示例不会改动。</source>
+        <translation>Select local images to embed as Base64. Remote images are skipped and code examples stay intact.</translation>
+    </message>
+    <message>
+        <source>原内嵌 %1</source>
+        <translation>Embedded size: %1</translation>
+    </message>
+    <message>
+        <source>图片转换失败。</source>
+        <translation>Could not convert the images.</translation>
+    </message>
+    <message>
+        <source>将内嵌图片提取到文件夹</source>
+        <translation>Extract embedded images to a folder</translation>
+    </message>
+    <message>
+        <source>将本地图片内嵌到文档</source>
+        <translation>Embed local images in the document</translation>
+    </message>
+    <message>
+        <source>已转换 %1 项图片，另有 %2 项因状态变化或校验未通过已跳过。</source>
+        <translation>Converted: %1. Skipped because the image changed or failed validation: %2.</translation>
+    </message>
+    <message>
+        <source>已选 %1 / %2 项</source>
+        <translation>Selected %1 of %2</translation>
+    </message>
+    <message>
+        <source>当前文档中未检测到可提取的内嵌 Base64 图片。</source>
+        <translation>No embedded Base64 images to extract.</translation>
+    </message>
+    <message>
+        <source>当前文档中未检测到图片引用（代码示例与注释中的内容已自动忽略）。</source>
+        <translation>No image references found. Code examples and comments are skipped.</translation>
+    </message>
+    <message>
+        <source>当前文档尚未保存，无法解析本地相对路径图片。请先保存文档。</source>
+        <translation>Save the document first so Vellora can resolve relative image paths.</translation>
+    </message>
+    <message>
+        <source>当前文档目录</source>
+        <translation>Document folder</translation>
+    </message>
+    <message>
+        <source>扫描文档中的图片失败。</source>
+        <translation>Could not scan the document for images.</translation>
+    </message>
+    <message>
+        <source>提取到文件夹（须在当前文档目录内）</source>
+        <translation>Extract to a folder inside the document folder</translation>
+    </message>
+    <message>
+        <source>提取图片</source>
+        <translation>Extract images</translation>
+    </message>
+    <message>
+        <source>提取所选 (%1)</source>
+        <translation>Extract selected (%1)</translation>
+    </message>
+    <message>
+        <source>提取文件夹必须位于当前 Markdown 文件所在目录内，否则文档无法加载相对路径图片。</source>
+        <translation>Choose the document folder or a subfolder so Vellora can load the relative image paths.</translation>
+    </message>
+    <message>
+        <source>提取文件夹必须位于当前文档所在目录内。</source>
+        <translation>Choose the document folder or one of its subfolders.</translation>
+    </message>
+    <message>
+        <source>提取文件夹（含符号链接目标）超出了当前文档目录边界。</source>
+        <translation>The destination resolves outside the document folder. Check any symbolic links.</translation>
+    </message>
+    <message>
+        <source>文档图片数量超过单次扫描上限，仅显示前 %1 处。</source>
+        <translation>Scan limit reached. Showing the first %1 image references.</translation>
+    </message>
+    <message>
+        <source>无法访问当前文档所在目录。</source>
+        <translation>Cannot access the document folder.</translation>
+    </message>
+    <message>
+        <source>没有图片被转换，文档未发生变化。</source>
+        <translation>No images were converted. The document is unchanged.</translation>
+    </message>
+    <message>
+        <source>浏览…</source>
+        <translation>Browse…</translation>
+    </message>
+    <message>
+        <source>清空选择</source>
+        <translation>Clear selection</translation>
+    </message>
+    <message>
+        <source>目标路径已存在且不是文件夹。</source>
+        <translation>A file already exists at this path. Choose a folder.</translation>
+    </message>
+    <message>
+        <source>相对路径前缀：%1（实际大小可能因同名自动编号略有差异）</source>
+        <translation>Relative path: %1. Numbering duplicate names may change the final size slightly.</translation>
+    </message>
+    <message>
+        <source>请先保存当前 Markdown 文档，再提取图片。</source>
+        <translation>Save the Markdown document before extracting images.</translation>
+    </message>
+    <message>
+        <source>请输入或选择有效的图片提取文件夹。</source>
+        <translation>Enter or choose a valid destination folder.</translation>
+    </message>
+    <message>
+        <source>选择图片提取文件夹</source>
+        <translation>Choose a folder for extracted images</translation>
+    </message>
+    <message>
+        <source>选择或输入文档目录内的文件夹路径</source>
+        <translation>Choose or enter a path inside the document folder</translation>
+    </message>
+    <message>
+        <source>预计 %1</source>
+        <translation>Estimated change: %1</translation>
+    </message>
+    <message>
+        <source>预计 UTF-8 大小：%1 → %2（%3）</source>
+        <translation>Estimated UTF-8 size: %1 → %2 (%3)</translation>
+    </message>
+    <message>
+        <source>预计结果超过 %1 安全上限，请减少勾选的图片数量。</source>
+        <translation>The estimated size exceeds the %1 limit. Select fewer images.</translation>
+    </message>
+    <message>
+        <source>仅支持 PNG、JPEG、GIF、WebP 和 BMP 格式的图片。</source>
+        <translation>Only PNG, JPEG, GIF, WebP, and BMP images are supported.</translation>
+    </message>
+    <message>
+        <source>单张图片超过 %1 上限。</source>
+        <translation>The image exceeds the %1 single-file limit.</translation>
+    </message>
+    <message>
+        <source>图片尺寸无效或超出安全上限。</source>
+        <translation>Image dimensions are invalid or exceed the safety limit.</translation>
+    </message>
+    <message>
+        <source>图片文件 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)</source>
+        <translation>Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp)</translation>
+    </message>
+    <message>
+        <source>图片文件为空或已损坏。</source>
+        <translation>The image file is empty or corrupted.</translation>
+    </message>
+    <message>
+        <source>已内嵌 %1 张图片，另有 %2 张因格式不支持、超过限制或无法读取已跳过。</source>
+        <translation>Embedded %1 image(s). Skipped %2 image(s) that were unsupported, too large, or unreadable.</translation>
+    </message>
+    <message>
+        <source>无法读取所选图片文件。</source>
+        <translation>Could not read the selected image file.</translation>
+    </message>
+    <message>
+        <source>选择要内嵌的本地图片</source>
+        <translation>Choose local images to embed</translation>
+    </message>
+    <message>
+        <source>预计结果超过 %1 安全上限，请减少选择的图片数量。</source>
+        <translation>The estimated size exceeds the %1 limit. Select fewer images.</translation>
+    </message>
+    <message>
+        <source>（另有 %1 项不可转换）</source>
+        <translation> (%1 unavailable)</translation>
+    </message>
+    <message>
+        <source>与当前版本一致</source>
+        <translation>Same as current version</translation>
+    </message>
+    <message>
+        <source>仅换行符不同</source>
+        <translation>Only line endings differ</translation>
+    </message>
+    <message>
+        <source>内容无变化</source>
+        <translation>No changes</translation>
+    </message>
+    <message>
+        <source>版本差异</source>
+        <translation>Compare versions</translation>
+    </message>
+    <message>
+        <source>差异对比</source>
+        <translation>Changes</translation>
+    </message>
+    <message>
+        <source>全文预览</source>
+        <translation>Full preview</translation>
+    </message>
+    <message>
+        <source>文件较大或差异较多，已切换为精简对比展示。</source>
+        <translation>Showing a shortened comparison because the file is large or many lines changed.</translation>
+    </message>
+    <message>
+        <source>暂无历史版本</source>
+        <translation>No previous versions</translation>
+    </message>
+    <message>
+        <source>暂无历史版本。</source>
+        <translation>No previous versions yet.</translation>
+    </message>
+    <message>
+        <source>选择左侧历史版本以查看与当前版本的差异。</source>
+        <translation>Select a version on the left to compare it with your draft.</translation>
+    </message>
+    <message>
+        <source>无法读取</source>
+        <translation>Cannot read version</translation>
+    </message>
+    <message>
+        <source>该历史快照已不存在或无法读取。</source>
+        <translation>This version is missing or could not be read.</translation>
+    </message>
+    <message>
+        <source>恢复为草稿</source>
+        <translation>Restore as draft</translation>
+    </message>
+    <message>
+        <source>将用 %1 的历史版本替换当前草稿，不会立即写入磁盘。你可以继续编辑或手动保存。</source>
+        <translation>Replace your draft with the version from %1? The file on disk will change the next time you save.</translation>
+    </message>
+    <message>
+        <source>确认恢复</source>
+        <translation>Restore</translation>
+    </message>
+    <message>
+        <source>另存历史版本</source>
+        <translation>Save version as</translation>
+    </message>
+    <message>
+        <source>无法覆盖原文件</source>
+        <translation>Cannot overwrite the original</translation>
+    </message>
+    <message>
+        <source>另存历史版本必须选择新文件，不能覆盖当前原始文件。</source>
+        <translation>Choose a different file to keep the original intact.</translation>
+    </message>
+    <message>
+        <source>“%1”已存在，是否覆盖？</source>
+        <translation>“%1” already exists. Overwrite it?</translation>
+    </message>
+    <message>
+        <source>覆盖现有文件</source>
+        <translation>Overwrite existing file</translation>
+    </message>
+    <message>
+        <source>覆盖</source>
+        <translation>Overwrite</translation>
+    </message>
+    <message>
+        <source>另存失败</source>
+        <translation>Could not save a copy</translation>
+    </message>
+    <message>
+        <source>无法写入目标文件，请检查路径和写入权限。</source>
+        <translation>Could not write the file. Check the path and write permissions.</translation>
+    </message>
+    <message>
+        <source>已另存为“%1”</source>
+        <translation>Saved as “%1”</translation>
+    </message>
+    <message>
+        <source>清理历史</source>
+        <translation>Clear history</translation>
+    </message>
+    <message>
+        <source>将删除此文档的所有本机历史快照，且无法撤销。</source>
+        <translation>Delete all previous versions of this document on this device? This cannot be undone.</translation>
+    </message>
+    <message>
+        <source>确认清理</source>
+        <translation>Clear history</translation>
+    </message>
+    <message>
+        <source>查看差异</source>
+        <translation>Compare changes</translation>
+    </message>
+    <message>
+        <source>保留本地历史版本</source>
+        <translation>Keep local version history</translation>
+    </message>
+    <message>
+        <source>将旧版本保存在本机。关闭后停止记录，已有版本可在“历史版本”中清除。</source>
+        <translation>Save previous versions on this device. Turn off to stop recording. Clear existing copies in Version history.</translation>
+    </message>
+    <message>
+        <source>历史版本…</source>
+        <translation>Version history…</translation>
+    </message>
+    <message>
+        <source>外部版本有变化，请手动保存</source>
+        <translation>File changed on disk. Save manually.</translation>
+    </message>
+    <message>
+        <source>无法读取外部版本，或文件超过 32 MiB。</source>
+        <translation>The file on disk cannot be read or exceeds 32 MiB.</translation>
+    </message>
+    <message>
+        <source>请选择新的文件名，避免覆盖已有版本。</source>
+        <translation>Choose a new file name to avoid overwriting an existing version.</translation>
+    </message>
+    <message>
+        <source>无法保留当前草稿的历史版本，请先保存文档再试。</source>
+        <translation>The current draft could not be added to version history. Save the document first and try again.</translation>
+    </message>
+    <message>
+        <source>内嵌本地图片…</source>
+        <translation>Embed local images…</translation>
+    </message>
+    <message>
+        <source>提取内嵌图片…</source>
+        <translation>Extract embedded images…</translation>
+    </message>
+    <message>
+        <source>极简白</source>
+        <translation>Minimal white</translation>
+    </message>
+    <message>
+        <source>暖色纸张</source>
+        <translation>Warm paper</translation>
+    </message>
+    <message>
+        <source>深色阅读</source>
+        <translation>Dark mode</translation>
+    </message>
+    <message>
+        <source>引用卡片</source>
+        <translation>Quote</translation>
+    </message>
+    <message>
+        <source>代码分享</source>
+        <translation>Code</translation>
+    </message>
+    <message>
+        <source>生成分享卡片</source>
+        <translation>Create share card</translation>
+    </message>
+    <message>
+        <source>模板</source>
+        <translation>Template</translation>
+    </message>
+    <message>
+        <source>边距</source>
+        <translation>Margins</translation>
+    </message>
+    <message>
+        <source>显示署名</source>
+        <translation>Show attribution</translation>
+    </message>
+    <message>
+        <source>署名或来源（可选）</source>
+        <translation>Author or source (optional)</translation>
+    </message>
+    <message>
+        <source>保存 PNG…</source>
+        <translation>Save PNG…</translation>
+    </message>
+    <message>
+        <source>保存分享卡片</source>
+        <translation>Save share card</translation>
+    </message>
+    <message>
+        <source>已保存 PNG 图片</source>
+        <translation>PNG saved</translation>
+    </message>
+    <message>
+        <source>复制图片</source>
+        <translation>Copy image</translation>
+    </message>
+    <message>
+        <source>已复制图片</source>
+        <translation>Image copied</translation>
+    </message>
+    <message>
+        <source>复制图片失败，请重试</source>
+        <translation>Could not copy the image. Try again.</translation>
+    </message>
+    <message>
+        <source>输出尺寸：%1 × %2 px</source>
+        <translation>Output size: %1 × %2 px</translation>
+    </message>
+    <message>
+        <source>没有可用于生成卡片的文本。</source>
+        <translation>Select some text to create a card.</translation>
+    </message>
+    <message>
+        <source>生成失败：%1</source>
+        <translation>Could not create the card: %1</translation>
+    </message>
+    <message>
+        <source>保存失败：%1</source>
+        <translation>Could not save: %1</translation>
+    </message>
+    <message>
+        <source>保存的文件扩展名必须是 .png。</source>
+        <translation>Use the .png file extension.</translation>
+    </message>
+    <message>
+        <source>PNG 编码失败。</source>
+        <translation>Could not encode the PNG.</translation>
+    </message>
+    <message>
+        <source>图片尺寸超出内存上限，渲染失败。</source>
+        <translation>This image is too large to render within the memory limit.</translation>
+    </message>
+    <message>
+        <source>目标位置是一个文件夹，无法保存。</source>
+        <translation>Choose a file name, not a folder.</translation>
+    </message>
+    <message>
+        <source>目标文件夹不存在。</source>
+        <translation>The destination folder does not exist.</translation>
+    </message>
+    <message>
+        <source>请指定有效的文件路径。</source>
+        <translation>Choose a valid file path.</translation>
+    </message>
+    <message>
+        <source>选区内容较长，已自动截取前部分以保证卡片清晰与性能。</source>
+        <translation>The selection is too long. Only the beginning will appear on the card.</translation>
+    </message>
+    <message>
+        <source>选区内容较长，生成的卡片会偏高，建议精简选区以获得更佳阅读效果。</source>
+        <translation>This selection makes a tall card. Select less text for easier reading.</translation>
+    </message>
+    <message>
         <source>
 
 当前打开的文档会被关闭。</source>
@@ -1302,6 +1845,90 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>导出为 HTML…</source>
         <translation>Export as HTML…</translation>
+    </message>
+    <message>
+        <source>导出…</source>
+        <translation>Export…</translation>
+    </message>
+    <message>
+        <source>HTML · %1 · %2</source>
+        <translation>HTML · %1 · %2</translation>
+    </message>
+    <message>
+        <source>PDF · %1 · 页边距 %2 mm · %3</source>
+        <translation>PDF · %1 · %2 mm margin · %3</translation>
+    </message>
+    <message>
+        <source>PNG %1 · %2 × %3 px（超出高度上限将截断底部）</source>
+        <translation>PNG %1 · %2 × %3 px (trimmed at height limit)</translation>
+    </message>
+    <message>
+        <source>PNG %1 · 宽度 %2 px</source>
+        <translation>PNG %1 · width %2 px</translation>
+    </message>
+    <message>
+        <source>PNG %1 · 约 %2 × %3 px</source>
+        <translation>PNG %1 · ~%2 × %3 px</translation>
+    </message>
+    <message>
+        <source>仅预览前 %1 页，导出包含全部 %2 页</source>
+        <translation>Previewing first %1 pages; export includes all %2 pages</translation>
+    </message>
+    <message>
+        <source>仅预览前段内容，导出包含全文</source>
+        <translation>Previewing opening section; export includes the full document</translation>
+    </message>
+    <message>
+        <source>内嵌本地图片</source>
+        <translation>Embedded local images</translation>
+    </message>
+    <message>
+        <source>导出位置</source>
+        <translation>Save to</translation>
+    </message>
+    <message>
+        <source>打印保持深色</source>
+        <translation>Prints dark</translation>
+    </message>
+    <message>
+        <source>打印切换浅色</source>
+        <translation>Prints light</translation>
+    </message>
+    <message>
+        <source>浅色排版</source>
+        <translation>Light theme</translation>
+    </message>
+    <message>
+        <source>相对路径图片</source>
+        <translation>Relative image paths</translation>
+    </message>
+    <message>
+        <source>第 %1 / %2 页</source>
+        <translation>Page %1 of %2</translation>
+    </message>
+    <message>
+        <source>第 %1 页</source>
+        <translation>Page %1</translation>
+    </message>
+    <message>
+        <source>约 %1 页</source>
+        <translation>~%1 pages</translation>
+    </message>
+    <message>
+        <source>至少 %1 页</source>
+        <translation>%1+ pages</translation>
+    </message>
+    <message>
+        <source>记住为默认导出设置</source>
+        <translation>Remember as default export settings</translation>
+    </message>
+    <message>
+        <source>请选择有效的导出文件路径。</source>
+        <translation>Choose a valid destination file path.</translation>
+    </message>
+    <message>
+        <source>预览仅展示顶部区域，导出包含全文</source>
+        <translation>Preview shows the top section; export includes the full document</translation>
     </message>
     <message>
         <source>导出为 PDF…</source>

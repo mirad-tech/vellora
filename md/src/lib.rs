@@ -12,6 +12,7 @@
 pub mod anchor;
 pub mod edit;
 pub mod html;
+pub mod image_transfer;
 pub mod model;
 pub mod outline;
 pub mod parse;

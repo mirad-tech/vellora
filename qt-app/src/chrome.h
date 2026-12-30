@@ -320,7 +320,7 @@ class ModalDialog : public ModalCard {
                        const QString& primary, const QString& secondary, bool destructive = false);
   static int ask(QWidget* parent, const QString& title, const QString& message,
                  const QString& primary, const QString& secondary, bool destructive = false,
-                 const QString& tertiary = QString());
+                  const QString& tertiary = QString(), const std::function<void()>& compare = {});
 
   void fitToParent() override;
   void applyTheme();
@@ -328,7 +328,7 @@ class ModalDialog : public ModalCard {
   // One modal owns every conflict step, including recoverable failures.
   static int resolveConflict(QWidget* parent, QJsonObject conflict,
       const std::function<QJsonObject(bool, const QString&)>& resolve,
-      const std::function<bool()>& current);
+      const std::function<bool()>& current, const std::function<void()>& compare = {});
 
   // The dialog that just closed on `parent`'s window is about to be followed
   // by another a little later (keep editing a conflict, then the file
@@ -346,6 +346,7 @@ class ModalDialog : public ModalCard {
   bool focusNextPrevChild(bool next) override;
 
  private:
+  QPushButton* addCompareButton(const std::function<void()>& compare);
   QLabel* titleLabel_ = nullptr;
   QLabel* messageLabel_ = nullptr;
   QHBoxLayout* buttonRow_ = nullptr;

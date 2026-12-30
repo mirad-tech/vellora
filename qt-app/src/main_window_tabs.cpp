@@ -37,6 +37,8 @@ constexpr int kClosedTabsKept = 20;
 }  // namespace
 
 void MainWindow::setupViews(DocumentView* document, SourceView* source) {
+  connect(document, &DocumentView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
+  connect(source, &SourceView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
   // Every signal is for the shown tab only: the others' views are hidden.
   connect(document, &DocumentView::openRequested, this, [this, document] {
     if (document == documentView_) chooseFile();
@@ -45,7 +47,16 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
     if (document == documentView_) openLink(href);
   });
   connect(document, &DocumentView::exportRequested, this, [this, document](int format) {
-    if (document == documentView_) exportDocument(format);
+    if (document == documentView_) {
+      if (format < 0) openExportDialog();
+      else exportDocument(format);
+    }
+  });
+  connect(source, &SourceView::exportRequested, this, [this, source](int format) {
+    if (source == sourceView_) {
+      if (format < 0) openExportDialog();
+      else exportDocument(format);
+    }
   });
   connect(document, &DocumentView::documentStatsRequested, this, [this, document] {
     if (document == documentView_) openDocumentStats();
@@ -186,7 +197,8 @@ bool MainWindow::leaveTab(bool autoSave) {
     const bool wanted = preferences_.autoSave == app_settings::AutoSave::OnLeave || autoSaveTimer_.isActive();
     if (settingsEnabled_ && preferences_.autoSave != app_settings::AutoSave::Off && wanted && autoSave && !closingWindow_) {
       // Whether autoSaveNow will try to save at all (see its early returns).
-      const bool attempts = dirty_ && failure_.isEmpty() && !externalPromptOpen_ && !isBusy() && !documentMissing();
+      const bool attempts = dirty_ && failure_.isEmpty() && !externalPromptOpen_ && !declinedDiskContent_ &&
+                            !restoredDraft_ && !isBusy() && !documentMissing();
       autoSaveNow();
       // Tried and still unsaved (a conflict kept, a failed write): the user
       // stays with this tab rather than having it parked behind their back.

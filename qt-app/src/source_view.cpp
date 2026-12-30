@@ -1,24 +1,257 @@
 #include "source_view.h"
 #include "document_view.h"
 #include "motion.h"
+#include "share_card.h"
+#include "theme.h"
+#include "ui_text.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
+#include <QEvent>
 #include <QFontMetricsF>
-#include <QMenu>
-#include <QPalette>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
-#include <QSignalBlocker>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPaintEvent>
+#include <QPalette>
 #include <QScrollBar>
-
+#include <QSet>
+#include <QSignalBlocker>
+#include <QHash>
 #include <QTextBlock>
+#include <QTextBlockUserData>
 #include <QTextLayout>
 #include <QTimer>
 #include <QtMath>
-
-#include "theme.h"
+#include <utility>
 
 namespace {
+constexpr int kMinBase64FoldLength = 32;
+constexpr int kMaxMimeHeaderLength = 96;
+
+inline bool isBase64Char(QChar ch) {
+  const ushort c = ch.unicode();
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+         c == '+' || c == '/' || c == '=' || c == '-' || c == '_';
+}
+
+inline bool isWordCharBeforeUri(QChar ch) {
+  const ushort c = ch.unicode();
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+inline bool isMimeHeaderChar(QChar ch) {
+  const ushort c = ch.unicode();
+  if (c <= 0x20 || c >= 0x7f) return false;
+  return c != '(' && c != ')' && c != '<' && c != '>' && c != '"' && c != '\'' && c != ',';
+}
+
+struct Base64Span {
+  int uriStart = 0;
+  int payloadStart = 0;
+  int payloadEnd = 0;
+  int decodedBytes = 0;
+  quint64 key = 0;
+  qreal chipWidth = 0.0;
+};
+
+struct Base64FoldData final : public QTextBlockUserData {
+  QVector<Base64Span> spans;
+  QSet<quint64> overrides;  // spans whose folded state differs from highlighter's default
+};
+
+inline QFont foldChipFont() {
+  return theme::monoFont(12);
+}
+
+QString formatFoldChipLabel(int decodedBytes) {
+  if (decodedBytes < 1024) {
+    return QStringLiteral("\u2026 %1 B").arg(decodedBytes);
+  }
+  if (decodedBytes < 1024 * 1024) {
+    const double kb = decodedBytes / 1024.0;
+    return QStringLiteral("\u2026 %1 KB").arg(QString::number(kb, 'f', kb < 10.0 ? 1 : 0));
+  }
+  const double mb = decodedBytes / (1024.0 * 1024.0);
+  return QStringLiteral("\u2026 %1 MB").arg(QString::number(mb, 'f', 1));
+}
+
+qreal measureFoldChipWidth(int decodedBytes) {
+  const QFont font = foldChipFont();
+  const qreal textW = QFontMetricsF(font).horizontalAdvance(formatFoldChipLabel(decodedBytes));
+  return qCeil(textW + theme::scaled(14.0)) + theme::scaled(4.0);
+}
+
+quint64 computeSpanFingerprint(QStringView payload, int occurrence) {
+  constexpr quint64 kOffsetBasis = 14695981039346656037ULL;
+  constexpr quint64 kPrime = 1099511628211ULL;
+  quint64 h = kOffsetBasis;
+  auto mix = [&](quint64 v) {
+    h ^= v;
+    h *= kPrime;
+  };
+  const int len = int(payload.size());
+  mix(quint64(len));
+  const int head = qMin(len, 24);
+  for (int i = 0; i < head; ++i) mix(payload[i].unicode());
+  const int tailStart = qMax(head, len - 24);
+  for (int i = tailStart; i < len; ++i) mix(payload[i].unicode());
+  mix(quint64(occurrence) + 1);
+  return h;
+}
+
+QVector<Base64Span> findBase64Spans(QStringView text) {
+  QVector<Base64Span> spans;
+  QHash<quint64, int> occurrences;
+  static constexpr QStringView kPrefix = u"data:image/";
+  static constexpr QStringView kMarker = u";base64,";
+  qsizetype pos = text.indexOf(kPrefix, 0, Qt::CaseInsensitive);
+  if (pos < 0) return spans;
+
+  const qsizetype size = text.size();
+  while (pos >= 0 && pos < size) {
+    if (pos > 0 && isWordCharBeforeUri(text[pos - 1])) {
+      pos = text.indexOf(kPrefix, pos + kPrefix.size(), Qt::CaseInsensitive);
+      continue;
+    }
+    const qsizetype subtypeStart = pos + kPrefix.size();
+    const qsizetype headerLimit = qMin(size, subtypeStart + kMaxMimeHeaderLength);
+    qsizetype markerPos = -1;
+    bool validHeader = false;
+    for (qsizetype i = subtypeStart; i < headerLimit; ++i) {
+      if (i + kMarker.size() <= size &&
+          text.sliced(i, kMarker.size()).compare(kMarker, Qt::CaseInsensitive) == 0) {
+        markerPos = i;
+        validHeader = (i > subtypeStart);
+        break;
+      }
+      if (!isMimeHeaderChar(text[i])) break;
+    }
+    if (!validHeader || markerPos < 0) {
+      pos = text.indexOf(kPrefix, subtypeStart, Qt::CaseInsensitive);
+      continue;
+    }
+
+    const qsizetype payloadStart = markerPos + kMarker.size();
+    qsizetype payloadEnd = payloadStart;
+    while (payloadEnd < size && isBase64Char(text[payloadEnd])) ++payloadEnd;
+    const qsizetype payloadLen = payloadEnd - payloadStart;
+    if (payloadLen >= kMinBase64FoldLength) {
+      int pad = 0;
+      if (payloadLen >= 1 && text[payloadEnd - 1] == QLatin1Char('=')) ++pad;
+      if (payloadLen >= 2 && text[payloadEnd - 2] == QLatin1Char('=')) ++pad;
+      const int decodedBytes = qMax(0, int((payloadLen * 3) / 4) - pad);
+      const QStringView payload = text.sliced(payloadStart, payloadLen);
+      const quint64 first = computeSpanFingerprint(payload, 0);
+      const int occurrence = occurrences[first]++;
+      const quint64 key = occurrence ? computeSpanFingerprint(payload, occurrence) : first;
+      spans.append(Base64Span{int(pos), int(payloadStart), int(payloadEnd), decodedBytes, key, 0.0});
+    }
+    pos = text.indexOf(kPrefix, qMax(payloadEnd, subtypeStart), Qt::CaseInsensitive);
+  }
+  return spans;
+}
+
+struct FoldFontMetrics {
+  QFont slotFont;
+  QFont zeroFont;
+  QFont::SpacingType zeroSpacingType = QFont::AbsoluteSpacing;
+  qreal zeroSpacing = 0.0;
+  qreal slotBaseAdvance = 0.0;
+};
+
+FoldFontMetrics computeFoldFontMetrics(const QFont& baseMono) {
+  static const QString kAlphabet =
+      QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-");
+  const QString sample256(256, QLatin1Char('A'));
+
+  FoldFontMetrics metrics;
+  QFont tiny = baseMono;
+  tiny.setPixelSize(1);
+  tiny.setKerning(false);
+
+  const QFontMetricsF tinyFm(tiny);
+  qreal minTiny = 1e9;
+  qreal maxTiny = 0.0;
+  for (QChar ch : kAlphabet) {
+    const qreal adv = tinyFm.horizontalAdvance(ch);
+    minTiny = qMin(minTiny, adv);
+    maxTiny = qMax(maxTiny, adv);
+  }
+  if (minTiny > maxTiny) minTiny = 0.0;
+  metrics.slotFont = tiny;
+  metrics.slotBaseAdvance = maxTiny;
+
+  auto evaluate = [&](const QFont& font, QFont::SpacingType type, qreal spacing) -> qreal {
+    QFont probe = font;
+    probe.setLetterSpacing(type, spacing);
+    const QFontMetricsF fm(probe);
+    for (QChar ch : kAlphabet) {
+      if (fm.horizontalAdvance(ch) < -1e-4) return -1.0;
+    }
+    const qreal total = fm.horizontalAdvance(sample256);
+    if (total < -1e-4) return -1.0;
+    return total;
+  };
+
+  qreal bestTotal = 1e9;
+  QFont bestFont = tiny;
+  QFont::SpacingType bestType = QFont::PercentageSpacing;
+  qreal bestSpacing = 0.02;
+
+  if (const qreal t = evaluate(tiny, QFont::PercentageSpacing, 0.02); t >= 0.0 && t < bestTotal) {
+    bestTotal = t;
+    bestFont = tiny;
+    bestType = QFont::PercentageSpacing;
+    bestSpacing = 0.02;
+  }
+
+  if (bestTotal > 0.01 && minTiny > 0.0) {
+    for (int step = 0; step <= 4; ++step) {
+      const qreal sp = -(minTiny - step / 64.0);
+      if (const qreal t = evaluate(tiny, QFont::AbsoluteSpacing, sp); t >= 0.0 && t < bestTotal) {
+        bestTotal = t;
+        bestFont = tiny;
+        bestType = QFont::AbsoluteSpacing;
+        bestSpacing = sp;
+        break;
+      }
+    }
+  }
+
+  if (bestTotal > 0.01) {
+    QFont normal = baseMono;
+    normal.setKerning(false);
+    const QFontMetricsF normalFm(normal);
+    qreal minNorm = 1e9;
+    for (QChar ch : kAlphabet) minNorm = qMin(minNorm, normalFm.horizontalAdvance(ch));
+    if (minNorm > 0.0 && minNorm < 1e8) {
+      for (int step = 0; step <= 4; ++step) {
+        const qreal sp = -(minNorm - step / 64.0);
+        if (const qreal t = evaluate(normal, QFont::AbsoluteSpacing, sp); t >= 0.0 && t < bestTotal) {
+          bestTotal = t;
+          bestFont = normal;
+          bestType = QFont::AbsoluteSpacing;
+          bestSpacing = sp;
+          break;
+        }
+      }
+    }
+  }
+
+  metrics.zeroFont = bestFont;
+  metrics.zeroSpacingType = bestType;
+  metrics.zeroSpacing = bestSpacing;
+  return metrics;
+}
+
+inline bool rangesIntersect(int aStart, int aEnd, int bStart, int bEnd) {
+  return aStart < bEnd && bStart < aEnd;
+}
+
 // QPlainTextDocumentLayout ignores QTextBlockFormat::lineHeight. Keep the
 // native plain-text editor (IME, undo, selection) while assigning CSS line boxes.
 class SourceDocumentLayout final : public QPlainTextDocumentLayout {
@@ -40,8 +273,105 @@ class SourceDocumentLayout final : public QPlainTextDocumentLayout {
 };
 }  // namespace
 
+// Store two layout ranges per image. QSyntaxHighlighter would allocate a
+// QTextCharFormat for every character of a potentially multi-MiB payload.
+class SourceView::Base64FoldHighlighter final : public QObject {
+ public:
+  explicit Base64FoldHighlighter(QTextDocument* document) : QObject(document) {}
+
+  void updateMetrics(const QFont& baseMono) {
+    metrics_ = computeFoldFontMetrics(baseMono);
+    metricsReady_ = true;
+  }
+
+  bool defaultFolded() const { return defaultFolded_; }
+  void setDefaultFolded(bool folded) { defaultFolded_ = folded; }
+
+  bool isSpanFolded(const Base64FoldData* data, quint64 key) const {
+    const bool overridden = data && data->overrides.contains(key);
+    return overridden ? !defaultFolded_ : defaultFolded_;
+  }
+
+  void rehighlightBlock(QTextBlock block) {
+    auto* data = static_cast<Base64FoldData*>(block.userData());
+    QVector<Base64Span> spans = findBase64Spans(block.text());
+    if (spans.isEmpty()) {
+      if (data) {
+        block.setUserData(nullptr);
+        block.layout()->clearFormats();
+        block.layout()->clearLayout();
+      }
+      return;
+    }
+    if (!metricsReady_) updateMetrics(block.document()->defaultFont());
+    if (!data) {
+      data = new Base64FoldData();
+      block.setUserData(data);
+    }
+
+    QSet<quint64> nextOverrides;
+    const bool sameCount = data->spans.size() == spans.size();
+    for (int i = 0; i < spans.size(); ++i) {
+      spans[i].chipWidth = measureFoldChipWidth(spans[i].decodedBytes);
+      const quint64 key = spans[i].key;
+      if (data->overrides.contains(key)) {
+        nextOverrides.insert(key);
+      } else if (sameCount) {
+        const quint64 oldKey = data->spans[i].key;
+        if (oldKey != key && data->overrides.contains(oldKey)) {
+          // Preserve explicit fold/unfold state while the user edits an image.
+          nextOverrides.insert(key);
+        }
+      }
+    }
+    data->spans = std::move(spans);
+    data->overrides = std::move(nextOverrides);
+
+    QList<QTextLayout::FormatRange> formats;
+    for (const Base64Span& span : std::as_const(data->spans)) {
+      if (!isSpanFolded(data, span.key)) continue;
+      const int payloadLen = span.payloadEnd - span.payloadStart;
+      if (payloadLen <= 0) continue;
+
+      QTextCharFormat slotFmt;
+      slotFmt.setFont(metrics_.slotFont);
+      slotFmt.setForeground(Qt::transparent);
+      slotFmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+      slotFmt.setFontLetterSpacing(qMax<qreal>(0.0, span.chipWidth - metrics_.slotBaseAdvance));
+      formats.append({span.payloadStart, 1, slotFmt});
+
+      if (payloadLen > 1) {
+        QTextCharFormat hiddenFmt;
+        hiddenFmt.setFont(metrics_.zeroFont);
+        hiddenFmt.setForeground(Qt::transparent);
+        hiddenFmt.setFontLetterSpacingType(metrics_.zeroSpacingType);
+        hiddenFmt.setFontLetterSpacing(metrics_.zeroSpacing);
+        formats.append({span.payloadStart + 1, payloadLen - 1, hiddenFmt});
+      }
+    }
+    block.layout()->setFormats(formats);
+    block.layout()->clearLayout();
+  }
+
+ private:
+  bool defaultFolded_ = true;
+  bool metricsReady_ = false;
+  FoldFontMetrics metrics_;
+};
+
 SourceView::SourceView(QWidget* parent) : QPlainTextEdit(parent) {
   document()->setDocumentLayout(new SourceDocumentLayout(document()));
+  connect(document(), &QTextDocument::contentsChange, this, [this](int start, int, int added) {
+    if (signalsBlocked()) return; // setMarkdown handles bulk replacement below.
+    for (auto block = document()->findBlock(start); block.isValid() && block.position() <= start + added;
+         block = block.next()) {
+      if (!block.userData() && (block.length() < kMinBase64FoldLength ||
+          !block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive))) continue;
+      if (!base64Highlighter_) base64Highlighter_ = new Base64FoldHighlighter(document());
+      base64Highlighter_->rehighlightBlock(block);
+    }
+  });
+  viewport()->setMouseTracking(true);
   setFrameShape(QFrame::NoFrame);
   setLineWrapMode(QPlainTextEdit::WidgetWidth);
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -73,6 +403,21 @@ void SourceView::applyTextSize() {
   const QFont mono = theme::monoFont(14);
   setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * tabSpaces_);
   document()->setDefaultFont(mono);
+  if (base64Highlighter_) {
+    base64Highlighter_->updateMetrics(mono);
+    bool touched = false;
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+      if (block.userData()) {
+        base64Highlighter_->rehighlightBlock(block);
+        touched = true;
+      }
+    }
+    if (touched) {
+      if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
+        static_cast<SourceDocumentLayout*>(plain)->syncSize();
+      }
+    }
+  }
   setFont(mono);
   applyTheme();
   rebuildMargins();
@@ -111,6 +456,31 @@ QVector<QRectF> SourceView::activeSearchMatchRects() const {
       document(), currentSearchMatch_.selectionStart(), currentSearchMatch_.selectionEnd(),
       [this](const QTextBlock& block) { return blockBoundingGeometry(block).translated(contentOffset()); },
       [&](const QTextBlock&, const QRectF& rect) { result.append(rect); });
+  if (base64Highlighter_) {
+    const int matchStart = currentSearchMatch_.selectionStart();
+    const int matchEnd = currentSearchMatch_.selectionEnd();
+    for (QTextBlock block = document()->findBlock(matchStart);
+         block.isValid() && block.position() < matchEnd; block = block.next()) {
+      const auto* data = static_cast<const Base64FoldData*>(block.userData());
+      if (!data) continue;
+      for (const Base64Span& span : data->spans) {
+        if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+        const int absStart = block.position() + span.payloadStart;
+        const int absEnd = block.position() + span.payloadEnd;
+        if (!rangesIntersect(matchStart, matchEnd, absStart, absEnd)) continue;
+        const QRectF chip = chipRectForSpan(block, span.payloadStart, span.chipWidth);
+        if (!chip.isValid()) continue;
+        bool covered = false;
+        for (const QRectF& existing : result) {
+          if (existing.width() >= 4.0 && existing.intersects(chip)) {
+            covered = true;
+            break;
+          }
+        }
+        if (!covered) result.append(chip);
+      }
+    }
+  }
   return result;
 }
 
@@ -163,10 +533,416 @@ void SourceView::resizeEvent(QResizeEvent* event) {
 void SourceView::setMarkdown(const QString& text) {
   const QSignalBlocker blocker(this);
   restoreTopInset(32);
+  hoveredChip_ = {};
+  pressedChip_ = {};
+  delete base64Highlighter_;
+  base64Highlighter_ = nullptr;
   setPlainText(text);
+  if (text.contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+    base64Highlighter_ = new Base64FoldHighlighter(document());
+    syncBase64FoldsNow();
+  }
 
   document()->setModified(false);
   verticalScrollBar()->setValue(0);
+}
+
+void SourceView::syncBase64FoldsNow() {
+  if (!base64Highlighter_) return;
+  bool touched = false;
+  for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+    const QString text = block.text();
+    if (block.userData() || text.contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+      base64Highlighter_->rehighlightBlock(block);
+      touched = true;
+    }
+  }
+  if (touched) {
+    if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
+      static_cast<SourceDocumentLayout*>(plain)->syncSize();
+    }
+    viewport()->update();
+  }
+}
+
+void SourceView::refreshBase64BlockLayout(const QTextBlock& block) {
+  if (!block.isValid()) return;
+  if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
+    plain->ensureBlockLayout(block);
+    plain->blockBoundingRect(block);
+    static_cast<SourceDocumentLayout*>(plain)->syncSize();
+  }
+  rebuildMargins();
+  viewport()->update();
+}
+
+QRectF SourceView::chipRectForSpan(const QTextBlock& block, int payloadStart, qreal chipWidth) const {
+  if (!block.isValid() || !block.isVisible()) return QRectF();
+  if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
+    plain->ensureBlockLayout(block);
+    plain->blockBoundingRect(block);
+  }
+  const QTextLayout* layout = block.layout();
+  if (!layout || layout->lineCount() <= 0) return QRectF();
+  const QTextLine line = layout->lineForTextPosition(payloadStart);
+  if (!line.isValid()) return QRectF();
+
+  const QPointF origin = blockBoundingGeometry(block).translated(contentOffset()).topLeft();
+  const qreal x0 = origin.x() + line.cursorToX(payloadStart);
+  const int nextPos = qMin(payloadStart + 1, line.textStart() + line.textLength());
+  const qreal x1 = origin.x() + line.cursorToX(nextPos);
+  const qreal slotW = qMax(chipWidth, x1 - x0);
+  const qreal lineBox = theme::scaled(23.8);
+  const qreal lineTop = origin.y() + line.lineNumber() * lineBox;
+  const qreal fontH = QFontMetricsF(foldChipFont()).height();
+  const qreal pillH = qMin(lineBox - theme::scaled(4.0), qMax<qreal>(theme::scaled(17.0), fontH + theme::scaled(3.0)));
+  const qreal insetX = theme::scaled(2.0);
+  return QRectF(x0 + insetX, lineTop + (lineBox - pillH) / 2.0, qMax<qreal>(8.0, slotW - insetX * 2.0), pillH);
+}
+
+SourceView::ChipRef SourceView::chipAtViewportPos(const QPoint& viewportPos, QTextBlock* blockOut) const {
+  if (!base64Highlighter_) return {};
+  const QPointF pt(viewportPos);
+  QTextBlock block = firstVisibleBlock();
+  const qreal maxY = viewport()->height() + theme::scaled(48.0);
+  while (block.isValid()) {
+    const QRectF geom = blockBoundingGeometry(block).translated(contentOffset());
+    if (geom.top() > maxY) break;
+    if (geom.bottom() >= pt.y() - 2.0 && geom.top() <= pt.y() + 2.0) {
+      const auto* data = static_cast<const Base64FoldData*>(block.userData());
+      if (data) {
+        for (const Base64Span& span : data->spans) {
+          if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+          const QRectF rect = chipRectForSpan(block, span.payloadStart, span.chipWidth);
+          if (rect.isValid() && rect.adjusted(-1.0, -1.0, 1.0, 1.0).contains(pt)) {
+            if (blockOut) *blockOut = block;
+            return ChipRef{block.blockNumber(), span.key};
+          }
+        }
+      }
+    }
+    block = block.next();
+  }
+  return {};
+}
+
+bool SourceView::findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
+                                  QTextBlock* blockOut, quint64* keyOut, bool* foldedOut) const {
+  if (!base64Highlighter_) return false;
+  if (!fromKeyboard) {
+    QTextBlock chipBlock;
+    const ChipRef chip = chipAtViewportPos(viewportPos, &chipBlock);
+    if (chip.isValid() && chipBlock.isValid()) {
+      if (blockOut) *blockOut = chipBlock;
+      if (keyOut) *keyOut = chip.key;
+      if (foldedOut) *foldedOut = true;
+      return true;
+    }
+  }
+
+  const QTextCursor probe = fromKeyboard ? textCursor() : cursorForPosition(viewportPos);
+  const QTextBlock block = probe.block();
+  if (!block.isValid()) return false;
+  if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+    base64Highlighter_->rehighlightBlock(block);
+  }
+  const auto* data = static_cast<const Base64FoldData*>(block.userData());
+  if (!data || data->spans.isEmpty()) return false;
+
+  const int rel = probe.positionInBlock();
+  for (const Base64Span& span : data->spans) {
+    if (rel >= span.uriStart && rel <= span.payloadEnd) {
+      if (blockOut) *blockOut = block;
+      if (keyOut) *keyOut = span.key;
+      if (foldedOut) *foldedOut = base64Highlighter_->isSpanFolded(data, span.key);
+      return true;
+    }
+  }
+  if (data->spans.size() == 1) {
+    const Base64Span& only = data->spans.first();
+    if (blockOut) *blockOut = block;
+    if (keyOut) *keyOut = only.key;
+    if (foldedOut) *foldedOut = base64Highlighter_->isSpanFolded(data, only.key);
+    return true;
+  }
+  return false;
+}
+
+void SourceView::setSpanFolded(const QTextBlock& block, quint64 key, bool folded) {
+  if (!base64Highlighter_ || !block.isValid()) return;
+  auto* data = static_cast<Base64FoldData*>(block.userData());
+  if (!data) return;
+  bool exists = false;
+  for (const Base64Span& span : std::as_const(data->spans)) {
+    if (span.key == key) {
+      exists = true;
+      break;
+    }
+  }
+  if (!exists) return;
+  if (folded == base64Highlighter_->defaultFolded()) {
+    data->overrides.remove(key);
+  } else {
+    data->overrides.insert(key);
+  }
+  if (hoveredChip_.blockNumber == block.blockNumber() && hoveredChip_.key == key) {
+    hoveredChip_ = {};
+    viewport()->setCursor(Qt::IBeamCursor);
+  }
+  base64Highlighter_->rehighlightBlock(block);
+  refreshBase64BlockLayout(block);
+}
+
+bool SourceView::hasFoldableBase64Images() const {
+  return base64ImageCount() > 0;
+}
+
+int SourceView::base64ImageCount() const {
+  if (!base64Highlighter_) return 0;
+  int count = 0;
+  for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+    if (const auto* data = static_cast<const Base64FoldData*>(block.userData())) {
+      count += int(data->spans.size());
+    }
+  }
+  return count;
+}
+
+int SourceView::collapsedBase64ImageCount() const {
+  if (!base64Highlighter_) return 0;
+  int count = 0;
+  for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+    if (const auto* data = static_cast<const Base64FoldData*>(block.userData())) {
+      for (const Base64Span& span : data->spans) {
+        if (base64Highlighter_->isSpanFolded(data, span.key)) ++count;
+      }
+    }
+  }
+  return count;
+}
+
+bool SourceView::isBase64ImageFoldedAt(int position) const {
+  if (!base64Highlighter_) return false;
+  const int pos = qBound(0, position, qMax(0, document()->characterCount() - 1));
+  const QTextBlock block = document()->findBlock(pos);
+  if (!block.isValid()) return false;
+  if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+    base64Highlighter_->rehighlightBlock(block);
+  }
+  const auto* data = static_cast<const Base64FoldData*>(block.userData());
+  if (!data || data->spans.isEmpty()) return false;
+  const int rel = pos - block.position();
+  for (const Base64Span& span : data->spans) {
+    if (rel >= span.uriStart && rel <= span.payloadEnd) {
+      return base64Highlighter_->isSpanFolded(data, span.key);
+    }
+  }
+  if (data->spans.size() == 1) {
+    return base64Highlighter_->isSpanFolded(data, data->spans.first().key);
+  }
+  return false;
+}
+
+bool SourceView::toggleBase64ImageAtPosition(int position) {
+  if (!base64Highlighter_) return false;
+  const int pos = qBound(0, position, qMax(0, document()->characterCount() - 1));
+  const QTextBlock block = document()->findBlock(pos);
+  if (!block.isValid()) return false;
+  if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+    base64Highlighter_->rehighlightBlock(block);
+  }
+  const auto* data = static_cast<const Base64FoldData*>(block.userData());
+  if (!data || data->spans.isEmpty()) return false;
+  const int rel = pos - block.position();
+  for (const Base64Span& span : data->spans) {
+    if (rel >= span.uriStart && rel <= span.payloadEnd) {
+      setSpanFolded(block, span.key, !base64Highlighter_->isSpanFolded(data, span.key));
+      return true;
+    }
+  }
+  if (data->spans.size() == 1) {
+    const Base64Span& only = data->spans.first();
+    setSpanFolded(block, only.key, !base64Highlighter_->isSpanFolded(data, only.key));
+    return true;
+  }
+  return false;
+}
+
+void SourceView::setAllBase64ImagesFolded(bool folded) {
+  if (!base64Highlighter_) return;
+  base64Highlighter_->setDefaultFolded(folded);
+  hoveredChip_ = {};
+  pressedChip_ = {};
+  bool touched = false;
+  auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout());
+  for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+    if (auto* data = static_cast<Base64FoldData*>(block.userData())) {
+      data->overrides.clear();
+      base64Highlighter_->rehighlightBlock(block);
+      if (plain) {
+        plain->ensureBlockLayout(block);
+        plain->blockBoundingRect(block);
+      }
+      touched = true;
+    }
+  }
+  if (touched) {
+    if (plain) static_cast<SourceDocumentLayout*>(plain)->syncSize();
+    rebuildMargins();
+    viewport()->update();
+  }
+}
+
+void SourceView::paintEvent(QPaintEvent* event) {
+  if (!base64Highlighter_) return QPlainTextEdit::paintEvent(event);
+  // cursorToX shapes the entire block. Measure before Qt draws it so the
+  // non-caching text layout can discard the glyph buffer at the end of draw().
+  struct Pill {
+    QRectF rect;
+    int start, end, bytes;
+    ChipRef ref;
+  };
+  QVector<Pill> pills;
+  const QRect clip = event->rect();
+  for (QTextBlock probe = firstVisibleBlock(); probe.isValid(); probe = probe.next()) {
+    const QRectF geom = blockBoundingGeometry(probe).translated(contentOffset());
+    if (geom.top() > clip.bottom() + 2) break;
+    if (geom.bottom() < clip.top() - 2) continue;
+    if (const auto* data = static_cast<const Base64FoldData*>(probe.userData())) {
+      for (const Base64Span& span : data->spans) {
+        if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+        const QRectF rect = chipRectForSpan(probe, span.payloadStart, span.chipWidth);
+        if (!rect.intersects(clip)) continue;
+        pills.append({rect, probe.position() + span.payloadStart, probe.position() + span.payloadEnd,
+                      span.decodedBytes, {probe.blockNumber(), span.key}});
+      }
+    }
+  }
+  QPlainTextEdit::paintEvent(event);
+  if (pills.isEmpty()) return;
+  const QTextCursor cursor = textCursor();
+  const bool hasSelection = cursor.hasSelection();
+  const int selStart = hasSelection ? cursor.selectionStart() : -1;
+  const int selEnd = hasSelection ? cursor.selectionEnd() : -1;
+  const bool hasActiveSearch = !currentSearchMatch_.isNull() && currentSearchMatch_.hasSelection();
+  const int activeSearchStart = hasActiveSearch ? currentSearchMatch_.selectionStart() : -1;
+  const int activeSearchEnd = hasActiveSearch ? currentSearchMatch_.selectionEnd() : -1;
+  const QList<QTextEdit::ExtraSelection> extras = extraSelections();
+
+  QPainter painter(viewport());
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const QFont chipFont = foldChipFont();
+  painter.setFont(chipFont);
+  const qreal hairline = theme::hairlineWidth(painter);
+  const qreal radius = qMin<qreal>(theme::radiusRow(), theme::scaled(5.0));
+
+  for (const auto& pill : std::as_const(pills)) {
+    const bool activeHit = hasActiveSearch && rangesIntersect(activeSearchStart, activeSearchEnd, pill.start, pill.end);
+    bool anyHit = activeHit;
+    for (const auto& extra : extras) {
+      if (extra.cursor.hasSelection() &&
+          rangesIntersect(extra.cursor.selectionStart(), extra.cursor.selectionEnd(), pill.start, pill.end)) {
+        anyHit = true;
+        break;
+      }
+    }
+    QColor bg = theme::codeBg(), border = theme::border(), fg = theme::muted();
+    if (activeHit) {
+      bg = theme::searchCurrentBg();
+      border = bg;
+      fg = theme::searchCurrentText();
+    } else if (anyHit) {
+      bg = theme::hit();
+      border = theme::borderStrong();
+      fg = theme::text();
+    } else if (hasSelection && rangesIntersect(selStart, selEnd, pill.start, pill.end)) {
+      bg = theme::selectionBg();
+      border = theme::borderStrong();
+      fg = theme::selectionText();
+    } else if (hoveredChip_ == pill.ref) {
+      bg = theme::secondaryFillHover();
+      border = theme::borderStrong();
+      fg = theme::text();
+    }
+    const QRectF snapped = theme::snapToDevice(painter, pill.rect, true);
+    const QRectF strokeRect = snapped.adjusted(hairline / 2, hairline / 2, -hairline / 2, -hairline / 2);
+    QPainterPath path;
+    path.addRoundedRect(strokeRect, radius, radius);
+    painter.fillPath(path, theme::surface());
+    painter.fillPath(path, bg);
+    painter.setPen(QPen(border, hairline));
+    painter.drawPath(path);
+    painter.setPen(fg);
+    painter.drawText(snapped, Qt::AlignCenter | Qt::TextSingleLine, formatFoldChipLabel(pill.bytes));
+  }
+}
+
+void SourceView::mousePressEvent(QMouseEvent* event) {
+  pressedChip_ = {};
+  if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+    const ChipRef hit = chipAtViewportPos(event->pos());
+    if (hit.isValid()) {
+      pressedChip_ = hit;
+      pressPos_ = event->pos();
+    }
+  }
+  QPlainTextEdit::mousePressEvent(event);
+}
+
+void SourceView::mouseMoveEvent(QMouseEvent* event) {
+  if (pressedChip_.isValid() && (event->buttons() & Qt::LeftButton)) {
+    if ((event->pos() - pressPos_).manhattanLength() >= QApplication::startDragDistance()) {
+      pressedChip_ = {};
+    }
+  }
+  QPlainTextEdit::mouseMoveEvent(event);
+  if (event->buttons() == Qt::NoButton) {
+    const ChipRef hit = chipAtViewportPos(event->pos());
+    if (hit != hoveredChip_) {
+      hoveredChip_ = hit;
+      viewport()->update();
+    }
+    viewport()->setCursor(hit.isValid() ? Qt::PointingHandCursor : Qt::IBeamCursor);
+  }
+}
+
+void SourceView::mouseReleaseEvent(QMouseEvent* event) {
+  const ChipRef candidate = pressedChip_;
+  const QPoint downPos = pressPos_;
+  pressedChip_ = {};
+  QPlainTextEdit::mouseReleaseEvent(event);
+
+  if (event->button() == Qt::LeftButton && candidate.isValid() && !textCursor().hasSelection() &&
+      (event->pos() - downPos).manhattanLength() < QApplication::startDragDistance()) {
+    QTextBlock block;
+    const ChipRef hit = chipAtViewportPos(event->pos(), &block);
+    if (hit == candidate && block.isValid()) {
+      int targetOffset = -1;
+      if (const auto* data = static_cast<const Base64FoldData*>(block.userData())) {
+        for (const Base64Span& span : data->spans) {
+          if (span.key == candidate.key) {
+            targetOffset = block.position() + span.payloadStart;
+            break;
+          }
+        }
+      }
+      setSpanFolded(block, candidate.key, false);
+      if (targetOffset >= 0) {
+        QTextCursor cursor(document());
+        cursor.setPosition(qBound(0, targetOffset, qMax(0, document()->characterCount() - 1)));
+        setTextCursor(cursor);
+      }
+    }
+  }
+}
+
+void SourceView::leaveEvent(QEvent* event) {
+  if (hoveredChip_.isValid()) {
+    hoveredChip_ = {};
+    viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->update();
+  }
+  QPlainTextEdit::leaveEvent(event);
 }
 
 void SourceView::restoreTopInset(int inset) {
@@ -298,14 +1074,87 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
         connect(action, &QAction::triggered, this, kSlots[index]);
       });
   menu.addSeparator();
+  QTextCursor range = textCursor();
+  const int start = range.selectionStart();
+  const int end = qMin(range.selectionEnd(), start + share_card::Limits::kMaxTextChars + 1);
+  range.setPosition(start);
+  range.setPosition(end, QTextCursor::KeepAnchor);
+  const QString picked = selection && !composing_ ? range.selectedText() : QString();
+  if (!picked.trimmed().isEmpty()) {
+    connect(menu.addAction(ui::tr("生成分享卡片")), &QAction::triggered, this, [this, picked] {
+      share_card::show(window(), picked);
+    });
+    menu.addSeparator();
+  }
+
+  QTextBlock targetBlock;
+  quint64 targetKey = 0;
+  bool targetFolded = false;
+  const bool hasTarget = findBase64Target(event->pos(), event->reason() == QContextMenuEvent::Keyboard,
+                                          &targetBlock, &targetKey, &targetFolded);
+  const int totalImages = base64ImageCount();
+  const int collapsedImages = totalImages > 0 ? collapsedBase64ImageCount() : 0;
+  const int expandedImages = totalImages - collapsedImages;
+  if (hasTarget || totalImages > 0) {
+    if (hasTarget) {
+      const QString label = targetFolded ? ui::tr("展开 Base64 图片") : ui::tr("折叠 Base64 图片");
+      connect(menu.addAction(label), &QAction::triggered, this,
+              [this, targetBlock, targetKey, nextFolded = !targetFolded] {
+                setSpanFolded(targetBlock, targetKey, nextFolded);
+              });
+    }
+    if (collapsedImages > 0 && (!hasTarget || totalImages > 1)) {
+      connect(menu.addAction(ui::tr("展开全部 Base64 图片")), &QAction::triggered, this,
+              [this] { setAllBase64ImagesFolded(false); });
+    }
+    if (expandedImages > 0 && (!hasTarget || totalImages > 1)) {
+      connect(menu.addAction(ui::tr("折叠全部 Base64 图片")), &QAction::triggered, this,
+              [this] { setAllBase64ImagesFolded(true); });
+    }
+    menu.addSeparator();
+  }
+
   connect(menu.addAction(ui::tr("文档统计")), &QAction::triggered, this,
           [this] { emit documentStatsRequested(); });
+  menu.addSeparator();
+  connect(menu.addAction(ui::tr("导出…")), &QAction::triggered, this, [this] { emit exportRequested(-1); });
+  emit documentToolsRequested(&menu);
   menu.exec(event->globalPos());
 }
 
 void SourceView::keyPressEvent(QKeyEvent* event) {
   if (keyInterceptor && !composing_ && keyInterceptor(event)) return;
   if (!composing_ && event->matches(QKeySequence::MoveToStartOfDocument)) restoreTopInset(32);
+  if (!composing_ && base64Highlighter_ &&
+      (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
+      (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)) {
+    const bool keepAnchor = (event->modifiers() & Qt::ShiftModifier) != 0;
+    QTextCursor cursor = textCursor();
+    if (keepAnchor || !cursor.hasSelection()) {
+      const QTextBlock block = cursor.block();
+      const auto* data = static_cast<const Base64FoldData*>(block.userData());
+      if (data && !data->spans.isEmpty()) {
+        const int rel = cursor.positionInBlock();
+        for (const Base64Span& span : data->spans) {
+          if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
+          if (event->key() == Qt::Key_Right && rel >= span.payloadStart && rel < span.payloadEnd) {
+            cursor.setPosition(block.position() + span.payloadEnd,
+                               keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+            setTextCursor(cursor);
+            ensureCursorVisible();
+            return;
+          }
+          if (event->key() == Qt::Key_Left && rel > span.payloadStart && rel <= span.payloadEnd) {
+            cursor.setPosition(block.position() + span.payloadStart,
+                               keepAnchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+            setTextCursor(cursor);
+            ensureCursorVisible();
+            return;
+          }
+        }
+      }
+    }
+  }
   QPlainTextEdit::keyPressEvent(event);
 }
 

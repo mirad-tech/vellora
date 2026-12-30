@@ -45,6 +45,8 @@ isEmpty(VELLORA_TEST_LIB):isEmpty(VELLORA_SKIP_DOCVIEW_SOURCES) {
         $$PWD/../src/document_view_serialize.cpp \
         $$PWD/../src/document_view_wiki.cpp \
         $$PWD/../src/document_accessibility.cpp \
+        $$PWD/../src/image_transfer.cpp \
+        $$PWD/../src/share_card.cpp \
         $$PWD/../src/remote_images.cpp
     HEADERS += \
         $$PWD/../src/bridge.h \
@@ -53,6 +55,8 @@ isEmpty(VELLORA_TEST_LIB):isEmpty(VELLORA_SKIP_DOCVIEW_SOURCES) {
         $$PWD/../src/document_view_internal.h \
         $$PWD/../src/document_accessibility.h \
         $$PWD/../src/image_decode.h \
+        $$PWD/../src/image_transfer.h \
+        $$PWD/../src/share_card.h \
         $$PWD/../src/remote_images.h \
         $$PWD/../src/theme.h
 }

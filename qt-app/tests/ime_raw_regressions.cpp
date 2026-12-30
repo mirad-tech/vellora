@@ -7,6 +7,7 @@
 #include "remote_images.h"
 #include "theme.h"
 #include "source_view.h"
+#include "ui_text.h"
 #include "test_helpers.h"
 
 class CapturingPreview : public DocumentView {
@@ -745,6 +746,197 @@ class ImeRawRegressions : public QObject {
     qInfo()<<"captured copy"<<captured->writes<<captured->written<<"error"<<child->copyErrorNode_;
     QVERIFY(clicked);QCOMPARE(captured->writes,1);QCOMPARE(captured->written,QString("copy-me"));
     QVERIFY(!view.rawSurfaces_[node].source);QCOMPARE(draft(view,source),source);
+  }
+  void sourceViewFoldsBase64ImagesWithoutChangingMarkdownAndSearchOffsets() {
+    const QString payload1 = QStringLiteral("iVBORw0KGgo") + QString(2000, QLatin1Char('A')) + QStringLiteral("NEEDLE1") + QString(2000, QLatin1Char('B')) + QStringLiteral("==");
+    const QString payload2 = QStringLiteral("/9j/4AAQSkZ") + QString(2000, QLatin1Char('C')) + QStringLiteral("NEEDLE2") + QString(2000, QLatin1Char('D')) + QStringLiteral("==");
+    const QString img1Line = QStringLiteral("![diagram](data:image/png;base64,") + payload1 + QStringLiteral(")");
+    const QString img2Line = QStringLiteral("<img src=\"data:image/jpeg;base64,") + payload2 + QStringLiteral("\" alt=\"photo\">");
+    const QString source = QStringLiteral("# Title\n\n") + img1Line + QStringLiteral("\n\nMiddle paragraph.\n\n") + img2Line + QStringLiteral("\n\nTAIL_MARKER\n");
+
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    QApplication::processEvents();
+
+    // Default state: both Base64 images are folded while underlying Markdown is untouched.
+    QVERIFY(view.hasFoldableBase64Images());
+    QCOMPARE(view.base64ImageCount(), 2);
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.toPlainText(), source);
+    QVERIFY(!view.markdown().contains(QChar(0x2026)));
+
+    const int img1Start = source.indexOf(img1Line);
+    const int payload1Start = source.indexOf(payload1);
+    const int payload1End = payload1Start + int(payload1.size());
+    const int img2Start = source.indexOf(img2Line);
+    QVERIFY(view.isBase64ImageFoldedAt(img1Start));
+    QVERIFY(view.isBase64ImageFoldedAt(payload1Start + 10));
+    QVERIFY(view.isBase64ImageFoldedAt(img2Start));
+
+    auto blockLineCount = [&](int pos) {
+      QTextBlock block = view.document()->findBlock(pos);
+      if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(view.document()->documentLayout())) {
+        plain->ensureBlockLayout(block);
+        plain->blockBoundingRect(block);
+      }
+      return block.layout() ? block.layout()->lineCount() : 0;
+    };
+    const int foldedLines = blockLineCount(payload1Start);
+    QVERIFY2(foldedLines >= 1 && foldedLines <= 2, qPrintable(QStringLiteral("foldedLines=%1").arg(foldedLines)));
+
+    // Selection and keyboard navigation across the folded payload preserve full Base64 text.
+    QTextCursor cursor(view.document());
+    cursor.setPosition(img1Start);
+    cursor.setPosition(img1Start + int(img1Line.size()), QTextCursor::KeepAnchor);
+    view.setTextCursor(cursor);
+    QCOMPARE(view.selectedText(), img1Line);
+
+    cursor.setPosition(payload1Start);
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, Qt::Key_Right);
+    QCOMPARE(view.textCursor().position(), payload1End);
+    QTest::keyClick(&view, Qt::Key_Left, Qt::ShiftModifier);
+    QCOMPARE(view.textCursor().selectionStart(), payload1Start);
+    QCOMPARE(view.textCursor().selectionEnd(), payload1End);
+    QCOMPARE(view.selectedText(), payload1);
+
+    // Search offsets stay exact for text both inside and after folded Base64 payloads.
+    const QTextCursor tailHit = view.document()->find(QStringLiteral("TAIL_MARKER"));
+    QVERIFY(!tailHit.isNull());
+    QCOMPARE(tailHit.selectionStart(), source.indexOf(QStringLiteral("TAIL_MARKER")));
+    const QTextCursor innerHit = view.document()->find(QStringLiteral("NEEDLE1"));
+    QVERIFY(!innerHit.isNull());
+    QCOMPARE(innerHit.selectionStart(), source.indexOf(QStringLiteral("NEEDLE1")));
+    QTextEdit::ExtraSelection activeSel;
+    activeSel.cursor = innerHit;
+    activeSel.format.setBackground(theme::searchCurrentBg());
+    activeSel.format.setForeground(theme::searchCurrentText());
+    view.setExtraSelections({activeSel});
+    QVERIFY(!view.activeSearchMatchRects().isEmpty());
+    view.setExtraSelections({});
+
+    // Editing and undo/redo preserve exact source text and keep folding intact.
+    cursor.setPosition(source.indexOf(QStringLiteral("Middle paragraph.")) + int(QStringLiteral("Middle paragraph.").size()));
+    view.setTextCursor(cursor);
+    view.insertPlainText(QStringLiteral(" edited"));
+    QApplication::processEvents();
+    QString expectedEdited = source;
+    expectedEdited.replace(QStringLiteral("Middle paragraph."), QStringLiteral("Middle paragraph. edited"));
+    QCOMPARE(view.markdown(), expectedEdited);
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+    view.redo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), expectedEdited);
+    view.undo();
+    QApplication::processEvents();
+    QCOMPARE(view.markdown(), source);
+
+    // Single-image and global expand/collapse toggle visual line counts without touching text.
+    QVERIFY(view.toggleBase64ImageAtPosition(payload1Start));
+    QApplication::processEvents();
+    QVERIFY(!view.isBase64ImageFoldedAt(payload1Start));
+    QVERIFY(view.isBase64ImageFoldedAt(img2Start));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    const int expandedLines = blockLineCount(payload1Start);
+    QVERIFY2(expandedLines > 10, qPrintable(QStringLiteral("expandedLines=%1").arg(expandedLines)));
+    QCOMPARE(view.markdown(), source);
+
+    view.setAllBase64ImagesFolded(false);
+    QApplication::processEvents();
+    QCOMPARE(view.collapsedBase64ImageCount(), 0);
+    QCOMPARE(view.markdown(), source);
+
+    view.setAllBase64ImagesFolded(true);
+    QApplication::processEvents();
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    QVERIFY(blockLineCount(payload1Start) <= 2);
+    QCOMPARE(view.markdown(), source);
+  }
+  void sourceViewPastedImagesAndUndoRefreshFoldRanges() {
+    SourceView view;
+    view.setMarkdown(QStringLiteral("prefix "));
+    view.moveCursor(QTextCursor::End);
+    const QString image = QStringLiteral("![x](data:image/png;base64,") + QString(128, 'A') + ')';
+    view.insertPlainText(image + image);
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    QVERIFY(view.toggleBase64ImageAtPosition(12));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    view.undo();
+    QCOMPARE(view.base64ImageCount(), 0);
+    QCOMPARE(view.markdown(), QStringLiteral("prefix "));
+    view.redo();
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    view.setMarkdown(QStringLiteral("no images"));
+    QCOMPARE(view.base64ImageCount(), 0);
+  }
+  void sourceViewContextMenuTogglesBase64FoldAndExposesShareCard() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(1024, QLatin1Char('A')) + QStringLiteral("==");
+    const QString source = QStringLiteral("Intro line.\n\n![pic](data:image/png;base64,") + payload + QStringLiteral(")\n");
+
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    QApplication::processEvents();
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    auto invokeMenu = [&](const QPoint& pos, const QString& triggerLabel, QStringList* labelsOut) {
+      bool triggered = false;
+      QTimer::singleShot(30, &view, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (QAction* action : menu->actions()) {
+          if (!action->isSeparator()) labelsOut->append(action->text());
+          if (!triggerLabel.isEmpty() && action->text() == triggerLabel) {
+            action->trigger();
+            triggered = true;
+          }
+        }
+        if (menu->isVisible()) menu->close();
+      });
+      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view.viewport()->mapToGlobal(pos));
+      QCoreApplication::sendEvent(view.viewport(), &event);
+      QApplication::processEvents();
+      return triggered;
+    };
+
+    const int imgPos = source.indexOf(QStringLiteral("![pic]"));
+    QTextCursor imgCursor(view.document());
+    imgCursor.setPosition(imgPos + 2);
+    const QPoint imgPoint = view.cursorRect(imgCursor).center();
+    QVERIFY(view.viewport()->rect().contains(imgPoint));
+
+    // Right-clicking the image line offers Expand and toggles without altering Markdown.
+    QStringList labels;
+    QVERIFY(invokeMenu(imgPoint, ui::tr("展开 Base64 图片"), &labels));
+    QVERIFY(labels.contains(ui::tr("展开 Base64 图片")));
+    QVERIFY(!labels.contains(ui::tr("生成分享卡片")));
+    QCOMPARE(view.collapsedBase64ImageCount(), 0);
+    QCOMPARE(view.markdown(), source);
+
+    // Right-clicking again offers Fold and collapses back cleanly.
+    labels.clear();
+    QVERIFY(invokeMenu(imgPoint, ui::tr("折叠 Base64 图片"), &labels));
+    QVERIFY(labels.contains(ui::tr("折叠 Base64 图片")));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    QCOMPARE(view.markdown(), source);
+
+    // Selecting non-empty text exposes the Share Card action in the context menu.
+    QTextCursor sel(view.document());
+    sel.setPosition(0);
+    sel.setPosition(11, QTextCursor::KeepAnchor);
+    view.setTextCursor(sel);
+    QCOMPARE(view.selectedText(), QStringLiteral("Intro line."));
+    labels.clear();
+    invokeMenu(view.cursorRect(sel).center(), QString(), &labels);
+    QVERIFY(labels.contains(ui::tr("生成分享卡片")));
+    QCOMPARE(view.markdown(), source);
   }
 };
 QTEST_MAIN(ImeRawRegressions)

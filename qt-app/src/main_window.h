@@ -26,6 +26,7 @@ class SpringAnimation;
 class DocumentView;
 class QFileDialog;
 class QFileSystemWatcher;
+class QMenu;
 class FileTreePanel;
 class RootsPanel;
 class SidePanel;
@@ -46,6 +47,7 @@ class Toolbar;
 class TabStrip;
 namespace exporting {
 class Job;
+struct Options;
 }
 class WikiIndex;
 class WikiCompleter;
@@ -150,13 +152,15 @@ class MainWindow : public QMainWindow {
   void autoHideToolbarNow();
   void revealToolbar();
   bool isAsyncBusy() const { return opening_ || planning_ || !pendingOpenPath_.isEmpty(); }
+  // Opens the native export dialog (format + format options), then saves.
+  void openExportDialog();
   // Export as HTML (0), PDF (1) or PNG (2): asks where, the document's folder
   // and name offered, then exports. Ctrl+Shift+E offers all three.
-  void exportDocument(int format);
+  void exportDocument(int format, const exporting::Options* overrideOptions = nullptr);
   // Exports the open document, unsaved edits included, to `target` without
   // asking. Progress shows in the top bar; a failure is reported. Null when
   // nothing is open or an export is already running.
-  exporting::Job* exportTo(int format, const QString& target);
+  exporting::Job* exportTo(int format, const QString& target, const exporting::Options* overrideOptions = nullptr);
   exporting::Job* exportJob() const;
 #ifdef VELLORA_CONFLICT_TEST_HOOKS
   std::function<QJsonObject(const QString&, const QString&, const QString&)> conflictSaveHook;
@@ -206,10 +210,10 @@ class MainWindow : public QMainWindow {
   bool recoverMissingDocument();
   bool documentMissing() const;
   QString missingDocumentMessage() const;
-  bool saveAs();
+  bool saveAs(bool requireNewFile = false);
   // Writes the draft to `path`, created when absent, and makes it the open
   // document; the draft, undo history and scroll are kept.
-  bool saveTo(const QString& path);
+  bool saveTo(const QString& path, bool requireNewFile = false);
   void resetSessionState();
   void setDocumentFields(const QString& path = {}, const QString& name = {}, const QString& content = {},
                          const QString& lineEnding = QStringLiteral("\n"));
@@ -236,6 +240,12 @@ class MainWindow : public QMainWindow {
   // Takes the payload by value so its plan can be handed to the view as the
   // only reference and freed as soon as the view is built (see setPlan).
   void applyDocument(QJsonObject payload, bool restoreReadingPosition = true);
+  void applyReload(QJsonObject payload);
+  enum class DocumentTool { History, EmbedImages, ExtractImages };
+  void appendDocumentTools(QMenu* menu);
+  void runDocumentTool(DocumentTool tool);
+  void replaceDraft(const QString& markdown, bool restored);
+  bool recordVersion(const QString& markdown) const;
   void scheduleReadingPositionSave();
   void recordCurrentReadingPosition();
   void flushReadingPositions();
@@ -304,6 +314,7 @@ class MainWindow : public QMainWindow {
   bool openSourceByDefault() const;
   void rememberLastView(bool source);
   void watchDocument();
+  std::optional<QString> diskMarkdown() const;
   std::optional<QString> changedDiskText() const;
   void checkExternalChange();
   // Whether checkExternalChange would ask about the file on disk now.
@@ -316,6 +327,7 @@ class MainWindow : public QMainWindow {
   void positionSearchPanel();
   void avoidSearchPanel();
   void showError(const QString& message);
+  exporting::Options currentExportOptions() const;
   void showExportMenu();
   void openExportedFolder();
   void showOpenError(const QString& message);
@@ -485,6 +497,7 @@ class MainWindow : public QMainWindow {
   QString lineEnding_ = QStringLiteral("\n");
   QString failure_;
   bool dirty_ = false;
+  bool restoredDraft_ = false;
   bool documentMode_ = true;
   bool applying_ = false;
   bool modalOpen_ = false;
@@ -540,6 +553,7 @@ class MainWindow : public QMainWindow {
   QString exportStatusTip_;  // why images were left out, shown as the status tooltip
   QString exportFolderPath_;  // folder of the last successful export while its notice shows
   quint64 exportNotice_ = 0;
+  int lastExportFormat_ = 0;
   QJsonArray headings_;
 
   WikiIndex* wikiIndex_ = nullptr;
@@ -576,7 +590,7 @@ class MainWindow : public QMainWindow {
 #define VELLORA_TAB_FIELDS(X)                                                                       \
   X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(draftMarkdown)    \
   X(documentBaselineMarkdown) X(documentViewMarkdown) X(sourceBaselineMarkdown) X(lineEnding)       \
-  X(failure) X(dirty) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll)           \
+  X(failure) X(dirty) X(restoredDraft) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll) \
   X(sourceScroll) X(sourceTopInset) X(sourceSelectionStart) X(sourceSelectionEnd)                    \
   X(sourceSearchIndex) X(outlineMarkdown) X(outlineSynced) X(sourceMatches)                          \
   X(sourceHeadingPositions) X(headings) X(declinedDiskContent) X(autoSavePausedPath)                \

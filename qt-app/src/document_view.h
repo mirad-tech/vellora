@@ -148,6 +148,8 @@ class DocumentView : public QAbstractScrollArea {
   // Plain text across the full selection for document statistics, excluding
   // markers, object placeholders, code, front matter, and raw source.
   QString selectedStatsText() const;
+  // Visible selection text up to the share-card limit, preserving indentation.
+  QString selectedShareCardText() const;
   QJsonObject selectionMime() const;
   bool isComposing() const { return !preedit_.isEmpty(); }
   bool replaceCurrent(const QString& replacement);
@@ -214,6 +216,18 @@ class DocumentView : public QAbstractScrollArea {
   // empty paragraph) and opens its editor. editMathAt() opens the editor of the
   // formula at a document position; commitMathEditor() applies it.
   bool insertMath();
+
+  // Inserts one or more validated Base64 data-URI images at the current caret
+  // in an editable text block as a single undo step. Returns false if the
+  // document has no editable text block to receive them.
+  struct EmbeddedImage {
+    QString alt;
+    QString dataUri;
+    QString sha256Hex;
+    QSize size;
+    qint64 binaryBytes = 0;
+  };
+  bool insertEmbeddedImages(const QVector<EmbeddedImage>& images);
 
   // Wiki links ([[note]]). The shell says which notes exist; a link to one that
   // does not is drawn faded with a dashed line. refreshWikiLinks() redraws
@@ -293,6 +307,7 @@ class DocumentView : public QAbstractScrollArea {
   // The context menu's Export as HTML (0), PDF (1) or PNG (2).
   void exportRequested(int format);
   void documentStatsRequested();
+  void documentToolsRequested(QMenu* menu);
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.

@@ -1933,6 +1933,8 @@ bool DocumentView::refreshImagesOnFocus() {
   bool changed = false;
   for (const auto& key : paintedImages_) {
     const QString src = imageSources_.value(key);
+    // Embedded bytes only change when the document itself is rebuilt.
+    if (QStringView(src).trimmed().startsWith(u"data:", Qt::CaseInsensitive)) continue;
     const QJsonObject stat = bridge::statImage(documentPath_, src);
     const ImageStat current =
         stat.value("ok").toBool()
@@ -2780,6 +2782,7 @@ DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
   // the generated marker's ink through the transient paint context; retain
   // its document positions and list-editing semantics.
   VisibleListMarkers result;
+  QVector<QPair<int, int>> hiddenRanges;
   auto* textLayout = document_->documentLayout();
   const int firstVisible = textLayout->hitTest(QPointF(0, qMax<qreal>(0, context.clip.top())), Qt::FuzzyHit);
   for (QTextBlock block = document_->findBlock(qMax(0, firstVisible)); block.isValid(); block = block.next()) {
@@ -2793,27 +2796,64 @@ DocumentView::VisibleListMarkers DocumentView::hideListMarkers(
     auto* lines = block.layout();
     if (!lines || lines->lineCount() == 0) continue;
     const auto line = lines->lineAt(0);
-    QAbstractTextDocumentLayout::Selection hidden;
-    hidden.cursor = QTextCursor(document_);
-    hidden.cursor.setPosition(fragment.position());
-    hidden.cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
-    hidden.format.setForeground(Qt::transparent);
-    context.selections.append(hidden);
+    hiddenRanges.append({fragment.position(), fragment.position() + fragment.length()});
     const int markerEnd = fragment.position() + fragment.length() - block.position();
     const QFontMetricsF metrics(theme::bodyFont(kBody));
-    const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
     QColor colour = format.intProperty(QuoteDepthProperty) > 0 && calloutOf(block) == 0 ? theme::muted() : theme::text();
     if (cursor_.hasSelection() && cursor_.selectionStart() <= fragment.position() &&
         cursor_.selectionEnd() > fragment.position()) colour = palette().color(QPalette::HighlightedText);
     if (format.hasProperty(TaskCheckedProperty)) {
       const qreal size = 14;
       const qreal left = qMax<qreal>(2, bounds.left() + line.cursorToX(markerEnd) - size - 6);
-      result.checkboxes.append({QRectF(left, centerY - size / 2, size, size),
+      const qreal boxCenterY = bounds.top() + line.y() + (line.ascent() + line.descent()) / 2.0;
+      result.checkboxes.append({QRectF(left, boxCenterY - size / 2, size, size),
                                 format.boolProperty(TaskCheckedProperty), colour});
     } else {
+      const qreal centerY = bounds.top() + line.y() + line.ascent() - metrics.xHeight() / 2;
       result.bullets.append({QPointF(bounds.left() + line.cursorToX(markerEnd) - 14, centerY),
                              format.intProperty(ListDepthProperty) > 0, colour});
     }
+  }
+  if (!hiddenRanges.isEmpty()) {
+    // Split any selection overlapping a hidden marker so the marker glyph never
+    // renders in HighlightedText behind the custom painted shape, while keeping
+    // the selection highlight bar continuous.
+    auto makeRange = [&](int from, int to, const QTextCharFormat& fmt) {
+      QAbstractTextDocumentLayout::Selection s;
+      s.cursor = QTextCursor(document_);
+      s.cursor.setPosition(from);
+      s.cursor.setPosition(to, QTextCursor::KeepAnchor);
+      s.format = fmt;
+      return s;
+    };
+    QVector<QAbstractTextDocumentLayout::Selection> rewritten;
+    rewritten.reserve(context.selections.size() + hiddenRanges.size() * 2);
+    for (const auto& sel : std::as_const(context.selections)) {
+      if (!sel.cursor.hasSelection()) {
+        rewritten.append(sel);
+        continue;
+      }
+      int cur = sel.cursor.selectionStart();
+      const int end = sel.cursor.selectionEnd();
+      for (const auto& range : std::as_const(hiddenRanges)) {
+        if (range.second <= cur) continue;
+        if (range.first >= end) break;
+        if (cur < range.first) rewritten.append(makeRange(cur, range.first, sel.format));
+        const int ovStart = qMax(cur, range.first);
+        const int ovEnd = qMin(end, range.second);
+        QTextCharFormat masked = sel.format;
+        masked.setForeground(Qt::transparent);
+        rewritten.append(makeRange(ovStart, ovEnd, masked));
+        cur = ovEnd;
+      }
+      if (cur < end) rewritten.append(makeRange(cur, end, sel.format));
+    }
+    for (const auto& range : std::as_const(hiddenRanges)) {
+      QTextCharFormat transparent;
+      transparent.setForeground(Qt::transparent);
+      rewritten.append(makeRange(range.first, range.second, transparent));
+    }
+    context.selections = std::move(rewritten);
   }
   return result;
 }

@@ -3,8 +3,10 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "export.h"
 #include "file_tree_panel.h"
 #include "main_window.h"
+#include "revisions.h"
 #include "source_view.h"
 #include "tab_strip.h"
 #include "test_helpers.h"
@@ -460,6 +462,9 @@ class TabRegressions : public QObject {
     const QString a = write(dir + "/a.md", "alpha\n");
     const QString b = write(dir + "/b.md", "beta\n");
     MainWindow w; w.restoreWorkspace(); start(w);
+    auto prefs = w.preferences();
+    prefs.externalChange = app_settings::ExternalChange::Ask;
+    w.setPreferences(prefs);
     w.openPath(a); waitIdle(w);
     answer_ = "保留当前内容";
     write(a, "shared\n");
@@ -1298,6 +1303,538 @@ class TabRegressions : public QObject {
     QTRY_COMPARE(dialogs_.size(), 1);
     QCOMPARE(read(a), QStringLiteral("# A\n\nmath $x+1$ here\n"));
     delete w;
+  }
+
+  void revisionsStoragePrivacyQuotasBomAndValidation() {
+    // Under VELLORA_CONFLICT_TEST_HOOKS without an override, default root stays inside temp.
+    revisions::setRootOverrideForTesting(QString());
+    const QString defaultTestRoot = FileTreePanel::expandedPath(revisions::storageRoot());
+    const QString tempPrefix = FileTreePanel::expandedPath(QDir::tempPath());
+    QVERIFY(!defaultTestRoot.isEmpty());
+    QVERIFY2(defaultTestRoot.startsWith(tempPrefix, Qt::CaseInsensitive),
+             qPrintable(defaultTestRoot + QStringLiteral(" vs ") + tempPrefix));
+
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+      revisions::setSaveTargetPickerForTesting({});
+    });
+
+    const QString dir = folder();
+    const QString doc = write(dir + QStringLiteral("/secret_note_name.md"), "# init\n");
+    const QString doc2 = write(dir + QStringLiteral("/second_secret_file.md"), "# two\n");
+
+    QVERIFY(!revisions::record(QString(), QStringLiteral("ignored")));
+
+    // Empty snapshot is preserved and deduplicated.
+    QVERIFY(revisions::record(doc, QString()));
+    QVERIFY(revisions::record(doc, QString()));
+    auto entries = revisions::list(doc);
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().byteSize, 0);
+    const auto emptyBody = revisions::read(doc, entries.first().id);
+    QVERIFY(emptyBody.has_value());
+    QVERIFY(emptyBody->isEmpty());
+
+    // UTF-8 BOM is preserved end-to-end; A -> B -> A keeps all three distinct steps.
+    const QString withBom = QString(QChar(0xFEFF)) + QStringLiteral("# Title\nbody\n");
+    QVERIFY(revisions::record(doc, withBom));
+    QVERIFY(revisions::record(doc, withBom));  // deduplicated
+    QVERIFY(revisions::record(doc, QStringLiteral("# Title\nbody v2\n")));
+    QVERIFY(revisions::record(doc, withBom));
+    entries = revisions::list(doc);
+    QCOMPARE(entries.size(), 4);
+    const auto bomBody = revisions::read(doc, entries.first().id);
+    QVERIFY(bomBody.has_value());
+    QCOMPARE(*bomBody, withBom);
+    QVERIFY(bomBody->startsWith(QChar(0xFEFF)));
+
+    // Privacy check: no file name, folder name, or absolute path leaked on disk.
+    bool sawBomBytes = false;
+    QDirIterator it(revRoot.path(), QDir::AllEntries | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString entryPath = it.next();
+      const QString rel = QDir(revRoot.path()).relativeFilePath(entryPath);
+      QVERIFY(!rel.contains(QStringLiteral("secret_note_name"), Qt::CaseInsensitive));
+      QVERIFY(!rel.contains(QFileInfo(dir).fileName(), Qt::CaseInsensitive));
+      if (QFileInfo(entryPath).isFile()) {
+        const QByteArray raw = test_helpers::readBytes(entryPath);
+        QVERIFY(!raw.contains("secret_note_name"));
+        if (raw.startsWith("\xEF\xBB\xBF")) sawBomBytes = true;
+      }
+    }
+    QVERIFY(sawBomBytes);
+
+    // Hash integrity check and read size cap.
+    const QString newestId = entries.first().id;
+    QString newestFilePath;
+    {
+      QDirIterator fit(revRoot.path(), {newestId + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
+      if (fit.hasNext()) newestFilePath = fit.next();
+    }
+    QVERIFY(!newestFilePath.isEmpty());
+    {
+      revisions::Limits tinyCap;
+      tinyCap.maxSnapshotBytes = 4;
+      revisions::setLimitsForTesting(tinyCap);
+      QVERIFY(!revisions::read(doc, newestId).has_value());
+      revisions::setLimitsForTesting(std::nullopt);
+      QVERIFY(revisions::read(doc, newestId).has_value());
+    }
+    const QByteArray originalRevBytes = test_helpers::readBytes(newestFilePath);
+    QVERIFY(test_helpers::writeBytes(newestFilePath, originalRevBytes + "tampered"));
+    QVERIFY(!revisions::read(doc, newestId).has_value());
+    QVERIFY(test_helpers::writeBytes(newestFilePath, originalRevBytes));
+    QVERIFY(revisions::read(doc, newestId).has_value());
+
+    // Per-file count, per-file byte quota, snapshot cap, and global quota pruning.
+    const QString unrelated = QFileInfo(newestFilePath).dir().filePath(QStringLiteral("unrelated.rev"));
+    QVERIFY(test_helpers::writeBytes(unrelated, "keep"));
+    QVERIFY(revisions::clear(doc));
+    QCOMPARE(test_helpers::readBytes(unrelated), QByteArray("keep"));
+    QVERIFY(revisions::list(doc).isEmpty());
+
+    revisions::Limits limits;
+    limits.maxPerFile = 3;
+    limits.maxBytesPerFile = 64;
+    limits.maxTotalBytes = 80;
+    limits.maxSnapshotBytes = 32;
+    revisions::setLimitsForTesting(limits);
+
+    QVERIFY(!revisions::record(doc, QString(40, QLatin1Char('x'))));  // exceeds maxSnapshotBytes
+    for (int i = 0; i < 5; ++i) {
+      QVERIFY(revisions::record(doc, QStringLiteral("rev-%1-payload").arg(i)));
+    }
+    entries = revisions::list(doc);
+    QCOMPARE(entries.size(), 3);
+    QCOMPARE(revisions::read(doc, entries.first().id).value_or(QString()), QStringLiteral("rev-4-payload"));
+
+    // Write enough across doc2 to trigger global quota eviction of oldest entries.
+    for (int i = 0; i < 4; ++i) {
+      QVERIFY(revisions::record(doc2, QStringLiteral("other-%1-").arg(i) + QString(16, QLatin1Char('a' + i))));
+    }
+    qint64 totalBytes = 0;
+    for (const auto& e : revisions::list(doc)) totalBytes += e.byteSize;
+    for (const auto& e : revisions::list(doc2)) totalBytes += e.byteSize;
+    QVERIFY(totalBytes <= limits.maxTotalBytes);
+
+    QVERIFY(revisions::clear(doc));
+    QVERIFY(revisions::clear(doc2));
+    QVERIFY(revisions::list(doc).isEmpty());
+    QVERIFY(revisions::list(doc2).isEmpty());
+  }
+
+  void revisionsBoundedDiffAndDegradation() {
+    // Empty and identical.
+    {
+      const auto d = revisions::computeDiff(QString(), QString());
+      QVERIFY(d.identical);
+      QCOMPARE(d.added, 0);
+      QCOMPARE(d.removed, 0);
+      QVERIFY(!d.truncated);
+    }
+    {
+      const auto d = revisions::computeDiff(QString(), QStringLiteral("a\nb\n"));
+      QVERIFY(!d.identical);
+      QCOMPARE(d.added, 2);
+      QCOMPARE(d.removed, 0);
+      QVERIFY(!d.truncated);
+    }
+    // Line-ending only difference.
+    {
+      const auto d = revisions::computeDiff(QStringLiteral("one\ntwo\n"), QStringLiteral("one\r\ntwo\r\n"));
+      QVERIFY(!d.identical);
+      QVERIFY(d.lineEndingOnly);
+      QCOMPARE(d.added, 0);
+      QCOMPARE(d.removed, 0);
+    }
+    // Exact Myers diff round-trip check.
+    {
+      const QString before = QStringLiteral("alpha\nbeta\ngamma\ndelta\nepsilon\n");
+      const QString after = QStringLiteral("alpha\nbeta-mod\ngamma\ninserted\nepsilon\n");
+      const auto d = revisions::computeDiff(before, after);
+      QVERIFY(!d.truncated);
+      QCOMPARE(d.added, 2);
+      QCOMPARE(d.removed, 2);
+      QStringList rebuiltBefore, rebuiltAfter;
+      for (const auto& line : d.lines) {
+        if (line.kind != revisions::DiffLine::Kind::Added) rebuiltBefore << line.text;
+        if (line.kind != revisions::DiffLine::Kind::Removed) rebuiltAfter << line.text;
+      }
+      QCOMPARE(rebuiltBefore.join(QLatin1Char('\n')) + QLatin1Char('\n'), before);
+      QCOMPARE(rebuiltAfter.join(QLatin1Char('\n')) + QLatin1Char('\n'), after);
+    }
+    // Large file with small localized edit stays exact via prefix/suffix trimming.
+    {
+      QStringList lines;
+      lines.reserve(6000);
+      for (int i = 0; i < 6000; ++i) lines << QStringLiteral("line-%1").arg(i);
+      const QString before = lines.join(QLatin1Char('\n'));
+      lines[3000] = QStringLiteral("line-3000-edited");
+      lines.insert(3001, QStringLiteral("line-3000-extra"));
+      const QString after = lines.join(QLatin1Char('\n'));
+      const auto d = revisions::computeDiff(before, after);
+      QCOMPARE(d.added, 2);
+      QCOMPARE(d.removed, 1);
+      QVERIFY(!d.truncated);
+    }
+    // Huge divergent diff triggers bounded degradation instead of hanging.
+    {
+      QStringList a, b;
+      a.reserve(1600);
+      b.reserve(1600);
+      for (int i = 0; i < 1600; ++i) {
+        a << QStringLiteral("old-row-%1").arg(i);
+        b << QStringLiteral("new-row-%1").arg(i);
+      }
+      QElapsedTimer timer;
+      timer.start();
+      const auto d = revisions::computeDiff(a.join(QLatin1Char('\n')), b.join(QLatin1Char('\n')));
+      QVERIFY(d.truncated);
+      QCOMPARE(d.removed, 1600);
+      QCOMPARE(d.added, 1600);
+      QVERIFY(timer.elapsed() < 5000);
+    }
+    // Newline-dense text caps splitLines and degrades safely.
+    {
+      const QString manyA = QString(25000, QLatin1Char('\n')) + QStringLiteral("tailA");
+      const QString manyB = QString(25000, QLatin1Char('\n')) + QStringLiteral("tailB");
+      const auto d = revisions::computeDiff(manyA, manyB);
+      QVERIFY(d.truncated);
+    }
+  }
+
+  void revisionsBrowseAndShowDiffUi() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+      revisions::setSaveTargetPickerForTesting({});
+    });
+
+    QWidget host;
+    host.resize(1000, 680);
+    host.show();
+    QTest::qWait(20);
+
+    // 1. Standalone showDiff: normal diff + long Base64 single-line clipping banner.
+    {
+      QString seenStats;
+      QString seenText;
+      int selectionCount = 0;
+      QTimer::singleShot(30, this, [&] {
+        for (QWidget* w : QApplication::topLevelWidgets()) {
+          auto* dlg = qobject_cast<QDialog*>(w);
+          if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
+          if (auto* stats = dlg->findChild<QLabel*>(QStringLiteral("diffStatsLabel"))) seenStats = stats->text();
+          if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
+            seenText = view->toPlainText();
+            selectionCount = static_cast<int>(view->extraSelections().size());
+          }
+          dlg->reject();
+          return;
+        }
+      });
+      revisions::showDiff(&host, QStringLiteral("line1\ndisk\nline3\n"), QStringLiteral("line1\ndraft\nline3\n"));
+      QVERIFY(seenStats.contains(QStringLiteral("+1")) && seenStats.contains(QStringLiteral("-1")));
+      QVERIFY(seenText.contains(QStringLiteral("- disk")) && seenText.contains(QStringLiteral("+ draft")));
+      QVERIFY(selectionCount >= 2);
+    }
+    {
+      bool bannerVisible = false;
+      qsizetype shownLen = 0;
+      const QString longBase64 = QStringLiteral("data:image/png;base64,") + QString(6000, QLatin1Char('A'));
+      QTimer::singleShot(30, this, [&] {
+        for (QWidget* w : QApplication::topLevelWidgets()) {
+          auto* dlg = qobject_cast<QDialog*>(w);
+          if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
+          if (auto* banner = dlg->findChild<QLabel*>(QStringLiteral("diffDegradedBanner")))
+            bannerVisible = !banner->isHidden();
+          if (auto* view = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView")))
+            shownLen = view->toPlainText().size();
+          dlg->reject();
+          return;
+        }
+      });
+      revisions::showDiff(&host, QStringLiteral("old\n"), longBase64);
+      QVERIFY(bannerVisible);
+      QVERIFY(shownLen < 4000);
+    }
+
+    // 2. Browse history: lazy preview, save-as refusing original file, save-as new file,
+    //    restore confirmation cancel & accept, and history clearing.
+    const QString dir = folder();
+    const QString doc = write(dir + QStringLiteral("/article.md"), "# Current Disk\n");
+    const QString exported = dir + QStringLiteral("/article-copy.md");
+    const QString longSnap = QStringLiteral("# Older\n") + QString(3000, QLatin1Char('B')) + QLatin1Char('\n');
+    QVERIFY(revisions::record(doc, QString()));
+    QVERIFY(revisions::record(doc, longSnap));
+
+    bool previewLazyBeforeClick = false;
+    bool previewLoadedAfterClick = false;
+    bool refusedOriginal = false;
+    bool stayedOpenAfterCancel = false;
+    int listCount = 0;
+    QString diffStats;
+
+    QTimer::singleShot(40, this, [&] {
+      QDialog* dlg = nullptr;
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        if (auto* d = qobject_cast<QDialog*>(w); d && d->objectName() == QStringLiteral("revisionHistoryDialog")) {
+          dlg = d;
+          break;
+        }
+      }
+      if (!dlg) return;
+      auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+      auto* stats = dlg->findChild<QLabel*>(QStringLiteral("revisionStatsLabel"));
+      auto* preview = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionPreviewView"));
+      auto* previewTab = dlg->findChild<QPushButton*>(QStringLiteral("revisionPreviewTab"));
+      auto* saveAsBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionSaveAsButton"));
+      auto* restoreBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionRestoreButton"));
+      if (!list || !stats || !preview || !previewTab || !saveAsBtn || !restoreBtn) {
+        dlg->reject();
+        return;
+      }
+
+      listCount = list->count();
+      diffStats = stats->text();
+      // Preview should stay empty until the user actually clicks the preview tab.
+      previewLazyBeforeClick = preview->toPlainText().isEmpty();
+      previewTab->click();
+      previewLoadedAfterClick = preview->toPlainText().contains(QStringLiteral("# Older"));
+
+      // Save As targeting the original file must be refused without modifying it.
+      dialogs_.clear();
+      answer_ = QStringLiteral("知道了");
+      revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return doc; });
+      saveAsBtn->click();
+      refusedOriginal = !dialogs_.isEmpty();
+
+      // Save As targeting a new file writes the full unclipped snapshot content.
+      dialogs_.clear();
+      revisions::setSaveTargetPickerForTesting([&](QWidget*, const QString&) { return exported; });
+      saveAsBtn->click();
+
+      // Restore confirmation: Cancel keeps dialog open, Confirm accepts and returns text.
+      answer_ = QStringLiteral("取消");
+      restoreBtn->click();
+      stayedOpenAfterCancel = dlg->isVisible();
+
+      answer_ = QStringLiteral("确认恢复");
+      restoreBtn->click();
+    });
+
+    const auto restored = revisions::browse(&host, doc, QStringLiteral("# Current Draft\n"));
+    QCOMPARE(listCount, 3);  // Current + 2 snapshots (newest + empty)
+    QVERIFY(!diffStats.isEmpty());
+    QVERIFY(previewLazyBeforeClick);
+    QVERIFY(previewLoadedAfterClick);
+    QVERIFY(refusedOriginal);
+    QCOMPARE(read(doc), QStringLiteral("# Current Disk\n"));
+    QCOMPARE(read(exported), longSnap);
+    QVERIFY(stayedOpenAfterCancel);
+    QVERIFY(restored.has_value());
+    QCOMPARE(*restored, longSnap);
+
+    // 3. Clearing history inside browse leaves only the Current item and returns nullopt.
+    int countAfterClear = -1;
+    QTimer::singleShot(40, this, [&] {
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(w);
+        if (!dlg || dlg->objectName() != QStringLiteral("revisionHistoryDialog")) continue;
+        auto* list = dlg->findChild<QListWidget*>(QStringLiteral("revisionList"));
+        auto* clearBtn = dlg->findChild<QPushButton*>(QStringLiteral("revisionClearButton"));
+        if (clearBtn && list) {
+          answer_ = QStringLiteral("确认清理");
+          clearBtn->click();
+          countAfterClear = list->count();
+        }
+        dlg->reject();
+        return;
+      }
+    });
+    const auto afterClear = revisions::browse(&host, doc, QStringLiteral("# Current Draft\n"));
+    QVERIFY(!afterClear.has_value());
+    QCOMPARE(countAfterClear, 1);
+    QVERIFY(revisions::list(doc).isEmpty());
+  }
+
+  void revisionsDiffScrollsToFirstChangedLine() {
+    QTemporaryDir store;
+    QTemporaryDir docs;
+    QVERIFY(store.isValid() && docs.isValid());
+    revisions::setRootOverrideForTesting(store.path());
+    const auto restoreRoot = qScopeGuard([] { revisions::setRootOverrideForTesting({}); });
+
+    QStringList baseLines;
+    for (int i = 1; i <= 60; ++i) baseLines << QStringLiteral("unchanged line %1").arg(i);
+    const QString before = baseLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+    QStringList afterLines = baseLines;
+    afterLines[44] = QStringLiteral("MODIFIED LINE 45");
+    const QString after = afterLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+
+    const QString doc = docs.filePath(QStringLiteral("scroll-diff.md"));
+    QVERIFY(test_helpers::writeBytes(doc, after.toUtf8()));
+    QVERIFY(revisions::record(doc, before));
+
+    QWidget host;
+    host.resize(1024, 720);
+    host.show();
+
+    int standaloneScroll = -1;
+    QTimer::singleShot(60, this, [&] {
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(w);
+        if (!dlg || dlg->objectName() != QStringLiteral("revisionDiffDialog")) continue;
+        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("diffView"))) {
+          standaloneScroll = diff->verticalScrollBar()->value();
+        }
+        dlg->reject();
+        return;
+      }
+    });
+    revisions::showDiff(&host, before, after);
+    QVERIFY2(standaloneScroll >= 30, qPrintable(QStringLiteral("standaloneScroll=%1").arg(standaloneScroll)));
+
+    int historyScroll = -1;
+    QTimer::singleShot(60, this, [&] {
+      for (QWidget* w : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(w);
+        if (!dlg || dlg->objectName() != QStringLiteral("revisionHistoryDialog")) continue;
+        if (auto* diff = dlg->findChild<QPlainTextEdit*>(QStringLiteral("revisionDiffView"))) {
+          historyScroll = diff->verticalScrollBar()->value();
+        }
+        dlg->reject();
+        return;
+      }
+    });
+    QVERIFY(!revisions::browse(&host, doc, after).has_value());
+    QVERIFY2(historyScroll >= 30, qPrintable(QStringLiteral("historyScroll=%1").arg(historyScroll)));
+  }
+
+  void contextMenuUnifiesExportIntoDialog() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("export-entry.md"));
+    QVERIFY(test_helpers::writeBytes(path, "# Export Test\n\nBody\n"));
+
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(path, false);
+    QTRY_VERIFY(!w.isAsyncBusy());
+
+    // 1. Reading view context menu exposes a single "导出…" item and opens exportDialog.
+    QStringList docLabels;
+    bool docOpenedDialog = false;
+    QTimer::singleShot(40, this, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      QAction* exportAct = nullptr;
+      for (QAction* act : menu->actions()) {
+        docLabels << act->text();
+        if (act->text() == ui::tr("导出…")) exportAct = act;
+      }
+      if (exportAct) {
+        QTimer::singleShot(40, this, [&] {
+          for (QWidget* top : QApplication::topLevelWidgets()) {
+            auto* dlg = qobject_cast<QDialog*>(top);
+            if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
+            docOpenedDialog = dlg->isVisible();
+            dlg->reject();
+            return;
+          }
+        });
+        exportAct->trigger();
+      } else {
+        menu->close();
+      }
+    });
+    auto* docView = w.findChild<DocumentView*>();
+    QVERIFY(docView);
+    QContextMenuEvent docEv(QContextMenuEvent::Keyboard, docView->viewport()->rect().center(),
+                            docView->viewport()->mapToGlobal(docView->viewport()->rect().center()));
+    QApplication::sendEvent(docView->viewport(), &docEv);
+    QTRY_VERIFY(docOpenedDialog);
+    QVERIFY(docLabels.contains(ui::tr("导出…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 HTML…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 PDF…")));
+    QVERIFY(!docLabels.contains(ui::tr("导出为 PNG…")));
+
+    // 2. Source view context menu also exposes the unified "导出…" entry.
+    w.showSourceMode();
+    QTRY_VERIFY(!w.isAsyncBusy());
+    QStringList srcLabels;
+    QTimer::singleShot(40, this, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if (!menu) return;
+      for (QAction* act : menu->actions()) srcLabels << act->text();
+      menu->close();
+    });
+    auto* srcView = w.currentSourceView();
+    QVERIFY(srcView);
+    QContextMenuEvent srcEv(QContextMenuEvent::Keyboard, srcView->viewport()->rect().center(),
+                            srcView->viewport()->mapToGlobal(srcView->viewport()->rect().center()));
+    QApplication::sendEvent(srcView->viewport(), &srcEv);
+    QVERIFY(srcLabels.contains(ui::tr("导出…")));
+    QVERIFY(!srcLabels.contains(ui::tr("导出为 HTML…")));
+
+    // 3. Export dialog renders live preview, switches formats, updates target extension and options.
+    exporting::Options defaults;
+    QString pdfConfirmText;
+    QString pdfMetaText;
+    QString pdfTargetText;
+    QSize dialogSize;
+    QTimer::singleShot(80, this, [&] {
+      for (QWidget* top : QApplication::topLevelWidgets()) {
+        auto* dlg = qobject_cast<QDialog*>(top);
+        if (!dlg || dlg->objectName() != QStringLiteral("exportDialog")) continue;
+        dialogSize = dlg->size();
+        auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
+        auto* paper = dlg->findChild<QComboBox*>(QStringLiteral("exportPaperCombo"));
+        auto* margin = dlg->findChild<QComboBox*>(QStringLiteral("exportMarginCombo"));
+        auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
+        auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+        auto* saveDefaults = dlg->findChild<QCheckBox*>(QStringLiteral("exportSaveDefaultsCheck"));
+        auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+        if (pdfBtn && paper && margin && targetEdit && meta && saveDefaults && confirm) {
+          pdfBtn->click();
+          paper->setCurrentIndex(1);   // Letter
+          margin->setCurrentIndex(2);  // Wide (25.4 mm)
+          saveDefaults->setChecked(true);
+          QApplication::processEvents();
+          pdfConfirmText = confirm->text();
+          pdfTargetText = targetEdit->text();
+          QTimer::singleShot(60, dlg, [dlg, meta, confirm, &pdfMetaText] {
+            pdfMetaText = meta->text();
+            confirm->click();
+          });
+        } else {
+          dlg->reject();
+        }
+        return;
+      }
+    });
+    const auto chosen = exporting::chooseOptions(
+        &w, path, QStringLiteral("# Export Test\n\nBody paragraph.\n"), defaults, exporting::Format::Html);
+    QVERIFY(chosen.has_value());
+    QVERIFY(dialogSize.width() >= 780 && dialogSize.height() >= 520);
+    QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF"));
+    QVERIFY(pdfTargetText.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive));
+    QVERIFY(pdfMetaText.contains(QStringLiteral("Letter")));
+    QCOMPARE(chosen->format, exporting::Format::Pdf);
+    QCOMPARE(chosen->options.paper, exporting::Paper::Letter);
+    QCOMPARE(chosen->options.marginMillimeters, 25.4);
+    QVERIFY(chosen->saveAsDefaults);
+    QVERIFY(chosen->targetPath.endsWith(QStringLiteral("export-entry.pdf"), Qt::CaseInsensitive));
   }
 };
 

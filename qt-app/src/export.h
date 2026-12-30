@@ -22,6 +22,9 @@
 #include <QVector>
 
 #include <memory>
+#include <optional>
+
+class QWidget;
 
 namespace exporting {
 
@@ -46,6 +49,19 @@ QString defaultTarget(const QString& documentPath, Format format);
 // the open document itself. The save dialog asks this before it asks whether
 // to replace an existing file.
 QString targetRefusalFor(Format format, const QString& documentPath, const QString& target);
+
+struct DialogResult {
+  Format format = Format::Html;
+  Options options;
+  QString targetPath;
+  bool saveAsDefaults = false;
+};
+
+// Native export dialog triggered from the unified context-menu "导出…" action.
+// Shows a live native preview alongside format options and destination path.
+std::optional<DialogResult> chooseOptions(QWidget* parent, const QString& documentPath,
+                                          const QString& markdown, const Options& defaults,
+                                          Format initialFormat = Format::Html);
 
 class Job : public QObject {
   Q_OBJECT
