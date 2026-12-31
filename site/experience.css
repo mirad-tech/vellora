@@ -23,7 +23,7 @@
 .compact-nav summary::-webkit-details-marker{display:none}
 .compact-nav nav{position:absolute;right:0;top:100%;padding:6px;width:180px;border-radius:14px;background:var(--raised);box-shadow:0 0 0 1px var(--border),var(--shadow-lg)}
 .compact-nav a{display:flex;align-items:center;min-height:44px;padding:0 14px;border-radius:9px;color:inherit}
-.compact-nav a:hover{background:var(--hover)}
+.compact-nav a:hover,.compact-nav a:focus-visible{background:var(--hover)}
 @media(max-width:760px){.compact-nav{display:block}}
 @media(max-width:560px){
   .kb .keys{grid-template-columns:minmax(0,1fr)}
@@ -46,7 +46,7 @@
 .neighbors a:hover,#resume:hover{text-decoration:underline}
 .demo-actions button,dialog.zoom>button{min-height:36px;padding:4px 14px;border:0;border-radius:10px;background:var(--hover)}
 .demo-actions{margin-bottom:8px}
-.demo-actions button:hover,dialog.zoom>button:hover{background:var(--pressed)}
+.demo-actions button:hover,dialog.zoom>button:hover,.demo-actions button:focus-visible,dialog.zoom>button:focus-visible{background:var(--pressed)}
 dialog.demo.zoom{margin:auto;padding:12px;background:var(--bg);border:1px solid var(--border);width:min(1200px,96vw);max-height:96dvh;color:var(--text)}
 dialog.zoom::backdrop{background:#0008}
 dialog.zoom .stage{padding:10px 0 0}
