@@ -93,8 +93,10 @@ class SourceView : public QPlainTextEdit {
   void disarmTransientLayoutCache();
   bool prepareForInsertion(QStringView text, bool allowPreedit);
   enum class Insertion { Edit, Preedit, Drag, Drop };
+  int resolveInsertionPosition(const QTextCursor& cursor, QStringView text, Insertion mode) const;
   bool canInsertAtCursor(QTextCursor cursor, QStringView text, Insertion mode);
   bool acceptsDrop(QDropEvent* event, Insertion mode);
+  bool moveDroppedSelection(QDropEvent* event);
   bool tryFastUpdateBase64OnEdit(int start, int charsRemoved, int charsAdded);
   bool clampCursorOutsideFoldedSpan(QTextCursor& cursor, int direction) const;
   bool expandSelectionToCoverFoldedSpans(QTextCursor& cursor) const;

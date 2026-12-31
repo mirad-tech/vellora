@@ -768,6 +768,33 @@ bool SourceView::prepareForInsertion(QStringView text, bool allowPreedit) {
   return canInsertAtCursor(textCursor(), text, allowPreedit ? Insertion::Preedit : Insertion::Edit);
 }
 
+// Where `text` inserted at the collapsed `cursor` lands, judged against the
+// folds as they are now, without touching the live cursor: -1 when a folded
+// payload refuses it.
+int SourceView::resolveInsertionPosition(const QTextCursor& cursor, QStringView text, Insertion mode) const {
+  const int position = cursor.position();
+  if (!base64Highlighter_) return position;
+  const QTextBlock block = cursor.block();
+  const auto* data = static_cast<const Base64FoldData*>(block.userData());
+  if (!data) return position;
+  const int rel = cursor.positionInBlock();
+  for (const Base64Span& span : data->spans) {
+    if (rel < span.payloadStart || rel > span.payloadEnd ||
+        !base64Highlighter_->isSpanFolded(data, span.key)) continue;
+    // Both visual edges still belong to the URL. Even appending a Base64 char
+    // would silently extend the folded payload on the next scan.
+    const int end = block.position() + span.payloadEnd;
+    if (document()->characterAt(end) == QLatin1Char(')')) return end + 1;
+    // At a non-')' trailing edge, preedit or non-Base64-leading text
+    // (space, Enter, Chinese, punctuation, etc.) cannot extend the payload.
+    if (rel == span.payloadEnd && (mode == Insertion::Preedit || (!text.isEmpty() && !isBase64Char(text.front())))) {
+      return position;
+    }
+    return -1;
+  }
+  return position;
+}
+
 bool SourceView::canInsertAtCursor(QTextCursor cursor, QStringView text, Insertion mode) {
   if (isReadOnly()) return false;
   if (!base64Highlighter_) return true;
@@ -778,33 +805,17 @@ bool SourceView::canInsertAtCursor(QTextCursor cursor, QStringView text, Inserti
     }
     return true;
   }
-  const QTextBlock block = cursor.block();
-  const auto* data = static_cast<const Base64FoldData*>(block.userData());
-  if (!data) return true;
-  const int rel = cursor.positionInBlock();
-  for (const Base64Span& span : data->spans) {
-    if (rel < span.payloadStart || rel > span.payloadEnd ||
-        !base64Highlighter_->isSpanFolded(data, span.key)) continue;
-    // Both visual edges still belong to the URL. Even appending a Base64 char
-    // would silently extend the folded payload on the next scan.
-    const int end = block.position() + span.payloadEnd;
-    if (document()->characterAt(end) == QLatin1Char(')')) {
-      if (edit) {
-        cursor.setPosition(end + 1);
-        setTextCursor(cursor);
-      }
-      return true;
-    }
-    // At a non-')' trailing edge, preedit or non-Base64-leading text
-    // (space, Enter, Chinese, punctuation, etc.) cannot extend the payload.
-    if (rel == span.payloadEnd && (mode == Insertion::Preedit || (!text.isEmpty() && !isBase64Char(text.front())))) {
-      return true;
-    }
+  const int target = resolveInsertionPosition(cursor, text, mode);
+  if (target < 0) {
     if (mode != Insertion::Drag) {
       QToolTip::showText(viewport()->mapToGlobal(cursorRect(cursor).bottomLeft()),
                          ui::tr("请先展开 Base64 图片再编辑。"), this);
     }
     return false;
+  }
+  if (edit && target != cursor.position()) {
+    cursor.setPosition(target);
+    setTextCursor(cursor);
   }
   return true;
 }
@@ -829,7 +840,59 @@ void SourceView::dragMoveEvent(QDragMoveEvent* event) {
 
 void SourceView::dropEvent(QDropEvent* event) {
   if (!acceptsDrop(event, Insertion::Drop)) return event->ignore();
+  if (moveDroppedSelection(event)) return;
   QPlainTextEdit::dropEvent(event);
+}
+
+// Moving text within the view. Qt removes the dragged selection first and
+// then inserts at the drop point, but the folds still hold the offsets from
+// before the removal, so on the same line as a folded image the insertion
+// could land inside its Base64 or be refused after the text was already gone.
+// Here the destination is resolved before anything changes, and the removal
+// and insertion form one undo step.
+bool SourceView::moveDroppedSelection(QDropEvent* event) {
+  if (!base64Highlighter_ || isReadOnly() || !event->mimeData()) return false;
+  if (event->source() != this && event->source() != viewport()) return false;
+  if (event->proposedAction() != Qt::MoveAction) return false;
+  QTextCursor source = textCursor();
+  if (!source.hasSelection()) return false;
+  // A selection that cuts into a folded payload moves the whole URL, as
+  // cutting it does, so the image is never split.
+  const bool expanded = expandSelectionToCoverFoldedSpans(source);
+  const int start = source.selectionStart();
+  const int end = source.selectionEnd();
+  const QTextCursor dest = cursorForPosition(event->position().toPoint());
+  // Qt's own drag state (drop caret, auto-scroll) ends here as on any drop.
+  QDragLeaveEvent leave;
+  QPlainTextEdit::dragLeaveEvent(&leave);
+  if (dest.position() >= start && dest.position() <= end) {
+    // Dropped back onto the text being moved: nothing to do.
+    event->ignore();
+    return true;
+  }
+  QString text = expanded ? source.selectedText() : event->mimeData()->text();
+  text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  const int target = resolveInsertionPosition(dest, text, Insertion::Drop);
+  if (target < 0) {
+    QToolTip::showText(viewport()->mapToGlobal(cursorRect(dest).bottomLeft()),
+                       ui::tr("请先展开 Base64 图片再编辑。"), this);
+    event->ignore();
+    return true;
+  }
+  // Follows the removal: text taken from before the target shifts it left.
+  QTextCursor insertion(document());
+  insertion.setPosition(target);
+  QTextCursor edit = source;
+  edit.beginEditBlock();
+  edit.removeSelectedText();
+  edit.setPosition(insertion.position());
+  edit.insertText(text);
+  edit.endEditBlock();
+  setTextCursor(edit);
+  ensureCursorVisible();
+  event->setDropAction(Qt::MoveAction);
+  event->accept();
+  return true;
 }
 
 void SourceView::insertFromMimeData(const QMimeData* source) {
