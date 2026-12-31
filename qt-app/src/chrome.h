@@ -61,8 +61,30 @@ QToolButton* makeIconButton(QWidget* parent, const QString& name = QString(), in
                             int iconSize = 16, bool setTooltip = true);
 QString applySidebarPanelChrome(QWidget* panel, const char* objectName, bool floating, bool embedded = false);
 
-// The toolbar's 1.5 px stroke icons and flat icon-button styles, shared with
-// the settings page and sidebar panels.
+// The toolbar's 1.5 px stroke icons (unified 20x20 grid, round cap/join)
+// and flat icon-button styles, shared across all chrome, sidebar, and dialogs.
+namespace chrome_icons {
+inline constexpr char kClose[] = "<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>";
+inline constexpr char kSearch[] = "<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>";
+inline constexpr char kReplace[] = "<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>";
+inline constexpr char kChevronDown[] = "<path d='M5.5 8l4.5 4.5L14.5 8'/>";
+inline constexpr char kChevronRight[] = "<path d='M8 5.5l4.5 4.5L8 14.5'/>";
+inline constexpr char kArrowUp[] = "<path d='M6.5 8.5L10 5l3.5 3.5M10 5v10'/>";
+inline constexpr char kArrowDown[] = "<path d='M6.5 11.5L10 15l3.5-3.5M10 15V5'/>";
+inline constexpr char kFolderOpen[] =
+    "<path d='M2.5 6V4.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V8M3.5 16.5h12l2-8h-12l-2 8-1-10'/>";
+inline constexpr char kSave[] =
+    "<path d='M5 3.5h8.5l3 3v8.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5Z'/>"
+    "<path d='M7 3.5v4h5.5v-4M7 16.5v-5h6v5'/>";
+inline constexpr char kSidebar[] =
+    "<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>";
+inline constexpr char kSettings[] =
+    "<circle cx='10' cy='10' r='2.5'/>"
+    "<path d='M8.31 2.69h3.38l-.05 1.95 2.18 1.26 1.67-1.01 1.68 2.92-1.71.93v2.52l1.71.93-1.68 2.92"
+    "-1.67-1.01-2.18 1.26.05 1.95H8.31l.05-1.95-2.18-1.26-1.67 1.01-1.68-2.92 1.71-.93V8.74l-1.71-.93"
+    " 1.68-2.92 1.67 1.01 2.18-1.26Z'/>";
+}  // namespace chrome_icons
+
 QIcon chromeStrokeIcon(const QString& body, const QColor& colour = QColor(), int extent = 20);
 QString chromeToolButtonStyle(bool iconOnly = false);
 QString chromeGhostButtonStyle(const QString& selector = QStringLiteral("QToolButton"), int radius = 6,
@@ -244,6 +266,7 @@ class Toolbar : public QWidget {
 
  private:
   void layoutControls();
+  void styleName();
   void styleStatus();
   void updateAvailability();
   void syncSaveIcon();
@@ -251,6 +274,7 @@ class Toolbar : public QWidget {
   bool documentAvailable_ = false;
   bool statusMuted_ = false;
   bool namePressed_ = false;
+  bool nameHovered_ = false;
   QPoint namePressPos_;
   bool statsOpen_ = false;
   bool statusClickable_ = false;

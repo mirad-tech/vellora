@@ -277,7 +277,7 @@ class CentredToolButton final : public QToolButton {
     painter.setFont(option.font);
     const int textWidth = QFontMetrics(option.font).horizontalAdvance(label);
     const int iconWidth = contentIcon.isNull() ? 0 : iconSize().width();
-    const int gap = iconWidth && !label.isEmpty() ? 6 : 0;
+    const int gap = iconWidth && !label.isEmpty() ? theme::kSpaceXs : 0;
     const int left = (width() - iconWidth - gap - textWidth) / 2;
     if (iconWidth) contentIcon.paint(&painter, QRect(left, (height() - iconSize().height()) / 2,
                                                    iconWidth, iconSize().height()), Qt::AlignCenter,
@@ -663,7 +663,7 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   auto* outer = zeroLayout<QVBoxLayout>(this);
 
   auto smallButton = [](QWidget* host, const QString& name = QString(), bool tooltip = true) {
-    auto* button = makeIconButton(host, name, 28, 16, tooltip);
+    auto* button = makeIconButton(host, name, theme::compactControlHeight(), theme::iconSize(), tooltip);
     button->setAutoRaise(true);
     return button;
   };
@@ -676,10 +676,10 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
       rowOut->setAttribute(Qt::WA_StyledBackground, true);
     }
     rowLayoutOut = new QHBoxLayout(rowOut);
-    rowLayoutOut->setContentsMargins(6, 0, 6, 0);
-    rowLayoutOut->setSpacing(6);
+    rowLayoutOut->setContentsMargins(theme::kSpaceSm, 0, theme::kSpaceSm, 0);
+    rowLayoutOut->setSpacing(theme::kSpaceXs);
     auto* prefix = new QWidget(rowOut);
-    prefix->setFixedWidth(56);
+    prefix->setFixedWidth(52);
     rowLayoutOut->addWidget(prefix);
     inputOut = new QLineEdit(rowOut);
     inputOut->setPlaceholderText(placeholder);
@@ -693,52 +693,46 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   QWidget* fieldRow = nullptr;
   QHBoxLayout* fieldLayout = nullptr;
   auto* prefix = makeInputRow(nullptr, ui::tr("查找"), fieldRow, fieldLayout, query_);
-  auto* prefixLayout = zeroLayout<QHBoxLayout>(prefix, 4);
+  auto* prefixLayout = zeroLayout<QHBoxLayout>(prefix, theme::kSpaceXs);
   replaceToggle_ = smallButton(prefix, ui::tr("展开替换"), false);
   refreshShortcutHints();
   prefixLayout->addWidget(replaceToggle_);
   setTabOrder(replaceToggle_, query_);  // Tab reaches the toggle before the field
-  // The magnifier sits over the down arrow below: its 20px column ends
-  // where the arrow's 24px button does, and its ink is centred in it.
+  // The magnifier sits directly over the down arrow below (24px column).
   searchIcon_ = new QLabel(prefix);
   searchIcon_->setObjectName(QStringLiteral("searchIcon"));
-  searchIcon_->setFixedWidth(20);
+  searchIcon_->setFixedWidth(theme::compactControlHeight());
   searchIcon_->setAlignment(Qt::AlignCenter);
   prefixLayout->addWidget(searchIcon_);
-  prefixLayout->addStretch(1);
   closeButton_ = smallButton(fieldRow, ui::tr("关闭查找"), false);
   fieldLayout->addWidget(closeButton_);
 
-  // Replacement row: 40px, icon right-aligned in the 56px prefix column.
+  // Replacement row: 40px, icon aligned under the search icon in the prefix column.
   QHBoxLayout* replaceLayout = nullptr;
   auto* replacePrefix = makeInputRow("replacementRow", ui::tr("替换为"), replaceRow_, replaceLayout, replacement_);
   auto* replacePrefixLayout = new QHBoxLayout(replacePrefix);
-  replacePrefixLayout->setContentsMargins(0, 0, 8, 0);
+  replacePrefixLayout->setContentsMargins(0, 0, theme::kSpaceXs, 0);
   replacePrefixLayout->addStretch(1);
   replaceIcon_ = new QLabel(replacePrefix);
   replacePrefixLayout->addWidget(replaceIcon_);
   auto* tail = new QWidget(replaceRow_);
-  tail->setFixedWidth(28);
+  tail->setFixedWidth(theme::compactControlHeight());
   replaceLayout->addWidget(tail);
 
   // Navigation row: 32px, 1px inset top rule, actions left, count right.
   navRow_ = new QWidget(this);
-  navRow_->setFixedHeight(32);
+  navRow_->setFixedHeight(theme::controlHeight());
   navRow_->setObjectName("navigationRow");
   navRow_->setAttribute(Qt::WA_StyledBackground, true);
   auto* navLayout = new QHBoxLayout(navRow_);
-  // The arrows sit in the same columns as the chevron and the magnifier above
-  // (24px wide, 4px apart), and the count starts where the typed text starts
-  // (the field's own 2px text margin included), with or without replace.
-  navLayout->setContentsMargins(8, 2, 12, 2);
-  navLayout->setSpacing(4);
+  // The arrows sit in the exact same 24px columns as the chevron and magnifier above.
+  navLayout->setContentsMargins(theme::kSpaceSm, theme::kSpaceXs, theme::kSpaceMd, theme::kSpaceXs);
+  navLayout->setSpacing(theme::kSpaceXs);
 
   auto* previous = previous_ = smallButton(navRow_, ui::tr("上一个匹配项"));
-  previous->setFixedWidth(24);
   navLayout->addWidget(previous);
 
   auto* next = next_ = smallButton(navRow_, ui::tr("下一个匹配项"));
-  next->setFixedWidth(24);
   navLayout->addWidget(next);
 
   replaceOne_ = new QToolButton(navRow_);
@@ -749,21 +743,19 @@ SearchPanel::SearchPanel(QWidget* parent) : QFrame(parent) {
   // A short hairline keeps the text actions apart from the count beside them.
   replaceRule_ = new VerticalHairline(navRow_);
   replaceRule_->setObjectName(QStringLiteral("replaceActionRule"));
-  // Its line is where a 1px rule's was; the extra logical pixel of room comes
-  // out of the spacing after it, so nothing beside it moves.
-  replaceRule_->setFixedSize(VerticalHairline::kLineRoom, 16);
+  replaceRule_->setFixedSize(VerticalHairline::kLineRoom, theme::kSpaceLg);
   replaceRule_->hide();
   navLayout->addWidget(replaceRule_);
-  navLayout->addSpacing(3 - VerticalHairline::kLineRoom);
+  navLayout->addSpacing(theme::kSpaceXs - VerticalHairline::kLineRoom);
   for (QToolButton* button : {replaceOne_, replaceAll_}) {
     button->setCursor(Qt::PointingHandCursor);
-    button->setFixedHeight(28);
+    button->setFixedHeight(theme::compactControlHeight());
     button->hide();
     navLayout->addWidget(button);
   }
 
   counter_ = new QLabel(navRow_);
-  counter_->setContentsMargins(6, 0, 0, 0);
+  counter_->setContentsMargins(theme::kSpaceXs, 0, 0, 0);
   counter_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   navLayout->insertWidget(2, counter_);
   outer->addWidget(navRow_);
@@ -862,23 +854,17 @@ void SearchPanel::applyTheme() {
   query_->setPalette(inputPalette);
   replacement_->setPalette(inputPalette);
 
-  const QString smallCss = chromeGhostButtonStyle(QStringLiteral("QToolButton"), 8);
+  const QString smallCss = chromeGhostButtonStyle(QStringLiteral("QToolButton"), theme::radiusRow());
   for (QToolButton* button : {replaceToggle_, closeButton_, previous_, next_}) {
     button->setStyleSheet(smallCss);
   }
 
   updateReplaceToggleIcon();
-  // Drawn round its ink's centre (9.875, the handle reaches further than the
-  // lens), at the size and stroke it always had, so the lens and handle
-  // together sit in the middle of the 16px picture rather than to its left.
-  searchIcon_->setPixmap(chromeStrokeIcon("<g transform='translate(10 10) scale(0.9375) translate(-9.875 -9.875)'>"
-                                          "<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/></g>")
-                             .pixmap(16, 16));
-  closeButton_->setIcon(chromeStrokeIcon("<path d='m5 5 6 6m0-6-6 6'/>", QColor(), 16));
-  replaceIcon_->setPixmap(chromeStrokeIcon("<path d='M4 6h12m-3-3 3 3-3 3M16 14H4m3-3-3 3 3 3'/>")
-                              .pixmap(16, 16));
-  previous_->setIcon(chromeStrokeIcon("<path d='M6 6l2-2 2 2M8 4v8'/>", QColor(), 16));
-  next_->setIcon(chromeStrokeIcon("<path d='m6 10 2 2 2-2M8 12V4'/>", QColor(), 16));
+  searchIcon_->setPixmap(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kSearch)).pixmap(16, 16));
+  closeButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kClose)));
+  replaceIcon_->setPixmap(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kReplace)).pixmap(16, 16));
+  previous_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kArrowUp)));
+  next_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kArrowDown)));
 
   // Quiet text actions: no fill until hovered, like the icon buttons beside them.
   const QString actionCss = QStringLiteral(
@@ -893,8 +879,8 @@ void SearchPanel::applyTheme() {
   replaceAll_->setStyleSheet(actionCss);
   replaceRule_->update();
 
-  counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px;").arg(theme::muted().name()));
-  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 6px 0 0;").arg(theme::muted().name()));
+  counter_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
+  feedback_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 0 8px 0 0;").arg(theme::muted().name()));
   update();
 }
 
@@ -902,7 +888,7 @@ bool SearchPanel::hasNavigation() const { return !query_->text().trimmed().isEmp
 
 void SearchPanel::updateReplaceToggleIcon() {
   replaceToggle_->setIcon(chromeStrokeIcon(
-      replaceMode_ ? "<path d='m4 6 4 4 4-4'/>" : "<path d='M6 4l4 4-4 4'/>", QColor(), 16));
+      QString::fromLatin1(replaceMode_ ? chrome_icons::kChevronDown : chrome_icons::kChevronRight)));
 }
 
 void SearchPanel::animateRow(QWidget* row, motion::SpringAnimation* animation, bool visible, int openHeight) {
@@ -1029,20 +1015,17 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QFrame(parent) {
   auto* layout = new QVBoxLayout(this);
   // Keep the scroll track at the panel's inside edge. Text/header padding is
   // separate from the scroll area's geometry; the bottom inset clears corners.
-  layout->setContentsMargins(8, 12, 0, 12);
-  layout->setSpacing(4);
+  layout->setContentsMargins(theme::kSpaceSm, theme::kSpaceSm, 0, theme::kSpaceMd);
+  layout->setSpacing(theme::kSpaceXs);
 
   auto* header = new QWidget(this);
-  header->setFixedHeight(32);
+  header->setFixedHeight(theme::controlHeight());
   auto* headerLayout = new QHBoxLayout(header);
-  // Preserve the old close-control position: its 4px internal margin plus
-  // the 8px outer padding now removed from the scroll area's right edge.
-  headerLayout->setContentsMargins(8, 0, 12, 0);
+  headerLayout->setContentsMargins(theme::kSpaceSm, 0, theme::kSpaceMd, 0);
   titleLabel_ = new QLabel(ui::tr("目录"), header);
   headerLayout->addWidget(titleLabel_);
   headerLayout->addStretch(1);
-  closeButton_ = makeIconButton(header, ui::tr("关闭目录"), 28, 16);
-  closeButton_->setText(QStringLiteral("×"));
+  closeButton_ = makeIconButton(header, ui::tr("关闭目录"), theme::compactControlHeight(), theme::iconSize());
   connect(closeButton_, &QToolButton::clicked, this, &OutlinePanel::closeRequested);
   headerLayout->addWidget(closeButton_);
   layout->addWidget(header);
@@ -1071,11 +1054,9 @@ void OutlinePanel::applyTheme() {
       "QLabel#outlineEmpty { color: %3; font-size: 13px; padding: 8px 12px; }")
       .arg(theme::text().name(), hoverCss, theme::muted().name())
       .arg(theme::radiusRow()));
-  titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(theme::muted().name()));
-  closeButton_->setStyleSheet(
-      chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
-                             QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
-      QStringLiteral("QToolButton:disabled { color: %1; }").arg(theme::disabled().name()));
+  titleLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; font-weight: 500;").arg(theme::muted().name()));
+  closeButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kClose), theme::muted()));
+  closeButton_->setStyleSheet(chromeGhostButtonStyle(QStringLiteral("QToolButton"), theme::radiusRow()));
   scroll_->setStyleSheet(scrollAreaStyle(false));
   applyCurrentHeadingStyle();
   update();
@@ -1113,7 +1094,10 @@ void OutlinePanel::setEmbedded(bool embedded) {
   } else {
     setFixedWidth(floating_ ? 248 : 232);
   }
-  if (auto* box = layout()) box->setContentsMargins(embedded ? QMargins(0, 0, 0, 0) : QMargins(8, 12, 0, 12));
+  if (auto* box = layout()) {
+    box->setContentsMargins(embedded ? QMargins(0, 0, 0, 0)
+                                     : QMargins(theme::kSpaceSm, theme::kSpaceSm, 0, theme::kSpaceMd));
+  }
   applyTheme();
 }
 
@@ -1173,6 +1157,7 @@ Toolbar::Toolbar(QWidget* parent) : QWidget(parent) {
   nameLabel_ = new QLabel(QStringLiteral("Vellora"), identity);
   nameLabel_->setObjectName(QStringLiteral("documentNameLabel"));
   nameLabel_->setTextFormat(Qt::PlainText);
+  nameLabel_->setAttribute(Qt::WA_Hover, true);
   nameLabel_->installEventFilter(this);
   statusLabel_ = new QLabel(ui::tr("未打开文件"), identity);
   statusLabel_->setObjectName(QStringLiteral("documentStatusLabel"));
@@ -1232,55 +1217,47 @@ void Toolbar::applyTheme() {
 
   const QString buttonCss = chromeToolButtonStyle();
   const QString iconButtonCss = chromeToolButtonStyle(true);
-  openButton_->setIcon(chromeStrokeIcon("<path d='M2.5 6V4.5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1V8M3.5 16.5h12l2-8h-12l-2 8-1-10'/>"));
+  openButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kFolderOpen)));
   // The button keeps its fixed 64 px. A label wider than 打开 (English "Open")
   // trims the side padding instead of eliding to "...": icon, the style's 4 px
   // gap and the 13 px label are centred in what is left.
   openButton_->setStyleSheet(buttonCss);
-  const int label = openButton_->iconSize().width() + 4 +
+  const int label = openButton_->iconSize().width() + theme::kSpaceXs +
                     openButton_->fontMetrics().horizontalAdvance(openButton_->text());
-  const int padding = qBound(0, (openButton_->width() - label) / 2, 8);
-  if (padding < 8) {
+  const int padding = qBound(0, (openButton_->width() - label) / 2, theme::kSpaceSm);
+  if (padding < theme::kSpaceSm) {
     openButton_->setStyleSheet(buttonCss + QStringLiteral("QToolButton { padding: 0 %1px; }").arg(padding));
   }
 
-  nameLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 13px; font-weight: 500;")
-                                .arg(theme::text().name()));
+  styleName();
   styleStatus();
 
-  const QString saveBody = QStringLiteral(
-      "<path d='M5 3.5h8.5l3 3v8.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V5A1.5 1.5 0 0 1 5 3.5Z'/>"
-      "<path d='M7 3.5v4h5.5v-4M7 16.5v-5h6v5'/>");
+  const QString saveBody = QString::fromLatin1(chrome_icons::kSave);
   saveIconMuted_ = chromeStrokeIcon(saveBody);
   saveIconLight_ = chromeStrokeIcon(saveBody, theme::surface());
   saveIconFaint_ = chromeStrokeIcon(saveBody, theme::disabled());
   saveButton_->setStyleSheet(QStringLiteral(
-      "QToolButton { border: 0; border-radius: 8px; background: transparent; color: %1;"
-      "  font-size: 13px; font-weight: 500; padding: 0 6px; }"
+      "QToolButton { border: 0; border-radius: %7px; background: transparent; color: %1;"
+      "  font-size: 13px; font-weight: 500; padding: 0 8px; }"
       "QToolButton:hover { background: %5; color: %2; }"
       "QToolButton:pressed { background: %6; }"
       "QToolButton:disabled { color: %3; }"
       "QToolButton[primary=\"true\"] { color: %4; }")
       .arg(theme::muted().name(), theme::text().name(), theme::disabled().name(),
            theme::surface().name(), theme::rgbaCss(theme::hover()),
-           theme::rgbaCss(theme::pressed())) +
+           theme::rgbaCss(theme::pressed()))
+      .arg(theme::radiusControl()) +
       theme::primaryFillCss(QStringLiteral("QToolButton[primary=\"true\"]")));
   syncSaveIcon();
   repolish(saveButton_);
 
-  searchButton_->setIcon(chromeStrokeIcon("<circle cx='8.5' cy='8.5' r='5.25'/><path d='m12.5 12.5 4 4'/>"));
+  searchButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kSearch)));
   searchButton_->setStyleSheet(iconButtonCss);
 
-  outlineButton_->setIcon(chromeStrokeIcon("<rect x='2.5' y='3.5' width='15' height='13' rx='2'/><path d='M7.5 3.5v13M10.5 7h4M10.5 10h4M10.5 13h2'/>"));
+  outlineButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kSidebar)));
   outlineButton_->setStyleSheet(iconButtonCss);
 
-  // Gear: six teeth around a ring, drawn in the same 1.5 px stroke.
-  settingsButton_->setIcon(chromeStrokeIcon(
-      "<circle cx='10' cy='10' r='2.5'/>"
-      // Six teeth with full rotational symmetry around (10, 10).
-      "<path d='M8.31 2.69h3.38l-.05 1.95 2.18 1.26 1.67-1.01 1.68 2.92-1.71.93v2.52l1.71.93-1.68 2.92"
-      "-1.67-1.01-2.18 1.26.05 1.95H8.31l.05-1.95-2.18-1.26-1.67 1.01-1.68-2.92 1.71-.93V8.74l-1.71-.93"
-      " 1.68-2.92 1.67 1.01 2.18-1.26Z'/>"));
+  settingsButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kSettings)));
   settingsButton_->setStyleSheet(
       iconButtonCss + QStringLiteral("QToolButton[active=\"true\"] { background: %1; color: %2; }")
                           .arg(theme::rgbaCss(theme::pressed()), theme::text().name()));
@@ -1297,24 +1274,23 @@ void Toolbar::resizeEvent(QResizeEvent* event) {
 void Toolbar::layoutControls() {
   if (!mode_ || !outlineButton_ || !settingsButton_) return;
   const bool narrow = width() < 760;
-  setFixedHeight(narrow ? 80 : 52);
-  const int y = narrow ? 7 : 10;
-  openButton_->move(12, y);
+  setFixedHeight(narrow ? 80 : theme::toolbarHeight());
+  const int y = theme::kSpaceSm;
+  openButton_->move(theme::kSpaceMd, y);
   mode_->move((width() - mode_->width()) / 2, y);
-  // The settings gear takes the right edge; the other buttons keep their 4 px
-  // gaps one slot further left.
+  // Right-edge group: 12px outer margin, 4px between icon buttons, 8px before Save.
   settingsButton_->move(width() - 44, y);
   outlineButton_->move(width() - 80, y);
   searchButton_->move(width() - 116, y);
-  saveButton_->move(width() - 192, y);
-  identity_->setGeometry(narrow ? QRect(20, 43, width() - 40, 28)
-                               : QRect(88, 10, qMax(0, mode_->x() - 96), 32));
+  saveButton_->move(width() - 196, y);
+  identity_->setGeometry(narrow ? QRect(theme::kSpaceLg, 44, width() - theme::kSpace2Xl, 32)
+                                : QRect(84, 6, qMax(0, mode_->x() - 92), 36));
   // "Markdown document · 3 links": the count follows the status text, when
   // all of it fits inside the identity area. Otherwise there is no count and
   // no " ·", and the status keeps the whole width.
   backlinksButton_->ensurePolished();
   const int countButtonWidth =
-      backlinkCount_ > 0 ? backlinksButton_->fontMetrics().horizontalAdvance(backlinksButton_->text()) + 8 : 0;
+      backlinkCount_ > 0 ? backlinksButton_->fontMetrics().horizontalAdvance(backlinksButton_->text()) + theme::kSpaceSm : 0;
   QString status;
   const QString nameText = documentName_.isEmpty() ? QStringLiteral("Vellora") : documentName_;
   const auto place = [&](bool counted) {
@@ -1323,20 +1299,20 @@ void Toolbar::layoutControls() {
     const int statusText = statusLabel_->fontMetrics().horizontalAdvance(status);
     int countX = 0;
     if (narrow) {
-      const int statusWidth = qMax(0, qMin(identity_->width() * 45 / 100, statusText + 6 + countWidth));
-      const int nameWidth = qMax(0, qMin(identity_->width() - statusWidth - 8,
-                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + 6));
-      nameLabel_->setGeometry(0, 0, nameWidth, 22);
-      statusLabel_->setGeometry(nameWidth + 8, 0, qMax(0, statusWidth - countWidth), 22);
-      countX = statusLabel_->x() + qMin(statusLabel_->width(), statusText + 1);
-      backlinksButton_->setGeometry(countX, 3, countWidth, 16);
+      const int statusWidth = qMax(0, qMin(identity_->width() * 45 / 100, statusText + theme::kSpaceSm + countWidth));
+      const int nameWidth = qMax(0, qMin(identity_->width() - statusWidth - theme::kSpaceSm,
+                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + theme::kSpaceMd));
+      nameLabel_->setGeometry(0, 4, nameWidth, 24);
+      statusLabel_->setGeometry(nameWidth + theme::kSpaceSm, 4, qMax(0, statusWidth - countWidth), 24);
+      countX = statusLabel_->x() + qMin(statusLabel_->width(), statusText + 2);
+      backlinksButton_->setGeometry(countX, 6, countWidth, 20);
     } else {
       const int nameWidth = qMax(0, qMin(identity_->width(),
-                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + 6));
-      nameLabel_->setGeometry(0, 0, nameWidth, 17);
-      statusLabel_->setGeometry(0, 18, qMax(0, identity_->width() - countWidth), 14);
-      countX = qMin(statusLabel_->width(), statusText + 1);
-      backlinksButton_->setGeometry(countX, 16, countWidth, 17);
+                                         nameLabel_->fontMetrics().horizontalAdvance(nameText) + theme::kSpaceMd));
+      nameLabel_->setGeometry(0, 0, nameWidth, 19);
+      statusLabel_->setGeometry(theme::kSpaceXs, 19, qMax(0, identity_->width() - theme::kSpaceXs - countWidth), 17);
+      countX = statusLabel_->x() + qMin(statusLabel_->width(), statusText + 2);
+      backlinksButton_->setGeometry(countX, 19, countWidth, 17);
     }
     // The whole status, not an elided one, and the count after it.
     return counted && countWidth > 0 && statusText <= statusLabel_->width() && countX >= 0 &&
@@ -1345,7 +1321,8 @@ void Toolbar::layoutControls() {
   const bool fits = backlinkCount_ > 0 && place(true);
   if (!fits) place(false);
   backlinksButton_->setVisible(fits);
-  nameLabel_->setText(nameLabel_->fontMetrics().elidedText(nameText, Qt::ElideRight, nameLabel_->width()));
+  const int nameInnerWidth = qMax(0, nameLabel_->width() - theme::kSpaceSm);
+  nameLabel_->setText(nameLabel_->fontMetrics().elidedText(nameText, Qt::ElideRight, nameInnerWidth));
   const QString shown = statusLabel_->fontMetrics().elidedText(status, Qt::ElideRight, statusLabel_->width());
   statusLabel_->setText(shown);
   // The whole status under the pointer when it had to be cut, or the reasons
@@ -1359,26 +1336,39 @@ void Toolbar::layoutControls() {
   mode_->raise();
 }
 
+void Toolbar::styleName() {
+  const bool interactive = documentAvailable_ && !busy_;
+  const QString bgCss = statsOpen_ ? theme::rgbaCss(theme::pressed())
+                        : (interactive && nameHovered_) ? theme::rgbaCss(theme::hover())
+                                                        : QStringLiteral("transparent");
+  nameLabel_->setStyleSheet(
+      QStringLiteral("QLabel#documentNameLabel { color: %1; font-size: 13px; font-weight: 500;"
+                     "  background: %2; border-radius: %3px; padding: 0 4px; }")
+          .arg(theme::text().name(), bgCss)
+          .arg(theme::radiusBadge()));
+}
+
 // Same colour and size on the status line and the backlink count beside it.
 void Toolbar::styleStatus() {
   const QString baseColor = (statusMuted_ ? theme::muted() : theme::faint()).name();
   const bool hover = statusClickable_ && statusHovered_;
   const QString statusColor = hover ? theme::text().name() : baseColor;
   statusLabel_->setStyleSheet(
-      hover ? QStringLiteral("color: %1; font-size: 11px; text-decoration: underline;").arg(statusColor)
-            : QStringLiteral("color: %1; font-size: 11px;").arg(statusColor));
+      hover ? QStringLiteral("color: %1; font-size: 12px; text-decoration: underline;").arg(statusColor)
+            : QStringLiteral("color: %1; font-size: 12px;").arg(statusColor));
   QFont font = statusLabel_->font();
   if (font.underline() != hover) {
     font.setUnderline(hover);
     statusLabel_->setFont(font);
   }
   backlinksButton_->setStyleSheet(QStringLiteral(
-      "QToolButton#backlinkCount { border: 0; border-radius: 4px; background: transparent; color: %1;"
-      "  font-size: 11px; padding: 0 4px; }"
+      "QToolButton#backlinkCount { border: 0; border-radius: %5px; background: transparent; color: %1;"
+      "  font-size: 12px; padding: 0 4px; }"
       "QToolButton#backlinkCount:hover, QToolButton#backlinkCount[open=\"true\"] { background: %2; color: %3; }"
       "QToolButton#backlinkCount:pressed { background: %4; }"
       "QToolButton#backlinkCount:focus { outline: 0; }")
-      .arg(baseColor, theme::rgbaCss(theme::hover()), theme::text().name(), theme::rgbaCss(theme::pressed())));
+      .arg(baseColor, theme::rgbaCss(theme::hover()), theme::text().name(), theme::rgbaCss(theme::pressed()))
+      .arg(theme::radiusBadge()));
 }
 
 void Toolbar::setDocumentName(const QString& name, const QString& status, bool unsaved, const QString& statusTip,
@@ -1391,8 +1381,10 @@ void Toolbar::setDocumentName(const QString& name, const QString& status, bool u
   statusLabel_->setCursor(statusClickable_ ? Qt::PointingHandCursor : Qt::ArrowCursor);
   statusLabel_->setAccessibleDescription(statusClickable_ ? ui::tr("点击打开所在文件夹") : QString());
   statusMuted_ = true;
-  nameLabel_->setToolTip(name);
+  nameLabel_->setToolTip(name.isEmpty() ? QString()
+                                        : QStringLiteral("%1 · %2").arg(name, ui::tr("文档统计")));
   layoutControls();
+  styleName();
   styleStatus();
   saveButton_->setProperty("primary", unsaved);
   syncSaveIcon();
@@ -1441,12 +1433,21 @@ void Toolbar::setDocumentStatsOpen(bool open) {
   if (statsOpen_ == open) return;
   statsOpen_ = open;
   nameLabel_->setProperty("open", open);
-  repolish(nameLabel_);
+  styleName();
 }
 
 bool Toolbar::eventFilter(QObject* watched, QEvent* event) {
   if (watched == statusLabel_) return filterStatusEvent(event);
   if (watched == nameLabel_) {
+    if (event->type() == QEvent::Enter) {
+      nameHovered_ = true;
+      styleName();
+    } else if (event->type() == QEvent::Leave) {
+      if (nameHovered_) {
+        nameHovered_ = false;
+        styleName();
+      }
+    }
     if (!documentAvailable_ || busy_) {
       namePressed_ = false;
       return false;
@@ -1493,7 +1494,11 @@ void Toolbar::updateAvailability() {
   openButton_->setEnabled(!busy_);
   const bool enabled = documentAvailable_ && !busy_;
   nameLabel_->setCursor(enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
-  if (!enabled) namePressed_ = false;
+  if (!enabled) {
+    namePressed_ = false;
+    nameHovered_ = false;
+  }
+  styleName();
   mode_->setEnabled(enabled);
   mode_->setCursor(enabled ? Qt::PointingHandCursor : Qt::ForbiddenCursor);
   searchButton_->setEnabled(enabled);
@@ -1647,16 +1652,14 @@ ModalDialog::ModalDialog(QWidget* parent, const QString& title, const QString& m
 
 void ModalDialog::applyTheme() {
   setStyleSheet(QStringLiteral(
-                    "#modal, #conflictModal { background: %1; border: 1px solid transparent; border-radius: 16px; }"
+                    "#modal, #conflictModal { background: %1; border: 1px solid transparent; border-radius: %5px; }"
                     "QLabel#title { color: %3; font-size: 16px; font-weight: 600; }"
                     "QLabel#message { color: %4; font-size: 14px; }"
-                    "QLabel#conflictError { color: %2; margin-top: 12px; }"
+                    "QLabel#conflictError { color: %2; font-size: 13px; margin-top: 12px; }"
                     // The buttons' fills are painted by paintButtonFill(), not
                     // the style sheet: the sheet only sets their text and size.
-                    // No border: a transparent one would narrow the button's
-                    // padding box; the padding keeps the width.
-                    "QPushButton { border: 0; height: 32px; padding: 0 13px;"
-                    "  background: transparent; color: %3; font-size: 13px; }"
+                    "QPushButton { border: 0; height: 32px; padding: 0 16px;"
+                    "  background: transparent; color: %3; font-size: 13px; font-weight: 500; }"
                     // A hover rule, so the style repaints the button (and its
                     // fill) as the pointer comes and goes.
                     "QPushButton:hover { background: transparent; }"
@@ -1664,7 +1667,8 @@ void ModalDialog::applyTheme() {
                     "QPushButton[primary=\"true\"] { color: %1; }"
                     "QPushButton[destructive=\"true\"] { color: %2; }")
                     .arg(theme::raised().name(), theme::dangerText().name(), theme::text().name(),
-                         theme::muted().name()));
+                         theme::muted().name())
+                    .arg(theme::radiusDialog()));
   bodyScroll_->setStyleSheet(scrollAreaStyle(true));
   update();
 }
@@ -2138,7 +2142,7 @@ namespace {
 void explainUnopenedUrl(QWidget* parent, const QUrl& url) {
   const QString link = url.toString();
   const int answer = ModalDialog::ask(parent, ui::tr("无法打开链接"),
-      ui::tr("系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：") +
+      ui::tr("未能打开链接，可复制后在浏览器打开：") +
           QStringLiteral("\n") + link,
       ui::tr("复制链接"), ui::tr("取消"));
   if (answer == 2 && QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(link);

@@ -11,6 +11,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFormLayout>
 #include <QFrame>
 #include <QFuture>
 #include <QFutureWatcher>
@@ -1198,16 +1199,14 @@ QString conflictSummaryText(const DiffResult& diff) {
   return ui::tr("+%1 / -%2 行").arg(diff.added).arg(diff.removed);
 }
 
-QColor diffAddedBg() { return theme::pick(QColor(26, 127, 55, 30), QColor(63, 185, 80, 44)); }
-QColor diffAddedFg() { return theme::pick(QColor("#14532d"), QColor("#86efac")); }
-QColor diffRemovedBg() { return theme::pick(QColor(209, 36, 47, 28), QColor(248, 81, 73, 44)); }
-QColor diffRemovedFg() { return theme::pick(QColor("#88131d"), QColor("#fca5a5")); }
+QColor diffAddedBg() { return theme::successBg(); }
+QColor diffAddedFg() { return theme::successText(); }
+QColor diffRemovedBg() { return theme::diffRemovedBg(); }
+QColor diffRemovedFg() { return theme::diffRemovedText(); }
 
 QString sharedDialogCss() {
-  const QString btnRadius = QString::number(theme::radiusControl());
+  const QString cardRadius = QString::number(theme::radiusControl());
   const QString rowRadius = QString::number(theme::radiusRow());
-  QColor warnTint = theme::callout(4);
-  warnTint.setAlphaF(theme::isDark() ? 0.16 : 0.12);
   const QString border = theme::rgbaCss(theme::border());
 
   const QString surfaceCss =
@@ -1215,61 +1214,27 @@ QString sharedDialogCss() {
           "QDialog { background: %1; color: %2; }"
           "QLabel { color: %2; background: transparent; }"
           "QLabel[muted=\"true\"] { color: %3; }"
-          "QLabel[banner=\"true\"] {"
-          "  background: %4; color: %2; border: 1px solid %5; border-radius: %6px; padding: 6px 10px;"
-          "}"
-          "QSplitter::handle { background: %5; width: 1px; }")
-          .arg(theme::bg().name(), theme::text().name(), theme::muted().name(), theme::rgbaCss(warnTint), border,
-               btnRadius);
+          "QSplitter::handle { background: %4; width: 1px; }")
+          .arg(theme::bg().name(), theme::text().name(), theme::muted().name(), border);
 
   const QString listAndEditorCss =
       QStringLiteral(
           "QListWidget {"
           "  background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 4px; outline: none;"
           "}"
-          "QListWidget::item { border-radius: %5px; padding: 8px 10px; margin: 1px 0; color: %2; }"
+          "QListWidget::item { border-radius: %5px; padding: 8px 12px; margin: 2px 0; color: %2; }"
           "QListWidget::item:hover { background: %6; }"
           "QListWidget::item:selected { background: %7; color: %2; }"
           "QPlainTextEdit {"
-          "  background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 6px 8px;"
+          "  background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 8px 12px;"
           "  selection-background-color: %8; selection-color: %2;"
           "}"
           "QPlainTextEdit[diffView=\"true\"] { color: %9; }")
-          .arg(theme::surface().name(), theme::text().name(), border, btnRadius, rowRadius,
+          .arg(theme::surface().name(), theme::text().name(), border, cardRadius, rowRadius,
                theme::rgbaCss(theme::hover()), theme::rgbaCss(theme::pressed()), theme::selectionBg().name(),
                theme::muted().name());
 
-  const QString buttonCss =
-      QStringLiteral(
-          "QPushButton {"
-          "  background: %1; color: %2; border: none; border-radius: %3px; padding: 0 14px; font-weight: 500;"
-          "}"
-          "QPushButton:hover { background: %4; }"
-          "QPushButton:disabled { color: %5; background: %1; }"
-          "QPushButton[primary=\"true\"] { background: %6; color: %7; }"
-          "QPushButton[primary=\"true\"]:hover { background: %8; }"
-          "QPushButton[primary=\"true\"]:disabled { background: %1; color: %5; }")
-          .arg(theme::rgbaCss(theme::secondaryFill()), theme::text().name(), btnRadius,
-               theme::rgbaCss(theme::secondaryFillHover()), theme::disabled().name(), theme::primaryFill().name(),
-               theme::raised().name(), theme::primaryFillHover().name());
-
-  const QString dangerAndSegmentCss =
-      QStringLiteral(
-          "QPushButton[destructive=\"true\"] { background: %1; color: %2; }"
-          "QPushButton[destructive=\"true\"]:hover { background: %3; }"
-          "QPushButton[destructive=\"true\"]:disabled { background: %4; color: %5; }"
-          "QFrame[segmentTrack=\"true\"] { background: %6; border-radius: %7px; padding: 2px; }"
-          "QPushButton[segment=\"true\"] {"
-          "  background: transparent; color: %8; border: none; border-radius: %9px; padding: 0 12px; font-weight: 500;"
-          "}"
-          "QPushButton[segment=\"true\"]:hover { color: %10; }"
-          "QPushButton[segment=\"true\"][active=\"true\"] { background: %11; color: %10; }")
-          .arg(theme::dangerBg().name(), theme::dangerText().name(), theme::dangerBgHover().name(),
-               theme::rgbaCss(theme::secondaryFill()), theme::disabled().name(),
-               theme::rgbaCss(theme::segmentedTrack()), btnRadius, theme::muted().name(), rowRadius)
-          .arg(theme::text().name(), theme::segmentedThumb().name());
-
-  return surfaceCss + listAndEditorCss + buttonCss + dangerAndSegmentCss + theme::verticalScrollBarCss(true) +
+  return surfaceCss + listAndEditorCss + theme::dialogControlsCss() + theme::verticalScrollBarCss(true) +
          theme::horizontalScrollBarCss();
 }
 
@@ -1426,7 +1391,7 @@ bool applyPreviewToEditor(QPlainTextEdit* edit, const QString& content) {
     }
   }
   if (limit < content.size()) {
-    out += QLatin1Char('\n') + ui::tr("…（预览已截断，恢复或另存仍保留完整内容）");
+    out += QLatin1Char('\n') + ui::tr("…（预览已截断，恢复/另存保留完整内容）");
   }
   edit->setPlainText(out);
   return clipped;
@@ -1474,19 +1439,19 @@ class DiffDialog final : public QDialog {
     resize(840, 560);
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(16, 14, 16, 14);
-    root->setSpacing(10);
+    root->setContentsMargins(theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg);
+    root->setSpacing(theme::kSpaceMd);
 
     auto* header = new QHBoxLayout;
-    header->setSpacing(10);
+    header->setSpacing(theme::kSpaceSm);
     legendBefore_ = new QLabel(ui::tr("− 磁盘版本"), this);
-    legendBefore_->setFont(theme::uiFont(12, QFont::Medium));
+    legendBefore_->setFont(theme::fontCaption(QFont::Medium));
     legendAfter_ = new QLabel(ui::tr("+ 本地草稿"), this);
-    legendAfter_->setFont(theme::uiFont(12, QFont::Medium));
+    legendAfter_->setFont(theme::fontCaption(QFont::Medium));
     statsLabel_ = new QLabel(diffLoaded_ ? conflictSummaryText(diff_) : ui::tr("正在计算差异…"), this);
     statsLabel_->setObjectName(QStringLiteral("diffStatsLabel"));
     statsLabel_->setProperty("muted", true);
-    statsLabel_->setFont(theme::uiFont(12, QFont::Medium));
+    statsLabel_->setFont(theme::fontCaption(QFont::Medium));
     header->addWidget(legendBefore_);
     header->addWidget(legendAfter_);
     header->addStretch(1);
@@ -1518,6 +1483,7 @@ class DiffDialog final : public QDialog {
 
     applyTheme(diffLoaded_);
     theme::onColorSchemeChanged(this, [this] { applyTheme(false); });
+    theme::onWindowActivityChanged(this, [this] { setStyleSheet(sharedDialogCss()); });
     centerOnParent(this, parent);
 
     if (useAsync) {
@@ -1564,10 +1530,10 @@ class DiffDialog final : public QDialog {
       diffView_->setPlaceholderText(ui::tr("（空文件）"));
     }
     if (diff_.truncated) {
-      degradedBanner_->setText(ui::tr("文件较大或差异较多，已切换为精简对比展示。"));
+      degradedBanner_->setText(ui::tr("差异较多，已精简展示"));
       degradedBanner_->setVisible(true);
     } else if (lineClipped) {
-      degradedBanner_->setText(ui::tr("部分超长行已省略展示。"));
+      degradedBanner_->setText(ui::tr("部分超长行已省略"));
       degradedBanner_->setVisible(true);
     } else {
       degradedBanner_->setVisible(false);
@@ -1577,11 +1543,13 @@ class DiffDialog final : public QDialog {
   void applyTheme(bool initial = false) {
     setStyleSheet(sharedDialogCss());
     legendBefore_->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
-            .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg())));
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: %3px; padding: 4px 8px; }")
+            .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg()))
+            .arg(theme::radiusBadge()));
     legendAfter_->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 8px; }")
-            .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg())));
+        QStringLiteral("QLabel { color: %1; background: %2; border-radius: %3px; padding: 4px 8px; }")
+            .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg()))
+            .arg(theme::radiusBadge()));
     if (diffLoaded_) {
       renderDiff(initial);
     } else {
@@ -1628,19 +1596,19 @@ class HistoryDialog final : public QDialog {
     resize(960, 620);
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(16, 14, 16, 14);
-    root->setSpacing(10);
+    root->setContentsMargins(theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg);
+    root->setSpacing(theme::kSpaceMd);
 
     // Top bar: file name + count + view mode toggle
     auto* topBar = new QHBoxLayout;
-    topBar->setSpacing(10);
+    topBar->setSpacing(theme::kSpaceMd);
     const QString displayName = QFileInfo(path_).fileName();
     auto* titleLabel = new QLabel(displayName.isEmpty() ? ui::tr("未命名文档") : displayName, this);
     titleLabel->setTextFormat(Qt::PlainText);
-    titleLabel->setFont(theme::uiFont(15, QFont::DemiBold));
+    titleLabel->setFont(theme::fontTitle());
     countLabel_ = new QLabel(this);
     countLabel_->setProperty("muted", true);
-    countLabel_->setFont(theme::uiFont(12));
+    countLabel_->setFont(theme::fontCaption());
     topBar->addWidget(titleLabel);
     topBar->addWidget(countLabel_);
     topBar->addStretch(1);
@@ -1653,15 +1621,15 @@ class HistoryDialog final : public QDialog {
     diffTab_ = new QPushButton(ui::tr("差异对比"), segmentTrack);
     diffTab_->setObjectName(QStringLiteral("revisionDiffTab"));
     diffTab_->setProperty("segment", true);
-    diffTab_->setFixedHeight(26);
+    diffTab_->setFixedHeight(28);
     diffTab_->setCursor(Qt::PointingHandCursor);
-    diffTab_->setFont(theme::uiFont(12, QFont::Medium));
+    diffTab_->setFont(theme::fontControl(QFont::Medium));
     previewTab_ = new QPushButton(ui::tr("全文预览"), segmentTrack);
     previewTab_->setObjectName(QStringLiteral("revisionPreviewTab"));
     previewTab_->setProperty("segment", true);
-    previewTab_->setFixedHeight(26);
+    previewTab_->setFixedHeight(28);
     previewTab_->setCursor(Qt::PointingHandCursor);
-    previewTab_->setFont(theme::uiFont(12, QFont::Medium));
+    previewTab_->setFont(theme::fontControl(QFont::Medium));
     segLayout->addWidget(diffTab_);
     segLayout->addWidget(previewTab_);
     topBar->addWidget(segmentTrack);
@@ -1673,35 +1641,57 @@ class HistoryDialog final : public QDialog {
 
     auto* leftPane = new QWidget(splitter);
     auto* leftLayout = new QVBoxLayout(leftPane);
-    leftLayout->setContentsMargins(0, 0, 8, 0);
-    leftLayout->setSpacing(8);
+    leftLayout->setContentsMargins(0, 0, theme::kSpaceSm, 0);
+    leftLayout->setSpacing(theme::kSpaceSm);
 
     listWidget_ = new QListWidget(leftPane);
     listWidget_->setObjectName(QStringLiteral("revisionList"));
-    listWidget_->setFont(theme::uiFont(13));
+    listWidget_->setFont(theme::fontControl());
     listWidget_->setSelectionMode(QAbstractItemView::SingleSelection);
     listWidget_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     leftLayout->addWidget(listWidget_, 1);
 
-    clearButton_ = makeDialogButton(ui::tr("清理历史"), leftPane, "revisionClearButton", false, true);
-    leftLayout->addWidget(clearButton_);
+    // Keep destructive clear action visually restrained to reduce accidental clicks.
+    clearButton_ = makeDialogButton(ui::tr("清理历史"), leftPane, "revisionClearButton", false, false);
+    clearButton_->setProperty("ghostDanger", true);
+    leftLayout->addWidget(clearButton_, 0, Qt::AlignLeft);
+    leftPane->setMinimumWidth(208);
 
     auto* rightPane = new QWidget(splitter);
     auto* rightLayout = new QVBoxLayout(rightPane);
-    rightLayout->setContentsMargins(8, 0, 0, 0);
-    rightLayout->setSpacing(8);
+    rightLayout->setContentsMargins(theme::kSpaceSm, 0, 0, 0);
+    rightLayout->setSpacing(theme::kSpaceSm);
 
-    auto* detailHeader = new QHBoxLayout;
-    detailHeader->setSpacing(8);
+    auto* detailHeader = new QFormLayout;
+    detailHeader->setContentsMargins(0, 0, 0, 0);
+    detailHeader->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    detailHeader->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    detailHeader->setHorizontalSpacing(theme::kSpaceSm);
+    detailHeader->setVerticalSpacing(theme::kSpaceXs);
+    detailHeader->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    detailHeader->setFormAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
     detailTitle_ = new QLabel(rightPane);
-    detailTitle_->setFont(theme::uiFont(13, QFont::Medium));
+    detailTitle_->setFont(theme::fontControl(QFont::Medium));
+    legendHistory_ = new QLabel(ui::tr("− 历史版本"), rightPane);
+    legendHistory_->setObjectName(QStringLiteral("revisionLegendHistory"));
+    legendHistory_->setFont(theme::fontCaption(QFont::Medium));
+    legendCurrent_ = new QLabel(ui::tr("+ 当前版本"), rightPane);
+    legendCurrent_->setObjectName(QStringLiteral("revisionLegendCurrent"));
+    legendCurrent_->setFont(theme::fontCaption(QFont::Medium));
     statsLabel_ = new QLabel(rightPane);
     statsLabel_->setObjectName(QStringLiteral("revisionStatsLabel"));
     statsLabel_->setProperty("muted", true);
-    statsLabel_->setFont(theme::uiFont(12, QFont::Medium));
-    detailHeader->addWidget(detailTitle_);
-    detailHeader->addStretch(1);
-    detailHeader->addWidget(statsLabel_);
+    statsLabel_->setFont(theme::fontCaption(QFont::Medium));
+
+    auto* detailMeta = new QHBoxLayout;
+    detailMeta->setContentsMargins(0, 0, 0, 0);
+    detailMeta->setSpacing(theme::kSpaceSm);
+    detailMeta->addWidget(legendHistory_);
+    detailMeta->addWidget(legendCurrent_);
+    detailMeta->addStretch(1);
+    detailMeta->addWidget(statsLabel_);
+    detailHeader->addRow(detailTitle_, detailMeta);
     rightLayout->addLayout(detailHeader);
 
     degradedBanner_ = new QLabel(rightPane);
@@ -1761,6 +1751,7 @@ class HistoryDialog final : public QDialog {
     applyTheme();
     startInitialLoad(std::move(initialFuture));
     theme::onColorSchemeChanged(this, [this] { applyTheme(); });
+    theme::onWindowActivityChanged(this, [this] { setStyleSheet(sharedDialogCss()); });
     centerOnParent(this, parent);
   }
 
@@ -1807,6 +1798,18 @@ class HistoryDialog final : public QDialog {
  private:
   void applyTheme() {
     setStyleSheet(sharedDialogCss());
+    if (legendHistory_) {
+      legendHistory_->setStyleSheet(
+          QStringLiteral("QLabel { color: %1; background: %2; border-radius: %3px; padding: 4px 8px; }")
+              .arg(diffRemovedFg().name(), theme::rgbaCss(diffRemovedBg()))
+              .arg(theme::radiusBadge()));
+    }
+    if (legendCurrent_) {
+      legendCurrent_->setStyleSheet(
+          QStringLiteral("QLabel { color: %1; background: %2; border-radius: %3px; padding: 4px 8px; }")
+              .arg(diffAddedFg().name(), theme::rgbaCss(diffAddedBg()))
+              .arg(theme::radiusBadge()));
+    }
     previewView_->setFont(theme::monoFont(13));
     if (hasValidDiff_ && diffRendered_) {
       const int savedScroll = diffView_->verticalScrollBar() ? diffView_->verticalScrollBar()->value() : 0;
@@ -1821,17 +1824,17 @@ class HistoryDialog final : public QDialog {
   void updateBanner() {
     if (stack_->currentIndex() == 0) {
       if (hasValidDiff_ && currentDiff_.truncated) {
-        degradedBanner_->setText(ui::tr("文件较大或差异较多，已切换为精简对比展示。"));
+        degradedBanner_->setText(ui::tr("差异较多，已精简展示"));
         degradedBanner_->setVisible(true);
       } else if (hasValidDiff_ && diffLineClipped_) {
-        degradedBanner_->setText(ui::tr("部分超长行已省略展示，恢复或另存仍保留完整内容。"));
+        degradedBanner_->setText(ui::tr("超长行已省略，恢复/另存保留完整内容"));
         degradedBanner_->setVisible(true);
       } else {
         degradedBanner_->setVisible(false);
       }
     } else {
       if (previewClipped_) {
-        degradedBanner_->setText(ui::tr("内容较长或包含超长行，预览已精简，恢复或另存仍保留完整内容。"));
+        degradedBanner_->setText(ui::tr("预览已精简，恢复/另存保留完整内容"));
         degradedBanner_->setVisible(true);
       } else {
         degradedBanner_->setVisible(false);
@@ -1928,7 +1931,7 @@ class HistoryDialog final : public QDialog {
     if (selectedEntry_) {
       if (!selectedContent_) {
         previewView_->clear();
-        previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
+        previewView_->setPlaceholderText(ui::tr("快照不存在或无法读取"));
         previewClipped_ = false;
       } else {
         previewClipped_ = applyPreviewToEditor(previewView_, *selectedContent_);
@@ -1945,6 +1948,9 @@ class HistoryDialog final : public QDialog {
     previewTab_->setProperty("active", index == 1);
     repolish(diffTab_);
     repolish(previewTab_);
+    const bool showDiffLegend = index == 0 && selectedEntry_.has_value();
+    if (legendHistory_) legendHistory_->setVisible(showDiffLegend);
+    if (legendCurrent_) legendCurrent_->setVisible(showDiffLegend);
     if (index == 0) {
       ensureDiffRendered();
     } else {
@@ -2032,7 +2038,7 @@ class HistoryDialog final : public QDialog {
         // First snapshot disappeared or was unreadable; surface error immediately without re-reading.
         ++requestId_;
         selectedEntry_ = entries_.first();
-        detailTitle_->setText(ui::tr("历史版本（%1）").arg(formatTimestamp(selectedEntry_->savedAtMs)));
+        detailTitle_->setText(formatTimestamp(selectedEntry_->savedAtMs));
         statsLabel_->setText(ui::tr("无法读取"));
         diffView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
         previewView_->setPlaceholderText(ui::tr("该历史快照已不存在或无法读取。"));
@@ -2086,9 +2092,11 @@ class HistoryDialog final : public QDialog {
     if (!savedRow && (index < 0 || index >= entries_.size())) {
       detailTitle_->setText(ui::tr("当前版本"));
       statsLabel_->setText(ui::tr("%n 行", currentLines_));
+      if (legendHistory_) legendHistory_->setVisible(false);
+      if (legendCurrent_) legendCurrent_->setVisible(false);
       diffView_->setPlaceholderText(entries_.isEmpty()
-                                        ? ui::tr("暂无历史版本。")
-                                        : ui::tr("选择左侧历史版本以查看与当前版本的差异。"));
+                                        ? ui::tr("暂无历史版本")
+                                        : ui::tr("选择左侧版本查看差异"));
       if (stack_->currentIndex() == 1) {
         ensurePreviewRendered();
       }
@@ -2101,8 +2109,7 @@ class HistoryDialog final : public QDialog {
     selectedEntry_ = savedRow ? Entry{QStringLiteral("baseline"), QDateTime::currentMSecsSinceEpoch(), 0}
                               : entries_.at(index);
     const Entry& entry = *selectedEntry_;
-    detailTitle_->setText(savedRow ? ui::tr("最后保存的版本")
-                                   : ui::tr("历史版本（%1）").arg(formatTimestamp(entry.savedAtMs)));
+    detailTitle_->setText(savedRow ? ui::tr("最后保存的版本") : formatTimestamp(entry.savedAtMs));
 
     if (auto* cached = findCache(entry.id)) {
       applyLoadedRevision(cached->content, cached->diff);
@@ -2157,7 +2164,7 @@ class HistoryDialog final : public QDialog {
     if (!selectedContent_ || !selectedEntry_) return;
     const QString message = selectedEntry_->id == QStringLiteral("baseline")
         ? ui::tr("要用最后保存的版本替换当前草稿吗？不会立即写入磁盘。")
-        : ui::tr("将用 %1 的历史版本替换当前草稿，不会立即写入磁盘。你可以继续编辑或手动保存。")
+        : ui::tr("用 %1 的快照替换当前草稿（不直接写入磁盘）。")
               .arg(formatTimestamp(selectedEntry_->savedAtMs));
     if (ModalDialog::ask(this, ui::tr("恢复为草稿"), message, ui::tr("确认恢复"), ui::tr("取消")) != 2) return;
     restored_ = *selectedContent_;
@@ -2191,7 +2198,7 @@ class HistoryDialog final : public QDialog {
     const QString targetAbs = QFileInfo(path_).absoluteDir().absoluteFilePath(target);
     if (!path_.isEmpty() && isSameTargetFile(targetAbs, path_)) {
       ModalDialog::ask(this, ui::tr("无法覆盖原文件"),
-                       ui::tr("另存历史版本必须选择新文件，不能覆盖当前原始文件。"),
+                       ui::tr("不能覆盖当前原文件，请选择新文件名。"),
                        ui::tr("知道了"), QString());
       return;
     }
@@ -2214,7 +2221,7 @@ class HistoryDialog final : public QDialog {
   void confirmAndClear() {
     if (entries_.isEmpty()) return;
     if (ModalDialog::ask(this, ui::tr("清理历史"),
-                         ui::tr("将删除此文档的所有本机历史快照，且无法撤销。"),
+                         ui::tr("清空此文档的全部本机历史，无法撤销。"),
                          ui::tr("确认清理"), ui::tr("取消"), true) != 2) {
       return;
     }
@@ -2261,6 +2268,8 @@ class HistoryDialog final : public QDialog {
   QListWidget* listWidget_ = nullptr;
   QPushButton* clearButton_ = nullptr;
   QLabel* detailTitle_ = nullptr;
+  QLabel* legendHistory_ = nullptr;
+  QLabel* legendCurrent_ = nullptr;
   QLabel* statsLabel_ = nullptr;
   QLabel* degradedBanner_ = nullptr;
   QStackedWidget* stack_ = nullptr;

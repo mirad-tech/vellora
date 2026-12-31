@@ -550,13 +550,13 @@ void WikiCompleter::choose(int index) {
 // ---------------------------------------------------------------- backlinks
 
 namespace {
-constexpr int kRowPadX = 8;
-constexpr int kRowPadY = 7;
+constexpr int kRowPadX = theme::kSpaceSm;
+constexpr int kRowPadY = theme::kSpaceSm;
 
 constexpr int kCardWidth = 340;
 constexpr int kCardMaxHeight = 420;
-constexpr int kCardPadX = 14;   // text inset; rows reach 8 px further out
-constexpr int kCardPadY = 8;
+constexpr int kCardPadX = theme::kSpaceLg;   // text inset; rows reach 8 px further out
+constexpr int kCardPadY = theme::kSpaceSm;
 constexpr int kCardBorder = 1;
 // The scroll bar runs along the card's right edge like every other scroll bar
 // in the app, kept clear of the rounded corners at both ends.
@@ -577,18 +577,18 @@ bool windowsComposite(const QWidget* widget) {
   return true;
 #endif
 }
-// Room around the card for its shadow (blur 40, 12 px down).
-constexpr int kShadowX = 28;
-constexpr int kShadowTop = 18;
-constexpr int kShadowBottom = 42;
-constexpr int kWindowEdge = 8;  // the card keeps this far inside the window
+// Room around the card for its shadow (blur 32, 8 px down).
+constexpr int kShadowX = 24;
+constexpr int kShadowTop = 16;
+constexpr int kShadowBottom = 32;
+constexpr int kWindowEdge = theme::kSpaceSm;  // the card keeps this far inside the window
 
 // The interface family at pixel sizes, so the card measures the same at any
 // screen DPI; row heights follow from the fonts' own metrics.
-QFont nameFont() { return theme::uiFont(13, QFont::Medium); }
-QFont contextFont() { return theme::uiFont(12); }
-int nameHeight() { return QFontMetrics(nameFont()).height() + 4; }
-int contextLine() { return QFontMetrics(contextFont()).lineSpacing() + 3; }
+QFont nameFont() { return theme::fontControl(QFont::Medium); }
+QFont contextFont() { return theme::fontCaption(); }
+int nameHeight() { return QFontMetrics(nameFont()).height() + theme::kSpaceXs; }
+int contextLine() { return QFontMetrics(contextFont()).lineSpacing() + theme::kSpaceXs; }
 
 QTextOption contextOption() {
   QTextOption option;
@@ -597,7 +597,7 @@ QTextOption contextOption() {
   return option;
 }
 
-QColor cardShadow() { return theme::pick(QColor(0, 0, 0, 40), QColor(0, 0, 0, 140)); }
+QColor cardShadow() { return theme::popoverShadowColor(); }
 }  // namespace
 
 BacklinkButton::BacklinkButton(const WikiBacklink& backlink, QWidget* parent)
@@ -760,8 +760,8 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   card_->setObjectName(QStringLiteral("backlinksCard"));
   card_->setAttribute(Qt::WA_StyledBackground, true);
   auto* shadow = new QGraphicsDropShadowEffect(card_);
-  shadow->setBlurRadius(40);
-  shadow->setOffset(0, 12);
+  shadow->setBlurRadius(32);
+  shadow->setOffset(0, 8);
   card_->setGraphicsEffect(shadow);
   outer->addWidget(card_);
 

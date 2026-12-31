@@ -180,7 +180,6 @@ class FileTreePanel : public QFrame {
   QToolButton* folderButton_ = nullptr;
   QToolButton* collapseButton_ = nullptr;
   QWidget* empty_ = nullptr;
-  QLabel* emptyLabel_ = nullptr;
   QLabel* emptyHint_ = nullptr;
   QPushButton* emptyButton_ = nullptr;
   QLineEdit* renameEditor_ = nullptr;
@@ -306,7 +305,6 @@ class RootsPanel : public QFrame {
   QWidget* list_ = nullptr;
   class QVBoxLayout* listLayout_ = nullptr;
   QWidget* empty_ = nullptr;
-  QLabel* emptyLabel_ = nullptr;
   QLabel* emptyHint_ = nullptr;
   QPushButton* emptyButton_ = nullptr;
   QList<FileTreePanel*> panels_;

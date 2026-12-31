@@ -52,11 +52,11 @@
 
 namespace {
 
-constexpr int kRowHeight = 30;
-constexpr int kIconInset = 4;
-constexpr int kTextInset = kIconInset + 16 + 6;
+constexpr int kRowHeight = theme::rowHeight();
+constexpr int kIconInset = theme::kSpaceXs;
+constexpr int kTextInset = kIconInset + theme::iconSize() + theme::kSpaceSm;
 // The tree's indentation, and how far a section's entries sit in from its folder.
-constexpr int kSectionIndent = 14;
+constexpr int kSectionIndent = theme::kSpaceLg;
 constexpr int kGlyphFolder = 0;
 constexpr int kGlyphFolderOpen = 1;
 constexpr int kGlyphFile = 2;
@@ -421,7 +421,8 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   header_ = header;
   header->setFixedHeight(32);
   auto* headerLayout = new QHBoxLayout(header);
-  headerLayout->setContentsMargins(8, 0, 12, 0);
+  headerLayout->setContentsMargins(theme::kSpaceSm, 0, theme::kSpaceMd, 0);
+  // 2px keeps the section's folder icon and title aligned with the tree's first-level entries.
   headerLayout->setSpacing(2);
   caretButton_ = makeIconButton(header, ui::tr("折叠"), 20, 12);
   caretButton_->setObjectName(QStringLiteral("fileTreeCaret"));
@@ -440,9 +441,9 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
   titleLabel_->setMinimumWidth(0);
   titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   headerLayout->addWidget(titleLabel_, 1);
-  newButton_ = makeIconButton(header, ui::tr("新建"), 24, 14);
-  folderButton_ = makeIconButton(header, ui::tr("打开文件夹"), 24, 14);
-  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), 24, 14);
+  newButton_ = makeIconButton(header, ui::tr("新建"), theme::compactControlHeight(), theme::iconSize());
+  folderButton_ = makeIconButton(header, ui::tr("打开文件夹"), theme::compactControlHeight(), theme::iconSize());
+  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), theme::compactControlHeight(), theme::iconSize());
   for (auto* button : {newButton_, folderButton_, collapseButton_}) headerLayout->addWidget(button);
   layout->addWidget(header);
 
@@ -468,18 +469,14 @@ FileTreePanel::FileTreePanel(QWidget* parent) : QFrame(parent), icons_(new NoShe
 
   empty_ = new QWidget(this);
   auto* emptyLayout = new QVBoxLayout(empty_);
-  emptyLayout->setContentsMargins(8, 8, 12, 8);
-  emptyLayout->setSpacing(10);
-  emptyLabel_ = new QLabel(ui::tr("还没有打开文件夹。"), empty_);
-  emptyLabel_->setObjectName(QStringLiteral("fileTreeEmptyLabel"));
-  emptyLabel_->setWordWrap(true);
+  emptyLayout->setContentsMargins(theme::kSpaceSm, theme::kSpaceSm, theme::kSpaceMd, theme::kSpaceSm);
+  emptyLayout->setSpacing(theme::kSpaceSm);
   emptyButton_ = new QPushButton(ui::tr("打开文件夹"), empty_);
   emptyButton_->setCursor(Qt::PointingHandCursor);
-  emptyButton_->setFixedHeight(32);
-  emptyHint_ = new QLabel(ui::tr("也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。"), empty_);
+  emptyButton_->setFixedHeight(theme::controlHeight());
+  emptyHint_ = new QLabel(ui::tr("或将文件夹拖到这里"), empty_);
   emptyHint_->setObjectName(QStringLiteral("fileTreeEmptyHint"));
   emptyHint_->setWordWrap(true);
-  emptyLayout->addWidget(emptyLabel_);
   emptyLayout->addWidget(emptyButton_, 0, Qt::AlignLeft);
   emptyLayout->addWidget(emptyHint_);
   emptyLayout->addStretch(1);
@@ -547,7 +544,6 @@ void FileTreePanel::applyTheme() {
           "QLabel#fileTreeTitle { color: %1; font-size: 12px; }"
           "QLabel#fileTreeTitle[section=\"true\"] { color: %3; font-weight: 600; }"
           "QLabel#fileTreeTitle[temporary=\"true\"] { font-style: italic; }"
-          "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
           "QLabel#fileTreeEmptyHint { color: %5; font-size: 12px; }"
           "#fileTreePanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
           "  background: %6; color: %3; font-size: 13px; }"
@@ -701,7 +697,7 @@ void FileTreePanel::fitHeight() {
   fitQueued_ = false;
   if (!section_) return;
   int rows = 0;
-  int rowHeight = 30;
+  int rowHeight = kRowHeight;
   if (tree_->model()) {
     QModelIndex index = tree_->model()->index(0, 0, tree_->rootIndex());
     if (index.isValid()) rowHeight = qMax(1, tree_->visualRect(index).height() > 0 ? tree_->visualRect(index).height()
@@ -1213,14 +1209,14 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   setFixedWidth(232);
 
   auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(8, 10, 0, 12);
-  layout->setSpacing(6);
+  layout->setContentsMargins(theme::kSpaceSm, theme::kSpaceSm, 0, theme::kSpaceMd);
+  layout->setSpacing(theme::kSpaceSm);
 
   auto* header = new QWidget(this);
-  header->setFixedHeight(28);
+  header->setFixedHeight(theme::controlHeight());
   auto* row = new QHBoxLayout(header);
-  row->setContentsMargins(2, 0, 12, 0);
-  row->setSpacing(2);
+  row->setContentsMargins(theme::kSpaceXs, 0, theme::kSpaceMd, 0);
+  row->setSpacing(theme::kSpaceXs);
   const auto makeTab = [this, header, row](Tab kind, const QString& text) {
     auto* tab = new QToolButton(header);
     tab->setObjectName(QStringLiteral("sideTab"));
@@ -1229,7 +1225,7 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
     tab->setCheckable(true);
     tab->setAutoExclusive(true);
     tab->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    tab->setFixedHeight(26);
+    tab->setFixedHeight(theme::controlHeight());
     tab->setCursor(Qt::PointingHandCursor);
     tab->setFocusPolicy(Qt::TabFocus);
     connect(tab, &QToolButton::clicked, this, [this, kind] {
@@ -1243,7 +1239,7 @@ SidePanel::SidePanel(QWidget* parent) : QFrame(parent) {
   filesTab_ = makeTab(Files, ui::tr("文件"));
   outlineTab_ = makeTab(Outline, ui::tr("大纲"));
   row->addStretch(1);
-  closeButton_ = makeIconButton(header, ui::tr("关闭侧边栏"), 26, 14);
+  closeButton_ = makeIconButton(header, ui::tr("关闭侧边栏"), theme::compactControlHeight(), theme::iconSize());
   closeButton_->setObjectName(QStringLiteral("sideClose"));
   row->addWidget(closeButton_);
   layout->addWidget(header);
@@ -1305,8 +1301,8 @@ void SidePanel::focusCurrent() {
 
 void SidePanel::setTopInset(int inset) {
   QMargins margins = layout()->contentsMargins();
-  if (margins.top() == 10 + inset) return;
-  margins.setTop(10 + inset);
+  if (margins.top() == theme::kSpaceSm + inset) return;
+  margins.setTop(theme::kSpaceSm + inset);
   layout()->setContentsMargins(margins);
 }
 
@@ -1324,16 +1320,17 @@ void SidePanel::applyTheme() {
   const QString hover = theme::rgbaCss(theme::hover());
   const QString panel = applySidebarPanelChrome(this, "sidePanel", floating_);
   setStyleSheet(panel + QStringLiteral(
-      "QToolButton#sideTab { border: 1px solid transparent; border-radius: 6px; background: transparent;"
-      "  color: %1; padding: 0 10px; font-size: 12px; }"
-      "QToolButton#sideTab:hover:enabled { background: %2; }"
+      "QToolButton#sideTab { border: 1px solid transparent; border-radius: %6px; background: transparent;"
+      "  color: %1; padding: 0 12px; font-size: 13px; }"
+      "QToolButton#sideTab:hover:enabled { background: %2; color: %4; }"
       "QToolButton#sideTab:checked { background: %3; color: %4; font-weight: 500; }"
       "QToolButton#sideTab:disabled { color: %5; }"
       "QToolButton#sideTab:focus { outline: 0; }")
       .arg(theme::muted().name(), hover, theme::rgbaCss(theme::pressed()), theme::text().name(),
-           theme::disabled().name()) +
-      chromeGhostButtonStyle(QStringLiteral("QToolButton#sideClose"), 6));
-  closeButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M5.5 5.5l9 9M14.5 5.5l-9 9'/>"), theme::muted()));
+           theme::disabled().name())
+      .arg(theme::radiusRow()) +
+      chromeGhostButtonStyle(QStringLiteral("QToolButton#sideClose"), theme::radiusRow()));
+  closeButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kClose), theme::muted()));
   update();
 }
 
@@ -1343,18 +1340,18 @@ RootsPanel::RootsPanel(QWidget* parent) : QFrame(parent) {
   setObjectName(QStringLiteral("rootsPanel"));
   setAccessibleName(ui::tr("文件"));
   setAttribute(Qt::WA_StyledBackground, true);
-  auto* layout = zeroLayout<QVBoxLayout>(this, 4);
+  auto* layout = zeroLayout<QVBoxLayout>(this, theme::kSpaceXs);
 
   auto* header = new QWidget(this);
-  header->setFixedHeight(32);
+  header->setFixedHeight(theme::controlHeight());
   auto* headerLayout = new QHBoxLayout(header);
-  headerLayout->setContentsMargins(8, 0, 12, 0);
-  headerLayout->setSpacing(2);
+  headerLayout->setContentsMargins(theme::kSpaceSm, 0, theme::kSpaceMd, 0);
+  headerLayout->setSpacing(theme::kSpaceXs);
   titleLabel_ = new QLabel(ui::tr("文件夹"), header);
   titleLabel_->setObjectName(QStringLiteral("rootsTitle"));
   headerLayout->addWidget(titleLabel_, 1);
-  addButton_ = makeIconButton(header, ui::tr("添加文件夹"), 24, 14);
-  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), 24, 14);
+  addButton_ = makeIconButton(header, ui::tr("添加文件夹"), theme::compactControlHeight(), theme::iconSize());
+  collapseButton_ = makeIconButton(header, ui::tr("全部折叠"), theme::compactControlHeight(), theme::iconSize());
   headerLayout->addWidget(addButton_);
   headerLayout->addWidget(collapseButton_);
   layout->addWidget(header);
@@ -1369,26 +1366,22 @@ RootsPanel::RootsPanel(QWidget* parent) : QFrame(parent) {
   list_->setObjectName(QStringLiteral("rootsList"));
   list_->setAutoFillBackground(false);
   listLayout_ = new QVBoxLayout(list_);
-  listLayout_->setContentsMargins(0, 0, 0, 8);
-  listLayout_->setSpacing(6);
+  listLayout_->setContentsMargins(0, 0, 0, theme::kSpaceSm);
+  listLayout_->setSpacing(theme::kSpaceSm);
   listLayout_->addStretch(1);
   scroll_->setWidget(list_);
   layout->addWidget(scroll_, 1);
 
   empty_ = new QWidget(this);
   auto* emptyLayout = new QVBoxLayout(empty_);
-  emptyLayout->setContentsMargins(8, 8, 12, 8);
-  emptyLayout->setSpacing(10);
-  emptyLabel_ = new QLabel(ui::tr("还没有打开文件夹。"), empty_);
-  emptyLabel_->setObjectName(QStringLiteral("fileTreeEmptyLabel"));
-  emptyLabel_->setWordWrap(true);
+  emptyLayout->setContentsMargins(theme::kSpaceSm, theme::kSpaceSm, theme::kSpaceMd, theme::kSpaceSm);
+  emptyLayout->setSpacing(theme::kSpaceSm);
   emptyButton_ = new QPushButton(ui::tr("添加文件夹"), empty_);
   emptyButton_->setCursor(Qt::PointingHandCursor);
-  emptyButton_->setFixedHeight(32);
-  emptyHint_ = new QLabel(ui::tr("可以添加多个文件夹，也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。"), empty_);
+  emptyButton_->setFixedHeight(theme::controlHeight());
+  emptyHint_ = new QLabel(ui::tr("或将文件夹拖到这里"), empty_);
   emptyHint_->setObjectName(QStringLiteral("fileTreeEmptyHint"));
   emptyHint_->setWordWrap(true);
-  emptyLayout->addWidget(emptyLabel_);
   emptyLayout->addWidget(emptyButton_, 0, Qt::AlignLeft);
   emptyLayout->addWidget(emptyHint_);
   emptyLayout->addStretch(1);
@@ -1413,7 +1406,6 @@ void RootsPanel::applyTheme() {
       QStringLiteral(
           "#rootsPanel { background: transparent; border: 0; }"
           "QLabel#rootsTitle { color: %1; font-size: 12px; }"
-          "QLabel#fileTreeEmptyLabel { color: %1; font-size: 13px; }"
           "QLabel#fileTreeEmptyHint { color: %2; font-size: 12px; }"
           "#rootsPanel QPushButton { border: 1px solid transparent; border-radius: 8px; padding: 0 12px;"
           "  background: %4; color: %3; font-size: 13px; }"

@@ -14,10 +14,6 @@
         <translation>Version history</translation>
     </message>
     <message>
-        <source>历史版本（%1）</source>
-        <translation>Version from %1</translation>
-    </message>
-    <message>
         <source>当前版本</source>
         <translation>Current version</translation>
     </message>
@@ -71,22 +67,6 @@
     <message>
         <source>[已省略 %1 字符]</source>
         <translation>[%1 characters omitted]</translation>
-    </message>
-    <message>
-        <source>…（预览已截断，恢复或另存仍保留完整内容）</source>
-        <translation>… (Preview truncated. Restore or save a copy for the full text.)</translation>
-    </message>
-    <message>
-        <source>内容较长或包含超长行，预览已精简，恢复或另存仍保留完整内容。</source>
-        <translation>This preview is shortened. Restoring or saving a copy keeps the full text.</translation>
-    </message>
-    <message>
-        <source>部分超长行已省略展示。</source>
-        <translation>Some long lines have been shortened.</translation>
-    </message>
-    <message>
-        <source>部分超长行已省略展示，恢复或另存仍保留完整内容。</source>
-        <translation>Some long lines have been shortened. Restoring or saving a copy keeps the full text.</translation>
     </message>
     <message>
         <source>展开 Base64 图片</source>
@@ -285,36 +265,16 @@
         <translation>Full preview</translation>
     </message>
     <message>
-        <source>文件较大或差异较多，已切换为精简对比展示。</source>
-        <translation>Showing a shortened comparison because the file is large or many lines changed.</translation>
-    </message>
-    <message>
         <source>暂无历史版本</source>
         <translation>No previous versions</translation>
-    </message>
-    <message>
-        <source>暂无历史版本。</source>
-        <translation>No previous versions yet.</translation>
-    </message>
-    <message>
-        <source>选择左侧历史版本以查看与当前版本的差异。</source>
-        <translation>Select a version on the left to compare it with your draft.</translation>
     </message>
     <message>
         <source>无法读取</source>
         <translation>Cannot read version</translation>
     </message>
     <message>
-        <source>该历史快照已不存在或无法读取。</source>
-        <translation>This version is missing or could not be read.</translation>
-    </message>
-    <message>
         <source>恢复为草稿</source>
         <translation>Restore as draft</translation>
-    </message>
-    <message>
-        <source>将用 %1 的历史版本替换当前草稿，不会立即写入磁盘。你可以继续编辑或手动保存。</source>
-        <translation>Replace your draft with the version from %1? The file on disk will change the next time you save.</translation>
     </message>
     <message>
         <source>确认恢复</source>
@@ -327,10 +287,6 @@
     <message>
         <source>无法覆盖原文件</source>
         <translation>Cannot overwrite the original</translation>
-    </message>
-    <message>
-        <source>另存历史版本必须选择新文件，不能覆盖当前原始文件。</source>
-        <translation>Choose a different file to keep the original intact.</translation>
     </message>
     <message>
         <source>“%1”已存在，是否覆盖？</source>
@@ -359,10 +315,6 @@
     <message>
         <source>清理历史</source>
         <translation>Clear history</translation>
-    </message>
-    <message>
-        <source>将删除此文档的所有本机历史快照，且无法撤销。</source>
-        <translation>Delete all previous versions of this document on this device? This cannot be undone.</translation>
     </message>
     <message>
         <source>确认清理</source>
@@ -500,15 +452,15 @@ You can keep or clear local version history when you delete these files.</transl
     </message>
     <message>
         <source>极简白</source>
-        <translation>Minimal white</translation>
+        <translation>Minimal</translation>
     </message>
     <message>
         <source>暖色纸张</source>
-        <translation>Warm paper</translation>
+        <translation>Paper</translation>
     </message>
     <message>
         <source>深色阅读</source>
-        <translation>Dark mode</translation>
+        <translation>Dark</translation>
     </message>
     <message>
         <source>引用卡片</source>
@@ -535,10 +487,6 @@ You can keep or clear local version history when you delete these files.</transl
         <translation>Show attribution</translation>
     </message>
     <message>
-        <source>署名或来源（可选）</source>
-        <translation>Author or source (optional)</translation>
-    </message>
-    <message>
         <source>保存 PNG…</source>
         <translation>Save PNG…</translation>
     </message>
@@ -561,10 +509,6 @@ You can keep or clear local version history when you delete these files.</transl
     <message>
         <source>复制图片失败，请重试</source>
         <translation>Could not copy the image. Try again.</translation>
-    </message>
-    <message>
-        <source>输出尺寸：%1 × %2 px</source>
-        <translation>Output size: %1 × %2 px</translation>
     </message>
     <message>
         <source>没有可用于生成卡片的文本。</source>
@@ -601,14 +545,6 @@ You can keep or clear local version history when you delete these files.</transl
     <message>
         <source>请指定有效的文件路径。</source>
         <translation>Choose a valid file path.</translation>
-    </message>
-    <message>
-        <source>选区内容较长，已自动截取前部分以保证卡片清晰与性能。</source>
-        <translation>The selection is too long. Only the beginning will appear on the card.</translation>
-    </message>
-    <message>
-        <source>选区内容较长，生成的卡片会偏高，建议精简选区以获得更佳阅读效果。</source>
-        <translation>This selection makes a tall card. Select less text for easier reading.</translation>
     </message>
     <message>
         <source>
@@ -731,16 +667,8 @@ Move anyway?</translation>
         <translation> You can restore it later.</translation>
     </message>
     <message>
-        <source>也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。</source>
-        <translation>You can also drop a folder here. Opening a file shows its folder.</translation>
-    </message>
-    <message>
         <source>仍然移动</source>
         <translation>Move Anyway</translation>
-    </message>
-    <message>
-        <source>从网络下载文档里的在线图片（如徽章）。关闭时不发出任何请求。</source>
-        <translation>Loads web images, such as badges. Off sends no requests.</translation>
     </message>
     <message>
         <source>侧边栏</source>
@@ -822,22 +750,6 @@ Move anyway?</translation>
     <message>
         <source>取消</source>
         <translation>Cancel</translation>
-    </message>
-    <message>
-        <source>只在有新版本时提示，不会自动下载或安装。</source>
-        <translation>Only tells you about new versions. Never downloads or installs.</translation>
-    </message>
-    <message>
-        <source>向下滚动时隐藏；向上滚动、指针移到顶部或按 Alt 时显示。</source>
-        <translation>Hides on scroll down; shows on scroll up, top edge or Alt.</translation>
-    </message>
-    <message>
-        <source>启动时打开上次的文件</source>
-        <translation>Reopen last file at startup</translation>
-    </message>
-    <message>
-        <source>启动时自动检查更新</source>
-        <translation>Check for updates at startup</translation>
     </message>
     <message>
         <source>图片缺失：%1</source>
@@ -946,14 +858,6 @@ Move anyway?</translation>
         <translation>Restore Defaults</translation>
     </message>
     <message>
-        <source>您即将访问外部链接，确认离开此应用程序吗？
-
-%1</source>
-        <translation>You&apos;re about to open an external link outside this app. Continue?
-
-%1</translation>
-    </message>
-    <message>
         <source>打开</source>
         <translation>Open</translation>
     </message>
@@ -1048,10 +952,6 @@ Move anyway?</translation>
     <message>
         <source>新建</source>
         <translation>New</translation>
-    </message>
-    <message>
-        <source>新版本已下载并通过校验，重新启动 Vellora 即可完成更新。</source>
-        <translation>The new version is downloaded and verified. Restart Vellora to finish updating.</translation>
     </message>
     <message>
         <source>无序列表</source>
@@ -1172,10 +1072,6 @@ Move anyway?</translation>
         <translation>Downloading…</translation>
     </message>
     <message>
-        <source>正在下载新版本… %1%</source>
-        <translation>Downloading the new version… %1%</translation>
-    </message>
-    <message>
         <source>正在保存</source>
         <translation>Saving…</translation>
     </message>
@@ -1272,14 +1168,6 @@ Move anyway?</translation>
         <translation>You can turn off this confirmation in Settings.</translation>
     </message>
     <message>
-        <source>移动文件和文件夹前确认</source>
-        <translation>Confirm before moving files and folders</translation>
-    </message>
-    <message>
-        <source>在侧边栏拖动文件或文件夹时，先确认一次再移动。</source>
-        <translation>When you drag a file or folder in the sidebar, you&apos;ll be asked before it moves.</translation>
-    </message>
-    <message>
         <source>窄</source>
         <translation>Narrow</translation>
     </message>
@@ -1360,10 +1248,6 @@ Move anyway?</translation>
         <translation>Back to Settings</translation>
     </message>
     <message>
-        <source>还没有打开文件夹。</source>
-        <translation>No folder open yet.</translation>
-    </message>
-    <message>
         <source>还没有找到已发布的版本。</source>
         <translation>No published release found yet.</translation>
     </message>
@@ -1392,10 +1276,6 @@ Move anyway?</translation>
         <translation>Reloading discards your current draft. Continue?</translation>
     </message>
     <message>
-        <source>重新启动 Vellora 后生效。</source>
-        <translation>Takes effect after restarting Vellora.</translation>
-    </message>
-    <message>
         <source>重新启动并更新</source>
         <translation>Restart and Update</translation>
     </message>
@@ -1408,20 +1288,12 @@ Move anyway?</translation>
         <translation>Report Issue</translation>
     </message>
     <message>
-        <source>分别保存源码和文档模式的阅读位置，关闭后停止读写并清除历史。</source>
-        <translation>Save reading positions separately for document and source modes. Turning this off stops reading and writing positions and clears saved history.</translation>
-    </message>
-    <message>
         <source>记住阅读位置</source>
         <translation>Remember reading position</translation>
     </message>
     <message>
         <source>阅读宽度</source>
         <translation>Reading width</translation>
-    </message>
-    <message>
-        <source>阅读时自动隐藏顶部栏</source>
-        <translation>Auto-hide top bar while reading</translation>
     </message>
     <message>
         <source>项目主页</source>
@@ -1488,14 +1360,6 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Heading 6</translation>
     </message>
     <message>
-        <source>主题、字号、行距和阅读宽度。改动立即生效。</source>
-        <translation>Theme, text size, line spacing and reading width. Changes apply right away.</translation>
-    </message>
-    <message>
-        <source>从 GitHub Releases 获取新版本。</source>
-        <translation>Get new versions from GitHub Releases.</translation>
-    </message>
-    <message>
         <source>代码块</source>
         <translation>Code block</translation>
     </message>
@@ -1504,16 +1368,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Sidebar files</translation>
     </message>
     <message>
-        <source>保存、打开方式、源码视图、文件操作和导出。</source>
-        <translation>Saving, opening, the source view, file operations and export.</translation>
-    </message>
-    <message>
         <source>保留当前内容</source>
         <translation>Keep Current Version</translation>
-    </message>
-    <message>
-        <source>停止输入一段时间后自动保存。</source>
-        <translation>Saves automatically once you stop typing for a moment.</translation>
     </message>
     <message>
         <source>停顿时长</source>
@@ -1537,28 +1393,20 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Close panel or cancel</translation>
     </message>
     <message>
-        <source>切换文件、切到别的窗口或关闭时保存。</source>
-        <translation>Saves when you switch files, switch to another window or close.</translation>
-    </message>
-    <message>
         <source>切换文档 / 源码</source>
         <translation>Switch document / source</translation>
-    </message>
-    <message>
-        <source>删除会立即永久生效，删除前会再确认一次。</source>
-        <translation>Deleting is immediate and permanent. You'll be asked to confirm first.</translation>
     </message>
     <message>
         <source>删除后无法恢复。</source>
         <translation>This can't be undone.</translation>
     </message>
     <message>
-        <source>删除文件时移到回收站</source>
+        <source>删除时移到回收站</source>
         <comment>recycle-bin</comment>
         <translation>Move deleted files to the Recycle Bin</translation>
     </message>
     <message>
-        <source>删除文件时移到回收站</source>
+        <source>删除时移到回收站</source>
         <comment>trash</comment>
         <translation>Move deleted files to the Trash</translation>
     </message>
@@ -1567,26 +1415,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Strikethrough</translation>
     </message>
     <message>
-        <source>只在手动保存时保存。</source>
-        <translation>Saves only when you save manually.</translation>
-    </message>
-    <message>
-        <source>只能按 %1 手动保存。</source>
-        <translation>Saves only when you press %1.</translation>
-    </message>
-    <message>
         <source>启动与语言</source>
         <translation>Startup and language</translation>
-    </message>
-    <message>
-        <source>在侧边栏删除的文件和文件夹可以从回收站找回。</source>
-        <comment>recycle-bin</comment>
-        <translation>Files and folders deleted in the sidebar can be restored from the Recycle Bin.</translation>
-    </message>
-    <message>
-        <source>在侧边栏删除的文件和文件夹可以从回收站找回。</source>
-        <comment>trash</comment>
-        <translation>Files and folders deleted in the sidebar can be restored from the Trash.</translation>
     </message>
     <message>
         <source>在侧边栏显示文件</source>
@@ -1615,18 +1445,6 @@ You have unsaved changes. Reloading will discard them.</translation>
     <message>
         <source>恢复默认设置</source>
         <translation>Reset All Settings</translation>
-    </message>
-    <message>
-        <source>打开、移动与删除</source>
-        <translation>Opening, moving and deleting</translation>
-    </message>
-    <message>
-        <source>打开文档时使用的视图。</source>
-        <translation>The view documents open in.</translation>
-    </message>
-    <message>
-        <source>打开文档时使用的视图，可随时按 %1 切换。</source>
-        <translation>The view documents open in. Press %1 to switch at any time.</translation>
     </message>
     <message>
         <source>打开设置</source>
@@ -1661,16 +1479,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>File Changed Elsewhere</translation>
     </message>
     <message>
-        <source>文件被其他程序修改时</source>
-        <translation>When another program changes the file</translation>
-    </message>
-    <message>
         <source>文本格式</source>
         <translation>Text formatting</translation>
-    </message>
-    <message>
-        <source>文档正文的文字大小</source>
-        <translation>Size of the document text</translation>
     </message>
     <message>
         <source>斜体</source>
@@ -1689,10 +1499,6 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Show top bar</translation>
     </message>
     <message>
-        <source>有未保存的更改时总会先询问，不会覆盖你的草稿。</source>
-        <translation>With unsaved changes Vellora always asks first and never overwrites your draft.</translation>
-    </message>
-    <message>
         <source>未设置</source>
         <translation>Not set</translation>
     </message>
@@ -1701,20 +1507,8 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Body text</translation>
     </message>
     <message>
-        <source>正文每行的最大宽度</source>
-        <translation>Widest a line of text gets</translation>
-    </message>
-    <message>
         <source>没有匹配的快捷键</source>
         <translation>No matching shortcuts</translation>
-    </message>
-    <message>
-        <source>点击快捷键即可修改。按 Esc 取消，按 Backspace 清除。</source>
-        <translation>Click a shortcut to change it. Esc cancels, Backspace clears.</translation>
-    </message>
-    <message>
-        <source>版本、设置保存位置和项目链接。</source>
-        <translation>Version, where settings are kept, and project links.</translation>
     </message>
     <message>
         <source>离开时</source>
@@ -1773,10 +1567,6 @@ You have unsaved changes. Reloading will discard them.</translation>
         <translation>Reading</translation>
     </message>
     <message>
-        <source>阅读时的行为、启动方式和界面语言。</source>
-        <translation>Reading behaviour, startup and interface language.</translation>
-    </message>
-    <message>
         <source>预览</source>
         <translation>Preview</translation>
     </message>
@@ -1821,20 +1611,12 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Save As</translation>
     </message>
     <message>
-        <source>所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。</source>
-        <translation>All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can't be undone.</translation>
-    </message>
-    <message>
         <source>链接无效。</source>
         <translation>Invalid link.</translation>
     </message>
     <message>
         <source>无法打开链接</source>
         <translation>Can't Open Link</translation>
-    </message>
-    <message>
-        <source>系统没能打开这个链接，可能没有设置默认浏览器。可以复制链接后在浏览器中打开：</source>
-        <translation>The system couldn't open this link. A default browser may not be set. Copy the link and open it in a browser:</translation>
     </message>
     <message>
         <source>复制链接</source>
@@ -1917,55 +1699,24 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>PDF · %1 · %2 mm margin · %3</translation>
     </message>
     <message>
-        <source>PNG %1 · %2 × %3 px（超出高度上限，无法导出，请降低清晰度或改用 PDF/HTML）</source>
-        <translation>PNG %1 · %2 × %3 px · Too tall to export. Reduce the scale or choose PDF or HTML.</translation>
+        <source>PNG %1 · %2 × %3 px（超出高度上限 %4 px，请降低清晰度或改用 PDF）</source>
+        <translation>PNG %1 · %2 × %3 px (over %4 px limit; reduce resolution or use PDF)</translation>
     </message>
     <message>
-        <source>PNG %1 · 宽度 %2 px（按预览片段估算约 %3 px）</source>
-        <translation>PNG %1 · %2 px wide · Preview height: about %3 px</translation>
-    </message>
-    <message>
-        <source>仅预览前段内容，按预览片段估算已超出高度上限</source>
-        <translation>Even the part shown in the preview exceeds the height limit.</translation>
+        <source>PNG %1 · 宽度 %2 px</source>
+        <translation>PNG %1 · width %2 px</translation>
     </message>
     <message>
         <source>PNG %1 · 约 %2 × %3 px</source>
         <translation>PNG %1 · ~%2 × %3 px</translation>
     </message>
-    <message numerus="yes">
-        <source>仅预览前 %1 页，导出包含全部 %n 页</source>
-        <translation>
-            <numerusform>Preview: 1–%1 · Export: %n page</numerusform>
-            <numerusform>Preview: 1–%1 · Export: %n pages</numerusform>
-        </translation>
-    </message>
-    <message>
-        <source>仅预览前段内容，导出包含全文</source>
-        <translation>Previewing opening section; export includes the full document</translation>
-    </message>
     <message>
         <source>内嵌本地图片</source>
-        <translation>Embedded local images</translation>
+        <translation>Embed local images</translation>
     </message>
     <message>
         <source>导出位置</source>
         <translation>Save to</translation>
-    </message>
-    <message>
-        <source>打印保持深色</source>
-        <translation>Prints dark</translation>
-    </message>
-    <message>
-        <source>打印切换浅色</source>
-        <translation>Prints light</translation>
-    </message>
-    <message>
-        <source>浅色排版</source>
-        <translation>Light theme</translation>
-    </message>
-    <message>
-        <source>相对路径图片</source>
-        <translation>Relative image paths</translation>
     </message>
     <message>
         <source>第 %1 / %2 页</source>
@@ -1996,10 +1747,6 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>请选择有效的导出文件路径。</source>
         <translation>Choose a valid destination file path.</translation>
-    </message>
-    <message>
-        <source>预览仅展示顶部区域，导出包含全文</source>
-        <translation>Preview shows the top section; export includes the full document</translation>
     </message>
     <message>
         <source>导出为 HTML</source>
@@ -2050,16 +1797,8 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Embed local images in HTML</translation>
     </message>
     <message>
-        <source>关闭时只写图片的相对路径，HTML 文件需和图片放在一起。</source>
-        <translation>When off, only the images' relative paths are written; keep the HTML file next to the images.</translation>
-    </message>
-    <message>
         <source>深色 HTML 打印为浅色</source>
         <translation>Print dark HTML in light colors</translation>
-    </message>
-    <message>
-        <source>深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。</source>
-        <translation>HTML exported from the dark theme switches to light colors when printed or saved as PDF. When off, it stays dark.</translation>
     </message>
     <message>
         <source>正在导出 HTML… %1%</source>
@@ -2116,16 +1855,8 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>The exported file's name must end in %1.</translation>
     </message>
     <message>
-        <source>不能导出到正在编辑的文档本身，请换一个文件名。</source>
-        <translation>Can't export over the document you're editing. Choose another file name.</translation>
-    </message>
-    <message>
         <source>无法写入“%1”：%2</source>
         <translation>Can't write “%1”: %2</translation>
-    </message>
-    <message>
-        <source>文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。</source>
-        <translation>This document is too long for a single PNG image. Export as PDF or HTML instead.</translation>
     </message>
     <message>
         <source>链接补全</source>
@@ -2287,10 +2018,6 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Line spacing</translation>
     </message>
     <message>
-        <source>正文行与行之间的距离</source>
-        <translation>Space between lines of the document text</translation>
-    </message>
-    <message>
         <source>紧凑</source>
         <translation>Compact</translation>
     </message>
@@ -2303,20 +2030,12 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Indent Chinese paragraphs</translation>
     </message>
     <message>
-        <source>中文段落开头空两格，只影响显示，不改动文件。</source>
-        <translation>Chinese paragraphs start two characters in. Display only; the file is unchanged.</translation>
-    </message>
-    <message>
         <source>源码视图</source>
         <translation>Source view</translation>
     </message>
     <message>
         <source>Tab 宽度</source>
         <translation>Tab width</translation>
-    </message>
-    <message>
-        <source>一个制表符显示为几个空格的宽度</source>
-        <translation>How many spaces wide a tab character looks</translation>
     </message>
     <message>
         <source>%1 个空格</source>
@@ -2327,16 +2046,8 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>Wrap lines</translation>
     </message>
     <message>
-        <source>关闭时，长行可以横向滚动查看。</source>
-        <translation>Off: long lines scroll sideways.</translation>
-    </message>
-    <message>
         <source>PNG 清晰度</source>
         <translation>PNG resolution</translation>
-    </message>
-    <message>
-        <source>倍数越高图片越清晰，文件也越大。</source>
-        <translation>Higher is sharper, and the file is larger.</translation>
     </message>
     <message>
         <source>上一个标签</source>
@@ -2427,14 +2138,6 @@ You can recreate the file where it was, or save it as another file.</translation
         <translation>”, “</translation>
     </message>
     <message>
-        <source>点击打开文档</source>
-        <translation>Open documents</translation>
-    </message>
-    <message>
-        <source>当前标签有未保存更改或已固定时，总会在新标签页打开。</source>
-        <translation>Pinned tabs and tabs with unsaved changes always open documents in a new tab.</translation>
-    </message>
-    <message>
         <source>在当前标签页</source>
         <translation>In this tab</translation>
     </message>
@@ -2461,10 +2164,6 @@ You can recreate the file where it was, or save it as another file.</translation
     <message>
         <source>临时显示：右键可保留在侧边栏。</source>
         <translation>Shown for the open file. Right-click to keep it in the sidebar.</translation>
-    </message>
-    <message>
-        <source>可以添加多个文件夹，也可以把文件夹拖进窗口。打开文件时会自动显示它所在的文件夹。</source>
-        <translation>Add as many folders as you like, or drag one into the window. Opening a file shows its folder too.</translation>
     </message>
     <message>
         <source>保留在侧边栏</source>
@@ -2548,6 +2247,268 @@ You can recreate the file where it was, or save it as another file.</translation
             <numerusform>~%n min</numerusform>
             <numerusform>~%n min</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>深色主题打印为浅色</source>
+        <translation>Print in light mode</translation>
+    </message>
+    <message>
+        <source>纸张</source>
+        <translation>Paper size</translation>
+    </message>
+    <message>
+        <source>页边距</source>
+        <translation>Margins</translation>
+    </message>
+    <message>
+        <source>清晰度</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>− 历史版本</source>
+        <translation>− Saved</translation>
+    </message>
+    <message>
+        <source>+ 当前版本</source>
+        <translation>+ Current</translation>
+    </message>
+    <message>
+        <source>点击修改，Esc 取消，Backspace 清除</source>
+        <translation>Click to change. Esc cancels, Backspace clears.</translation>
+    </message>
+    <message>
+        <source>将重置所有设置、快捷键与语言，无法撤销。</source>
+        <translation>Resets all settings, shortcuts, and language. Cannot be undone.</translation>
+    </message>
+    <message>
+        <source>仅影响显示，不改动文件</source>
+        <translation>Display only; file unchanged</translation>
+    </message>
+    <message>
+        <source>文件被外部修改时</source>
+        <translation>External changes</translation>
+    </message>
+    <message>
+        <source>有未保存更改时总会先询问</source>
+        <translation>Always prompts if unsaved changes exist</translation>
+    </message>
+    <message>
+        <source>该历史快照已不存在或无法读取。</source>
+        <translation>This version is missing or could not be read.</translation>
+    </message>
+    <message>
+        <source>打开与文件操作</source>
+        <translation>Files</translation>
+    </message>
+    <message>
+        <source>打开文档位置</source>
+        <translation>Open documents</translation>
+    </message>
+    <message>
+        <source>当前标签未保存或已固定时自动新建标签</source>
+        <translation>Uses a new tab when current is unsaved or pinned</translation>
+    </message>
+    <message>
+        <source>移动文件前确认</source>
+        <translation>Confirm before moving</translation>
+    </message>
+    <message>
+        <source>侧边栏拖动时二次确认</source>
+        <translation>Ask before dragging items in the sidebar</translation>
+    </message>
+    <message>
+        <source>关闭时横向滚动</source>
+        <translation>Scroll horizontally when off</translation>
+    </message>
+    <message>
+        <source>关闭时仅保留图片相对路径</source>
+        <translation>Keeps relative image paths when off</translation>
+    </message>
+    <message>
+        <source>打印或存为 PDF 时切换浅色排版</source>
+        <translation>Switches to light theme when printing or saving as PDF</translation>
+    </message>
+    <message>
+        <source>仅手动保存</source>
+        <translation>Manual save only</translation>
+    </message>
+    <message>
+        <source>按 %1 手动保存</source>
+        <translation>Save manually with %1</translation>
+    </message>
+    <message>
+        <source>输入停顿后自动写入</source>
+        <translation>Saves after typing pauses</translation>
+    </message>
+    <message>
+        <source>切页、失焦或关闭时写入</source>
+        <translation>Saves on tab switch, focus loss, or close</translation>
+    </message>
+    <message>
+        <source>按 %1 随时切换</source>
+        <translation>Toggle anytime with %1</translation>
+    </message>
+    <message>
+        <source>删除后可从回收站找回</source>
+        <comment>recycle-bin</comment>
+        <translation>Recoverable from the Recycle Bin</translation>
+    </message>
+    <message>
+        <source>删除后可从回收站找回</source>
+        <comment>trash</comment>
+        <translation>Recoverable from the Trash</translation>
+    </message>
+    <message>
+        <source>永久删除（删除前确认）</source>
+        <translation>Permanently deletes (prompts first)</translation>
+    </message>
+    <message>
+        <source>关闭时不发出网络请求</source>
+        <translation>No network requests when off</translation>
+    </message>
+    <message>
+        <source>自动隐藏顶部栏</source>
+        <translation>Auto-hide toolbar</translation>
+    </message>
+    <message>
+        <source>下滚隐藏，上滚、移至顶部或按 Alt 显示</source>
+        <translation>Hides on scroll down; reveals on scroll up, top hover, or Alt</translation>
+    </message>
+    <message>
+        <source>关闭后清除已记录位置</source>
+        <translation>Clears saved positions when off</translation>
+    </message>
+    <message>
+        <source>启动时恢复上次文件</source>
+        <translation>Reopen last file on startup</translation>
+    </message>
+    <message>
+        <source>重启后生效</source>
+        <translation>Takes effect after restart</translation>
+    </message>
+    <message>
+        <source>启动时检查更新</source>
+        <translation>Check updates on startup</translation>
+    </message>
+    <message>
+        <source>仅提示新版本，不自动下载</source>
+        <translation>Notifies only; never auto-downloads</translation>
+    </message>
+    <message>
+        <source>正在下载… %1%</source>
+        <translation>Downloading… %1%</translation>
+    </message>
+    <message>
+        <source>更新已就绪，重启后生效</source>
+        <translation>Update ready; restart to apply</translation>
+    </message>
+    <message>
+        <source>不能覆盖当前文档，请更换文件名。</source>
+        <translation>Cannot overwrite the open document. Choose another name.</translation>
+    </message>
+    <message>
+        <source>文档过长，超出单张 PNG 上限，请改用 PDF 或 HTML。</source>
+        <translation>Document exceeds PNG height limit. Export as PDF or HTML instead.</translation>
+    </message>
+    <message>
+        <source>关闭时仅保留相对路径</source>
+        <translation>Keeps relative paths when off</translation>
+    </message>
+    <message>
+        <source>预览前段 · 导出全文</source>
+        <translation>Previewing start · exports full document</translation>
+    </message>
+    <message>
+        <source>预览前 %1 页 · 共 %2 页</source>
+        <translation>Previewing %1 of %2 pages</translation>
+    </message>
+    <message>
+        <source>仅预览前段</source>
+        <translation>Partial preview</translation>
+    </message>
+    <message>
+        <source>预览顶部 · 导出全文</source>
+        <translation>Previewing top · exports full document</translation>
+    </message>
+    <message>
+        <source>相对路径</source>
+        <translation>Relative paths</translation>
+    </message>
+    <message>
+        <source>打印浅色</source>
+        <translation>Light print</translation>
+    </message>
+    <message>
+        <source>打印深色</source>
+        <translation>Dark print</translation>
+    </message>
+    <message>
+        <source>…（预览已截断，恢复/另存保留完整内容）</source>
+        <translation>… (preview truncated; restore or Save As keeps full content)</translation>
+    </message>
+    <message>
+        <source>差异较多，已精简展示</source>
+        <translation>Large diff; showing condensed view</translation>
+    </message>
+    <message>
+        <source>部分超长行已省略</source>
+        <translation>Long lines truncated</translation>
+    </message>
+    <message>
+        <source>超长行已省略，恢复/另存保留完整内容</source>
+        <translation>Long lines truncated; restore or Save As keeps full content</translation>
+    </message>
+    <message>
+        <source>预览已精简，恢复/另存保留完整内容</source>
+        <translation>Condensed preview; restore or Save As keeps full content</translation>
+    </message>
+    <message>
+        <source>快照不存在或无法读取</source>
+        <translation>Snapshot missing or unreadable</translation>
+    </message>
+    <message>
+        <source>选择左侧版本查看差异</source>
+        <translation>Select a version to view changes</translation>
+    </message>
+    <message>
+        <source>用 %1 的快照替换当前草稿（不直接写入磁盘）。</source>
+        <translation>Replace current draft with snapshot from %1 (does not write to disk).</translation>
+    </message>
+    <message>
+        <source>不能覆盖当前原文件，请选择新文件名。</source>
+        <translation>Cannot overwrite the original file. Choose a new name.</translation>
+    </message>
+    <message>
+        <source>清空此文档的全部本机历史，无法撤销。</source>
+        <translation>Clear all local history for this document. Cannot be undone.</translation>
+    </message>
+    <message>
+        <source>署名或来源</source>
+        <translation>Attribution or source</translation>
+    </message>
+    <message>
+        <source>内容较长，已截取前段以保证清晰度</source>
+        <translation>Trimmed to opening section</translation>
+    </message>
+    <message>
+        <source>内容较长，卡片会偏高，建议精简选区</source>
+        <translation>Long selection will produce a tall card</translation>
+    </message>
+    <message>
+        <source>或将文件夹拖到这里</source>
+        <translation>Or drop a folder here</translation>
+    </message>
+    <message>
+        <source>未能打开链接，可复制后在浏览器打开：</source>
+        <translation>Could not open link. Copy it to open in your browser:</translation>
+    </message>
+    <message>
+        <source>打开外部链接？
+
+%1</source>
+        <translation>Open external link?
+
+%1</translation>
     </message>
 </context>
 </TS>
