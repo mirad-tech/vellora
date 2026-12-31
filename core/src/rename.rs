@@ -10,12 +10,19 @@ use crate::file_access::is_markdown_path;
 use crate::i18n::text;
 use crate::types::{CommandResult, EmptyPayload, EntryPayload};
 
+/// Returns true for Unicode bidirectional format/control characters that can
+/// visually reorder or spoof file names without affecting normal text.
+pub fn is_bidi_control(c: char) -> bool {
+  matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 fn is_forbidden_char(c: char) -> bool {
-  c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+  c.is_control() || is_bidi_control(c) || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
 }
 
 /// Returns true when `name` uses a Windows reserved device name (such as
-/// `CON`, `NUL`, `COM1`, or `LPT1`), with or without extensions or trailing
+/// `CON`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, or superscript variants
+/// `COM¹`..`COM³` / `LPT¹`..`LPT³`), with or without extensions or trailing
 /// spaces/periods.
 pub fn is_reserved_windows_name(name: &str) -> bool {
   let trimmed = name.trim_end_matches([' ', '.']);
@@ -23,10 +30,11 @@ pub fn is_reserved_windows_name(name: &str) -> bool {
   if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
     return true;
   }
-  let bytes = stem.as_bytes();
-  bytes.len() == 4
-    && (stem.starts_with("COM") || stem.starts_with("LPT"))
-    && (b'1'..=b'9').contains(&bytes[3])
+  let Some(suffix) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else {
+    return false;
+  };
+  let mut chars = suffix.chars();
+  matches!(chars.next(), Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')) && chars.next().is_none()
 }
 
 /// Checks a proposed file or folder name. The rules follow Windows on every host
@@ -351,7 +359,18 @@ mod tests {
 
   #[test]
   fn accepts_ordinary_names() {
-    for name in ["note.md", "说明.markdown", "A B.MD", "v0.1.5.md", "console.md"] {
+    for name in [
+      "note.md",
+      "说明.markdown",
+      "A B.MD",
+      "v0.1.5.md",
+      "console.md",
+      "café.md",
+      "日本語-ノート.md",
+      "مرحبا.md",
+      "שלום.md",
+      "x².md",
+    ] {
       assert_eq!(validate_new_name(name, true), Ok(()), "{name}");
     }
     assert_eq!(validate_new_name("设计", false), Ok(()));
@@ -360,10 +379,32 @@ mod tests {
   #[test]
   fn rejects_unsafe_or_non_portable_names() {
     for name in [
-      "", " a.md", "a.md ", "a.md.", "..", "a/b.md", "a\\b.md", "a:b.md", "bad?.md", "x*.md", "tab\t.md",
-      "con.md", "LPT1.md", "nul",
+      "",
+      " a.md",
+      "a.md ",
+      "a.md.",
+      "..",
+      "a/b.md",
+      "a\\b.md",
+      "a:b.md",
+      "bad?.md",
+      "x*.md",
+      "tab\t.md",
+      "con.md",
+      "LPT1.md",
+      "COM0.md",
+      "lpt0.md",
+      "COM\u{00B9}.md",
+      "LPT\u{00B2}.md",
+      "com\u{00B3}.md",
+      "nul",
+      "a\u{202E}dm.md",
+      "a\u{200E}b.md",
+      "a\u{200F}b.md",
+      "a\u{061C}b.md",
+      "a\u{2066}b\u{2069}.md",
     ] {
-      assert!(validate_new_name(name, true).is_err(), "{name}");
+      assert!(validate_new_name(name, true).is_err(), "{name:?}");
     }
     assert!(validate_new_name("COM9", false).is_err());
     assert!(validate_new_name("notes.txt", true).is_err());
@@ -512,13 +553,43 @@ mod tests {
 
   #[test]
   fn reserved_windows_name_catches_extensions_and_trailing_dots_or_spaces() {
-    for reserved in
-      ["CON", "con", "CON.backup", "NUL.foo", "LPT1.assets", "COM9.tar.gz", "PRN .txt", "AUX. ", "nul..."]
-    {
-      assert!(is_reserved_windows_name(reserved), "expected reserved: {reserved}");
+    for reserved in [
+      "CON",
+      "con",
+      "CON.backup",
+      "NUL.foo",
+      "LPT1.assets",
+      "COM9.tar.gz",
+      "COM0",
+      "com0.txt",
+      "LPT0",
+      "lpt0.assets",
+      "COM\u{00B9}",
+      "com\u{00B2}.png",
+      "COM\u{00B3} .txt",
+      "LPT\u{00B9}.assets",
+      "lpt\u{00B2}",
+      "LPT\u{00B3}...",
+      "PRN .txt",
+      "AUX. ",
+      "nul...",
+    ] {
+      assert!(is_reserved_windows_name(reserved), "expected reserved: {reserved:?}");
     }
-    for allowed in ["", "   ", "...", "console", "COM0", "LPT10", "my.CON", "backup.nul", "image-1"] {
-      assert!(!is_reserved_windows_name(allowed), "expected allowed: {allowed}");
+    for allowed in [
+      "",
+      "   ",
+      "...",
+      "console",
+      "LPT10",
+      "COM\u{00B9}0",
+      "COM\u{2074}",
+      "my.CON",
+      "backup.nul",
+      "image-1",
+      "x\u{00B2}",
+    ] {
+      assert!(!is_reserved_windows_name(allowed), "expected allowed: {allowed:?}");
     }
   }
 }

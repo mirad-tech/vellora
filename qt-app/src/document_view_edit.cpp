@@ -1367,8 +1367,8 @@ QString DocumentView::selectedShareCardText() const {
       const int fragEnd = qMin(end, fragment.position() + fragment.length());
       if (fragStart >= fragEnd) continue;
       const QTextCharFormat cf = fragment.charFormat();
-      if (cf.hasProperty(ImageSourceProperty) || cf.objectType() == SafeInlineImageObjectType ||
-          cf.isImageFormat()) {
+      if (cf.boolProperty(ListMarkerProperty) || cf.hasProperty(ImageSourceProperty) ||
+          cf.objectType() == SafeInlineImageObjectType || cf.isImageFormat()) {
         continue;
       }
       if (cf.hasProperty(QTextFormat::ForegroundBrush) &&
@@ -2234,7 +2234,7 @@ void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
     if (!text.trimmed().isEmpty()) {
       menu.addSeparator();
       connect(menu.addAction(ui::tr("生成分享卡片")), &QAction::triggered, this, [this, text] {
-        share_card::show(window(), text);
+        emit shareCardRequested(text);
       });
     }
   }

@@ -1996,7 +1996,9 @@ int ModalDialog::resolveConflict(QWidget* parent, QJsonObject conflict,
               return;
             }
             for (auto* button : dialog->findChildren<QPushButton*>()) button->setEnabled(true);
-            if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
+            if (result.value("code").toString() == QStringLiteral("RELOAD_CANCELLED")) {
+              choose(0);
+            } else if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
               conflict = result;
               choose(0);
             } else {

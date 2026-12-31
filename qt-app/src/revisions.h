@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -18,9 +19,9 @@ struct Entry {
 
 struct Limits {
   int maxPerFile = 50;
-  qint64 maxBytesPerFile = 16 * 1024 * 1024;
-  qint64 maxTotalBytes = 128 * 1024 * 1024;
-  qint64 maxSnapshotBytes = 4 * 1024 * 1024;
+  qint64 maxBytesPerFile = 64 * 1024 * 1024;
+  qint64 maxTotalBytes = 256 * 1024 * 1024;
+  qint64 maxSnapshotBytes = 16 * 1024 * 1024;
 };
 
 struct DiffLine {
@@ -67,6 +68,16 @@ bool clear(const QString& path);
 // Returns true if any valid local snapshot exists under storageRoot().
 bool hasAny();
 
+// Returns true if `path` (or, when `directory` is true, any file inside it,
+// including legacy pre-`.meta` buckets) has at least one valid local snapshot.
+// Does not follow symlinks or junctions.
+bool hasHistory(const QString& path, bool directory);
+
+// Collects legacy (pre-`.meta`) snapshot bucket hashes belonging to files
+// currently under `dirPath`, without following symlinks or junctions.
+// Returns immediately without scanning `dirPath` when no legacy buckets exist.
+QStringList legacyBucketsForDirectory(const QString& dirPath);
+
 // Removes all local snapshot buckets under storageRoot() and clears caches.
 bool clearAll();
 
@@ -74,11 +85,14 @@ bool clearAll();
 // rename or move, updating caches and bucket metadata.
 bool rekey(const QString& oldPath, const QString& newPath);
 
-// Removes snapshot buckets belonging to files under `dirPath`.
-// Returns the number of cleared file buckets.
-int clearForDirectory(const QString& dirPath);
+// Removes snapshot buckets belonging to files under `dirPath`, plus any
+// pre-collected `legacyBuckets` (e.g. from `legacyBucketsForDirectory()` before
+// removing `dirPath` from disk). Returns the number of cleared file buckets.
+int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets = {});
 
-// Migrates snapshot buckets belonging to files under `oldDir` to `newDir`.
+// Migrates snapshot buckets belonging to files under `oldDir` to `newDir`,
+// including legacy pre-`.meta` buckets matched by old full-path hashes from the
+// moved children (without following symlinks or junctions).
 // Returns the number of migrated file buckets.
 int rekeyForDirectory(const QString& oldDir, const QString& newDir);
 
@@ -94,7 +108,8 @@ DiffResult computeDiff(const QString& before, const QString& after);
 
 // Shows the revision history dialog for `path` against `current`.
 // Returns the chosen snapshot text only after confirmation to restore as draft.
-std::optional<QString> browse(QWidget* parent, const QString& path, const QString& current);
+std::optional<QString> browse(QWidget* parent, const QString& path, const QString& current,
+                              std::optional<QString> lastSaved = std::nullopt);
 
 // Shows a standalone red/green line diff dialog (`before`: disk, `after`: draft).
 void showDiff(QWidget* parent, const QString& before, const QString& after);

@@ -133,6 +133,9 @@ std::optional<QString> MainWindow::diskMarkdown() const {
   if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
   const QByteArray bytes = file.read(info.size() + 1);
   if (bytes.size() != info.size() || file.error() != QFile::NoError || !file.atEnd()) return std::nullopt;
+  const QFileInfo after(documentPath_);
+  if (after.size() != info.size() || after.lastModified() != info.lastModified() ||
+      after.canonicalFilePath() != info.canonicalFilePath()) return std::nullopt;
   // Decoded as the core reads it, a leading BOM kept as U+FEFF, so exactly one
   // is dropped from each side.
   QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom | QStringDecoder::Flag::Stateless);
@@ -168,9 +171,18 @@ void MainWindow::checkExternalChange() {
     return;
   }
   const auto disk = changedDiskText();
+  const auto pending = std::exchange(pendingReloadHash_, std::nullopt);
   if (!disk) return;
   if (!collectDraft(false)) return;
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
+    // An in-place writer may pause after truncating the file. Require two
+    // matching observations before an unattended reload; don't retain a copy.
+    const size_t fingerprint = qHash(*disk, size_t(session_));
+    if (pending != fingerprint) {
+      pendingReloadHash_ = fingerprint;
+      externalChangeTimer_.start();
+      return;
+    }
     reloadFromDisk();
     return;
   }
@@ -206,6 +218,12 @@ void MainWindow::checkExternalChange() {
 
 void MainWindow::reloadFromDisk() {
   if (documentPath_.isEmpty() || isAsyncBusy()) return;
+  if (!preserveBeforeReload()) {
+    declinedDiskContent_ = changedDiskText();
+    autoSaveTimer_.stop();
+    refreshIdentity();
+    return;
+  }
   declinedDiskContent_.reset();
   autoSaveTimer_.stop();
   const QString path = documentPath_;

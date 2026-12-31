@@ -37,6 +37,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtMath>
 
@@ -1682,7 +1683,14 @@ struct PreviewCacheEntry {
   bool heightClipped = false;
 };
 
-constexpr int kMaxPreviewCacheEntries = 10;
+qint64 previewEntryBytes(const PreviewCacheEntry& entry) {
+  qint64 total = 0;
+  for (const QImage& img : entry.pages) {
+    if (img.sizeInBytes() > kMaxPreviewCacheBytes - total) return kMaxPreviewCacheBytes + 1;
+    total += img.sizeInBytes();
+  }
+  return total;
+}
 
 class ExportDialog final : public QDialog {
  public:
@@ -1697,19 +1705,15 @@ class ExportDialog final : public QDialog {
     setWindowTitle(ui::tr("导出"));
     setModal(true);
 
-    QRect avail;
-    if (parent && parent->window() && parent->window()->screen()) {
-      avail = parent->window()->screen()->availableGeometry();
-    } else if (QScreen* primary = QGuiApplication::primaryScreen()) {
-      avail = primary->availableGeometry();
-    }
-    std::optional<QPoint> preferredCenter;
+    previewCache_.reserve(kMaxPreviewCacheEntries);
+
+    const QRect avail = currentAvailableGeometry();
     if (parent) {
       if (QWidget* host = parent->window(); host && host->isVisible()) {
-        preferredCenter = host->frameGeometry().center();
+        preferredCenter_ = host->frameGeometry().center();
       }
     }
-    const DialogGeometry geom = computeDialogGeometry(avail, preferredCenter);
+    const DialogGeometry geom = computeDialogGeometry(avail, preferredCenter_);
     setMinimumSize(geom.minimumSize);
     resize(geom.size);
 
@@ -1781,6 +1785,8 @@ class ExportDialog final : public QDialog {
     sideScroll_->setFrameShape(QFrame::NoFrame);
     sideScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sideScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    sideScroll_->setMinimumHeight(0);
+    sideScroll_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
 
     auto* sideContent = new QWidget(sideScroll_);
     sideContent->setObjectName(QStringLiteral("exportSideContent"));
@@ -2054,6 +2060,10 @@ class ExportDialog final : public QDialog {
  protected:
   void showEvent(QShowEvent* event) override {
     QDialog::showEvent(event);
+    if (!initialPreviewDone_) {
+      constrainToAvailableScreen();
+      QTimer::singleShot(0, this, [this] { constrainToAvailableScreen(); });
+    }
     syncCanvasWidth();
     if (!initialPreviewDone_) {
       initialPreviewDone_ = true;
@@ -2063,10 +2073,30 @@ class ExportDialog final : public QDialog {
 
   void resizeEvent(QResizeEvent* event) override {
     QDialog::resizeEvent(event);
+    if (sidePane_) sidePane_->setFixedWidth(qMin(344, qMax(1, width())));
     syncCanvasWidth();
   }
 
  private:
+  QRect currentAvailableGeometry() const {
+    QScreen* s = !isVisible() && parentWidget() ? parentWidget()->screen() : screen();
+    if (!s) s = QGuiApplication::primaryScreen();
+    return s ? s->availableGeometry() : QRect();
+  }
+
+  void constrainToAvailableScreen() {
+    const QRect avail = currentAvailableGeometry();
+    if (!avail.isValid()) return;
+    const QMargins margins = windowHandle() ? windowHandle()->frameMargins() : QMargins();
+    if (margins == appliedFrameMargins_ && avail.contains(frameGeometry())) return;
+
+    const DialogGeometry geom = computeDialogGeometry(avail, preferredCenter_, margins);
+    appliedFrameMargins_ = margins;
+    setMinimumSize(geom.minimumSize);
+    resize(geom.size);
+    if (geom.hasPosition) move(geom.position);
+  }
+
   Options currentOptions() const {
     Options out = options_;
     out.embedImages = embedImagesToggle_->isChecked();
@@ -2219,9 +2249,7 @@ class ExportDialog final : public QDialog {
     for (int i = 0; i < previewCache_.size(); ++i) {
       if (previewCache_.at(i).first == key) {
         if (i != previewCache_.size() - 1) {
-          auto item = std::move(previewCache_[i]);
-          previewCache_.removeAt(i);
-          previewCache_.push_back(std::move(item));
+          std::rotate(previewCache_.begin() + i, previewCache_.begin() + i + 1, previewCache_.end());
         }
         return &previewCache_.constLast().second;
       }
@@ -2229,18 +2257,21 @@ class ExportDialog final : public QDialog {
     return nullptr;
   }
 
-  const PreviewCacheEntry& storeCachedPreview(const PreviewCacheKey& key, PreviewCacheEntry entry) {
+  const PreviewCacheEntry* storeCachedPreview(const PreviewCacheKey& key, PreviewCacheEntry& entry) {
+    QVector<qint64> sizes;
+    sizes.reserve(previewCache_.size());
+    int existingIndex = -1;
     for (int i = 0; i < previewCache_.size(); ++i) {
-      if (previewCache_.at(i).first == key) {
-        previewCache_.removeAt(i);
-        break;
-      }
+      if (previewCache_.at(i).first == key) existingIndex = i;
+      sizes.push_back(previewEntryBytes(previewCache_.at(i).second));
     }
-    while (previewCache_.size() >= kMaxPreviewCacheEntries) {
-      previewCache_.removeFirst();
-    }
+
+    const auto plan = planPreviewCacheInsert(sizes, existingIndex, previewEntryBytes(entry));
+    if (plan.removeExisting) previewCache_.removeAt(existingIndex);
+    if (!plan.shouldCache) return nullptr;
+    if (plan.evictCount) previewCache_.remove(0, plan.evictCount);
     previewCache_.push_back({key, std::move(entry)});
-    return previewCache_.constLast().second;
+    return &previewCache_.constLast().second;
   }
 
   void applyCachedEntry(const PreviewCacheKey& key, const PreviewCacheEntry& entry) {
@@ -2256,6 +2287,12 @@ class ExportDialog final : public QDialog {
     if (!isVisible()) return;
     if (preferCachedImmediate) {
       const RenderSpec spec = buildRenderSpec(currentOptions());
+      if (hasCurrentPreview_ && currentPreviewKey_ == spec.key) {
+        previewTimer_.stop();
+        findCachedPreview(spec.key);
+        updatePreviewMeta();
+        return;
+      }
       if (const PreviewCacheEntry* cached = findCachedPreview(spec.key)) {
         previewTimer_.stop();
         applyCachedEntry(spec.key, *cached);
@@ -2372,6 +2409,11 @@ class ExportDialog final : public QDialog {
     previewTimer_.stop();
     const Options opts = currentOptions();
     const RenderSpec spec = buildRenderSpec(opts);
+    if (hasCurrentPreview_ && currentPreviewKey_ == spec.key) {
+      findCachedPreview(spec.key);
+      updatePreviewMeta();
+      return;
+    }
     if (const PreviewCacheEntry* cached = findCachedPreview(spec.key)) {
       applyCachedEntry(spec.key, *cached);
       return;
@@ -2405,6 +2447,8 @@ class ExportDialog final : public QDialog {
       const int showPages = qMin(totalPages, kMaxPdfPreviewPages);
       const int imgLogicalW = qMax(1, qRound(spec.fullW * spec.previewScale));
       const int imgLogicalH = qMax(1, qRound(spec.fullH * spec.previewScale));
+      entry.pages.reserve(showPages);
+      entry.captions.reserve(showPages);
 
       for (int i = 0; i < showPages; ++i) {
         QImage page(qRound(imgLogicalW * spec.dpr), qRound(imgLogicalH * spec.dpr),
@@ -2455,14 +2499,18 @@ class ExportDialog final : public QDialog {
       view.paintExport(&p, QRectF(0, 0, spec.contentW, qMax<qreal>(0.0, renderH - spec.paintTop)));
       p.end();
 
+      entry.pages.reserve(1);
       entry.pages.push_back(std::move(sheet));
       entry.pageWidth = spec.fullW;
       entry.rawLogicalH = rawFullH;
       entry.heightClipped = heightClipped;
     }
 
-    const PreviewCacheEntry& stored = storeCachedPreview(spec.key, std::move(entry));
-    applyCachedEntry(spec.key, stored);
+    if (const PreviewCacheEntry* stored = storeCachedPreview(spec.key, entry)) {
+      applyCachedEntry(spec.key, *stored);
+    } else {
+      applyCachedEntry(spec.key, entry);
+    }
   }
 
   void applyTheme() {
@@ -2514,6 +2562,8 @@ class ExportDialog final : public QDialog {
   bool pngTooTall_ = false;
   Options options_;
   Format format_ = Format::Html;
+  std::optional<QPoint> preferredCenter_;
+  QMargins appliedFrameMargins_;
 
   QVector<QPair<PreviewCacheKey, PreviewCacheEntry>> previewCache_;
   PreviewCacheKey currentPreviewKey_;
@@ -2546,29 +2596,70 @@ class ExportDialog final : public QDialog {
 
 }  // namespace
 
+PreviewCachePlan planPreviewCacheInsert(const QVector<qint64>& existingBytesOldestFirst,
+                                        int existingIndex, qint64 incomingBytes,
+                                        int maxEntries, qint64 maxBytes) {
+  PreviewCachePlan plan;
+  const bool hasExisting = existingIndex >= 0 && existingIndex < existingBytesOldestFirst.size();
+  plan.removeExisting = hasExisting;
+
+  if (maxEntries <= 0 || maxBytes <= 0 || incomingBytes < 0 || incomingBytes > maxBytes) {
+    return plan;
+  }
+
+  // Keep the newest suffix that fits alongside the incoming preview.
+  qint64 available = maxBytes - incomingBytes;
+  int kept = 0;
+  for (int i = int(existingBytesOldestFirst.size()) - 1; i >= 0 && kept < maxEntries - 1; --i) {
+    if (i == existingIndex) continue;
+    const qint64 bytes = existingBytesOldestFirst.at(i);
+    if (bytes < 0 || bytes > available) break;
+    available -= bytes;
+    ++kept;
+  }
+
+  plan.shouldCache = true;
+  plan.evictCount = int(existingBytesOldestFirst.size()) - int(hasExisting) - kept;
+  return plan;
+}
+
 DialogGeometry computeDialogGeometry(const QRect& availableGeometry,
-                                     const std::optional<QPoint>& preferredCenter) {
+                                     const std::optional<QPoint>& preferredCenter,
+                                     const QMargins& frameMargins) {
+  const int frameLeft = qMax(0, frameMargins.left());
+  const int frameTop = qMax(0, frameMargins.top());
+  const int frameRight = qMax(0, frameMargins.right());
+  const int frameBottom = qMax(0, frameMargins.bottom());
+  const int frameW = frameLeft + frameRight;
+  const int frameH = frameTop + frameBottom;
+
   DialogGeometry geom;
   if (availableGeometry.isValid() && availableGeometry.width() > 0 && availableGeometry.height() > 0) {
-    const int maxW = qMax(1, availableGeometry.width() - 32);
-    const int maxH = qMax(1, availableGeometry.height() - 32);
+    const int availClientW = qMax(1, availableGeometry.width() - frameW);
+    const int availClientH = qMax(1, availableGeometry.height() - frameH);
+    const int maxW = qMax(1, availClientW - 32);
+    const int maxH = qMax(1, availClientH - 32);
     geom.minimumSize = QSize(qMin(780, maxW), qMin(520, maxH));
-    const int targetW = qBound(qMin(860, maxW), qMin(1080, qRound(availableGeometry.width() * 0.72)), maxW);
-    const int targetH = qBound(qMin(640, maxH), qRound(availableGeometry.height() * 0.88), maxH);
+    const int targetW = qBound(qMin(860, maxW), qMin(1080, qRound(availClientW * 0.72)), maxW);
+    const int targetH = qBound(qMin(640, maxH), qRound(availClientH * 0.88), maxH);
     geom.size = QSize(targetW, targetH);
 
+    const int outerW = targetW + frameW;
+    const int outerH = targetH + frameH;
     const QPoint center = preferredCenter.value_or(availableGeometry.center());
-    const int maxX = qMax(availableGeometry.left(), availableGeometry.right() - targetW + 1);
-    const int maxY = qMax(availableGeometry.top(), availableGeometry.bottom() - targetH + 1);
-    const int x = qBound(availableGeometry.left(), center.x() - targetW / 2, maxX);
-    const int y = qBound(availableGeometry.top(), center.y() - targetH / 2, maxY);
+    const int maxX = qMax(availableGeometry.left(), availableGeometry.right() - outerW + 1);
+    const int maxY = qMax(availableGeometry.top(), availableGeometry.bottom() - outerH + 1);
+    const int x = qBound(availableGeometry.left(), center.x() - outerW / 2, maxX);
+    const int y = qBound(availableGeometry.top(), center.y() - outerH / 2, maxY);
     geom.position = QPoint(x, y);
     geom.hasPosition = true;
   } else {
     geom.minimumSize = QSize(780, 520);
     geom.size = QSize(780, 560);
     if (preferredCenter.has_value()) {
-      geom.position = *preferredCenter - QPoint(geom.size.width() / 2, geom.size.height() / 2);
+      const int outerW = geom.size.width() + frameW;
+      const int outerH = geom.size.height() + frameH;
+      geom.position = *preferredCenter - QPoint(outerW / 2, outerH / 2);
       geom.hasPosition = true;
     }
   }

@@ -15,6 +15,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMargins>
 #include <QObject>
 #include <QPoint>
 #include <QRect>
@@ -67,11 +68,33 @@ struct DialogGeometry {
   bool hasPosition = false;
 };
 
-// Computes safe export dialog minimum size, initial size, and clamped screen
-// position for `availableGeometry` (and optional preferred center). Guarantees
-// no overflow and no inverted qBound bounds on small or high-DPI-scaled screens.
+// Computes safe export dialog client minimum size, initial client size, and
+// clamped frame top-left position for `availableGeometry`, optional preferred
+// center, and window `frameMargins` (title bar + borders). Guarantees the full
+// window frame stays within `availableGeometry` without inverted qBound bounds
+// on small or high-DPI-scaled screens.
 DialogGeometry computeDialogGeometry(const QRect& availableGeometry,
-                                     const std::optional<QPoint>& preferredCenter = std::nullopt);
+                                     const std::optional<QPoint>& preferredCenter = std::nullopt,
+                                     const QMargins& frameMargins = QMargins());
+
+inline constexpr int kMaxPreviewCacheEntries = 10;
+inline constexpr qint64 kMaxPreviewCacheBytes = 64LL * 1024 * 1024;
+
+struct PreviewCachePlan {
+  bool shouldCache = false;
+  bool removeExisting = false;
+  int evictCount = 0;
+};
+
+// Plans LRU preview-cache insertion under both entry-count and total-byte caps.
+// `existingBytesOldestFirst` lists cached entries from oldest to newest.
+// Oversized entries set `shouldCache = false` and `evictCount = 0` so unrelated
+// entries are preserved, while still setting `removeExisting` when `existingIndex`
+// matches a stale entry for the same key.
+PreviewCachePlan planPreviewCacheInsert(const QVector<qint64>& existingBytesOldestFirst,
+                                        int existingIndex, qint64 incomingBytes,
+                                        int maxEntries = kMaxPreviewCacheEntries,
+                                        qint64 maxBytes = kMaxPreviewCacheBytes);
 
 // Native export dialog triggered from the unified context-menu "导出…" action.
 // Shows a live native preview alongside format options and destination path.

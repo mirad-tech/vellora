@@ -144,7 +144,8 @@ class CodeCopyRegressions : public QObject {
     const auto rDefaultSig = share_card::render(sample, withDefaultSig, share_card::Quality::Preview);
     const auto rCustomSig = share_card::render(sample, withCustomSig, share_card::Quality::Preview);
     QVERIFY(rNoSig.isOk() && rDefaultSig.isOk() && rCustomSig.isOk());
-    QVERIFY(rDefaultSig.image.height() > rNoSig.image.height());
+    QCOMPARE(rDefaultSig.image, rNoSig.image);
+    QVERIFY(rCustomSig.image.height() > rNoSig.image.height());
     QVERIFY(rCustomSig.image != rDefaultSig.image);
   }
   void shareCardEnforcesLimitsAndLongTextNotice() {

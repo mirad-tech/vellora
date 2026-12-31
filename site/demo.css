@@ -354,3 +354,49 @@
 @media (prefers-reduced-motion:reduce){
   .app *,.app *::before,.app *::after{transition:none!important;animation:none!important}
 }
+/* 导出预览窗口模拟 */
+.app .dlg.exp-dlg{display:flex;width:min(760px,calc(100% - 24px));max-height:calc(100% - 24px);padding:0;overflow:hidden;border-radius:14px}
+.app .exp-prev{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--a-bg);box-shadow:inset -1px 0 0 var(--a-border)}
+.app .exp-prev-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 14px;font-size:11.5px;color:var(--a-muted);box-shadow:inset 0 -1px 0 var(--a-border)}
+.app .exp-meta{font-weight:500;color:var(--a-text)}
+.app .exp-note{font-size:11px;color:var(--a-faint)}
+.app .exp-scroll{flex:1;min-height:140px;overflow:auto;padding:14px;display:flex;justify-content:center;align-items:flex-start}
+.app .exp-paper{width:100%;max-width:340px;min-height:200px;background:#fff;color:#222;border-radius:6px;padding:16px;font-size:10px;line-height:1.5;box-shadow:0 0 0 1px rgba(0,0,0,.08),0 8px 24px -10px rgba(0,0,0,.2);pointer-events:none;user-select:none}
+.app .exp-paper.is-dark-html{background:#181818;color:#e4e3dc;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 8px 24px -10px rgba(0,0,0,.45)}
+.app .exp-paper.is-pdf{max-width:250px;aspect-ratio:210/297;border-radius:2px}
+.app .exp-paper.is-pdf.is-letter{aspect-ratio:8.5/11}
+.app .exp-paper.is-png{max-width:280px;border-radius:4px;box-shadow:0 0 0 1px var(--a-border),0 10px 26px -12px rgba(0,0,0,.28)}
+.app .exp-paper h1{font-size:15px;margin:0 0 6px}
+.app .exp-paper h2{font-size:12.5px;margin:10px 0 4px}
+.app .exp-paper h3{font-size:11px;margin:8px 0 3px}
+.app .exp-paper p,.app .exp-paper ul,.app .exp-paper ol,.app .exp-paper blockquote,.app .exp-paper pre{margin:4px 0}
+.app .exp-side{width:280px;flex:none;display:flex;flex-direction:column;background:var(--a-raised)}
+.app .exp-side-scroll{flex:1;min-height:0;overflow:auto;padding:14px 16px 10px}
+.app .exp-title h4{margin:0;font-size:15px;font-weight:600}
+.app .exp-doc{margin-top:2px;font-size:11.5px;color:var(--a-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .exp-tabs{display:flex;gap:6px;margin:12px 0 10px}
+.app .exp-tab{flex:1;height:30px;border:1px solid var(--a-border);border-radius:8px;background:var(--a-sec);color:var(--a-muted);font:500 12.5px var(--a-ui);cursor:pointer}
+.app .exp-tab:hover{background:var(--a-sec-hover);color:var(--a-text)}
+.app .exp-tab.on{background:var(--a-text);border-color:var(--a-text);color:var(--a-surface)}
+.app .exp-card{background:var(--a-bg);border:1px solid var(--a-border);border-radius:10px;padding:2px 12px}
+.app .exp-opt{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;box-shadow:0 1px 0 var(--a-border)}
+.app .exp-opt:last-child{box-shadow:none}
+.app .exp-opt .l{flex:1;min-width:0}
+.app .exp-opt .l b{display:block;font-size:12px;font-weight:500}
+.app .exp-opt .l small{display:block;font-size:11px;color:var(--a-muted);line-height:1.35;margin-top:2px}
+.app .exp-opt .dd{height:28px;font-size:12px;flex:none;max-width:132px}
+.app .exp-target{margin-top:10px}
+.app .exp-target label{display:block;font-size:11.5px;font-weight:500;color:var(--a-muted);margin-bottom:4px}
+.app .exp-target-row{display:flex;gap:6px}
+.app .exp-path{flex:1;min-width:0;height:28px;padding:0 8px;border:1px solid var(--a-border);border-radius:7px;background:var(--a-bg);color:var(--a-text);font:11.5px var(--a-mono)}
+.app .exp-browse{height:28px;padding:0 10px;font-size:12px;flex:none}
+.app .exp-foot{padding:10px 16px 12px;box-shadow:inset 0 1px 0 var(--a-border);background:var(--a-raised)}
+.app .exp-remember{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--a-muted)}
+.app .exp-foot .acts{margin-top:10px}
+.app .exp-foot .acts button{height:30px;padding:0 12px;font-size:12.5px}
+@container window (width < 680px){
+  .app .dlg.exp-dlg{flex-direction:column;overflow:auto}
+  .app .exp-prev{box-shadow:inset 0 -1px 0 var(--a-border);max-height:190px;flex:none}
+  .app .exp-side{width:100%}
+  .app .exp-side-scroll{overflow:visible}
+}

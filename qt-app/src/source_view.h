@@ -9,6 +9,7 @@
 #include <QMenu>
 #include <functional>
 
+class QTimer;
 
 class SourceView : public QPlainTextEdit {
   Q_OBJECT
@@ -18,6 +19,8 @@ class SourceView : public QPlainTextEdit {
   void setMarkdown(const QString& text);
   void replaceAllUndoable(const QString& text);
   void cut();
+  bool prepareForInsertion();
+  QString selectedShareCardText() const;
   void setExtraSelections(const QList<QTextEdit::ExtraSelection>& selections);
   void revealOffset(int offset);
   int visibleTopOffset() const;
@@ -53,6 +56,7 @@ class SourceView : public QPlainTextEdit {
   void documentStatsRequested();
   void exportRequested();
   void documentToolsRequested(QMenu* menu);
+  void shareCardRequested(const QString& text);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -83,17 +87,21 @@ class SourceView : public QPlainTextEdit {
 
   void syncBase64FoldsNow();
   void refreshBase64BlockLayout(const QTextBlock& block);
+  void armTransientLayoutCache(const QTextBlock& block);
+  void disarmTransientLayoutCache(bool forceInvalidate);
   bool tryFastUpdateBase64OnEdit(int start, int charsRemoved, int charsAdded);
   bool clampCursorOutsideFoldedSpan(QTextCursor& cursor, int direction) const;
   bool expandSelectionToCoverFoldedSpans(QTextCursor& cursor) const;
   bool trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool backward, bool byWord);
-  QRectF chipRectForSpan(const QTextBlock& block, int payloadStart, qreal chipWidth) const;
+  QRectF chipRectForSpan(const QTextBlock& block, int spanIndex) const;
   ChipRef chipAtViewportPos(const QPoint& viewportPos, QTextBlock* blockOut = nullptr) const;
   bool findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
                         QTextBlock* blockOut, quint64* keyOut, bool* foldedOut) const;
   void setSpanFolded(const QTextBlock& block, quint64 key, bool folded);
 
   Base64FoldHighlighter* base64Highlighter_ = nullptr;
+  int transientCachedBlockNumber_ = -1;
+  QTimer* transientCacheReleaseTimer_ = nullptr;
   ChipRef hoveredChip_;
   ChipRef pressedChip_;
   QPoint pressPos_;

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use vellora_core::i18n::text;
 use vellora_core::image_access::DEFAULT_MAX_MARKDOWN_IMAGE_BYTES;
 use vellora_core::path_policy::{is_path_inside_directory, normalize_path, resolve_document_relative_path};
-use vellora_core::rename::is_reserved_windows_name;
+use vellora_core::rename::{is_bidi_control, is_reserved_windows_name};
 use vellora_md::image_transfer::{self as md_img, ImageOccurrence, ImageSyntax, ScanResult};
 
 use crate::{error_json, from_c, from_c_len, guarded, str_to_c};
@@ -562,7 +562,10 @@ fn sanitize_filename_stem(raw: &str, fallback_index: usize) -> String {
   let mut cleaned = String::new();
   let mut last_dash = false;
   for ch in raw.trim().chars() {
-    if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '%') {
+    if ch.is_control()
+      || is_bidi_control(ch)
+      || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '%')
+    {
       if !cleaned.is_empty() && !last_dash {
         cleaned.push('-');
         last_dash = true;
@@ -735,6 +738,7 @@ fn plan_extract_directory(document_path: &str, target_dir: &str) -> Result<Extra
           || name == "."
           || name == ".."
           || name.contains(['/', '\\', '\0'])
+          || name.chars().any(|c| c.is_control() || is_bidi_control(c))
           || is_reserved_windows_name(name)
         {
           return Err(error_json(
@@ -1461,6 +1465,14 @@ mod tests {
     assert_eq!(sanitize_filename_stem("CON.backup", 0), "image-1");
     assert_eq!(sanitize_filename_stem("NUL.foo", 1), "image-2");
     assert_eq!(sanitize_filename_stem("LPT1.assets", 2), "image-3");
+    assert_eq!(sanitize_filename_stem("COM0.png", 3), "image-4");
+    assert_eq!(sanitize_filename_stem("lpt0.assets", 4), "image-5");
+    assert_eq!(sanitize_filename_stem("COM\u{00B9}", 5), "image-6");
+    assert_eq!(sanitize_filename_stem("LPT\u{00B2}.backup", 6), "image-7");
+    assert_eq!(sanitize_filename_stem("com\u{00B3}", 7), "image-8");
+    assert_eq!(sanitize_filename_stem("safe\u{202E}gnp", 8), "safe-gnp");
+    assert_eq!(sanitize_filename_stem("\u{200E}图表\u{200F}", 9), "图表");
+    assert_eq!(sanitize_filename_stem("café-x\u{00B2}", 10), "café-x\u{00B2}");
     assert_eq!(sanitize_filename_stem("console.backup", 3), "console.backup");
 
     let root = std::env::temp_dir().join(format!(
@@ -1472,10 +1484,25 @@ mod tests {
     fs::write(&doc, "").unwrap();
     let doc_str = doc.to_str().unwrap();
 
-    for bad_dir in ["CON.backup", "NUL.foo", "LPT1.assets", "sub/CON.backup"] {
+    for bad_dir in [
+      "CON.backup",
+      "NUL.foo",
+      "LPT1.assets",
+      "sub/CON.backup",
+      "COM0",
+      "LPT0.assets",
+      "COM\u{00B9}",
+      "LPT\u{00B2}.assets",
+      "com\u{00B3}",
+      "assets\u{202E}dir",
+      "sub/\u{2066}dir\u{2069}",
+    ] {
       let err = plan_extract_directory(doc_str, bad_dir).unwrap_err();
-      assert_eq!(err["code"], "INVALID_TARGET_DIR", "dir={bad_dir}: {err}");
+      assert_eq!(err["code"], "INVALID_TARGET_DIR", "dir={bad_dir:?}: {err}");
     }
+
+    let ok_plan = plan_extract_directory(doc_str, "图片-café").unwrap();
+    assert_eq!(ok_plan.pending_segments, vec!["图片-café".to_string()]);
 
     let _ = fs::remove_dir_all(&root);
   }

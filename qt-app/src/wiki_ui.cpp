@@ -356,6 +356,13 @@ WikiCompleter::Context WikiCompleter::context() const {
              !sourceView_->isComposing()) {
     const QTextCursor cursor = sourceView_->textCursor();
     if (cursor.hasSelection()) return context;
+    // A completion can only start within 120 characters plus "[[".
+    // Avoid copying an entire embedded image on every source edit.
+    if (cursor.block().length() > 4096) {
+      QTextCursor tail = cursor;
+      tail.setPosition(qMax(cursor.block().position(), cursor.position() - 122), QTextCursor::KeepAnchor);
+      if (!tail.selectedText().contains(QStringLiteral("[["))) return context;
+    }
     before = cursor.block().text().left(cursor.positionInBlock());
     // Inside a code span on this line, or a fenced block: not a link.
     if (before.count(QLatin1Char('`')) % 2 == 1) return context;

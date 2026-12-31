@@ -853,6 +853,7 @@ App.prototype.wireKeys=function(){
   this.app.addEventListener('keydown',function(e){
     if(e.key==='Control'||e.key==='Meta') self.app.classList.add('ctrl');
     if(self.recording) return;
+    if(self.app.querySelector('.exp-scrim') && e.key!=='Escape') return;
     if(e.key==='F3'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&self.cur&&!self.settingsOpen){
       e.preventDefault();
       if(!self.find){
@@ -1345,13 +1346,123 @@ App.prototype.replaceAll=function(){
   this.find.querySelector('.cnt').textContent='0 / 0'; this.find.querySelector('.fb').textContent=this.lang==='en'?n+' replaced':'已替换 '+n+' 处';
 };
 
-/* ---------- 导出 ---------- */
+/* ---------- 导出（预览窗口模拟，非真实文件） ---------- */
 App.prototype.exportMenu=function(){
-  var self=this, t=this.t.bind(this); this.closePops(); this.syncFromDoc();
-  var pop=el('<div class="pop" role="menu" style="width:180px;left:50%;top:58px;transform:translateX(-50%)"><div class="hd">'+t('导出','Export')+'</div></div>');
-  [['HTML',t('导出为 HTML…','Export as HTML…')],['PDF',t('导出为 PDF…','Export as PDF…')],['PNG',t('导出为 PNG…','Export as PNG…')]].forEach(function(it){
-    var d=el('<div class="it">'+esc(it[1])+'</div>'); d.onclick=function(){ self.closePops(); self.runExport(it[0]); }; pop.appendChild(d); });
-  this.app.appendChild(pop);
+  var self=this, t=this.t.bind(this), s=this.s;
+  if(!this.cur || this.app.querySelector('.scrim')) return;
+  this.closePops(); this.syncFromDoc();
+  var fmt='HTML';
+  var opts={
+    embedImages:!!s.embedImages,
+    printLight:!!s.printLight,
+    paper:s.paper==='Letter'?'Letter':'A4',
+    margin:s.margin||'std',
+    pngScale:s.pngScale||2,
+    remember:false
+  };
+  var margins={narrow:['12.7',t('窄（12.7 毫米）','Narrow (12.7 mm)')],std:['20',t('标准（20 毫米）','Standard (20 mm)')],wide:['25.4',t('宽（25.4 毫米）','Wide (25.4 mm)')]};
+  var docName=this.cur.name||'document';
+  var previewHtml=render(this.cur.md,this.ctx());
+  var isDark=function(){ return self.themeMode==='dark'||(self.themeMode==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches); };
+
+  var sc=el('<div class="scrim exp-scrim"><div class="dlg exp-dlg" role="dialog" aria-label="'+esc(t('导出预览','Export preview'))+'">'+
+    '<div class="exp-prev">'+
+      '<div class="exp-prev-hd"><span class="exp-meta"></span><span class="exp-note">'+esc(t('交互模拟 · 不会生成真实文件','Simulated preview · no real file'))+'</span></div>'+
+      '<div class="exp-scroll"><div class="exp-paper md"></div></div>'+
+    '</div>'+
+    '<div class="exp-side">'+
+      '<div class="exp-side-scroll">'+
+        '<div class="exp-title"><h4>'+esc(t('导出','Export'))+'</h4><div class="exp-doc">'+esc(docName+'.md')+'</div></div>'+
+        '<div class="exp-tabs" role="tablist">'+
+          ['HTML','PDF','PNG'].map(function(f){ return '<button type="button" role="tab" class="exp-tab" data-fmt="'+f+'" aria-selected="false">'+f+'</button>'; }).join('')+
+        '</div>'+
+        '<div class="exp-card"></div>'+
+        '<div class="exp-target"><label>'+esc(t('导出位置','Destination'))+'</label><div class="exp-target-row"><input type="text" class="exp-path" readonly><button type="button" class="sbtn exp-browse">'+esc(t('浏览…','Browse…'))+'</button></div></div>'+
+      '</div>'+
+      '<div class="exp-foot">'+
+        '<div class="exp-remember"><span>'+esc(t('记住为默认导出设置','Remember as default export settings'))+'</span><button type="button" class="tg exp-rem-tg" role="switch" aria-checked="false"></button></div>'+
+        '<div class="acts"><button type="button" class="sbtn exp-cancel">'+esc(t('取消','Cancel'))+'</button><button type="button" class="pbtn exp-confirm"></button></div>'+
+      '</div>'+
+    '</div>'+
+  '</div></div>');
+
+  var metaEl=sc.querySelector('.exp-meta');
+  var paperEl=sc.querySelector('.exp-paper');
+  var cardEl=sc.querySelector('.exp-card');
+  var pathEl=sc.querySelector('.exp-path');
+  var remTg=sc.querySelector('.exp-rem-tg');
+  var confirmBtn=sc.querySelector('.exp-confirm');
+  remTg.setAttribute('aria-label',remTg.previousElementSibling.textContent);
+  pathEl.setAttribute('aria-label',t('导出位置','Destination'));
+  paperEl.innerHTML=previewHtml;
+
+  function renderOptions(){
+    if(fmt==='HTML'){
+      cardEl.innerHTML=
+        '<div class="exp-opt"><div class="l"><b>'+esc(t('HTML 内嵌本地图片','Embed local images in HTML'))+'</b><small>'+esc(t('关闭时只写图片的相对路径，HTML 文件需和图片放在一起。','When off, only relative image paths are written; keep the HTML file next to the images.'))+'</small></div><button type="button" class="tg'+(opts.embedImages?' on':'')+'" data-k="embedImages" role="switch" aria-checked="'+opts.embedImages+'"></button></div>'+
+        '<div class="exp-opt"><div class="l"><b>'+esc(t('深色 HTML 打印为浅色','Print dark HTML in light colors'))+'</b><small>'+esc(t('深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。','HTML exported from the dark theme switches to light colors when printed or saved as PDF.'))+'</small></div><button type="button" class="tg'+(opts.printLight?' on':'')+'" data-k="printLight" role="switch" aria-checked="'+opts.printLight+'"></button></div>';
+    } else if(fmt==='PDF'){
+      cardEl.innerHTML=
+        '<div class="exp-opt"><div class="l"><b>'+esc(t('PDF 纸张','PDF paper size'))+'</b></div><select class="dd" data-k="paper"><option value="A4"'+(opts.paper==='A4'?' selected':'')+'>A4</option><option value="Letter"'+(opts.paper==='Letter'?' selected':'')+'>Letter</option></select></div>'+
+        '<div class="exp-opt"><div class="l"><b>'+esc(t('PDF 页边距','PDF margins'))+'</b></div><select class="dd" data-k="margin">'+Object.keys(margins).map(function(k){ return '<option value="'+k+'"'+(opts.margin===k?' selected':'')+'>'+esc(margins[k][1])+'</option>'; }).join('')+'</select></div>';
+    } else {
+      cardEl.innerHTML=
+        '<div class="exp-opt"><div class="l"><b>'+esc(t('PNG 清晰度','PNG resolution'))+'</b><small>'+esc(t('倍数越高图片越清晰，文件也越大。','Higher is sharper, and the file is larger.'))+'</small></div><select class="dd" data-k="pngScale">'+[1,2,3].map(function(n){ return '<option value="'+n+'"'+(opts.pngScale===n?' selected':'')+'>'+n+'×</option>'; }).join('')+'</select></div>';
+    }
+    cardEl.querySelectorAll('[data-k]').forEach(function(control){
+      control.setAttribute('aria-label',control.closest('.exp-opt').querySelector('b').textContent);
+    });
+    cardEl.querySelectorAll('.tg').forEach(function(b){
+      b.onclick=function(){ var k=b.dataset.k; opts[k]=!opts[k]; b.classList.toggle('on',opts[k]); b.setAttribute('aria-checked',String(opts[k])); updatePreview(); };
+    });
+    cardEl.querySelectorAll('.dd').forEach(function(sel){
+      sel.onchange=function(){ var k=sel.dataset.k; opts[k]=k==='pngScale'?+sel.value:sel.value; updatePreview(); };
+    });
+  }
+
+  function updatePreview(){
+    sc.querySelectorAll('.exp-tab').forEach(function(b){
+      var on=b.dataset.fmt===fmt; b.classList.toggle('on',on); b.setAttribute('aria-selected',String(on));
+    });
+    pathEl.value='~/'+self.rootName+'/'+docName+'.'+fmt.toLowerCase();
+    confirmBtn.textContent=t('导出 '+fmt,'Export '+fmt);
+    paperEl.classList.toggle('is-html',fmt==='HTML');
+    paperEl.classList.toggle('is-pdf',fmt==='PDF');
+    paperEl.classList.toggle('is-png',fmt==='PNG');
+    paperEl.classList.toggle('is-dark-html',fmt==='HTML'&&isDark()&&!opts.printLight);
+    paperEl.classList.toggle('is-letter',fmt==='PDF'&&opts.paper==='Letter');
+    var pad=fmt==='PDF'?({narrow:10,std:16,wide:22}[opts.margin]||16):16;
+    paperEl.style.padding=pad+'px';
+    if(fmt==='HTML'){
+      var imgMode=opts.embedImages?t('内嵌本地图片','Embedded local images'):t('相对路径图片','Relative image paths');
+      var themeMode=isDark()?(opts.printLight?t('打印切换浅色','Print in light theme'):t('打印保持深色','Print in dark theme')):t('浅色排版','Light layout');
+      metaEl.textContent='HTML · '+imgMode+' · '+themeMode;
+    } else if(fmt==='PDF'){
+      var mm=margins[opts.margin]?margins[opts.margin][0]:'20';
+      var pages=opts.margin==='wide'||opts.paper==='Letter'?Math.max(1,Math.ceil(previewHtml.length/900)):Math.max(1,Math.ceil(previewHtml.length/1100));
+      metaEl.textContent='PDF · '+opts.paper+' · '+mm+' mm · '+pages+(self.lang==='en'?(pages>1?' pages':' page'):' 页');
+    } else {
+      var w=800*opts.pngScale, h=Math.round((previewHtml.length>600?1080:720)*opts.pngScale);
+      metaEl.textContent='PNG '+opts.pngScale+'× · '+t('约 ','~')+w+' × '+h+' px';
+    }
+  }
+
+  function close(){ sc.remove(); self.dlgEl=null; self.app.focus({preventScroll:true}); }
+
+  sc.querySelectorAll('.exp-tab').forEach(function(b){ b.onclick=function(){ fmt=b.dataset.fmt; renderOptions(); updatePreview(); }; });
+  remTg.onclick=function(){ opts.remember=!opts.remember; remTg.classList.toggle('on',opts.remember); remTg.setAttribute('aria-checked',String(opts.remember)); };
+  sc.querySelector('.exp-browse').onclick=function(){ self.toast(t('演示环境不会打开文件对话框或生成真实文件','Demo mode does not open a file picker or write real files'),2800); };
+  sc.querySelector('.exp-cancel').onclick=close;
+  confirmBtn.onclick=function(){
+    if(opts.remember){ s.embedImages=opts.embedImages; s.printLight=opts.printLight; s.paper=opts.paper; s.margin=opts.margin; s.pngScale=opts.pngScale; }
+    close(); self.runExport(fmt);
+  };
+  sc.addEventListener('mousedown',function(e){ if(e.target===sc) close(); });
+  sc.addEventListener('keydown',function(e){ if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); close(); } });
+
+  renderOptions(); updatePreview();
+  this.app.appendChild(sc); this.dlgEl=sc;
+  if(this.app.contains(document.activeElement)) confirmBtn.focus({preventScroll:true});
 };
 App.prototype.runExport=function(fmt){
   var self=this, p=0, file=this.cur.name+'.'+fmt.toLowerCase();
@@ -1359,9 +1470,9 @@ App.prototype.runExport=function(fmt){
   this.expT=setInterval(function(){ p=Math.min(100,p+7+Math.round(Math.random()*12));
     self.status={text:self.lang==='en'?'Exporting '+fmt+'… '+p+'%':'正在导出 '+fmt+'… '+p+'%'}; self.updateTitle();
     if(p>=100){ clearInterval(self.expT); self.status=null; self.updateTitle();
-      var done=self.toast(self.t('已导出 · 打开所在文件夹','Exported · Show in folder'),5000);
+      var done=self.toast(self.t('已模拟导出 · 打开所在文件夹','Simulated export · Show in folder'),5000);
       done.tabIndex=0; done.setAttribute('role','button');
-      done.onclick=function(){done.remove();self.dialog(self.t('模拟文件夹','Simulated folder'),'~/'+self.rootName+'/'+file,[{label:self.t('关闭','Close'),primary:true}]);};
+      done.onclick=function(){done.remove();self.dialog(self.t('模拟文件夹','Simulated folder'),'~/'+self.rootName+'/'+file+' ('+self.t('非真实文件','not a real file')+')',[{label:self.t('关闭','Close'),primary:true}]);};
       done.onkeydown=function(e){if(e.key==='Enter'||e.key===' ') done.click();};
       if(fmt==='HTML'&&self.o.onExport) self.o.onExport(serialize(self.md||document.createElement('div')),self); }
   },110);

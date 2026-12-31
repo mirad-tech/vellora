@@ -907,7 +907,8 @@ class ImageTransferDialog final : public QDialog {
       const QString prefixHint = folderCheck.relativePrefix.isEmpty()
                                      ? ui::tr("当前文档目录")
                                      : folderCheck.relativePrefix;
-      sizeNoteLabel_->setText(ui::tr("相对路径前缀：%1（实际大小可能因同名自动编号略有差异）").arg(prefixHint));
+      sizeNoteLabel_->setText(ui::tr("相对路径前缀：%1（实际大小可能因同名自动编号略有差异）").arg(prefixHint)
+                              + '\n' + ui::tr("撤销仅恢复文档，已提取的图片会保留在磁盘上。"));
       sizeNoteLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(theme::muted().name()));
       sizeNoteLabel_->show();
     } else {
