@@ -882,7 +882,8 @@ RecordStatus executeWriteTask(StoreState& s, const WriteTask& task) {
 
   // Anchor auto-save coalescing to an actual recovery point. For large
   // documents (>= 2 MiB), enforce the longer interval across consecutive saves
-  // to avoid heavy write amplification while keeping manual saves immediate.
+  // to avoid heavy write amplification. `kind` describes the version being
+  // recorded, so a version a manual save produced never reaches this branch.
   if (task.kind == SaveKind::AutoSave && !prevLatestId.isEmpty() && savedAtMs >= prevLatestSavedAtMs) {
     const qint64 minInterval = isLarge ? limits.largeAutoSaveMinIntervalMs : limits.autoSaveMinIntervalMs;
     const bool throttled = isLarge

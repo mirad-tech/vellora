@@ -775,6 +775,7 @@ void MainWindow::setDocumentFields(const QString& path, const QString& name,
   documentPath_ = path;
   documentName_ = name;
   savedMarkdown_ = draftMarkdown_ = documentBaselineMarkdown_ = documentViewMarkdown_ = sourceBaselineMarkdown_ = content;
+  savedByAutoSave_ = false;
   lineEnding_ = lineEnding;
 }
 
@@ -1105,10 +1106,10 @@ void MainWindow::applyHistoryRecordResult(quint64 session, const QString& path, 
   if (revisions::isRecordSuccess(status)) return;
   const QString notice = fromReload
       ? (status == revisions::RecordStatus::TooLarge
-             ? ui::tr("已重新加载（超过上限，已跳过历史）")
+             ? ui::tr("已重新加载（超过 16 MiB，未记入历史）")
              : ui::tr("已重新加载，但未能保存之前的历史版本。"))
       : (status == revisions::RecordStatus::TooLarge
-             ? ui::tr("已保存（超过上限，已跳过历史）")
+             ? ui::tr("已保存（超过 16 MiB，未记入历史）")
              : ui::tr("文档已保存，但未能保留之前的历史版本。"));
   if (session_ == session && documentPath_ == path && historyNoticeToken_ == token) {
     historyNotice_ = notice;
@@ -1193,7 +1194,7 @@ bool MainWindow::preserveBeforeReload() {
     return false;
   if (revisions::isRecordSuccess(status)) return true;
   const QString message = status == revisions::RecordStatus::TooLarge
-      ? ui::tr("内容超过单份历史上限，无法完整保存历史版本。继续重新加载可能会丢失当前内容。")
+      ? ui::tr("文档超过 16 MiB 的历史版本上限，无法保留快照。继续重新加载可能会丢失当前内容。")
       : ui::tr("无法完整保存历史版本。继续重新加载可能会丢失当前内容。");
   QScopedValueRollback<bool> modal(modalOpen_, true);
   return ModalDialog::ask(this, ui::tr("重新加载"), message,
@@ -1301,9 +1302,14 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
         wikiIndexFor(path)->updateFile(path);
       } else {
         const QString previous = external ? *external : savedMarkdown_;
+        // History keeps the version being overwritten. The throttle may only
+        // coalesce a version that an auto-save produced: one written by a manual
+        // save (or opened, reloaded or changed outside) is always kept.
+        const bool previousFromAutoSave = !external && savedByAutoSave_;
         const bool needsHistory = previous != content && (external || !previous.isEmpty() ||
             (settingsEnabled_ && preferences_.keepHistory && revisions::hasHistory(path, false)));
         savedMarkdown_ = content;
+        savedByAutoSave_ = automatic && token.isEmpty();
         restoredDraft_ = false;
         declinedDiskContent_.reset();
         savedFeedback_ = true;
@@ -1311,7 +1317,7 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
         historyNotice_.clear();
         ++historyNoticeToken_;
         if (needsHistory) {
-          recordVersionAsync(path, previous, automatic && token.isEmpty(), false);
+          recordVersionAsync(path, previous, automatic && token.isEmpty() && previousFromAutoSave, false);
         }
         wikiIndexFor(path)->updateFile(path);
         pruneFreshFiles(documentPath_);
@@ -1458,6 +1464,7 @@ bool MainWindow::saveTo(const QString& target, bool requireNewFile) {
   documentPath_ = document.value("path").toString(path);
   documentName_ = document.value("name").toString(QFileInfo(path).fileName());
   savedMarkdown_ = document.value("content").toString();
+  savedByAutoSave_ = false;
   declinedDiskContent_.reset();
   failure_.clear();
   documentView_->setDocumentPath(documentPath_);
@@ -1562,7 +1569,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
                                                      : revisions::RecordStatus::Failed;
         if (!revisions::isRecordSuccess(status)) {
           showError(status == revisions::RecordStatus::TooLarge
-                        ? ui::tr("当前草稿超过单份历史上限，无法保留为历史版本，请先保存文档再试。")
+                        ? ui::tr("当前草稿超过 16 MiB 的历史版本上限，无法保留，请先保存文档再试。")
                         : ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
           return;
         }
@@ -1605,7 +1612,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       const auto status = recordVersionsAndWait(path, {before});
       if (!revisions::isRecordSuccess(status)) {
         showError(status == revisions::RecordStatus::TooLarge
-                      ? ui::tr("当前草稿超过单份历史上限，无法保留为历史版本，请先保存文档再试。")
+                      ? ui::tr("当前草稿超过 16 MiB 的历史版本上限，无法保留，请先保存文档再试。")
                       : ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
         return;
       }
