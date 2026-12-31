@@ -161,20 +161,20 @@ Result show(QWidget* parent, const Entry& entry) {
 namespace {
 
 constexpr int kCardWidth = 480;
-constexpr int kInset = 28;                       // the card's side padding
-constexpr int kHeaderTop = 28, kHeaderBottom = 4;
-constexpr int kEyebrowGap = 8;                   // eyebrow to title
-constexpr int kBodyTop = 20, kBodyBottom = 8;
-constexpr int kDotColumn = 18, kDotGap = 10;     // the dot's column, then the words
-constexpr int kDot = 6, kDotLeft = 4;
-constexpr int kTitleToText = 2;
-constexpr int kFeatureGap = 16;                  // between features
-constexpr int kMoreAbove = 20, kMoreRule = 14, kMoreBelow = 4;
-constexpr int kFooterTop = 16, kFooterBottom = 22;
-constexpr int kCloseInset = 14;
+constexpr int kInset = theme::kSpaceXl;                  // 24px card padding
+constexpr int kHeaderTop = theme::kSpaceXl, kHeaderBottom = theme::kSpaceXs;
+constexpr int kEyebrowGap = theme::kSpaceSm;             // 8px eyebrow to title
+constexpr int kBodyTop = theme::kSpaceLg, kBodyBottom = theme::kSpaceSm;
+constexpr int kDotColumn = theme::kSpaceLg, kDotGap = theme::kSpaceSm;
+constexpr int kDot = 6, kDotLeft = theme::kSpaceXs;
+constexpr int kTitleToText = theme::kSpaceXs;
+constexpr int kFeatureGap = theme::kSpaceLg;             // 16px between features
+constexpr int kMoreAbove = theme::kSpaceLg, kMoreRule = theme::kSpaceMd, kMoreBelow = theme::kSpaceXs;
+constexpr int kFooterTop = theme::kSpaceLg, kFooterBottom = theme::kSpaceXl;
+constexpr int kCloseInset = theme::kSpaceLg;
 
-// A fractional pixel size (12.5 px) for text the int pixel sizes can't give,
-// as points at `widget`'s own logical DPI (its screen's, not the primary one).
+// Sets the caption size in points at `widget`'s own logical DPI so the line
+// tracks screen DPI changes cleanly on multi-monitor setups.
 QFont uiFontF(const QWidget* widget, qreal pixelSize, int weight = QFont::Normal) {
   QFont font = theme::uiFont(qRound(pixelSize), weight);
   const int dpi = widget->logicalDpiY();
@@ -233,7 +233,7 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
   head->addWidget(title_);
   outer->addWidget(header_);
 
-  close_ = makeIconButton(header_, QString(), 28, 14, false);
+  close_ = makeIconButton(header_, QString(), theme::compactControlHeight(), theme::iconSize(), false);
   close_->setObjectName(QStringLiteral("whatsNewClose"));
   close_->setAttribute(Qt::WA_Hover, true);
   connect(close_, &QToolButton::clicked, this, [this] { finish(whats_new::Closed); });
@@ -271,10 +271,8 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
     // A hairline, then one quiet line of the smaller changes.
     list->addSpacing(kMoreAbove);
     more_ = wrapped(bodyContent_, "whatsNewMore");
-    // At the card's DPI: the card is already on the dimming over the window,
-    // but bodyContent_ has no parent until setWidget() below, so more_ itself
-    // would answer with the primary screen's DPI.
-    more_->setFont(uiFontF(this, 12.5));
+    // Standard 12px caption, expressed in points at the card's own screen DPI.
+    more_->setFont(uiFontF(this, 12.0));
     more_->setContentsMargins(0, kMoreRule, 0, 0);
     hairline::set(more_, theme::HairlineTop);
     list->addWidget(more_);
@@ -289,7 +287,7 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
   footer_->setObjectName(QStringLiteral("whatsNewFooter"));
   auto* foot = new QHBoxLayout(footer_);
   foot->setContentsMargins(kInset, kFooterTop, kInset, kFooterBottom);
-  foot->setSpacing(10);
+  foot->setSpacing(theme::kSpaceMd);
   link_ = new QPushButton(footer_);
   link_->setObjectName(QStringLiteral("whatsNewLink"));
   link_->setCursor(Qt::PointingHandCursor);
@@ -322,19 +320,18 @@ WhatsNewDialog::WhatsNewDialog(QWidget* parent, const whats_new::Entry& entry)
   }
 
   // Up from just below its place as it fades in; out by fading (the session).
-  setProperty("velloraCardRadius", theme::radiusCard());
+  setProperty("velloraCardRadius", theme::radiusDialog());
   setGraphicsEffect(createSurfaceEffect(this, theme::Elevation::Card, QPointF(0, 8), 0.98));
-  hairline::set(this, theme::HairlineAll, theme::radiusCard());
+  hairline::set(this, theme::HairlineAll, theme::radiusDialog());
   refreshTexts();
   applyTheme();
   theme::onColorSchemeChanged(this, &WhatsNewDialog::applyTheme);
   theme::onWindowActivityChanged(this, [this] { primary_->update(); });
-  // The 12.5 px line is set in points for its screen's DPI: set it again, and
-  // re-measure, when the window moves to a screen with another DPI.
+  // Keep the caption line synced with the window's screen DPI across monitors.
   if (QWindow* handle = window()->windowHandle()) {
     connect(handle, &QWindow::screenChanged, this, [this] {
       if (!more_) return;
-      more_->setFont(uiFontF(this, 12.5));
+      more_->setFont(uiFontF(this, 12.0));
       fitToParent();
     });
   }
@@ -359,8 +356,8 @@ void WhatsNewDialog::refreshTexts() {
 }
 
 void WhatsNewDialog::updateCloseIcon(bool hovered) {
-  close_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M4 4l8 8M12 4l-8 8'/>"),
-                                   hovered ? theme::text() : theme::faint(), 16));
+  close_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kClose),
+                                   hovered ? theme::text() : theme::faint()));
 }
 
 void WhatsNewDialog::applyTheme() {
@@ -440,7 +437,7 @@ void WhatsNewDialog::fitToParent() {
 void WhatsNewDialog::paintEvent(QPaintEvent*) {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  const qreal radius = theme::radiusCard();
+  const qreal radius = theme::radiusDialog();
   QPainterPath card;
   card.addRoundedRect(QRectF(rect()), radius, radius);
   painter.fillPath(card, theme::raised());

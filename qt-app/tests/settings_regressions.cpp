@@ -1573,6 +1573,9 @@ class SettingsRegressions : public QObject {
     auto* size = page->findChild<SelectBox*>(QStringLiteral("textSizeChoice"));
     auto* width = page->findChild<SelectBox*>(QStringLiteral("readingWidthChoice"));
     QVERIFY(meta && canvas && size && width);
+    // Both the first row and the row with a divider include their padding in 48px.
+    QCOMPARE(size->parentWidget()->height(), 48);
+    QCOMPARE(width->parentWidget()->height(), 48);
     QVERIFY(!page->findChild<QLabel*>(QStringLiteral("previewText")));
     QVERIFY(canvas->isVisible());
     QCOMPARE(meta->text(), QStringLiteral("16 px · 800 px"));
@@ -2305,7 +2308,7 @@ class SettingsRegressions : public QObject {
       whileWhatsNewIsUp(&w, [&](WhatsNewDialog* card) {
         QTest::qWait(kSurfaceMotionMs + 150);  // the way in has finished
         if (card->width() != 480) problems << QStringLiteral("width %1").arg(card->width());
-        if (card->property("velloraCardRadius").toInt() != 12) problems << QStringLiteral("card radius");
+        if (card->property("velloraCardRadius").toInt() != theme::radiusDialog()) problems << QStringLiteral("card radius");
         // A quiet eyebrow with the running version; no pill, no icon tiles.
         if (card->findChild<QLabel*>(QStringLiteral("whatsNewEyebrow"))->text() !=
             ui::tr("Vellora %1 更新内容").arg(notesVersion()))
@@ -2594,7 +2597,7 @@ class SettingsRegressions : public QObject {
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
   }
 
-  // The 12.5 px "还有这些" line is set in points at the card's own DPI (its
+  // The 12 px "还有这些" line is set in points at the card's own DPI (its
   // window's screen), not at the parentless body's fallback, and is set
   // again when the window moves to another screen.
   void whatsNewSmallLineFollowsTheWindowsScreen() {
@@ -2608,7 +2611,7 @@ class SettingsRegressions : public QObject {
       if (!more) {
         problems << QStringLiteral("no whatsNewMore line");
       } else {
-        const qreal expected = 12.5 * 72.0 / card->logicalDpiY();
+        const qreal expected = 12.0 * 72.0 / card->logicalDpiY();
         if (!qFuzzyCompare(more->font().pointSizeF(), expected))
           problems << QStringLiteral("line at %1 pt, card DPI wants %2 pt").arg(more->font().pointSizeF()).arg(expected);
         // Moved to another screen: the line is set again for it.

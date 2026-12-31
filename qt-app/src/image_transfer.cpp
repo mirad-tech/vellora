@@ -28,7 +28,6 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPair>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -166,73 +165,6 @@ bool isPathInsideDir(const QString& child, const QString& parent) {
   return c.startsWith(prefix, cs);
 }
 
-void paintCheckIndicator(QPainter& painter, const QRectF& rect, Qt::CheckState state, bool enabled, bool hovered) {
-  painter.save();
-  painter.setRenderHint(QPainter::Antialiasing, true);
-
-  const qreal side = qMin<qreal>(16.0, qMin(rect.width(), rect.height()));
-  const QRectF box(rect.center().x() - side / 2.0, rect.center().y() - side / 2.0, side, side);
-  constexpr qreal kRadius = 3.5;
-
-  if (state == Qt::Checked || state == Qt::PartiallyChecked) {
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(enabled ? theme::primaryFill() : theme::disabled());
-    painter.drawRoundedRect(box, kRadius, kRadius);
-
-    QPen markPen(theme::raised(), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    painter.setPen(markPen);
-    painter.setBrush(Qt::NoBrush);
-    if (state == Qt::Checked) {
-      QPainterPath tick;
-      tick.moveTo(box.left() + side * 0.24, box.top() + side * 0.52);
-      tick.lineTo(box.left() + side * 0.43, box.top() + side * 0.70);
-      tick.lineTo(box.left() + side * 0.77, box.top() + side * 0.31);
-      painter.drawPath(tick);
-    } else {
-      const qreal y = box.center().y();
-      painter.drawLine(QPointF(box.left() + side * 0.26, y), QPointF(box.right() - side * 0.26, y));
-    }
-  } else {
-    const QColor borderColor = !enabled ? theme::border()
-                                        : (hovered ? theme::text() : theme::borderStrong());
-    painter.setPen(QPen(borderColor, 1.3));
-    painter.setBrush(enabled && hovered ? QBrush(theme::hover()) : QBrush(Qt::NoBrush));
-    painter.drawRoundedRect(box.adjusted(0.65, 0.65, -0.65, -0.65), kRadius, kRadius);
-  }
-
-  painter.restore();
-}
-
-class StyledCheckBox final : public QCheckBox {
- public:
-  explicit StyledCheckBox(const QString& text, QWidget* parent = nullptr) : QCheckBox(text, parent) {
-    setAttribute(Qt::WA_Hover, true);
-    setCursor(Qt::PointingHandCursor);
-  }
-
-  QSize sizeHint() const override {
-    const QFontMetrics fm(font());
-    return QSize(16 + 8 + fm.horizontalAdvance(text()) + 4, qMax(20, fm.height() + 4));
-  }
-
-  QSize minimumSizeHint() const override { return sizeHint(); }
-
- protected:
-  void paintEvent(QPaintEvent*) override {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const bool enabled = isEnabled();
-    const bool hovered = enabled && underMouse();
-    const QRectF boxRect(0.0, (height() - 16.0) / 2.0, 16.0, 16.0);
-    paintCheckIndicator(painter, boxRect, checkState(), enabled, hovered);
-
-    painter.setFont(font());
-    painter.setPen(enabled ? theme::text() : theme::disabled());
-    const QRect textRect(24, 0, qMax(0, width() - 24), height());
-    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text());
-  }
-};
-
 class ImageItemDelegate final : public QStyledItemDelegate {
  public:
   using QStyledItemDelegate::QStyledItemDelegate;
@@ -260,8 +192,17 @@ class ImageItemDelegate final : public QStyledItemDelegate {
 
     const bool enabled = (opt.state & QStyle::State_Enabled) != 0;
     if (hasCheck && !checkRect.isEmpty()) {
-      const bool hovered = enabled && (opt.state & QStyle::State_MouseOver) != 0;
-      paintCheckIndicator(*painter, QRectF(checkRect), opt.checkState, enabled, hovered);
+      QStyleOptionViewItem checkOpt(opt);
+      checkOpt.rect = checkRect;
+      checkOpt.state &= ~(QStyle::State_On | QStyle::State_NoChange | QStyle::State_Off);
+      if (opt.checkState == Qt::Checked) {
+        checkOpt.state |= QStyle::State_On;
+      } else if (opt.checkState == Qt::PartiallyChecked) {
+        checkOpt.state |= QStyle::State_NoChange;
+      } else {
+        checkOpt.state |= QStyle::State_Off;
+      }
+      style->drawPrimitive(QStyle::PE_IndicatorItemViewItemCheck, &checkOpt, painter, opt.widget);
     }
 
     if (!textRect.isEmpty() && !opt.text.isEmpty()) {
@@ -471,24 +412,25 @@ class ImageTransferDialog final : public QDialog {
   }
 
   void buildUi() {
+    setObjectName(QStringLiteral("imageTransferDialog"));
     setWindowTitle(ui::tr("提取图片"));
     setModal(true);
     resize(600, 520);
     setMinimumSize(480, 380);
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(20, 18, 20, 18);
-    root->setSpacing(12);
+    root->setContentsMargins(theme::kSpaceXl, theme::kSpaceLg, theme::kSpaceXl, theme::kSpaceLg);
+    root->setSpacing(theme::kSpaceMd);
 
     // Header
     titleLabel_ = new QLabel(ui::tr("将内嵌图片提取到文件夹"), this);
-    titleLabel_->setFont(theme::uiFont(16, QFont::DemiBold));
+    titleLabel_->setFont(theme::fontTitle());
     root->addWidget(titleLabel_);
 
     subtitleLabel_ = new QLabel(
         ui::tr("勾选需要提取的 Base64 内嵌图片。已有同名文件会自动重命名，不会覆盖。"),
         this);
-    subtitleLabel_->setFont(theme::uiFont(12));
+    subtitleLabel_->setFont(theme::fontCaption());
     subtitleLabel_->setWordWrap(true);
     root->addWidget(subtitleLabel_);
 
@@ -496,31 +438,31 @@ class ImageTransferDialog final : public QDialog {
     {
       auto* folderBox = new QVBoxLayout;
       folderBox->setContentsMargins(0, 0, 0, 0);
-      folderBox->setSpacing(6);
+      folderBox->setSpacing(theme::kSpaceXs);
 
       auto* folderLabel = new QLabel(ui::tr("提取到文件夹（须在当前文档目录内）"), this);
-      folderLabel->setFont(theme::uiFont(12, QFont::Medium));
+      folderLabel->setFont(theme::fontCaption(QFont::Medium));
       folderBox->addWidget(folderLabel);
 
       auto* row = new QHBoxLayout;
       row->setContentsMargins(0, 0, 0, 0);
-      row->setSpacing(8);
+      row->setSpacing(theme::kSpaceSm);
 
       folderEdit_ = new QLineEdit(defaultExtractFolder(documentPath_), this);
-      folderEdit_->setFont(theme::uiFont(13));
+      folderEdit_->setFont(theme::fontControl());
       folderEdit_->setFixedHeight(theme::controlHeight());
       folderEdit_->setPlaceholderText(ui::tr("选择或输入文档目录内的文件夹路径"));
       row->addWidget(folderEdit_, 1);
 
       browseButton_ = new QPushButton(ui::tr("浏览…"), this);
-      browseButton_->setFont(theme::uiFont(13));
+      browseButton_->setFont(theme::fontControl(QFont::Medium));
       browseButton_->setFixedHeight(theme::controlHeight());
       browseButton_->setCursor(Qt::PointingHandCursor);
       row->addWidget(browseButton_);
       folderBox->addLayout(row);
 
       folderHintLabel_ = new QLabel(this);
-      folderHintLabel_->setFont(theme::uiFont(12));
+      folderHintLabel_->setFont(theme::fontCaption());
       folderHintLabel_->setWordWrap(true);
       folderHintLabel_->hide();
       folderBox->addWidget(folderHintLabel_);
@@ -537,25 +479,26 @@ class ImageTransferDialog final : public QDialog {
     // Selection bar
     auto* selectRow = new QHBoxLayout;
     selectRow->setContentsMargins(0, 0, 0, 0);
-    selectRow->setSpacing(8);
+    selectRow->setSpacing(theme::kSpaceSm);
 
-    selectAllCheck_ = new StyledCheckBox(ui::tr("全选"), this);
-    selectAllCheck_->setFont(theme::uiFont(13));
+    selectAllCheck_ = new QCheckBox(ui::tr("全选"), this);
+    selectAllCheck_->setFont(theme::fontControl());
     selectAllCheck_->setTristate(true);
     selectAllCheck_->setEnabled(selectableCount_ > 0);
     selectRow->addWidget(selectAllCheck_);
 
     clearSelectButton_ = new QPushButton(ui::tr("清空选择"), this);
-    clearSelectButton_->setObjectName(QStringLiteral("secondaryButton"));
-    clearSelectButton_->setFont(theme::uiFont(12));
-    clearSelectButton_->setFixedHeight(26);
+    clearSelectButton_->setObjectName(QStringLiteral("clearSelectButton"));
+    clearSelectButton_->setProperty("secondary", true);
+    clearSelectButton_->setFont(theme::fontCaption(QFont::Medium));
+    clearSelectButton_->setFixedHeight(theme::compactControlHeight());
     clearSelectButton_->setCursor(Qt::PointingHandCursor);
     selectRow->addWidget(clearSelectButton_);
 
     selectRow->addStretch(1);
 
     countLabel_ = new QLabel(this);
-    countLabel_->setFont(theme::uiFont(12));
+    countLabel_->setFont(theme::fontCaption());
     selectRow->addWidget(countLabel_);
 
     root->addLayout(selectRow);
@@ -563,7 +506,7 @@ class ImageTransferDialog final : public QDialog {
     // Image list or empty message
     list_ = new QListWidget(this);
     list_->setObjectName(QStringLiteral("imageTransferList"));
-    list_->setFont(theme::uiFont(13));
+    list_->setFont(theme::fontControl());
     list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list_->setUniformItemSizes(false);
     list_->setWordWrap(true);
@@ -573,7 +516,7 @@ class ImageTransferDialog final : public QDialog {
     root->addWidget(list_, 1);
 
     emptyLabel_ = new QLabel(ui::tr("当前文档中未检测到可提取的内嵌 Base64 图片。"), this);
-    emptyLabel_->setFont(theme::uiFont(13));
+    emptyLabel_->setFont(theme::fontControl());
     emptyLabel_->setAlignment(Qt::AlignCenter);
     emptyLabel_->setWordWrap(true);
     emptyLabel_->setMinimumHeight(140);
@@ -583,7 +526,7 @@ class ImageTransferDialog final : public QDialog {
 
     if (truncated_) {
       truncatedLabel_ = new QLabel(ui::tr("文档图片数量超过单次扫描上限，仅显示前 %1 处。").arg(items_.size()), this);
-      truncatedLabel_->setFont(theme::uiFont(12));
+      truncatedLabel_->setFont(theme::fontCaption());
       truncatedLabel_->setWordWrap(true);
       root->addWidget(truncatedLabel_);
     }
@@ -592,17 +535,17 @@ class ImageTransferDialog final : public QDialog {
     summaryCard_ = new QFrame(this);
     summaryCard_->setObjectName(QStringLiteral("summaryCard"));
     auto* summaryLayout = new QVBoxLayout(summaryCard_);
-    summaryLayout->setContentsMargins(12, 10, 12, 10);
-    summaryLayout->setSpacing(4);
+    summaryLayout->setContentsMargins(theme::kSpaceMd, theme::kSpaceMd, theme::kSpaceMd, theme::kSpaceMd);
+    summaryLayout->setSpacing(theme::kSpaceXs);
 
     sizeEstimateLabel_ = new QLabel(this);
     sizeEstimateLabel_->setObjectName(QStringLiteral("sizeEstimateLabel"));
-    sizeEstimateLabel_->setFont(theme::uiFont(13, QFont::Medium));
+    sizeEstimateLabel_->setFont(theme::fontControl(QFont::Medium));
     sizeEstimateLabel_->setWordWrap(true);
     summaryLayout->addWidget(sizeEstimateLabel_);
 
     sizeNoteLabel_ = new QLabel(this);
-    sizeNoteLabel_->setFont(theme::uiFont(12));
+    sizeNoteLabel_->setFont(theme::fontCaption());
     sizeNoteLabel_->setWordWrap(true);
     sizeNoteLabel_->hide();
     summaryLayout->addWidget(sizeNoteLabel_);
@@ -612,27 +555,28 @@ class ImageTransferDialog final : public QDialog {
     // Inline error banner
     errorBanner_ = new QLabel(this);
     errorBanner_->setObjectName(QStringLiteral("errorBanner"));
-    errorBanner_->setFont(theme::uiFont(12));
+    errorBanner_->setFont(theme::fontCaption());
     errorBanner_->setWordWrap(true);
     errorBanner_->hide();
     root->addWidget(errorBanner_);
 
     // Action buttons
     auto* footer = new QHBoxLayout;
-    footer->setContentsMargins(0, 4, 0, 0);
-    footer->setSpacing(8);
+    footer->setContentsMargins(0, theme::kSpaceXs, 0, 0);
+    footer->setSpacing(theme::kSpaceSm);
     footer->addStretch(1);
 
     cancelButton_ = new QPushButton(ui::tr("取消"), this);
     cancelButton_->setObjectName(QStringLiteral("secondaryButton"));
-    cancelButton_->setFont(theme::uiFont(13));
+    cancelButton_->setFont(theme::fontControl(QFont::Medium));
     cancelButton_->setFixedHeight(theme::controlHeight());
     cancelButton_->setCursor(Qt::PointingHandCursor);
     footer->addWidget(cancelButton_);
 
     applyButton_ = new QPushButton(ui::tr("提取图片"), this);
     applyButton_->setObjectName(QStringLiteral("primaryButton"));
-    applyButton_->setFont(theme::uiFont(13, QFont::Medium));
+    applyButton_->setProperty("primary", true);
+    applyButton_->setFont(theme::fontControl(QFont::Medium));
     applyButton_->setFixedHeight(theme::controlHeight());
     applyButton_->setCursor(Qt::PointingHandCursor);
     applyButton_->setDefault(true);
@@ -659,37 +603,26 @@ class ImageTransferDialog final : public QDialog {
     const QString css =
         QStringLiteral(
             "QDialog { background: %1; color: %2; }"
-            "QLabel { color: %2; }"
-            "QLineEdit { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; }"
-            "QLineEdit:focus { outline: 0; }"
+            "QLabel { color: %2; background: transparent; }"
             "#imageTransferList { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 4px; outline: none; }"
-            "#imageTransferList::item { padding: 6px 8px; border-radius: 6px; }"
-            "#imageTransferList::item:selected { background: %6; color: %2; }"
-            "#imageTransferList::item:hover:!selected { background: %7; }"
-            "#summaryCard { background: %8; border: 1px solid %4; border-radius: %5px; }"
-            "#errorBanner { background: %9; color: %10; border-radius: %5px; padding: 8px 10px; }"
-            "#secondaryButton, QPushButton { background: %11; color: %2; border: 0; border-radius: %5px; padding: 0 14px; outline: none; }"
-            "#secondaryButton:hover, QPushButton:hover { background: %12; }"
-            "#secondaryButton:disabled, QPushButton:disabled { color: %13; }"
-            "#primaryButton { background: %14; color: %15; border: 0; border-radius: %5px; padding: 0 16px; outline: none; }"
-            "#primaryButton:hover { background: %16; }"
-            "#primaryButton:disabled { background: %11; color: %13; }")
+            "#imageTransferList::item { padding: 8px; border-radius: %6px; }"
+            "#imageTransferList::item:selected { background: %7; color: %2; }"
+            "#imageTransferList::item:hover:!selected { background: %8; }"
+            "#summaryCard { background: %9; border: 1px solid %4; border-radius: %5px; }"
+            "#errorBanner { background: %10; color: %11; border: 1px solid %4; border-radius: %5px; padding: 8px 12px; }")
             .arg(theme::raised().name(),
                  theme::text().name(),
                  theme::surface().name(),
                  theme::rgbaCss(theme::border()),
                  QString::number(theme::radiusControl()),
+                 QString::number(theme::radiusRow()),
                  theme::selectionBg().name(),
                  theme::rgbaCss(theme::hover()),
-                 theme::bg().name(),
-                 theme::dangerBg().name(),
-                 theme::dangerText().name(),
-                 theme::rgbaCss(theme::secondaryFill()),
-                 theme::rgbaCss(theme::secondaryFillHover()),
-                 theme::disabled().name(),
-                 theme::primaryFill().name(),
-                 theme::raised().name(),
-                 theme::primaryFillHover().name()) +
+                 theme::bg().name())
+            .arg(theme::dangerBg().name(),
+                 theme::dangerText().name()) +
+        theme::dialogControlsCss() +
+        QStringLiteral("QPushButton#clearSelectButton { font-size: 12px; padding: 0 12px; }") +
         theme::verticalScrollBarCss(true);
     setStyleSheet(css);
 

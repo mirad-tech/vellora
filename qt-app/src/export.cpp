@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QFutureWatcher>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
@@ -30,8 +31,8 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShowEvent>
-#include <QStackedWidget>
 #include <QStyle>
 #include <QSvgGenerator>
 #include <QTimer>
@@ -46,6 +47,8 @@
 #include "bridge.h"
 #include "code_highlight.h"
 #include "document_view.h"
+#include "file_tree_panel.h"
+#include "hairline.h"
 #include "math_render.h"
 #include "remote_images.h"
 #include "settings_page.h"
@@ -446,7 +449,7 @@ QString targetRefusal(Format format, const QString& documentPath, const QString&
   const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
 #endif
   if (!source.isEmpty() && source.compare(existing, sensitivity) == 0)
-    return ui::tr("不能导出到正在编辑的文档本身，请换一个文件名。");
+    return ui::tr("不能覆盖当前文档，请更换文件名。");
   return {};
 }
 
@@ -1099,7 +1102,7 @@ bool Job::stepPng() {
     const qreal nextTotal = p.totalHeight + gap + sliceHeight;
     const int neededPhysH = qCeil((kPngPadTop + nextTotal + kPngPadBottom) * pngScale);
     if (neededPhysH > kMaxPngHeight) {
-      fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
+      fail(ui::tr("文档过长，超出单张 PNG 上限，请改用 PDF 或 HTML。"));
       return false;
     }
     if (p.chunks.size() == 1) {
@@ -1142,7 +1145,7 @@ bool Job::stepPng() {
     const qreal logicalH = kPngPadTop + qMax<qreal>(40.0, p.totalHeight) + kPngPadBottom;
     const int physH = qCeil(logicalH * pngScale);
     if (physH > kMaxPngHeight) {
-      fail(ui::tr("文档太长，无法导出为单张 PNG 图片，请改用 PDF 或 HTML 导出。"));
+      fail(ui::tr("文档过长，超出单张 PNG 上限，请改用 PDF 或 HTML。"));
       return false;
     }
     finalImage = QImage(physW, physH, QImage::Format_RGB32);
@@ -1566,9 +1569,8 @@ class ExportPreviewCanvas final : public QWidget {
   }
 
   void setAvailableWidth(int width) {
-    const int clamped = qMax(240, width);
-    if (availableWidth_ == clamped) return;
-    availableWidth_ = clamped;
+    if (availableWidth_ == width) return;
+    availableWidth_ = width;
     updateCanvasSize();
     update();
   }
@@ -1582,14 +1584,14 @@ class ExportPreviewCanvas final : public QWidget {
 
     const int padX = 16;
     const int padY = 12;
-    const int gap = 14;
+    const int gap = theme::kSpaceLg;
     const int captionH = 20;
-    const int maxW = qMax(180, width() - padX * 2);
+    const int maxW = qMax(180, availableWidth_ - padX * 2);
     int y = padY;
 
     const QColor shadowColor = theme::isDark() ? QColor(0, 0, 0, 96) : QColor(0, 0, 0, 26);
     const QColor borderColor = theme::border();
-    painter.setFont(theme::uiFont(11));
+    painter.setFont(theme::fontCaption());
 
     for (int i = 0; i < pages_.size(); ++i) {
       const QImage& img = pages_.at(i);
@@ -1631,7 +1633,7 @@ class ExportPreviewCanvas final : public QWidget {
   void updateCanvasSize() {
     const int padX = 16;
     const int padY = 12;
-    const int gap = 14;
+    const int gap = theme::kSpaceLg;
     const int captionH = 20;
     const int maxW = qMax(180, availableWidth_ - padX * 2);
     int totalH = padY * 2;
@@ -1740,22 +1742,22 @@ class ExportDialog final : public QDialog {
     previewPane_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     previewPane_->setObjectName(QStringLiteral("exportPreviewPane"));
     auto* previewLayout = new QVBoxLayout(previewPane_);
-    previewLayout->setContentsMargins(12, 10, 12, 10);
-    previewLayout->setSpacing(6);
+    previewLayout->setContentsMargins(theme::kSpaceLg, theme::kSpaceMd, theme::kSpaceLg, theme::kSpaceMd);
+    previewLayout->setSpacing(theme::kSpaceSm);
 
     auto* previewHeader = new QHBoxLayout;
     previewHeader->setContentsMargins(0, 0, 0, 0);
-    previewHeader->setSpacing(8);
+    previewHeader->setSpacing(theme::kSpaceSm);
     previewMetaLabel_ = new QLabel(previewPane_);
     previewMetaLabel_->setObjectName(QStringLiteral("exportPreviewMeta"));
-    previewMetaLabel_->setFont(theme::uiFont(12, QFont::Medium));
+    previewMetaLabel_->setFont(theme::fontCaption(QFont::Medium));
     previewMetaLabel_->setWordWrap(true);
     previewHeader->addWidget(previewMetaLabel_, 1);
 
     previewNoteLabel_ = new QLabel(previewPane_);
     previewNoteLabel_->setWordWrap(true);
     previewNoteLabel_->setObjectName(QStringLiteral("exportPreviewNote"));
-    previewNoteLabel_->setFont(theme::uiFont(11));
+    previewNoteLabel_->setFont(theme::fontCaption());
     previewNoteLabel_->hide();
     previewHeader->addWidget(previewNoteLabel_);
     previewLayout->addLayout(previewHeader);
@@ -1767,6 +1769,9 @@ class ExportDialog final : public QDialog {
     previewScroll_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     previewCanvas_ = new ExportPreviewCanvas(previewScroll_);
     previewScroll_->setWidget(previewCanvas_);
+    previewCanvas_->setAutoFillBackground(false);
+    previewScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    previewScroll_->installEventFilter(this);
     previewLayout->addWidget(previewScroll_, 1);
 
     root->addWidget(previewPane_, 1);
@@ -1775,6 +1780,7 @@ class ExportDialog final : public QDialog {
     sidePane_ = new QFrame(this);
     sidePane_->setObjectName(QStringLiteral("exportSidePane"));
     sidePane_->setFixedWidth(qMin(344, geom.size.width()));
+    hairline::set(sidePane_, theme::HairlineLeft);
     auto* sideRoot = new QVBoxLayout(sidePane_);
     sideRoot->setContentsMargins(0, 0, 0, 0);
     sideRoot->setSpacing(0);
@@ -1791,36 +1797,35 @@ class ExportDialog final : public QDialog {
     auto* sideContent = new QWidget(sideScroll_);
     sideContent->setObjectName(QStringLiteral("exportSideContent"));
     auto* side = new QVBoxLayout(sideContent);
-    side->setContentsMargins(20, 18, 20, 14);
-    side->setSpacing(14);
+    side->setContentsMargins(theme::kSpaceXl, theme::kSpaceLg, theme::kSpaceXl, theme::kSpaceMd);
+    side->setSpacing(theme::kSpaceLg);
 
-    auto* titleBox = new QVBoxLayout;
-    titleBox->setContentsMargins(0, 0, 0, 0);
-    titleBox->setSpacing(2);
-    auto* title = new QLabel(ui::tr("导出"), sideContent);
-    title->setFont(theme::uiFont(16, QFont::DemiBold));
-    titleBox->addWidget(title);
-    docNameLabel_ = new QLabel(QFileInfo(documentPath_).fileName(), sideContent);
-    docNameLabel_->setObjectName(QStringLiteral("exportDocName"));
-    docNameLabel_->setFont(theme::uiFont(12));
-    docNameLabel_->setWordWrap(true);
-    titleBox->addWidget(docNameLabel_);
-    side->addLayout(titleBox);
+    // Window title already says "导出": anchor the sidebar directly with the document name.
+    auto* docName = new ElidedLabel(QFileInfo(documentPath_).fileName(), sideContent);
+    docName->setObjectName(QStringLiteral("exportDocName"));
+    docName->setTextFormat(Qt::PlainText);
+    docName->setFont(theme::fontTitle());
+    docName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    docName->setToolTip(docName->text());
+    side->addWidget(docName);
 
-    // Format switcher
-    auto* formatRow = new QHBoxLayout;
-    formatRow->setContentsMargins(0, 0, 0, 0);
-    formatRow->setSpacing(8);
+    // Format switcher: unified segmented track matching Toolbar & HistoryDialog.
+    auto* formatTrack = new QFrame(sideContent);
+    formatTrack->setProperty("segmentTrack", true);
+    auto* formatRow = new QHBoxLayout(formatTrack);
+    formatRow->setContentsMargins(2, 2, 2, 2);
+    formatRow->setSpacing(2);
     formatGroup_ = new QButtonGroup(this);
     formatGroup_->setExclusive(true);
 
     auto addFormatButton = [&](const QString& label, const char* objName, Format fmt) {
-      auto* btn = new QPushButton(label, sideContent);
+      auto* btn = new QPushButton(label, formatTrack);
       btn->setObjectName(QString::fromLatin1(objName));
       btn->setProperty("formatTab", true);
+      btn->setProperty("segment", true);
       btn->setCheckable(true);
-      btn->setFont(theme::uiFont(13, QFont::Medium));
-      btn->setFixedHeight(36);
+      btn->setFont(theme::fontControl(QFont::Medium));
+      btn->setFixedHeight(28);
       btn->setCursor(Qt::PointingHandCursor);
       formatGroup_->addButton(btn, int(fmt));
       formatRow->addWidget(btn, 1);
@@ -1829,34 +1834,35 @@ class ExportDialog final : public QDialog {
     addFormatButton(QStringLiteral("HTML"), "exportFormatHtml", Format::Html);
     addFormatButton(QStringLiteral("PDF"), "exportFormatPdf", Format::Pdf);
     addFormatButton(QStringLiteral("PNG"), "exportFormatPng", Format::Png);
-    side->addLayout(formatRow);
+    side->addWidget(formatTrack);
 
     // Format-specific options card
     auto* card = new QFrame(sideContent);
     card->setObjectName(QStringLiteral("exportOptionsCard"));
-    auto* cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(14, 12, 14, 12);
-    cardLayout->setSpacing(0);
-
-    stack_ = new QStackedWidget(card);
+    hairline::set(card, theme::HairlineAll, theme::radiusCard());
+    // Only the visible format contributes to the card's height.
+    optionsLayout_ = new QVBoxLayout(card);
+    optionsLayout_->setContentsMargins(theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg, theme::kSpaceLg);
+    optionsLayout_->setSpacing(0);
 
     auto addToggleRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const QString& hintText,
-                            const char* objName, bool initialChecked, int labelFontSize = 13) {
+                            const char* objName, bool initialChecked, const QFont& labelFont) {
       QWidget* host = parentLayout->parentWidget();
       auto* block = new QVBoxLayout;
       block->setContentsMargins(0, 0, 0, 0);
-      block->setSpacing(4);
+      block->setSpacing(theme::kSpaceXs);
 
       auto* row = new QHBoxLayout;
       row->setContentsMargins(0, 0, 0, 0);
-      row->setSpacing(10);
+      row->setSpacing(theme::kSpaceSm);
       auto* lbl = new QLabel(labelText, host);
-      lbl->setFont(theme::uiFont(labelFontSize));
+      lbl->setFont(labelFont);
       lbl->setWordWrap(true);
       auto* toggle = new ToggleSwitch(host);
       toggle->setObjectName(QString::fromLatin1(objName));
       toggle->setAccessibleName(labelText);
       toggle->setChecked(initialChecked);
+      lbl->setBuddy(toggle);
       row->addWidget(lbl, 1);
       row->addWidget(toggle, 0, Qt::AlignRight | Qt::AlignVCenter);
       block->addLayout(row);
@@ -1864,7 +1870,7 @@ class ExportDialog final : public QDialog {
       if (!hintText.isEmpty()) {
         auto* hint = new QLabel(hintText, host);
         hint->setProperty("hint", true);
-        hint->setFont(theme::uiFont(11));
+        hint->setFont(theme::fontCaption());
         hint->setWordWrap(true);
         block->addWidget(hint);
       }
@@ -1873,98 +1879,85 @@ class ExportDialog final : public QDialog {
       return toggle;
     };
 
-    auto addSelectRow = [&](QVBoxLayout* parentLayout, const QString& labelText, const char* objName,
-                            const QStringList& items, int initialIndex) {
-      QWidget* host = parentLayout->parentWidget();
-      auto* row = new QHBoxLayout;
-      row->setContentsMargins(0, 0, 0, 0);
-      row->setSpacing(10);
-      auto* lbl = new QLabel(labelText, host);
-      lbl->setFont(theme::uiFont(13));
-      auto* select = new SelectBox(items, host);
+    // HTML options (redundant "HTML" prefix removed inside HTML tab)
+    auto* htmlPage = new QWidget(card);
+    auto* htmlLayout = new QVBoxLayout(htmlPage);
+    htmlLayout->setContentsMargins(0, 0, 0, 0);
+    htmlLayout->setSpacing(theme::kSpaceMd);
+    embedImagesToggle_ = addToggleRow(
+        htmlLayout, ui::tr("内嵌本地图片"),
+        ui::tr("关闭时仅保留相对路径"),
+        "exportEmbedImagesCheck", options_.embedImages, theme::fontControl());
+    printLightToggle_ = addToggleRow(
+        htmlLayout, ui::tr("深色主题打印为浅色"), QString(),
+        "exportPrintLightCheck", options_.printLight, theme::fontControl());
+    optionsLayout_->addWidget(htmlPage);
+
+    // PDF and PNG share a grid so each format's fields line up.
+    auto addSelectPage = [&] {
+      auto* page = new QWidget(card);
+      auto* grid = new QGridLayout(page);
+      grid->setContentsMargins(0, 0, 0, 0);
+      grid->setSpacing(theme::kSpaceMd);
+      grid->setColumnMinimumWidth(0, theme::kSpace3Xl);
+      grid->setColumnStretch(1, 1);
+      optionsLayout_->addWidget(page);
+      return grid;
+    };
+    auto addSelectRow = [](QGridLayout* grid, int row, const QString& labelText, const char* objName,
+                           const QStringList& items, int initialIndex) {
+      auto* lbl = new QLabel(labelText, grid->parentWidget());
+      lbl->setFont(theme::fontControl());
+      auto* select = new SelectBox(items, grid->parentWidget());
       select->setObjectName(QString::fromLatin1(objName));
       select->setAccessibleName(labelText);
       select->setCurrent(initialIndex, false);
-      row->addWidget(lbl);
-      row->addStretch(1);
-      row->addWidget(select);
-      parentLayout->addLayout(row);
+      lbl->setBuddy(select);
+      grid->addWidget(lbl, row, 0);
+      grid->addWidget(select, row, 1, Qt::AlignRight | Qt::AlignVCenter);
       return select;
     };
 
-    // HTML options
-    auto* htmlPage = new QWidget(stack_);
-    auto* htmlLayout = new QVBoxLayout(htmlPage);
-    htmlLayout->setContentsMargins(0, 0, 0, 0);
-    htmlLayout->setSpacing(12);
-    embedImagesToggle_ = addToggleRow(
-        htmlLayout, ui::tr("HTML 内嵌本地图片"),
-        ui::tr("关闭时只写图片的相对路径，HTML 文件需和图片放在一起。"),
-        "exportEmbedImagesCheck", options_.embedImages);
-    printLightToggle_ = addToggleRow(
-        htmlLayout, ui::tr("深色 HTML 打印为浅色"),
-        ui::tr("深色主题导出的 HTML 打印或另存为 PDF 时换成浅色；关闭则保持深色。"),
-        "exportPrintLightCheck", options_.printLight);
-    htmlLayout->addStretch(1);
-    stack_->addWidget(htmlPage);
-
-    // PDF options
-    auto* pdfPage = new QWidget(stack_);
-    auto* pdfLayout = new QVBoxLayout(pdfPage);
-    pdfLayout->setContentsMargins(0, 0, 0, 0);
-    pdfLayout->setSpacing(10);
-
-    paperSelect_ = addSelectRow(pdfLayout, ui::tr("PDF 纸张"), "exportPaperCombo",
+    auto* pdfLayout = addSelectPage();
+    paperSelect_ = addSelectRow(pdfLayout, 0, ui::tr("纸张"), "exportPaperCombo",
                                 {QStringLiteral("A4"), QStringLiteral("Letter")},
                                 options_.paper == Paper::Letter ? 1 : 0);
-    marginSelect_ = addSelectRow(pdfLayout, ui::tr("PDF 页边距"), "exportMarginCombo",
+    marginSelect_ = addSelectRow(pdfLayout, 1, ui::tr("页边距"), "exportMarginCombo",
                                  {ui::tr("窄（%1 毫米）").arg(QStringLiteral("12.7")),
                                   ui::tr("标准（%1 毫米）").arg(20),
                                   ui::tr("宽（%1 毫米）").arg(QStringLiteral("25.4"))},
                                  marginIndexFor(options_.marginMillimeters));
-    pdfLayout->addStretch(1);
-    stack_->addWidget(pdfPage);
-
-    // PNG options
-    auto* pngPage = new QWidget(stack_);
-    auto* pngLayout = new QVBoxLayout(pngPage);
-    pngLayout->setContentsMargins(0, 0, 0, 0);
-    pngLayout->setSpacing(8);
-    pngScaleSelect_ = addSelectRow(pngLayout, ui::tr("PNG 清晰度"), "exportPngScaleCombo",
+    pngScaleSelect_ = addSelectRow(addSelectPage(), 0, ui::tr("清晰度"), "exportPngScaleCombo",
                                    {QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("3×")},
                                    pngScaleIndexFor(options_.pngScale));
-    auto* pngHint = new QLabel(ui::tr("倍数越高图片越清晰，文件也越大。"), pngPage);
-    pngHint->setProperty("hint", true);
-    pngHint->setFont(theme::uiFont(11));
-    pngHint->setWordWrap(true);
-    pngLayout->addWidget(pngHint);
-    pngLayout->addStretch(1);
-    stack_->addWidget(pngPage);
-
-    cardLayout->addWidget(stack_);
+    const int selectWidth = qMax(paperSelect_->sizeHint().width(),
+                                 qMax(marginSelect_->sizeHint().width(), pngScaleSelect_->sizeHint().width()));
+    paperSelect_->setFixedWidth(selectWidth);
+    marginSelect_->setFixedWidth(selectWidth);
+    pngScaleSelect_->setFixedWidth(selectWidth);
     side->addWidget(card);
 
     // Destination file row
     auto* targetBox = new QVBoxLayout;
     targetBox->setContentsMargins(0, 0, 0, 0);
-    targetBox->setSpacing(6);
+    targetBox->setSpacing(theme::kSpaceSm);
     auto* targetLabel = new QLabel(ui::tr("导出位置"), sideContent);
-    targetLabel->setFont(theme::uiFont(12, QFont::Medium));
+    targetLabel->setObjectName(QStringLiteral("exportSectionLabel"));
+    targetLabel->setFont(theme::fontCaption(QFont::DemiBold));
     targetBox->addWidget(targetLabel);
 
     auto* targetRow = new QHBoxLayout;
     targetRow->setContentsMargins(0, 0, 0, 0);
-    targetRow->setSpacing(6);
+    targetRow->setSpacing(theme::kSpaceSm);
     targetEdit_ = new QLineEdit(QDir::toNativeSeparators(defaultTarget(documentPath_, format_)), sideContent);
     targetEdit_->setObjectName(QStringLiteral("exportTargetEdit"));
-    targetEdit_->setFont(theme::uiFont(12));
+    targetEdit_->setFont(theme::fontCaption());
     targetEdit_->setFixedHeight(theme::controlHeight());
     targetRow->addWidget(targetEdit_, 1);
 
     browseButton_ = new QPushButton(ui::tr("浏览…"), sideContent);
     browseButton_->setObjectName(QStringLiteral("exportBrowseButton"));
-    browseButton_->setProperty("secondary", true);
-    browseButton_->setFont(theme::uiFont(12));
+    browseButton_->setFont(theme::fontControl(QFont::Medium));
     browseButton_->setFixedHeight(theme::controlHeight());
     browseButton_->setCursor(Qt::PointingHandCursor);
     targetRow->addWidget(browseButton_);
@@ -1972,7 +1965,7 @@ class ExportDialog final : public QDialog {
 
     targetErrorLabel_ = new QLabel(sideContent);
     targetErrorLabel_->setObjectName(QStringLiteral("exportTargetError"));
-    targetErrorLabel_->setFont(theme::uiFont(11));
+    targetErrorLabel_->setFont(theme::fontCaption());
     targetErrorLabel_->setWordWrap(true);
     targetErrorLabel_->hide();
     targetBox->addWidget(targetErrorLabel_);
@@ -1986,22 +1979,22 @@ class ExportDialog final : public QDialog {
     // Fixed footer outside the scroll area so confirm/cancel are always reachable.
     auto* footerPane = new QFrame(sidePane_);
     footerPane->setObjectName(QStringLiteral("exportSideFooter"));
+    hairline::set(footerPane, theme::HairlineTop);
     auto* footerRoot = new QVBoxLayout(footerPane);
-    footerRoot->setContentsMargins(20, 12, 20, 16);
-    footerRoot->setSpacing(10);
+    footerRoot->setContentsMargins(theme::kSpaceXl, theme::kSpaceMd, theme::kSpaceXl, theme::kSpaceLg);
+    footerRoot->setSpacing(theme::kSpaceSm);
 
     saveDefaultsToggle_ = addToggleRow(footerRoot, ui::tr("记住为默认导出设置"), QString(),
-                                       "exportSaveDefaultsCheck", false, 12);
+                                       "exportSaveDefaultsCheck", false, theme::fontCaption());
 
     auto* footer = new QHBoxLayout;
-    footer->setContentsMargins(0, 2, 0, 0);
-    footer->setSpacing(8);
+    footer->setContentsMargins(0, theme::kSpaceXs, 0, 0);
+    footer->setSpacing(theme::kSpaceSm);
     footer->addStretch(1);
 
     auto* cancelButton = new QPushButton(ui::tr("取消"), footerPane);
     cancelButton->setObjectName(QStringLiteral("exportCancelButton"));
-    cancelButton->setProperty("secondary", true);
-    cancelButton->setFont(theme::uiFont(13));
+    cancelButton->setFont(theme::fontControl(QFont::Medium));
     cancelButton->setFixedHeight(theme::controlHeight());
     cancelButton->setCursor(Qt::PointingHandCursor);
     footer->addWidget(cancelButton);
@@ -2009,7 +2002,7 @@ class ExportDialog final : public QDialog {
     confirmButton_ = new QPushButton(footerPane);
     confirmButton_->setObjectName(QStringLiteral("exportConfirmButton"));
     confirmButton_->setProperty("primary", true);
-    confirmButton_->setFont(theme::uiFont(13, QFont::Medium));
+    confirmButton_->setFont(theme::fontControl(QFont::Medium));
     confirmButton_->setFixedHeight(theme::controlHeight());
     confirmButton_->setCursor(Qt::PointingHandCursor);
     confirmButton_->setDefault(true);
@@ -2077,6 +2070,11 @@ class ExportDialog final : public QDialog {
     syncCanvasWidth();
   }
 
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (event->type() == QEvent::Resize && watched == previewScroll_) syncCanvasWidth();
+    return QDialog::eventFilter(watched, event);
+  }
+
  private:
   QRect currentAvailableGeometry() const {
     QScreen* s = !isVisible() && parentWidget() ? parentWidget()->screen() : screen();
@@ -2109,7 +2107,8 @@ class ExportDialog final : public QDialog {
 
   void setFormat(Format format, bool initial = false) {
     format_ = format;
-    stack_->setCurrentIndex(int(format));
+    for (int i = 0; i < optionsLayout_->count(); ++i)
+      optionsLayout_->itemAt(i)->widget()->setVisible(i == int(format));
     confirmButton_->setText(formatDialogTitle(format));
     if (!initial) {
       targetEdit_->setText(swapTargetExtension(targetEdit_->text(), documentPath_, format));
@@ -2171,10 +2170,14 @@ class ExportDialog final : public QDialog {
     }
   }
 
+  int previewContentWidth() const {
+    // Keep the sheet scale stable when the vertical scrollbar appears. The
+    // scroll area centers the canvas in the spare space when it is hidden.
+    return qMax(240, previewScroll_->contentsRect().width() - previewScroll_->verticalScrollBar()->sizeHint().width());
+  }
+
   void syncCanvasWidth() {
-    if (!previewScroll_ || !previewCanvas_) return;
-    const int w = previewScroll_->viewport()->width();
-    if (w > 0) previewCanvas_->setAvailableWidth(w);
+    previewCanvas_->setAvailableWidth(previewContentWidth());
   }
 
   struct RenderSpec {
@@ -2193,7 +2196,7 @@ class ExportDialog final : public QDialog {
   RenderSpec buildRenderSpec(const Options& opts) const {
     RenderSpec spec;
     spec.dpr = qBound<qreal>(1.0, devicePixelRatioF(), 2.0);
-    const int targetLogicalW = qBound(320, previewScroll_->viewport()->width() - 48, 620);
+    const int targetLogicalW = qBound(320, previewContentWidth() - 2 * theme::kSpaceLg, 620);
 
     if (format_ == Format::Pdf) {
       QPageLayout layout(QPageSize(opts.paper == Paper::Letter ? QPageSize::Letter : QPageSize::A4),
@@ -2348,9 +2351,9 @@ class ExportDialog final : public QDialog {
           ui::tr("PDF · %1 · 页边距 %2 mm · %3")
               .arg(paperName, QString::number(opts.marginMillimeters, 'g', 4), pageCountText));
       if (previewTruncated_) {
-        note = ui::tr("仅预览前段内容，导出包含全文");
+        note = ui::tr("预览前段 · 导出全文");
       } else if (totalPages > showPages) {
-        note = ui::tr("仅预览前 %1 页，导出包含全部 %n 页", totalPages).arg(showPages);
+        note = ui::tr("预览前 %1 页 · 共 %2 页").arg(showPages).arg(totalPages);
       }
     } else if (format_ == Format::Png) {
       const qreal pngScale = qBound<qreal>(1.0, opts.pngScale, 3.0);
@@ -2361,37 +2364,32 @@ class ExportDialog final : public QDialog {
         pngTooTall_ = true;
         warning = true;
         previewMetaLabel_->setText(
-            ui::tr("PNG %1 · %2 × %3 px（超出高度上限，无法导出，请降低清晰度或改用 PDF/HTML）")
+            ui::tr("PNG %1 · %2 × %3 px（超出高度上限 %4 px，请降低清晰度或改用 PDF）")
                 .arg(scaleText)
                 .arg(physW)
-                .arg(rawPhysH));
-        if (previewTruncated_) {
-          note = ui::tr("仅预览前段内容，按预览片段估算已超出高度上限");
-        }
+                .arg(rawPhysH)
+                .arg(kMaxPngHeight));
+        if (previewTruncated_) note = ui::tr("仅预览前段");
       } else if (previewTruncated_) {
         pngTooTall_ = false;
-        previewMetaLabel_->setText(
-            ui::tr("PNG %1 · 宽度 %2 px（按预览片段估算约 %3 px）")
-                .arg(scaleText)
-                .arg(physW)
-                .arg(rawPhysH));
-        note = ui::tr("仅预览前段内容，导出包含全文");
+        previewMetaLabel_->setText(ui::tr("PNG %1 · 宽度 %2 px").arg(scaleText).arg(physW));
+        note = ui::tr("仅预览前段");
       } else {
         pngTooTall_ = false;
         previewMetaLabel_->setText(ui::tr("PNG %1 · 约 %2 × %3 px").arg(scaleText).arg(physW).arg(rawPhysH));
-        if (currentPreview_.heightClipped) note = ui::tr("预览仅展示顶部区域，导出包含全文");
+        if (currentPreview_.heightClipped) note = ui::tr("预览顶部 · 导出全文");
       }
     } else {
       pngTooTall_ = false;
       const bool dark = currentPreviewKey_.darkTheme;
-      const QString imgMode = opts.embedImages ? ui::tr("内嵌本地图片") : ui::tr("相对路径图片");
+      const QString imgMode = opts.embedImages ? ui::tr("内嵌图片") : ui::tr("相对路径");
       const QString printMode =
-          dark ? (opts.printLight ? ui::tr("打印切换浅色") : ui::tr("打印保持深色")) : ui::tr("浅色排版");
+          dark ? (opts.printLight ? ui::tr("打印浅色") : ui::tr("打印深色")) : ui::tr("浅色");
       previewMetaLabel_->setText(ui::tr("HTML · %1 · %2").arg(imgMode, printMode));
       if (previewTruncated_) {
-        note = ui::tr("仅预览前段内容，导出包含全文");
+        note = ui::tr("预览前段 · 导出全文");
       } else if (currentPreview_.heightClipped) {
-        note = ui::tr("预览仅展示顶部区域，导出包含全文");
+        note = ui::tr("预览顶部 · 导出全文");
       }
     }
 
@@ -2518,37 +2516,20 @@ class ExportDialog final : public QDialog {
     const QString style =
         QStringLiteral(
             "QDialog { background: %1; color: %2; }"
-            "#exportPreviewPane { background: %11; }"
+            "#exportPreviewPane { background: %3; }"
             "#exportPreviewScroll, #exportSideScroll, #exportSideContent { background: transparent; }"
-            "#exportSidePane { background: %1; border-left: 1px solid %4; }"
-            "#exportSideFooter { background: %1; border-top: 1px solid %4; }"
-            "QLabel { color: %2; }"
-            "#exportDocName, #exportPreviewNote, QLabel[hint=\"true\"] { color: %12; }"
-            "#exportTargetError, #exportPreviewMeta[warning=\"true\"] { color: %13; }"
-            "#exportOptionsCard { background: %3; border: 1px solid %4; border-radius: %5px; }"
-            "QLineEdit { background: %3; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 8px; }"
-            "QLineEdit:focus { outline: 0; }"
-            "QPushButton[formatTab=\"true\"] { background: %6; color: %2; border: 1px solid %4; border-radius: %5px; padding: 0 10px; }"
-            "QPushButton[formatTab=\"true\"]:hover { background: %7; }"
-            "QPushButton[formatTab=\"true\"]:checked { background: %8; color: %9; border-color: %8; }"
-            "QPushButton[secondary=\"true\"] { background: %6; color: %2; border: 0; border-radius: %5px; padding: 0 12px; }"
-            "QPushButton[secondary=\"true\"]:hover { background: %7; }"
-            "QPushButton[primary=\"true\"] { background: %8; color: %9; border: 0; border-radius: %5px; padding: 0 16px; }"
-            "QPushButton[primary=\"true\"]:hover { background: %10; }"
-            "QPushButton[primary=\"true\"]:disabled { background: %6; color: %12; }")
-            .arg(theme::raised().name(),
-                 theme::text().name(),
-                 theme::surface().name(),
-                 theme::rgbaCss(theme::border()),
-                 QString::number(theme::radiusControl()),
-                 theme::rgbaCss(theme::secondaryFill()),
-                 theme::rgbaCss(theme::secondaryFillHover()),
-                 theme::primaryFill().name(),
-                 theme::raised().name(),
-                 theme::primaryFillHover().name(),
-                 theme::bg().name(),
-                 theme::muted().name(),
-                 theme::dangerText().name()) +
+            "#exportSidePane { background: %1; border-left: 1px solid transparent; }"
+            "#exportSideFooter { background: %1; border-top: 1px solid transparent; }"
+            "QLabel { color: %2; background: transparent; }"
+            "#exportPreviewMeta { color: %2; }"
+            "#exportPreviewNote, #exportSectionLabel, QLabel[hint=\"true\"] { color: %5; }"
+            "#exportTargetError, #exportPreviewMeta[warning=\"true\"] { color: %6; }"
+            "#exportOptionsCard { background: %4; border: 1px solid transparent; border-radius: %7px; }"
+            "QPushButton#exportBrowseButton { padding: 0 12px; }")
+            .arg(theme::raised().name(), theme::text().name(), theme::bg().name(), theme::surface().name(),
+                 theme::muted().name(), theme::dangerText().name())
+            .arg(theme::radiusCard()) +
+        theme::dialogControlsCss() +
         theme::verticalScrollBarCss(true);
     setStyleSheet(style);
   }
@@ -2578,9 +2559,8 @@ class ExportDialog final : public QDialog {
 
   QFrame* sidePane_ = nullptr;
   QScrollArea* sideScroll_ = nullptr;
-  QLabel* docNameLabel_ = nullptr;
   QButtonGroup* formatGroup_ = nullptr;
-  QStackedWidget* stack_ = nullptr;
+  QVBoxLayout* optionsLayout_ = nullptr;
   ToggleSwitch* embedImagesToggle_ = nullptr;
   ToggleSwitch* printLightToggle_ = nullptr;
   SelectBox* paperSelect_ = nullptr;

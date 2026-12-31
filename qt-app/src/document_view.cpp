@@ -673,7 +673,7 @@ void paintCalloutIcon(QPainter& painter, const QRectF& rect, int kind) {
   if (!renderer) {
     const QString svg = QStringLiteral(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"%1\" "
-        "stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
+        "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">%2</svg>")
         .arg(colour.name(), QString::fromLatin1(kPaths[kind - 1]));
     renderer = std::make_shared<QSvgRenderer>(svg.toUtf8());
   }

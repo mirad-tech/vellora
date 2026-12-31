@@ -951,7 +951,6 @@ struct Dialog::Ui {
 
   QWidget* sidePane = nullptr;
   QButtonGroup* templateGroup = nullptr;
-  QVector<QPushButton*> templateButtons;
   QLabel* marginTitle = nullptr;
   QLabel* marginValue = nullptr;
   QSlider* marginSlider = nullptr;
@@ -1008,8 +1007,8 @@ void Dialog::buildUi() {
   ui_->noticeBanner = new QLabel(ui_->previewPane);
   ui_->noticeBanner->setObjectName(QStringLiteral("shareCardNotice"));
   ui_->noticeBanner->setWordWrap(true);
-  ui_->noticeBanner->setFont(theme::uiFont(12));
-  ui_->noticeBanner->setContentsMargins(16, 10, 16, 10);
+  ui_->noticeBanner->setFont(theme::fontCaption());
+  ui_->noticeBanner->setContentsMargins(theme::kSpaceLg, theme::kSpaceMd, theme::kSpaceLg, theme::kSpaceMd);
   ui_->noticeBanner->setVisible(false);
   hairline::set(ui_->noticeBanner, theme::HairlineBottom);
   previewLayout->addWidget(ui_->noticeBanner);
@@ -1029,24 +1028,25 @@ void Dialog::buildUi() {
   // Right: controls & primary export actions.
   ui_->sidePane = new QWidget(this);
   ui_->sidePane->setObjectName(QStringLiteral("shareCardSidePane"));
-  ui_->sidePane->setFixedWidth(280);
+  ui_->sidePane->setMinimumWidth(288);
+  ui_->sidePane->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
   hairline::set(ui_->sidePane, theme::HairlineLeft);
   auto* side = new QVBoxLayout(ui_->sidePane);
-  side->setContentsMargins(20, 20, 20, 20);
-  side->setSpacing(16);
+  side->setContentsMargins(theme::kSpaceXl, theme::kSpaceXl, theme::kSpaceXl, theme::kSpaceXl);
+  side->setSpacing(theme::kSpaceLg);
 
   // Section 1: 5 templates
   auto* templateSection = new QVBoxLayout;
-  templateSection->setSpacing(8);
+  templateSection->setSpacing(theme::kSpaceSm);
   auto* templateTitle = new QLabel(ui::tr("模板"), ui_->sidePane);
   templateTitle->setObjectName(QStringLiteral("shareCardSectionTitle"));
-  templateTitle->setFont(theme::uiFont(12, QFont::DemiBold));
+  templateTitle->setFont(theme::fontCaption(QFont::DemiBold));
   templateSection->addWidget(templateTitle);
 
-  auto* grid = new QGridLayout;
-  grid->setContentsMargins(0, 0, 0, 0);
-  grid->setHorizontalSpacing(8);
-  grid->setVerticalSpacing(8);
+  auto* templateGrid = new QGridLayout;
+  templateGrid->setSpacing(theme::kSpaceSm);
+  templateGrid->setColumnStretch(0, 1);
+  templateGrid->setColumnStretch(1, 1);
 
   ui_->templateGroup = new QButtonGroup(this);
   ui_->templateGroup->setExclusive(true);
@@ -1057,19 +1057,19 @@ void Dialog::buildUi() {
     button->setCheckable(true);
     button->setAutoDefault(false);
     button->setCursor(Qt::PointingHandCursor);
-    button->setFixedHeight(36);
-    button->setFont(theme::uiFont(13));
+    button->setFixedHeight(40);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    button->setFont(theme::fontControl());
     button->setIcon(makeTemplateSwatch(tmpl));
     button->setIconSize(QSize(20, 20));
     button->setChecked(tmpl == options_.tmpl);
     ui_->templateGroup->addButton(button, i);
-    ui_->templateButtons.append(button);
     const int row = i / 2;
     const int col = i % 2;
     if (i == static_cast<int>(Template::Count) - 1 && col == 0) {
-      grid->addWidget(button, row, 0, 1, 2);
+      templateGrid->addWidget(button, row, 0, 1, 2);
     } else {
-      grid->addWidget(button, row, col);
+      templateGrid->addWidget(button, row, col);
     }
   }
   connect(ui_->templateGroup, &QButtonGroup::idClicked, this, [this](int id) {
@@ -1077,20 +1077,20 @@ void Dialog::buildUi() {
     options_.tmpl = static_cast<Template>(id);
     schedulePreviewUpdate(true);
   });
-  templateSection->addLayout(grid);
+  templateSection->addLayout(templateGrid);
   side->addLayout(templateSection);
 
   // Section 2: Adjustable margin
   auto* marginSection = new QVBoxLayout;
-  marginSection->setSpacing(6);
+  marginSection->setSpacing(theme::kSpaceSm);
   auto* marginHeader = new QHBoxLayout;
   marginHeader->setContentsMargins(0, 0, 0, 0);
   ui_->marginTitle = new QLabel(ui::tr("边距"), ui_->sidePane);
   ui_->marginTitle->setObjectName(QStringLiteral("shareCardSectionTitle"));
-  ui_->marginTitle->setFont(theme::uiFont(12, QFont::DemiBold));
+  ui_->marginTitle->setFont(theme::fontCaption(QFont::DemiBold));
   ui_->marginValue = new QLabel(QStringLiteral("%1 px").arg(options_.margin), ui_->sidePane);
   ui_->marginValue->setObjectName(QStringLiteral("shareCardMeta"));
-  ui_->marginValue->setFont(theme::uiFont(12));
+  ui_->marginValue->setFont(theme::fontCaption());
   marginHeader->addWidget(ui_->marginTitle);
   marginHeader->addStretch(1);
   marginHeader->addWidget(ui_->marginValue);
@@ -1113,13 +1113,13 @@ void Dialog::buildUi() {
 
   // Section 3: Optional signature
   auto* sigSection = new QVBoxLayout;
-  sigSection->setSpacing(8);
+  sigSection->setSpacing(theme::kSpaceSm);
   auto* sigRow = new QHBoxLayout;
   sigRow->setContentsMargins(0, 0, 0, 0);
-  sigRow->setSpacing(10);
+  sigRow->setSpacing(theme::kSpaceSm);
   auto* sigLabel = new QLabel(ui::tr("显示署名"), ui_->sidePane);
   sigLabel->setObjectName(QStringLiteral("shareCardSignatureLabel"));
-  sigLabel->setFont(theme::uiFont(13));
+  sigLabel->setFont(theme::fontControl());
   ui_->signatureToggle = new CardToggleSwitch(ui_->sidePane);
   ui_->signatureToggle->setObjectName(QStringLiteral("shareCardSignatureCheck"));
   ui_->signatureToggle->setAccessibleName(ui::tr("显示署名"));
@@ -1130,10 +1130,10 @@ void Dialog::buildUi() {
 
   ui_->signatureEdit = new QLineEdit(ui_->sidePane);
   ui_->signatureEdit->setObjectName(QStringLiteral("shareCardSignatureEdit"));
-  ui_->signatureEdit->setFont(theme::uiFont(13));
+  ui_->signatureEdit->setFont(theme::fontControl());
   ui_->signatureEdit->setFixedHeight(theme::controlHeight());
   ui_->signatureEdit->setMaxLength(Limits::kMaxSignatureChars);
-  ui_->signatureEdit->setPlaceholderText(ui::tr("署名或来源（可选）"));
+  ui_->signatureEdit->setPlaceholderText(ui::tr("署名或来源"));
   ui_->signatureEdit->setEnabled(options_.showSignature);
   sigSection->addWidget(ui_->signatureEdit);
 
@@ -1164,18 +1164,20 @@ void Dialog::buildUi() {
 
   ui_->copyButton = new QPushButton(ui::tr("复制图片"), ui_->sidePane);
   ui_->copyButton->setObjectName(QStringLiteral("shareCardCopyButton"));
+  ui_->copyButton->setProperty("secondary", true);
   ui_->copyButton->setAutoDefault(false);
   ui_->copyButton->setCursor(Qt::PointingHandCursor);
   ui_->copyButton->setFixedHeight(theme::controlHeight());
-  ui_->copyButton->setFont(theme::uiFont(13));
+  ui_->copyButton->setFont(theme::fontControl(QFont::Medium));
   connect(ui_->copyButton, &QPushButton::clicked, this, [this] { copyHighResImage(); });
 
   ui_->saveButton = new QPushButton(ui::tr("保存 PNG…"), ui_->sidePane);
   ui_->saveButton->setObjectName(QStringLiteral("shareCardSaveButton"));
+  ui_->saveButton->setProperty("primary", true);
   ui_->saveButton->setDefault(true);
   ui_->saveButton->setCursor(Qt::PointingHandCursor);
   ui_->saveButton->setFixedHeight(theme::controlHeight());
-  ui_->saveButton->setFont(theme::uiFont(13, QFont::DemiBold));
+  ui_->saveButton->setFont(theme::fontControl(QFont::Medium));
   connect(ui_->saveButton, &QPushButton::clicked, this, [this] { chooseAndSavePng(); });
 
   actions->addWidget(ui_->copyButton, 1);
@@ -1198,8 +1200,6 @@ void Dialog::buildUi() {
 
 void Dialog::applyTheme() {
   setPalette(theme::appPalette(palette()));
-  const QColor noticeBg = theme::pick(QColor(QStringLiteral("#faf3df")), QColor(QStringLiteral("#2d2719")));
-  const QColor noticeFg = theme::pick(QColor(QStringLiteral("#7a5612")), QColor(QStringLiteral("#e5c47a")));
   const QString statusColor = ui_->statusIsError ? theme::dangerText().name() : theme::muted().name();
   const QString radius = QString::number(theme::radiusControl());
 
@@ -1217,38 +1217,24 @@ void Dialog::applyTheme() {
           "QSlider#shareCardMarginSlider::groove:horizontal {"
           "  height: 4px; background: %6; border-radius: 2px; }"
           "QSlider#shareCardMarginSlider::handle:horizontal {"
-          "  width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %2; }")
+          "  width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: %2; }")
           .arg(theme::bg().name(), theme::text().name(), theme::raised().name(), theme::muted().name(),
-               theme::faint().name(), theme::rgbaCss(theme::borderStrong()), noticeBg.name(),
-               noticeFg.name(), statusColor);
+               theme::faint().name(), theme::rgbaCss(theme::borderStrong()), theme::warningBg().name(),
+               theme::warningText().name(), statusColor);
 
-  const QString controlsCss =
+  const QString templateCss =
       QStringLiteral(
-          "QLineEdit#shareCardSignatureEdit {"
-          "  background: %1; color: %2; border: 1px solid %4; border-radius: %9px; padding: 0 10px; }"
-          "QLineEdit#shareCardSignatureEdit:focus { outline: 0; }"
-          "QLineEdit#shareCardSignatureEdit:disabled { color: %5; background: %3; }"
           "QPushButton#shareCardTemplateButton {"
-          "  background: %6; color: %2; border: 1px solid transparent; border-radius: %9px;"
-          "  padding: 0 10px; text-align: left; }"
-          "QPushButton#shareCardTemplateButton:hover { background: %7; }"
+          "  background: %1; color: %2; border: 1px solid transparent; border-radius: %5px;"
+          "  padding: 0 12px; text-align: left; font-weight: 400; }"
+          "QPushButton#shareCardTemplateButton:hover { background: %3; }"
           "QPushButton#shareCardTemplateButton:checked {"
-          "  background: %1; border: 1px solid %2; font-weight: 600; }"
-          "QPushButton#shareCardCopyButton {"
-          "  background: %6; color: %2; border: 0; border-radius: %9px; padding: 0 12px; }"
-          "QPushButton#shareCardCopyButton:hover { background: %7; }"
-          "QPushButton#shareCardSaveButton {"
-          "  background: %8; color: %3; border: 0; border-radius: %9px; padding: 0 12px; }")
-          .arg(theme::bg().name(), theme::text().name(), theme::raised().name(),
-               theme::rgbaCss(theme::borderStrong()), theme::disabled().name(),
-               theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover()),
-               theme::primaryFill().name(), radius);
+          "  background: %4; border: 1px solid %2; font-weight: 600; }"
+          "QPushButton#shareCardCopyButton, QPushButton#shareCardSaveButton { padding: 0 12px; }")
+          .arg(theme::rgbaCss(theme::secondaryFill()), theme::text().name(),
+               theme::rgbaCss(theme::secondaryFillHover()), theme::bg().name(), radius);
 
-  const QString saveHoverCss =
-      QStringLiteral("QPushButton#shareCardSaveButton:hover { background: %1; }")
-          .arg(theme::primaryFillHover().name());
-
-  setStyleSheet(baseCss + controlsCss + saveHoverCss +
+  setStyleSheet(baseCss + theme::dialogControlsCss() + templateCss +
                 theme::verticalScrollBarCss(true) + theme::horizontalScrollBarCss());
 
   if (ui_->scrollArea && ui_->scrollArea->viewport()) {
@@ -1343,9 +1329,9 @@ void Dialog::refreshPreview() {
 void Dialog::updateNotice() {
   QString message;
   if (previewResult_.textTruncated || previewResult_.heightClamped) {
-    message = ui::tr("选区内容较长，已自动截取前部分以保证卡片清晰与性能。");
+    message = ui::tr("内容较长，已截取前段以保证清晰度");
   } else if (previewResult_.longText) {
-    message = ui::tr("选区内容较长，生成的卡片会偏高，建议精简选区以获得更佳阅读效果。");
+    message = ui::tr("内容较长，卡片会偏高，建议精简选区");
   }
   ui_->noticeBanner->setText(message);
   ui_->noticeBanner->setVisible(!message.isEmpty());
@@ -1364,8 +1350,7 @@ void Dialog::updateStatus(const QString& transientMessage, bool isError) {
   }
   if (previewResult_.isOk()) {
     const QSize exportSize = computeOutputPixelSize(previewResult_.logicalSize, Quality::HighRes);
-    ui_->statusLabel->setText(
-        ui::tr("输出尺寸：%1 × %2 px").arg(exportSize.width()).arg(exportSize.height()));
+    ui_->statusLabel->setText(QStringLiteral("%1 × %2 px").arg(exportSize.width()).arg(exportSize.height()));
   } else {
     ui_->statusLabel->clear();
   }

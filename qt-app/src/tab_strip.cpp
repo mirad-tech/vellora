@@ -16,14 +16,14 @@
 #include "ui_text.h"
 
 namespace {
-constexpr int kHeight = 38;
-constexpr int kTabHeight = 28;
-constexpr int kLeft = 8;
-constexpr int kGap = 2;
+constexpr int kHeight = 40;
+constexpr int kTabHeight = 32;
+constexpr int kLeft = theme::kSpaceSm;
+constexpr int kGap = theme::kSpaceXs;
 constexpr int kMinWidth = 96;
 constexpr int kMaxWidth = 200;
 constexpr int kListWidth = 32;
-constexpr int kEnd = 22;  // the dot or the close button
+constexpr int kEnd = 24;  // the dot or the close button
 const char* const kPinSvg =
     "<path d='M12 3.5l4.5 4.5-2 1-2.5 2.5.5 3-1.5 1.5-3-3-3.5 3.5M8 9.5l-2-2 1.5-1.5 3 .5L13 4'/>";
 }  // namespace
@@ -35,7 +35,7 @@ TabStrip::TabStrip(QWidget* parent) : QWidget(parent) {
   setMouseTracking(true);
   setFixedHeight(kHeight);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  listButton_ = makeIconButton(this, ui::tr("全部标签"), 26, 14);
+  listButton_ = makeIconButton(this, ui::tr("全部标签"), theme::compactControlHeight(), theme::iconSize());
   listButton_->setObjectName(QStringLiteral("tabListButton"));
   connect(listButton_, &QToolButton::clicked, this, [this] {
     emit listRequested(listButton_->mapToGlobal(QPoint(listButton_->width(), listButton_->height())));
@@ -47,8 +47,8 @@ TabStrip::TabStrip(QWidget* parent) : QWidget(parent) {
 
 void TabStrip::applyTheme() {
   setStyleSheet(QStringLiteral("#tabStrip { background: %1; border: 0; }").arg(theme::bg().name()) +
-                chromeGhostButtonStyle(QStringLiteral("QToolButton#tabListButton"), 6));
-  listButton_->setIcon(chromeStrokeIcon(QStringLiteral("<path d='M5.5 8l4.5 4.5L14.5 8'/>"), theme::muted()));
+                chromeGhostButtonStyle(QStringLiteral("QToolButton#tabListButton"), theme::radiusRow()));
+  listButton_->setIcon(chromeStrokeIcon(QString::fromLatin1(chrome_icons::kChevronDown), theme::muted()));
   update();
 }
 
@@ -236,14 +236,15 @@ int TabStrip::stripWidth() const { return qMax(0, width() - kListWidth - kLeft);
 
 int TabStrip::tabWidth(int index) const {
   const Item& item = items_.at(index);
-  QFont font = theme::uiFont(13);
+  // Measure with the active weight so switching tabs does not shift widths.
+  QFont font = theme::fontControl(QFont::Medium);
   const QFontMetrics metrics(font);
-  QFont small = theme::uiFont(12);
+  QFont small = theme::fontCaption();
   const QFontMetrics smallMetrics(small);
   int text = metrics.horizontalAdvance(item.title);
-  if (!item.hint.isEmpty()) text += 6 + smallMetrics.horizontalAdvance(item.hint);
-  const int pin = item.pinned ? 18 : 0;
-  const int width = 10 + pin + text + 4 + kEnd + 4;
+  if (!item.hint.isEmpty()) text += theme::kSpaceSm + smallMetrics.horizontalAdvance(item.hint);
+  const int pin = item.pinned ? 20 : 0;
+  const int width = theme::kSpaceMd + pin + text + theme::kSpaceXs + kEnd + theme::kSpaceXs;
   if (item.pinned) return qMin(width, 160);
   return qBound(kMinWidth, width, kMaxWidth);
 }
@@ -258,7 +259,8 @@ void TabStrip::layoutTabs() {
   }
   const int total = x - kLeft;
   offset_ = qBound(0, offset_, qMax(0, total - stripWidth()));
-  listButton_->move(width() - kListWidth + 2, (kHeight - listButton_->height()) / 2);
+  listButton_->move(width() - kListWidth + (kListWidth - listButton_->width()) / 2,
+                    (kHeight - listButton_->height()) / 2);
 }
 
 void TabStrip::keepCurrentVisible() {
@@ -334,21 +336,20 @@ void TabStrip::paintEvent(QPaintEvent*) {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing);
   painter.fillRect(rect(), theme::bg());
-  // The hairline under the strip, as under the top bar.
-  painter.fillRect(QRect(0, height() - 1, width(), 1), theme::border());
+  // The hairline under the strip, matching the top bar on every DPI.
+  theme::paintHairline(painter, QRectF(rect()), theme::HairlineBottom, 0);
   painter.setClipRect(QRect(0, 0, width() - kListWidth, height()));
-  const QIcon close = chromeStrokeIcon(QStringLiteral("<path d='M6 6l8 8M14 6l-8 8'/>"), theme::muted());
+  const QIcon close = chromeStrokeIcon(QString::fromLatin1(chrome_icons::kClose), theme::muted());
   const QIcon pin = chromeStrokeIcon(QString::fromLatin1(kPinSvg), theme::muted());
   const double now = motion::now();
   // Where each tab is this frame: on its springs, the dragged one under the hand.
   auto shown = [&](int i) { return shownTabRectAt(i, now); };
   auto paintRaisedCard = [&](const QRect& r) {
     QPainterPath path;
-    path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    const QRectF card = theme::snapToDevice(painter, QRectF(r), true);
+    path.addRoundedRect(card, theme::radiusControl(), theme::radiusControl());
     painter.fillPath(path, theme::raised());
-    painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(theme::border(), 1));
-    painter.drawPath(path);
+    theme::paintHairline(painter, card, theme::HairlineAll, theme::radiusControl());
   };
   // The current tab's raised fill, sliding over from the tab it was on.
   if (current_ >= 0 && current_ < items_.size() && !(dragging_ && current_ == pressed_)) {
@@ -404,37 +405,37 @@ void TabStrip::paintEvent(QPaintEvent*) {
         paintRaisedCard(r);
       } else {
         QPainterPath path;
-        path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        const QRectF card = theme::snapToDevice(painter, QRectF(r), true);
+        path.addRoundedRect(card, theme::radiusControl(), theme::radiusControl());
         painter.fillPath(path, theme::bg());
         painter.fillPath(path, theme::hover());
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(theme::border(), 1));
-        painter.drawPath(path);
+        theme::paintHairline(painter, card, theme::HairlineAll, theme::radiusControl());
       }
     } else if (hover && !on) {
       QPainterPath path;
-      path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+      path.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), theme::radiusControl(), theme::radiusControl());
       painter.fillPath(path, theme::hover());
     }
-    int x = r.left() + 10;
+    int x = r.left() + theme::kSpaceMd;
     if (item.pinned) {
-      pin.paint(&painter, QRect(x - 2, r.top() + 7, 14, 14));
-      x += 18;
+      pin.paint(&painter, QRect(x - theme::kSpaceXs, r.top() + (r.height() - theme::iconSize()) / 2,
+                                theme::iconSize(), theme::iconSize()));
+      x += 20;
     }
-    const int textRight = r.right() - kEnd - 6;
-    QFont font = theme::uiFont(13);
+    const int textRight = r.right() - kEnd - theme::kSpaceXs;
+    QFont font = theme::fontControl(on ? QFont::Medium : QFont::Normal);
     painter.setFont(font);
     painter.setPen(on || hover ? theme::text() : theme::muted());
     const QFontMetrics metrics(font);
     QString title = item.title;
     int available = textRight - x;
-    QFont small = theme::uiFont(12);
+    QFont small = theme::fontCaption();
     const QFontMetrics smallMetrics(small);
-    const int hintWidth = item.hint.isEmpty() ? 0 : smallMetrics.horizontalAdvance(item.hint) + 6;
+    const int hintWidth = item.hint.isEmpty() ? 0 : smallMetrics.horizontalAdvance(item.hint) + theme::kSpaceSm;
     const QString shown = metrics.elidedText(title, Qt::ElideMiddle, qMax(16, available - qMin(hintWidth, available / 2)));
     painter.drawText(QRect(x, r.top(), available, r.height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
     if (hintWidth > 0) {
-      const int hx = x + metrics.horizontalAdvance(shown) + 6;
+      const int hx = x + metrics.horizontalAdvance(shown) + theme::kSpaceSm;
       painter.setFont(small);
       painter.setPen(theme::faint());
       painter.drawText(QRect(hx, r.top(), qMax(0, textRight - hx), r.height()), Qt::AlignVCenter | Qt::AlignLeft,
@@ -445,7 +446,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
     if (showClose) {
       if (hover && hoverClose_) {
         QPainterPath path;
-        path.addRoundedRect(QRectF(end), 4, 4);
+        path.addRoundedRect(QRectF(end), theme::radiusBadge(), theme::radiusBadge());
         painter.fillPath(path, theme::pressed());
       }
       close.paint(&painter, end.adjusted(2, 2, -2, -2));

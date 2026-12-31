@@ -1658,8 +1658,8 @@ class FileTreeRegressions : public QObject {
     QCOMPARE(caret->width(), indent);
     // The folder icon where a first-level row's icon is (indentation + 4).
     QCOMPARE(x(icon) + icon->width() - 16, x(caret) + indent + 4);
-    // The name where a first-level row's name is (indentation + 26).
-    QCOMPARE(x(title) + title->contentsMargins().left(), x(caret) + indent + 26);
+    // The name where a first-level row's name is (indentation + 28).
+    QCOMPARE(x(title) + title->contentsMargins().left(), x(caret) + indent + 28);
   }
 
   // Folding a folder in the floating sidebar (narrow window) by its name keeps

@@ -40,6 +40,36 @@ class AppStyle final : public QProxyStyle {
   void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,
                      const QWidget* widget = nullptr) const override {
     if (element == PE_FrameFocusRect) return;
+    if ((element == PE_IndicatorCheckBox || element == PE_IndicatorItemViewItemCheck) && option && painter) {
+      // List items and standalone boxes share the same outer edge in all three states.
+      painter->save();
+      painter->setRenderHint(QPainter::Antialiasing);
+      const QRectF box(option->rect);
+      const qreal scale = qMin(box.width(), box.height()) / 14.0;
+      const bool enabled = option->state & State_Enabled;
+      if (!(option->state & (State_On | State_NoChange))) {
+        const QColor border = (option->state & State_MouseOver) ? theme::muted() : theme::faint();
+        painter->setPen(QPen(enabled ? border : theme::disabled(), 1.0));
+        painter->setBrush(enabled ? theme::raised() : theme::surface());
+        painter->drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 2.5 * scale, 2.5 * scale);
+        painter->restore();
+        return;
+      }
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(enabled ? theme::text() : theme::disabled());
+      painter->drawRoundedRect(box, 3.0 * scale, 3.0 * scale);
+      painter->translate(box.center());
+      painter->scale(scale, scale);
+      painter->setPen(QPen(theme::raised(), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      if (option->state & State_NoChange) {
+        painter->drawLine(QPointF(-3.5, 0.0), QPointF(3.5, 0.0));
+      } else {
+        const QPointF tick[] = {{-3.5, 0}, {-1, 2.5}, {3.5, -2.5}};
+        painter->drawPolyline(tick, 3);
+      }
+      painter->restore();
+      return;
+    }
     if (element == PE_PanelTipLabel && option && painter) {
       // A tooltip: the menu card, theme::menuRadius() round with a hairline,
       // no shadow. A window that cannot be see-through is filled whole and

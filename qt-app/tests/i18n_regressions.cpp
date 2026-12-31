@@ -5,8 +5,13 @@
 #include "bridge.h"
 #include "chrome.h"
 #include "document_view.h"
+#include "export.h"
 #include "file_tree_panel.h"
+#include "image_transfer.h"
 #include "main_window.h"
+#include "revisions.h"
+#include "settings_page.h"
+#include "share_card.h"
 #include "theme.h"
 #include "ui_language.h"
 #include "ui_text.h"
@@ -130,6 +135,47 @@ class I18nRegressions : public QObject {
   void prepare(Language language) {
     QVERIFY(ui_language::apply(*qApp, language));
     shotPrefix_ = ui_language::tag(language);
+  }
+
+  // exec() runs a nested loop. A missing active window or a failed assertion
+  // inside inspect must never leave that loop waiting for a human.
+  template <typename Open, typename Inspect>
+  static void inspectModal(const QString& name, Open open, Inspect inspect) {
+    QTimer poll;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    bool found = false;
+    connect(&poll, &QTimer::timeout, &poll, [&] {
+      for (auto* window : QApplication::topLevelWidgets()) {
+        auto* dialog = qobject_cast<QDialog*>(window);
+        if (!dialog || !dialog->isVisible() || !dialog->isModal()) continue;
+        if (dialog->objectName() != name) {
+          if (elapsed.elapsed() < 5000) continue;
+          dialog->reject();
+          return;
+        }
+        poll.stop();
+        found = true;
+        inspect(dialog);
+        dialog->reject();
+        return;
+      }
+    });
+    poll.start(10);
+    open();
+    QVERIFY2(found, qPrintable(QStringLiteral("Expected modal dialog: ") + name));
+  }
+
+  static void checkSelectedSegment(QPushButton* button) {
+    button->setAttribute(Qt::WA_UnderMouse, true);
+    for (bool down : {false, true}) {
+      button->setDown(down);
+      const auto image = button->grab(button->rect().adjusted(8, 2, -8, -2)).toImage();
+      QVERIFY(test_helpers::countNearColor(image, theme::text(), 8) > image.width() * image.height() / 2);
+      QVERIFY(test_helpers::countNearColor(image, theme::raised(), 60) > 4);
+    }
+    button->setDown(false);
+    button->setAttribute(Qt::WA_UnderMouse, false);
   }
 
   // Opens the fixture document at `size`, with the sidebar shown when asked.
@@ -509,6 +555,244 @@ class I18nRegressions : public QObject {
     }
   }
 
+  void exportOptionsFit_data() {
+    QTest::addColumn<int>("language");
+    QTest::addColumn<bool>("dark");
+    for (auto lang : {Language::Chinese, Language::English})
+      for (bool dark : {false, true})
+        QTest::newRow(qPrintable(ui_language::tag(lang) + (dark ? "-dark" : "-light"))) << int(lang) << dark;
+  }
+  void exportOptionsFit() {
+    QFETCH(int, language);
+    QFETCH(bool, dark);
+    prepare(Language(language));
+    theme::ThemeScope scope(dark);
+    const auto palette = qApp->palette();
+    const auto resetPalette = qScopeGuard([palette] { qApp->setPalette(palette); });
+    qApp->setPalette(theme::appPalette(palette));
+    shotPrefix_ += dark ? "-dark" : "-light";
+    const QString name = QStringLiteral("QuarterlyReviewNotesForInternalReleaseAndCustomerSupport.md");
+    inspectModal("exportDialog", [&] {
+      exporting::chooseOptions(nullptr, files_.filePath(name), "# Preview\n\nText", {});
+    }, [&](QDialog* dialog) {
+      dialog->resize(780, 520);
+      QCoreApplication::processEvents();
+      auto* title = dynamic_cast<ElidedLabel*>(dialog->findChild<QLabel*>("exportDocName"));
+      auto* card = dialog->findChild<QFrame*>("exportOptionsCard");
+      auto* pdf = dialog->findChild<QPushButton*>("exportFormatPdf");
+      auto* png = dialog->findChild<QPushButton*>("exportFormatPng");
+      auto* confirm = dialog->findChild<QPushButton*>("exportConfirmButton");
+      QVERIFY(title && card && pdf && png && confirm);
+      QCOMPARE(title->toolTip(), name);
+      QTRY_VERIFY(title->displayedText().endsWith(".md"));
+      QVERIFY(title->displayedText().contains(QChar(0x2026)));
+      shot(dialog, "html");
+      auto* embed = card->findChild<ToggleSwitch*>("exportEmbedImagesCheck");
+      auto* defaults = dialog->findChild<ToggleSwitch*>("exportSaveDefaultsCheck");
+      QVERIFY(embed && embed->isChecked() && defaults && defaults->isVisible());
+      confirm->setFocus();
+      QTest::keyPress(confirm, Qt::Key_Space);
+      const bool down = confirm->isDown();
+      shot(dialog, "pressed");
+      const auto pressed = confirm->grab().toImage();
+      // Cancel activation before releasing Space so the dialog stays open.
+      confirm->setDown(false);
+      QTest::keyRelease(confirm, Qt::Key_Space);
+      QVERIFY(down && dialog->isVisible());
+      QVERIFY(test_helpers::countNearColor(pressed, theme::muted()) > pressed.width() * pressed.height() / 2);
+      auto* meta = dialog->findChild<QLabel*>("exportPreviewMeta");
+      QVERIFY(meta);
+      pdf->click();
+      QTRY_VERIFY(meta->text().startsWith("PDF"));
+      shot(dialog, "pdf");
+      checkSelectedSegment(pdf);
+      const int pdfHeight = card->height();
+      auto* margin = card->findChild<SelectBox*>("exportMarginCombo");
+      auto* paper = card->findChild<SelectBox*>("exportPaperCombo");
+      QVERIFY(margin && paper && margin->isVisible() && paper->isVisible());
+      QCOMPARE(margin->geometry().left(), paper->geometry().left());
+      QCOMPARE(margin->visibleRegion().boundingRect(), margin->rect());
+      const auto arrow = margin->grab(QRect(margin->width() - 24, 8, 16, 16)).toImage();
+      QVERIFY(test_helpers::countNearColor(arrow, theme::faint(), 60) >= 4);
+      png->click();
+      QTRY_VERIFY(meta->text().startsWith("PNG"));
+      shot(dialog, "png");
+      QVERIFY(card->height() <= pdfHeight - margin->height());
+    });
+  }
+
+  void pdfPreviewSettlesAtScrollThreshold() {
+    prepare(Language::English);
+    inspectModal("exportDialog", [&] {
+      exporting::chooseOptions(nullptr, guide_, "# Preview", {});
+    }, [&](QDialog* dialog) {
+      auto* pdf = dialog->findChild<QPushButton*>("exportFormatPdf");
+      auto* meta = dialog->findChild<QLabel*>("exportPreviewMeta");
+      auto* scroll = dialog->findChild<QScrollArea*>("exportPreviewScroll");
+      QVERIFY(pdf && meta && scroll && scroll->widget());
+      // Render wide, then shrink until the sheet scales with the viewport.
+      dialog->resize(1000, 900);
+      pdf->click();
+      QTRY_VERIFY(meta->text().startsWith("PDF"));
+      dialog->resize(780, 900);
+      QTRY_VERIFY(!scroll->verticalScrollBar()->isVisible() && scroll->verticalScrollBar()->maximum() == 0);
+      QCoreApplication::processEvents();
+      const int fit = dialog->height() - scroll->viewport()->height() + scroll->widget()->height();
+      // A scrollbar narrows the sheet enough to recover these four pixels.
+      // Repeatedly adding and removing it must not drive another resize.
+      dialog->resize(780, fit - 4);
+      QCoreApplication::processEvents();
+      QSignalSpy changes(scroll->verticalScrollBar(), &QScrollBar::rangeChanged);
+      for (int i = 0; i < 10; ++i) QCoreApplication::processEvents();
+      QVERIFY2(changes.size() <= 2, qPrintable(QString::number(changes.size())));
+      QCOMPARE(scroll->verticalScrollBar()->maximum(), 4);
+      QVERIFY(scroll->widget()->width() <= scroll->viewport()->width());
+    });
+  }
+
+  void oversizedPngPreviewWarnsBeforeExport_data() {
+    QTest::addColumn<bool>("truncated");
+    QTest::newRow("complete") << false;
+    QTest::newRow("truncated") << true;
+  }
+  void oversizedPngPreviewWarnsBeforeExport() {
+    QFETCH(bool, truncated);
+    prepare(Language::English);
+    exporting::Options opts;
+    opts.pngScale = 3;
+    inspectModal("exportDialog", [&] {
+      const QString text = QStringLiteral("Paragraph\n\n").repeated(truncated ? 2400 : 600);
+      exporting::chooseOptions(nullptr, guide_, text, opts, exporting::Format::Png);
+    }, [&](QDialog* dialog) {
+      dialog->resize(780, 520);
+      auto* meta = dialog->findChild<QLabel*>("exportPreviewMeta");
+      auto* note = dialog->findChild<QLabel*>("exportPreviewNote");
+      QVERIFY(meta && note);
+      QTRY_VERIFY(meta->text().contains("32768") && meta->text().contains("PDF"));
+      if (truncated) {
+        QVERIFY(note->isVisible());
+        QCOMPARE(note->text(), QStringLiteral("Partial preview"));
+      }
+      shot(dialog, truncated ? "png-limit-partial" : "png-limit");
+    });
+  }
+
+  void narrowEnglishHistoryKeepsDatesVisible() {
+    prepare(Language::English);
+    QTemporaryDir store;
+    QVERIFY(store.isValid());
+    revisions::setRootOverrideForTesting(store.path());
+    const auto restore = qScopeGuard([] { revisions::setRootOverrideForTesting({}); });
+    QVERIFY(revisions::record(guide_, "Earlier text"));
+    inspectModal("revisionHistoryDialog", [&] {
+      revisions::browse(nullptr, guide_, "Current text");
+    }, [&](QDialog* dialog) {
+      dialog->resize(680, 440);
+      auto* list = dialog->findChild<QListWidget*>("revisionList");
+      auto* preview = dialog->findChild<QPushButton*>("revisionPreviewTab");
+      QVERIFY(list && preview);
+      QTRY_VERIFY(list->count() > 1 && list->currentRow() > 0);
+      QCoreApplication::processEvents();
+      shot(dialog, "history");
+      const int width = list->viewport()->width();
+      const QString stamp = list->item(1)->text().section('\n', 0, 0);
+      QVERIFY(width >= list->fontMetrics().horizontalAdvance(stamp) + 32);
+      preview->click();
+      QCoreApplication::processEvents();
+      QCOMPARE(list->viewport()->width(), width);
+      shot(dialog, "preview");
+      checkSelectedSegment(preview);
+    });
+  }
+
+  void imageSelectionStates_data() {
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+  }
+  void imageSelectionStates() {
+    QFETCH(bool, dark);
+    prepare(Language::English);
+    theme::ThemeScope scope(dark);
+    const auto palette = qApp->palette();
+    const auto resetPalette = qScopeGuard([palette] { qApp->setPalette(palette); });
+    qApp->setPalette(theme::appPalette(palette));
+    shotPrefix_ += dark ? "-dark" : "-light";
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    auto encodedPng = [](QColor fill) {
+      QImage image(12, 12, QImage::Format_RGB32);
+      image.fill(fill);
+      QByteArray bytes;
+      QBuffer buffer(&bytes);
+      buffer.open(QIODevice::WriteOnly);
+      image.save(&buffer, "PNG");
+      return QString::fromLatin1(bytes.toBase64());
+    };
+    const auto path = dir.filePath("notes.md");
+    const QString text = QStringLiteral("![red](data:image/png;base64,%1)\n\n![blue](data:image/png;base64,%2)\n")
+                             .arg(encodedPng(Qt::red), encodedPng(Qt::blue));
+    write(path, text.toUtf8());
+    inspectModal("imageTransferDialog", [&] {
+      image_transfer::run(nullptr, path, text);
+    }, [&](QDialog* dialog) {
+      auto* clear = dialog->findChild<QPushButton*>("clearSelectButton");
+      auto* cancel = dialog->findChild<QPushButton*>("secondaryButton");
+      auto* all = dialog->findChild<QCheckBox*>();
+      auto* list = dialog->findChild<QListWidget*>("imageTransferList");
+      QVERIFY(clear && cancel && all && list && list->count() == 2);
+      QCOMPARE(clear->font().pixelSize(), 12);
+      QCOMPARE(cancel->font().pixelSize(), 13);
+      QCOMPARE(all->checkState(), Qt::Checked);
+      const auto tick = all->grab(QRect(0, 0, 14, all->height())).toImage();
+      QVERIFY(test_helpers::countNearColor(tick, theme::text()) > 60);
+      for (auto state : {QStyle::State_Off, QStyle::State_On, QStyle::State_NoChange}) {
+        QStyleOptionButton option;
+        option.initFrom(all);
+        option.state |= state;
+        const auto box = all->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, all);
+        QCOMPARE(box.size(), QSize(14, 14));
+      }
+      list->item(0)->setCheckState(Qt::Unchecked);
+      QCOMPARE(all->checkState(), Qt::PartiallyChecked);
+      shot(dialog, "image-partial");
+      clear->click();
+      QCOMPARE(all->checkState(), Qt::Unchecked);
+      QVERIFY(!clear->isEnabled());
+      QCOMPARE(clear->palette().color(QPalette::Disabled, QPalette::ButtonText), theme::disabled());
+      all->setAttribute(Qt::WA_UnderMouse, false);
+      const auto indicator = all->grab(QRect(0, 0, 16, all->height())).toImage();
+      QVERIFY(test_helpers::countNearColor(indicator, theme::faint(), 30) > 4);
+      all->setAttribute(Qt::WA_UnderMouse, true);
+      const auto hovered = all->grab(QRect(0, 0, 16, all->height())).toImage();
+      QVERIFY(test_helpers::countNearColor(hovered, theme::muted(), 30) > 4);
+      all->setAttribute(Qt::WA_UnderMouse, false);
+      // The item check mark is painted separately from the Select All box.
+      QRect row = list->visualItemRect(list->item(0));
+      row.setWidth(28);
+      const auto box = list->viewport()->grab(row).toImage();
+      QVERIFY(test_helpers::countNearColor(box, theme::faint(), 30) +
+              test_helpers::countNearColor(box, theme::muted(), 30) > 4);
+      shot(dialog, "image-empty");
+    });
+  }
+
+  void shareTemplateNamesFit() {
+    prepare(Language::English);
+    share_card::Dialog dialog("A short note");
+    dialog.resize(680, 460);
+    dialog.show();
+    QCoreApplication::processEvents();
+    shot(&dialog, "share");
+    const auto buttons = dialog.findChildren<QPushButton*>("shareCardTemplateButton");
+    QVERIFY(!buttons.isEmpty());
+    for (auto* button : buttons) {
+      button->click();
+      QCoreApplication::processEvents();
+      QVERIFY2(button->width() >= button->sizeHint().width(), qPrintable(button->text()));
+    }
+  }
+
   void emptyStatesFit_data() {
     QTest::addColumn<int>("language");
     QTest::newRow("zh") << int(Language::Chinese);
@@ -525,6 +809,9 @@ class I18nRegressions : public QObject {
     QTest::qWait(350);
     side(w)->setCurrentTab(SidePanel::Files);
     QTest::qWait(100);
+    auto* hint = side(w)->findChild<QLabel*>("fileTreeEmptyHint");
+    QVERIFY(hint && hint->isVisible());
+    QCOMPARE(hint->text(), ui::tr("或将文件夹拖到这里"));
     const QStringList problems = clipped(&w);
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
     shot(&w, QStringLiteral("empty"));

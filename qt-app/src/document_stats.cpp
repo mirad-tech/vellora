@@ -284,13 +284,13 @@ QString formatReadingTime(double minutes, qint64 cjkChars, qint64 englishWords) 
 namespace {
 constexpr int kCardWidth = 296;
 constexpr int kCardMaxHeight = 520;
-constexpr int kCardPadX = 16;
-constexpr int kCardPadY = 14;
+constexpr int kCardPadX = theme::kSpaceLg;
+constexpr int kCardPadY = theme::kSpaceLg;
 constexpr int kCardBorder = 1;
-constexpr int kShadowX = 28;
-constexpr int kShadowTop = 18;
-constexpr int kShadowBottom = 42;
-constexpr int kWindowEdge = 8;
+constexpr int kShadowX = 24;
+constexpr int kShadowTop = 16;
+constexpr int kShadowBottom = 32;
+constexpr int kWindowEdge = theme::kSpaceSm;
 
 bool windowsComposite(const QWidget* widget) {
 #ifdef VELLORA_STATS_ASK_COMPOSITOR
@@ -306,7 +306,7 @@ bool windowsComposite(const QWidget* widget) {
 }
 
 QColor popupShadowColor() {
-  return theme::pick(QColor(11, 11, 11, 28), QColor(0, 0, 0, 128));
+  return theme::popoverShadowColor();
 }
 
 int scrollBarInset() {
@@ -330,8 +330,8 @@ DocumentStatsPopup::DocumentStatsPopup(QWidget* parent)
   card_->setObjectName(QStringLiteral("documentStatsCard"));
   card_->setAttribute(Qt::WA_StyledBackground, true);
   auto* shadow = new QGraphicsDropShadowEffect(card_);
-  shadow->setBlurRadius(40);
-  shadow->setOffset(0, 12);
+  shadow->setBlurRadius(32);
+  shadow->setOffset(0, 8);
   card_->setGraphicsEffect(shadow);
   outer->addWidget(card_);
 
@@ -352,26 +352,26 @@ DocumentStatsPopup::DocumentStatsPopup(QWidget* parent)
   content_->setAutoFillBackground(false);
   auto* layout = new QVBoxLayout(content_);
   layout->setContentsMargins(kCardPadX, kCardPadY, kCardPadX, kCardPadY);
-  layout->setSpacing(6);
+  layout->setSpacing(theme::kSpaceSm);
 
   titleLabel_ = new QLabel(ui::tr("文档统计"), content_);
   titleLabel_->setObjectName(QStringLiteral("statsTitleLabel"));
-  titleLabel_->setFont(theme::uiFont(13, QFont::DemiBold));
+  titleLabel_->setFont(theme::fontControl(QFont::DemiBold));
   layout->addWidget(titleLabel_);
-  layout->addSpacing(2);
+  layout->addSpacing(theme::kSpaceXs);
 
   auto addRow = [&](QVBoxLayout* target, const QString& labelText, const char* valueObjectName) {
     auto* row = new QHBoxLayout;
     row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(12);
+    row->setSpacing(theme::kSpaceMd);
     auto* label = new QLabel(labelText, content_);
     label->setTextFormat(Qt::PlainText);
-    label->setFont(theme::uiFont(12));
+    label->setFont(theme::fontCaption());
     auto* value = new QLabel(QStringLiteral("0"), content_);
     value->setObjectName(QLatin1String(valueObjectName));
     value->setTextFormat(Qt::PlainText);
     value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    value->setFont(theme::uiFont(13, QFont::Medium));
+    value->setFont(theme::fontControl(QFont::Medium));
     row->addWidget(label, 1);
     row->addWidget(value, 0);
     target->addLayout(row);
@@ -385,7 +385,7 @@ DocumentStatsPopup::DocumentStatsPopup(QWidget* parent)
     section->setObjectName(name);
     auto* rows = new QVBoxLayout(section);
     rows->setContentsMargins(0, 0, 0, 0);
-    rows->setSpacing(6);
+    rows->setSpacing(theme::kSpaceSm);
     layout->addWidget(section);
     return rows;
   };

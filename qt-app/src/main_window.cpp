@@ -1725,7 +1725,7 @@ void MainWindow::openLink(const QString& href) {
     if (!inspected.value("ok").toBool()) { showError(inspected.value("message").toString()); return; }
     if (inspected.value("action").toString() == QStringLiteral("external")) {
       const QString url = inspected.value("url").toString();
-      if (ask(ui::tr("安全提示"), ui::tr("您即将访问外部链接，确认离开此应用程序吗？\n\n%1").arg(url),
+      if (ask(ui::tr("安全提示"), ui::tr("打开外部链接？\n\n%1").arg(url),
               ui::tr("继续访问"), ui::tr("取消")) != 2) return;
       // The link checker above only lets http and https through. The system
       // opens it the same way as the links in Settings, and when it cannot,
