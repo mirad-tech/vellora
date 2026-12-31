@@ -662,7 +662,8 @@ class NativeRegressions : public QObject {
     QWidget* header = column->itemAt(0)->widget(); QVERIFY(header);
     auto* scroll = panel.findChild<QScrollArea*>(); QVERIFY(scroll);
     auto* close = header->findChild<QToolButton*>(); QVERIFY(close);
-    QCOMPARE(header->height(), 32); QCOMPARE(close->size(), QSize(28, 28));
+    QCOMPARE(header->height(), 32);
+    QCOMPARE(close->size(), QSize(theme::compactControlHeight(), theme::compactControlHeight()));
     QCOMPARE(scroll->y() - (header->y() + header->height()), 4);
     QCOMPARE(header->width() - (close->x() + close->width()), 12);
     const auto items = scroll->widget()->findChildren<QPushButton*>();
