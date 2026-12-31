@@ -219,6 +219,8 @@ bool MainWindow::leaveTab(bool autoSave) {
   }
   autoSaveTimer_.stop();
   externalChangeTimer_.stop();
+  externalReadRetries_ = 0;
+  pendingReloadHash_.reset();
   if (documentMode_) documentScroll_ = documentView_->verticalScrollBar()->value();
   else {
     sourceScroll_ = sourceView_->verticalScrollBar()->value();

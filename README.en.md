@@ -87,7 +87,9 @@ Drag Vellora into Applications, then right-click it and choose Open the first ti
 2. **Just write.** Edit in the page, `F6` for source, `Ctrl+Shift+L` to see what links here.
 3. **Send it off.** Right-click **Export…** or press `Ctrl+Shift+E` to open the export preview window (HTML, PDF or a long PNG); `Ctrl+,` opens Settings.
 
-With local history enabled, discarding changes and reloading keeps both the last saved version and your draft when they differ; if saving them fails, Vellora asks before continuing. Versions are stored as plain text on this device: up to 16 MiB per snapshot, 50 versions and 64 MiB per file, and 256 MiB total. When space runs low, Vellora keeps the latest version of each file first, then removes closely spaced older versions. During continuous auto-save, it keeps at most one new recovery point per minute.
+With local history enabled, Vellora writes snapshots in order in the background. Before discarding changes and reloading, it checks that the last saved version and your draft are both in history if they differ. If either write fails or exceeds the size limit, Vellora asks before continuing.
+
+History is stored as plain text on this device. Each snapshot can be up to 16 MiB. Larger documents still save normally. Each file keeps up to 50 versions totalling 64 MiB, favouring versions from different periods as space runs low. Continuous auto-save adds at most one snapshot per minute, or one every five minutes for snapshots of 2 MiB or more. Above 256 MiB in total, Vellora removes older versions, starting with large ones. It keeps the latest snapshot of every file, so storage can exceed 256 MiB.
 
 Stop recording or clear all history in Settings → Editing, or clear a single document’s history in Version history. Moving a document to the recycle bin keeps its history; permanent deletion asks whether to clear history when any exists.
 

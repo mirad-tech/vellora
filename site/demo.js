@@ -853,7 +853,11 @@ App.prototype.wireKeys=function(){
   this.app.addEventListener('keydown',function(e){
     if(e.key==='Control'||e.key==='Meta') self.app.classList.add('ctrl');
     if(self.recording) return;
-    if(self.app.querySelector('.exp-scrim') && e.key!=='Escape') return;
+    var exportCancel=self.app.querySelector('.exp-scrim .exp-cancel');
+    if(exportCancel){
+      if(e.key==='Escape'){ e.preventDefault(); exportCancel.click(); }
+      return;
+    }
     if(e.key==='F3'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&self.cur&&!self.settingsOpen){
       e.preventDefault();
       if(!self.find){
@@ -1363,7 +1367,12 @@ App.prototype.exportMenu=function(){
   var margins={narrow:['12.7',t('窄（12.7 毫米）','Narrow (12.7 mm)')],std:['20',t('标准（20 毫米）','Standard (20 mm)')],wide:['25.4',t('宽（25.4 毫米）','Wide (25.4 mm)')]};
   var docName=this.cur.name||'document';
   var previewHtml=render(this.cur.md,this.ctx());
-  var isDark=function(){ return self.themeMode==='dark'||(self.themeMode==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches); };
+  var isDark=function(){
+    if(self.themeMode==='dark') return true;
+    if(self.themeMode==='light') return false;
+    var siteTheme=root.dataset.theme;
+    return siteTheme==='dark'||(!siteTheme&&!!(window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches));
+  };
 
   var sc=el('<div class="scrim exp-scrim"><div class="dlg exp-dlg" role="dialog" aria-label="'+esc(t('导出预览','Export preview'))+'">'+
     '<div class="exp-prev">'+
@@ -1447,7 +1456,8 @@ App.prototype.exportMenu=function(){
     }
   }
 
-  function close(){ sc.remove(); self.dlgEl=null; self.app.focus({preventScroll:true}); }
+  function onTheme(){ if(!sc.isConnected){ document.removeEventListener('vellora:theme',onTheme); return; } updatePreview(); }
+  function close(){ document.removeEventListener('vellora:theme',onTheme); sc.remove(); self.dlgEl=null; self.app.focus({preventScroll:true}); }
 
   sc.querySelectorAll('.exp-tab').forEach(function(b){ b.onclick=function(){ fmt=b.dataset.fmt; renderOptions(); updatePreview(); }; });
   remTg.onclick=function(){ opts.remember=!opts.remember; remTg.classList.toggle('on',opts.remember); remTg.setAttribute('aria-checked',String(opts.remember)); };
@@ -1462,6 +1472,7 @@ App.prototype.exportMenu=function(){
 
   renderOptions(); updatePreview();
   this.app.appendChild(sc); this.dlgEl=sc;
+  document.addEventListener('vellora:theme',onTheme);
   if(this.app.contains(document.activeElement)) confirmBtn.focus({preventScroll:true});
 };
 App.prototype.runExport=function(fmt){

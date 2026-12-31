@@ -2054,6 +2054,12 @@ class ExportDialog final : public QDialog {
   void showEvent(QShowEvent* event) override {
     QDialog::showEvent(event);
     if (!initialPreviewDone_) {
+      if (auto* handle = windowHandle()) {
+        connect(handle, &QWindow::screenChanged, this, [this] {
+          constrainToAvailableScreen();
+          schedulePreview(false);
+        });
+      }
       constrainToAvailableScreen();
       QTimer::singleShot(0, this, [this] { constrainToAvailableScreen(); });
     }
@@ -2068,12 +2074,21 @@ class ExportDialog final : public QDialog {
     QDialog::resizeEvent(event);
     if (sidePane_) sidePane_->setFixedWidth(qMin(344, qMax(1, width())));
     syncCanvasWidth();
+    if (initialPreviewDone_) schedulePreview(false);
   }
 
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Resize && watched == previewScroll_) syncCanvasWidth();
     return QDialog::eventFilter(watched, event);
   }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+  bool event(QEvent* event) override {
+    const bool handled = QDialog::event(event);
+    if (event->type() == QEvent::DevicePixelRatioChange && initialPreviewDone_) schedulePreview(false);
+    return handled;
+  }
+#endif
 
  private:
   QRect currentAvailableGeometry() const {

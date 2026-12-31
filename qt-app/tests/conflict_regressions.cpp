@@ -125,7 +125,14 @@ class ConflictRegressions : public QObject {
           if (!target && !prompts_.isEmpty() && b->text() == prompts_.first()) target = b;
         }
         promptsSeen_ << texts.join(QLatin1Char('\n')) + QStringLiteral(" [") + labels.join(QLatin1Char('|')) + QLatin1Char(']');
-        if (target) { prompts_.removeFirst(); target->click(); }
+        if (!prompts_.isEmpty() && prompts_.first() == QStringLiteral("<Return>")) {
+          prompts_.removeFirst();
+          auto* keep = button(dialog, QStringLiteral("删除并保留历史"));
+          const bool safeDefault = keep && keep->isDefault();
+          QTest::keyClick(dialog, Qt::Key_Return);
+          if (!dialog->result()) QTest::keyClick(dialog, Qt::Key_Escape);
+          QVERIFY(safeDefault);
+        } else if (target) { prompts_.removeFirst(); target->click(); }
         else QTest::keyClick(dialog, Qt::Key_Escape);
         return;
       }
@@ -240,8 +247,13 @@ class ConflictRegressions : public QObject {
 
     const QString keep = fixture();
     QVERIFY(revisions::record(keep, "keep this"));
-    answerPrompts({QStringLiteral("删除并保留历史")});
+    answerPrompts({QStringLiteral("<Return>")});
     w.deletePath(keep);
+    QCOMPARE(revisions::list(keep).size(), 1);
+    if (QFileInfo::exists(keep)) {
+      answerPrompts({QStringLiteral("删除并保留历史")});
+      w.deletePath(keep);
+    }
     QVERIFY(!QFileInfo::exists(keep));
     QCOMPARE(revisions::list(keep).size(), 1);
     const QString empty = fixture();
@@ -265,6 +277,34 @@ class ConflictRegressions : public QObject {
     clear->click();
     QVERIFY(!revisions::hasAny());
   }
+  void exportPreviewRerendersWhenWindowWidens() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(fixture());
+    waitIdle(w);
+    bool grew = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto* dialog = w.findChild<QDialog*>("exportDialog");
+      if (!dialog) return;
+      const auto close = qScopeGuard([&] { dialog->reject(); });
+      auto* pdf = dialog->findChild<QPushButton*>("exportFormatPdf");
+      auto* canvas = dialog->findChild<QWidget*>("exportPreviewCanvas");
+      QVERIFY(pdf && canvas);
+      pdf->click();
+      dialog->resize(760, dialog->height());
+      QTest::qWait(250);
+      const int narrow = canvas->minimumHeight();
+      dialog->resize(1150, dialog->height());
+      QTRY_VERIFY(canvas->minimumHeight() > narrow);
+      grew = true;
+    });
+    w.openExportDialog();
+    QVERIFY(grew);
+  }
+
   void cancelExportOverwriteLeavesDefaultsAlone() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
@@ -294,6 +334,35 @@ class ConflictRegressions : public QObject {
     QVERIFY(!w.exportJob());
     QCOMPARE(readBytes(destination), QByteArray("keep"));
   }
+  void automaticReloadRetriesIncompleteWriteWithoutAnotherNotification() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    const QString path = fixture("original");
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.externalChange = app_settings::ExternalChange::Reload;
+    w.setPreferences(prefs);
+    w.show();
+    w.openPath(path, true);
+    waitIdle(w);
+    auto* watcher = w.findChild<QFileSystemWatcher*>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(watcher);
+    QTRY_VERIFY(!watcher->files().isEmpty());
+    QSignalSpy changes(watcher, &QFileSystemWatcher::fileChanged);
+    writeBytes(path, "partial\xe4");
+    QTRY_VERIFY(!changes.isEmpty());
+    const QSignalBlocker silence(watcher);
+    QTest::qWait(420);
+    QCOMPARE(draft(w, true), QString("original"));
+    writeBytes(path, "intermediate");
+    QTest::qWait(310);
+    QCOMPARE(draft(w, true), QString("original"));
+    writeBytes(path, "complete");
+    QTRY_COMPARE(draft(w, true), QString("complete"));
+    QVERIFY(!w.tabDirty(0));
+  }
+
   void cleanReloadKeepsPosition_data() { overwriteRetry_data(); }
   void cleanReloadKeepsPosition() {
     QFETCH(bool, source);

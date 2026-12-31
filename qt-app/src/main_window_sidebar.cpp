@@ -570,9 +570,9 @@ void MainWindow::deleteEntry(const QString& path) {
   const auto confirm = [&](const QString& heading, QString text, const QString& label, bool permanentDelete) {
     if (permanentDelete && settingsEnabled_ && revisions::hasHistory(removing.isEmpty() ? path : removing, folder)) {
       text += ui::tr("\n\n永久删除时，可以保留或清除本机的历史版本。");
-      const int answer = ask(heading, text, ui::tr("删除并清除历史"), ui::tr("取消"), true, ui::tr("删除并保留历史"));
-      if (answer == 2) return Deletion::ClearHistory;
-      return answer == 3 ? Deletion::KeepHistory : Deletion::Cancel;
+      const int answer = ask(heading, text, ui::tr("删除并保留历史"), ui::tr("取消"), true, ui::tr("删除并清除历史"));
+      if (answer == 2) return Deletion::KeepHistory;
+      return answer == 3 ? Deletion::ClearHistory : Deletion::Cancel;
     }
     return ask(heading, text, label, ui::tr("取消"), true) == 2 ? Deletion::KeepHistory : Deletion::Cancel;
   };

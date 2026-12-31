@@ -1465,8 +1465,8 @@ mod tests {
     assert_eq!(sanitize_filename_stem("CON.backup", 0), "image-1");
     assert_eq!(sanitize_filename_stem("NUL.foo", 1), "image-2");
     assert_eq!(sanitize_filename_stem("LPT1.assets", 2), "image-3");
-    assert_eq!(sanitize_filename_stem("COM0.png", 3), "image-4");
-    assert_eq!(sanitize_filename_stem("lpt0.assets", 4), "image-5");
+    assert_eq!(sanitize_filename_stem("COM0.png", 3), "COM0.png");
+    assert_eq!(sanitize_filename_stem("lpt0.assets", 4), "lpt0.assets");
     assert_eq!(sanitize_filename_stem("COM\u{00B9}", 5), "image-6");
     assert_eq!(sanitize_filename_stem("LPT\u{00B2}.backup", 6), "image-7");
     assert_eq!(sanitize_filename_stem("com\u{00B3}", 7), "image-8");
@@ -1489,8 +1489,6 @@ mod tests {
       "NUL.foo",
       "LPT1.assets",
       "sub/CON.backup",
-      "COM0",
-      "LPT0.assets",
       "COM\u{00B9}",
       "LPT\u{00B2}.assets",
       "com\u{00B3}",
@@ -1501,8 +1499,10 @@ mod tests {
       assert_eq!(err["code"], "INVALID_TARGET_DIR", "dir={bad_dir:?}: {err}");
     }
 
-    let ok_plan = plan_extract_directory(doc_str, "图片-café").unwrap();
-    assert_eq!(ok_plan.pending_segments, vec!["图片-café".to_string()]);
+    for dir in ["图片-café", "COM0", "LPT0.assets"] {
+      let ok_plan = plan_extract_directory(doc_str, dir).unwrap();
+      assert_eq!(ok_plan.pending_segments, vec![dir.to_string()]);
+    }
 
     let _ = fs::remove_dir_all(&root);
   }

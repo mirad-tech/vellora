@@ -314,15 +314,15 @@
     </message>
     <message>
         <source>清理历史</source>
-        <translation>Clear history</translation>
+        <translation>Clear History</translation>
     </message>
     <message>
         <source>确认清理</source>
-        <translation>Clear history</translation>
+        <translation>Clear History</translation>
     </message>
     <message>
         <source>查看差异</source>
-        <translation>Compare changes</translation>
+        <translation>Compare Changes</translation>
     </message>
     <message>
         <source>保留本地历史版本</source>
@@ -334,11 +334,11 @@
     </message>
     <message>
         <source>清除全部历史版本</source>
-        <translation>Clear all version history</translation>
+        <translation>Clear All Version History</translation>
     </message>
     <message>
         <source>清除全部</source>
-        <translation>Clear all</translation>
+        <translation>Clear All</translation>
     </message>
     <message>
         <source>将删除所有文档在本机的历史版本，且无法撤销。</source>
@@ -354,23 +354,39 @@
 永久删除时，可以保留或清除本机的历史版本。</source>
         <translation>
 
-You can keep or clear local version history when you delete these files.</translation>
+You can keep or clear local version history.</translation>
     </message>
     <message>
         <source>删除并保留历史</source>
-        <translation>Delete and keep history</translation>
+        <translation>Delete and Keep History</translation>
     </message>
     <message>
         <source>删除并清除历史</source>
-        <translation>Delete and clear history</translation>
+        <translation>Delete and Clear History</translation>
     </message>
     <message>
         <source>无法完整保存历史版本。继续重新加载可能会丢失当前内容。</source>
         <translation>Some versions could not be saved. Reloading now may cause you to lose your changes.</translation>
     </message>
     <message>
+        <source>已保存（超过上限，已跳过历史）</source>
+        <translation>Saved (too large for version history)</translation>
+    </message>
+    <message>
+        <source>已重新加载（超过上限，已跳过历史）</source>
+        <translation>Reloaded (too large for version history)</translation>
+    </message>
+    <message>
+        <source>内容超过单份历史上限，无法完整保存历史版本。继续重新加载可能会丢失当前内容。</source>
+        <translation>The document is too large to keep a complete snapshot. Reloading now may cause you to lose your changes.</translation>
+    </message>
+    <message>
+        <source>当前草稿超过单份历史上限，无法保留为历史版本，请先保存文档再试。</source>
+        <translation>This draft is too large for version history. Save the document first, then try again.</translation>
+    </message>
+    <message>
         <source>仍然重新加载</source>
-        <translation>Reload anyway</translation>
+        <translation>Reload Anyway</translation>
     </message>
     <message>
         <source>文档已保存，但未能保留之前的历史版本。</source>

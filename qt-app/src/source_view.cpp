@@ -7,6 +7,8 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFontMetricsF>
 #include <QInputMethodEvent>
@@ -482,7 +484,7 @@ SourceView::SourceView(QWidget* parent) : QPlainTextEdit(parent) {
   transientCacheReleaseTimer_ = new QTimer(this);
   transientCacheReleaseTimer_->setSingleShot(true);
   connect(transientCacheReleaseTimer_, &QTimer::timeout, this, [this] {
-    disarmTransientLayoutCache(true);
+    disarmTransientLayoutCache();
   });
   auto* docLayout = new SourceDocumentLayout(document());
   docLayout->beforeBlockLayout = [this](const QTextBlock& block) {
@@ -504,7 +506,7 @@ SourceView::SourceView(QWidget* parent) : QPlainTextEdit(parent) {
   connect(document(), &QTextDocument::contentsChange, this, [this](int start, int charsRemoved, int charsAdded) {
     if (signalsBlocked()) return; // setMarkdown handles bulk replacement below.
     if (tryFastUpdateBase64OnEdit(start, charsRemoved, charsAdded)) return;
-    if (transientCachedBlockNumber_ >= 0) disarmTransientLayoutCache(false);
+    if (transientCachedBlockNumber_ >= 0) disarmTransientLayoutCache();
     for (auto block = document()->findBlock(start); block.isValid() && block.position() <= start + charsAdded;
          block = block.next()) {
       if (charsRemoved == 0) {
@@ -555,7 +557,7 @@ void SourceView::applyTextSize() {
   setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(QLatin1Char(' ')) * tabSpaces_);
   document()->setDefaultFont(mono);
   if (base64Highlighter_) {
-    disarmTransientLayoutCache(false);
+    disarmTransientLayoutCache();
     base64Highlighter_->updateMetrics(mono);
     bool touched = false;
     for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
@@ -697,7 +699,7 @@ void SourceView::setMarkdown(const QString& text) {
   hoveredChip_ = {};
   pressedChip_ = {};
   preeditBlockNumber_ = -1;
-  disarmTransientLayoutCache(false);
+  disarmTransientLayoutCache();
   delete base64Highlighter_;
   base64Highlighter_ = nullptr;
   setPlainText(text);
@@ -718,7 +720,7 @@ void SourceView::replaceAllUndoable(const QString& text) {
   hoveredChip_ = {};
   pressedChip_ = {};
   preeditBlockNumber_ = -1;
-  disarmTransientLayoutCache(false);
+  disarmTransientLayoutCache();
 
   QTextCursor edit(document());
   edit.beginEditBlock();
@@ -759,11 +761,21 @@ void SourceView::cut() {
 }
 
 bool SourceView::prepareForInsertion() {
+  return prepareForInsertion({}, false);
+}
+
+bool SourceView::prepareForInsertion(QStringView text, bool allowPreedit) {
+  return canInsertAtCursor(textCursor(), text, allowPreedit ? Insertion::Preedit : Insertion::Edit);
+}
+
+bool SourceView::canInsertAtCursor(QTextCursor cursor, QStringView text, Insertion mode) {
   if (isReadOnly()) return false;
   if (!base64Highlighter_) return true;
-  QTextCursor cursor = textCursor();
+  const bool edit = mode == Insertion::Edit || mode == Insertion::Preedit;
   if (cursor.hasSelection()) {
-    if (expandSelectionToCoverFoldedSpans(cursor)) setTextCursor(cursor);
+    if (edit && expandSelectionToCoverFoldedSpans(cursor)) {
+      setTextCursor(cursor);
+    }
     return true;
   }
   const QTextBlock block = cursor.block();
@@ -773,23 +785,56 @@ bool SourceView::prepareForInsertion() {
   for (const Base64Span& span : data->spans) {
     if (rel < span.payloadStart || rel > span.payloadEnd ||
         !base64Highlighter_->isSpanFolded(data, span.key)) continue;
-    // Both visual edges still belong to the URL. Even appending a letter
+    // Both visual edges still belong to the URL. Even appending a Base64 char
     // would silently extend the folded payload on the next scan.
     const int end = block.position() + span.payloadEnd;
-    if (document()->characterAt(end) != QLatin1Char(')')) {
-      QToolTip::showText(viewport()->mapToGlobal(cursorRect().bottomLeft()),
-                         ui::tr("请先展开 Base64 图片再编辑。"), this);
-      return false;
+    if (document()->characterAt(end) == QLatin1Char(')')) {
+      if (edit) {
+        cursor.setPosition(end + 1);
+        setTextCursor(cursor);
+      }
+      return true;
     }
-    cursor.setPosition(end + 1);
-    setTextCursor(cursor);
-    break;
+    // At a non-')' trailing edge, preedit or non-Base64-leading text
+    // (space, Enter, Chinese, punctuation, etc.) cannot extend the payload.
+    if (rel == span.payloadEnd && (mode == Insertion::Preedit || (!text.isEmpty() && !isBase64Char(text.front())))) {
+      return true;
+    }
+    if (mode != Insertion::Drag) {
+      QToolTip::showText(viewport()->mapToGlobal(cursorRect(cursor).bottomLeft()),
+                         ui::tr("请先展开 Base64 图片再编辑。"), this);
+    }
+    return false;
   }
   return true;
 }
 
+bool SourceView::acceptsDrop(QDropEvent* event, Insertion mode) {
+  if (isReadOnly() || !event->mimeData()) return false;
+  if (!base64Highlighter_) return true;
+  // Qt can remove a moved selection before insertFromMimeData runs. Validate
+  // the destination without changing the live cursor or the source selection.
+  const auto dest = cursorForPosition(event->position().toPoint());
+  const auto sel = textCursor();
+  if ((event->source() == this || event->source() == viewport()) && sel.hasSelection() &&
+      dest.position() >= sel.selectionStart() && dest.position() <= sel.selectionEnd()) return true;
+  if (!dest.block().userData()) return true;
+  return canInsertAtCursor(dest, event->mimeData()->text(), mode);
+}
+
+void SourceView::dragMoveEvent(QDragMoveEvent* event) {
+  if (!acceptsDrop(event, Insertion::Drag)) return event->ignore();
+  QPlainTextEdit::dragMoveEvent(event);
+}
+
+void SourceView::dropEvent(QDropEvent* event) {
+  if (!acceptsDrop(event, Insertion::Drop)) return event->ignore();
+  QPlainTextEdit::dropEvent(event);
+}
+
 void SourceView::insertFromMimeData(const QMimeData* source) {
-  if (!prepareForInsertion()) return;
+  const QString text = source ? source->text() : QString();
+  if (!prepareForInsertion(text, false)) return;
   QPlainTextEdit::insertFromMimeData(source);
 }
 
@@ -1009,7 +1054,7 @@ void SourceView::armTransientLayoutCache(const QTextBlock& block) {
   if (!base64Highlighter_->hasFoldedSpan(data)) return;
   const int blockNumber = block.blockNumber();
   if (transientCachedBlockNumber_ >= 0 && transientCachedBlockNumber_ != blockNumber) {
-    disarmTransientLayoutCache(true);
+    disarmTransientLayoutCache();
   }
   if (QTextLayout* layout = block.layout()) {
     layout->setCacheEnabled(true);
@@ -1018,7 +1063,7 @@ void SourceView::armTransientLayoutCache(const QTextBlock& block) {
   }
 }
 
-void SourceView::disarmTransientLayoutCache(bool forceInvalidate) {
+void SourceView::disarmTransientLayoutCache() {
   if (transientCacheReleaseTimer_) transientCacheReleaseTimer_->stop();
   const int blockNumber = std::exchange(transientCachedBlockNumber_, -1);
   if (blockNumber < 0) return;
@@ -1026,11 +1071,6 @@ void SourceView::disarmTransientLayoutCache(bool forceInvalidate) {
   if (block.isValid()) {
     if (QTextLayout* layout = block.layout()) {
       layout->setCacheEnabled(false);
-      if (forceInvalidate) {
-        // Trigger QTextEngine::invalidate() -> freeMemory() without clearing lines.
-        const auto formats = layout->formats();
-        layout->setFormats(formats);
-      }
     }
   }
 }
@@ -1188,7 +1228,7 @@ void SourceView::setSpanFolded(const QTextBlock& block, quint64 key, bool folded
     viewport()->setCursor(Qt::IBeamCursor);
   }
   if (!folded && transientCachedBlockNumber_ == block.blockNumber()) {
-    disarmTransientLayoutCache(false);
+    disarmTransientLayoutCache();
   }
   if (data->blockTextLength == qMax(0, block.length() - 1)) {
     data->invalidateRectCache();
@@ -1276,7 +1316,7 @@ bool SourceView::toggleBase64ImageAtPosition(int position) {
 
 void SourceView::setAllBase64ImagesFolded(bool folded) {
   if (!base64Highlighter_) return;
-  disarmTransientLayoutCache(false);
+  disarmTransientLayoutCache();
   base64Highlighter_->setDefaultFolded(folded);
   hoveredChip_ = {};
   pressedChip_ = {};
@@ -1307,7 +1347,7 @@ void SourceView::setAllBase64ImagesFolded(bool folded) {
 
 void SourceView::paintEvent(QPaintEvent* event) {
   if (!base64Highlighter_) {
-    if (transientCachedBlockNumber_ >= 0) disarmTransientLayoutCache(false);
+    if (transientCachedBlockNumber_ >= 0) disarmTransientLayoutCache();
     return QPlainTextEdit::paintEvent(event);
   }
   // cursorToX shapes the entire block. Measure before Qt draws it so the
@@ -1342,7 +1382,7 @@ void SourceView::paintEvent(QPaintEvent* event) {
   if (paintedTransientBlock) {
     // Keep layoutData warm into QPlainTextEdit::paintEvent's draw(), which
     // will immediately free it once drawing finishes.
-    disarmTransientLayoutCache(false);
+    disarmTransientLayoutCache();
   }
   QPlainTextEdit::paintEvent(event);
   if (pills.isEmpty()) return;
@@ -1745,7 +1785,15 @@ void SourceView::keyPressEvent(QKeyEvent* event) {
         const bool isEditKey = isPrintable || event->key() == Qt::Key_Return ||
             event->key() == Qt::Key_Enter || event->key() == Qt::Key_Tab ||
             event->key() == Qt::Key_Backtab;
-        if (isEditKey && !prepareForInsertion()) { event->accept(); return; }
+        if (isEditKey) {
+          QString inserted = event->text();
+          if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            inserted = QStringLiteral("\n");
+          } else if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
+            inserted = QStringLiteral("\t");
+          }
+          if (!prepareForInsertion(inserted, false)) { event->accept(); return; }
+        }
       }
     }
     if ((event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
@@ -1933,10 +1981,11 @@ bool SourceView::insideCodeBlock(QString* selectedCode) const {
 
 void SourceView::inputMethodEvent(QInputMethodEvent* event) {
   if (isReadOnly()) { event->ignore(); return; }
-  const bool composing = !event->preeditString().isEmpty();
+  bool composing = !event->preeditString().isEmpty();
   const bool hasCommitOrReplace = !event->commitString().isEmpty() || event->replacementLength() > 0;
 
   QInputMethodEvent adjustedEvent(event->preeditString(), event->attributes());
+  QInputMethodEvent cancelPreedit;
   QInputMethodEvent* effectiveEvent = event;
 
   if (base64Highlighter_) {
@@ -1963,9 +2012,15 @@ void SourceView::inputMethodEvent(QInputMethodEvent* event) {
           effectiveEvent = &adjustedEvent;
         }
       }
-    } else if ((composing || hasCommitOrReplace) && !prepareForInsertion()) {
-      event->accept();
-      return;
+    } else if (composing || hasCommitOrReplace) {
+      const bool allowPreedit = composing && !hasCommitOrReplace;
+      if (!prepareForInsertion(event->commitString(), allowPreedit)) {
+        if (!composing_) { event->accept(); return; }
+        // End the existing composition via the usual cleanup path, without
+        // committing characters that would extend the folded payload.
+        effectiveEvent = &cancelPreedit;
+        composing = false;
+      }
     }
   }
 

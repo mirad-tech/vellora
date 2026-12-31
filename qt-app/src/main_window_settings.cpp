@@ -144,10 +144,14 @@ std::optional<QString> MainWindow::diskMarkdown() const {
   return text;
 }
 
-std::optional<QString> MainWindow::changedDiskText() const {
+std::optional<QString> MainWindow::changedDiskText(bool* readFailed) const {
+  if (readFailed) *readFailed = false;
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return std::nullopt;
   auto contents = diskMarkdown();
-  if (!contents) return std::nullopt;
+  if (!contents) {
+    if (readFailed) *readFailed = true;
+    return std::nullopt;
+  }
   const QString disk = comparableText(std::move(*contents));
   // Gone, unreadable, unchanged, or already declined: nothing to act on.
   if (disk == comparableText(savedMarkdown_) || (declinedDiskContent_ && disk == *declinedDiskContent_))
@@ -167,11 +171,20 @@ void MainWindow::checkExternalChange() {
   if (!settingsEnabled_ || documentPath_.isEmpty() || externalPromptOpen_) return;
   // An open formula owns an uncommitted draft that collectDraft(false) cannot see.
   if (isBusy() || QApplication::activeModalWidget() || (documentMode_ && documentView_->mathEditorOpen())) {
-    externalChangeTimer_.start(500);
+    externalChangeTimer_.start();
     return;
   }
-  const auto disk = changedDiskText();
+  bool readFailed = false;
+  const auto disk = changedDiskText(&readFailed);
   const auto pending = std::exchange(pendingReloadHash_, std::nullopt);
+  // A writer may have temporarily removed the watched file, or stopped
+  // between UTF-8 bytes. No further watch event is guaranteed in either case.
+  if (readFailed && externalReadRetries_ < 3) {
+    ++externalReadRetries_;
+    externalChangeTimer_.start();
+    return;
+  }
+  externalReadRetries_ = 0;
   if (!disk) return;
   if (!collectDraft(false)) return;
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {

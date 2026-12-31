@@ -15,16 +15,21 @@
 #include <QFrame>
 #include <QFuture>
 #include <QFutureWatcher>
+#include <QPromise>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QList>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QObject>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -72,7 +77,8 @@ constexpr int kSeqHexLen = 4;
 constexpr int kRevisionIdLen = kTimestampHexLen + 1 + kSeqHexLen + 1 + kContentHashLen;
 constexpr int kMaxCachedBuckets = 64;
 constexpr int kGlobalPruneWriteInterval = 16;
-constexpr qint64 kAutoSaveCoalesceWindowMs = 60LL * 1000;
+constexpr int kMaxPendingWriteCount = 64;
+constexpr qint64 kMaxPendingWriteBytes = 96 * 1024 * 1024;
 constexpr QLatin1StringView kMetaFileName(".meta");
 constexpr qint64 kMaxMetaFileBytes = 64 * 1024;
 
@@ -80,8 +86,12 @@ constexpr qint64 kMaxMetaFileBytes = 64 * 1024;
 constexpr int kTier0KeepCount = 10;
 constexpr qint64 kMinuteMs = 60LL * 1000;
 constexpr qint64 kFiveMinMs = 5LL * kMinuteMs;
+constexpr qint64 kFifteenMinMs = 15LL * kMinuteMs;
 constexpr qint64 kHourMs = 60LL * kMinuteMs;
+constexpr qint64 kTwoHoursMs = 2LL * kHourMs;
+constexpr qint64 kSixHoursMs = 6LL * kHourMs;
 constexpr qint64 kDayMs = 24LL * kHourMs;
+constexpr qint64 kThreeDaysMs = 3LL * kDayMs;
 constexpr qint64 kSevenDaysMs = 7LL * kDayMs;
 constexpr qint64 kThirtyDaysMs = 30LL * kDayMs;
 
@@ -123,9 +133,23 @@ struct BucketCache {
   quint64 touchOrder = 0;
 };
 
+struct WriteTask {
+  quint64 rootGeneration = 0;
+  qint64 approxBytes = 0;
+  QString normalizedKey;
+  QString bucket;
+  QString markdown;
+  SaveKind kind = SaveKind::Manual;
+  QPromise<RecordStatus> completion;
+};
+
 struct StoreState {
+  // Producers and destructive operations take this before mutex. The writer
+  // never takes it, so a clear/rename can drain writes across condition waits
+  // and directory scans without admitting another write halfway through.
+  QMutex mutationMutex;
   QMutex mutex;
-  QWaitCondition bgPruneDone;
+  QWaitCondition bgStateChanged;
   QThreadPool bgPool;
   QString rootOverride;
   std::optional<Limits> limitsOverride;
@@ -134,8 +158,14 @@ struct StoreState {
   quint64 touchCounter = 0;
   int writesSinceGlobalPrune = 0;
   qint64 bytesSinceGlobalPrune = 0;
+  QList<std::shared_ptr<WriteTask>> writeQueue;
+  qint64 pendingWriteBytes = 0;
+  std::shared_ptr<WriteTask> activeWrite;
+  quint64 writeRootGeneration = 0;
+  bool bgWorkerRunning = false;
   bool bgPruneRunning = false;
   bool bgPrunePending = false;
+  bool shuttingDown = false;
   std::atomic<quint64> bgPruneGeneration{0};
   QString pendingPruneRoot;
   Limits pendingPruneLimits;
@@ -148,9 +178,12 @@ struct StoreState {
   ~StoreState() {
     {
       QMutexLocker lock(&mutex);
+      shuttingDown = true;
       bgPruneGeneration.fetch_add(1, std::memory_order_release);
       bgPrunePending = false;
-      while (bgPruneRunning) bgPruneDone.wait(&mutex);
+      while (bgWorkerRunning || !writeQueue.isEmpty() || activeWrite || bgPruneRunning) {
+        bgStateChanged.wait(&mutex);
+      }
     }
     bgPool.waitForDone();
   }
@@ -167,6 +200,9 @@ Limits effectiveLimitsLocked(const StoreState& s) {
   limits.maxBytesPerFile = qMax<qint64>(0, limits.maxBytesPerFile);
   limits.maxTotalBytes = qMax<qint64>(0, limits.maxTotalBytes);
   limits.maxSnapshotBytes = qMax<qint64>(0, limits.maxSnapshotBytes);
+  limits.largeSnapshotBytes = qMax<qint64>(1, limits.largeSnapshotBytes);
+  limits.autoSaveMinIntervalMs = qMax<qint64>(0, limits.autoSaveMinIntervalMs);
+  limits.largeAutoSaveMinIntervalMs = qMax(limits.autoSaveMinIntervalMs, limits.largeAutoSaveMinIntervalMs);
   return limits;
 }
 
@@ -467,12 +503,31 @@ size_t qHash(const RetentionSlot& key, size_t seed = 0) {
   return qHashMulti(seed, key.tier, key.slot);
 }
 
-RetentionSlot retentionSlotForAge(qint64 savedAtMs, qint64 ageMs) {
-  if (ageMs < kFiveMinMs) return {1, savedAtMs / kMinuteMs};
-  if (ageMs < kHourMs) return {2, savedAtMs / kFiveMinMs};
-  if (ageMs < kDayMs) return {3, savedAtMs / kHourMs};
-  if (ageMs < kThirtyDaysMs) return {4, savedAtMs / kDayMs};
-  return {5, savedAtMs / kSevenDaysMs};
+RetentionSlot retentionSlotForPass(int pass, qint64 savedAtMs, qint64 ageMs) {
+  if (pass == 0) {
+    if (ageMs < kFiveMinMs) return {1, savedAtMs / kMinuteMs};
+    if (ageMs < kHourMs) return {2, savedAtMs / kFiveMinMs};
+    if (ageMs < kDayMs) return {3, savedAtMs / kHourMs};
+    if (ageMs < kThirtyDaysMs) return {4, savedAtMs / kDayMs};
+    return {5, savedAtMs / kSevenDaysMs};
+  }
+  // Progressive coarsening passes use relative age buckets so wall-clock
+  // boundaries never cause unpredictable thinning of large snapshots.
+  if (pass == 1) {
+    if (ageMs < kHourMs) return {1, ageMs / kFifteenMinMs};
+    if (ageMs < kDayMs) return {2, ageMs / kTwoHoursMs};
+    if (ageMs < kThirtyDaysMs) return {3, ageMs / kDayMs};
+    return {4, ageMs / kSevenDaysMs};
+  }
+  if (pass == 2) {
+    if (ageMs < kDayMs) return {1, ageMs / kSixHoursMs};
+    if (ageMs < kSevenDaysMs) return {2, ageMs / kDayMs};
+    if (ageMs < kThirtyDaysMs) return {3, ageMs / kThreeDaysMs};
+    return {4, ageMs / kSevenDaysMs};
+  }
+  if (ageMs < kSevenDaysMs) return {1, ageMs / kDayMs};
+  if (ageMs < kThirtyDaysMs) return {2, ageMs / kSevenDaysMs};
+  return {3, ageMs / kThirtyDaysMs};
 }
 
 void pruneBucket(const QString& bucketDir, const Limits& limits, const QString& protectedId,
@@ -483,84 +538,106 @@ void pruneBucket(const QString& bucketDir, const Limits& limits, const QString& 
   const int n = static_cast<int>(items.size());
   if (n <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) return;
 
-  // `items` is sorted newest-first. Classify each snapshot into GFS-style time
-  // buckets relative to `newestMs`:
-  // - Tier 0: newest 10 snapshots are preserved as fine-grained recovery points.
-  // - Tier 1 (< 5m, index >= 10): 1-minute buckets (slots already covered by Tier 0
-  //   count as redundant so dense saves in the last few minutes thin out before
-  //   evicting older hourly/daily checkpoints).
-  // - Tier 2 (5m..1h): 5-minute buckets, 1 representative each.
-  // - Tier 3 (1h..24h): 1-hour buckets, 1 representative each.
-  // - Tier 4 (24h..30d): 1-day buckets, 1 representative each.
-  // - Tier 5 (> 30d): 7-day buckets, 1 representative each.
+  // `items` is sorted newest-first. When a document is constrained by
+  // `maxBytesPerFile` (e.g. multi-megabyte snapshots), keeping a fixed 10 fine-
+  // grained recent snapshots would exhaust the byte budget and wipe older
+  // hourly/daily checkpoints. Scale Tier 0 to the effective byte capacity and
+  // progressively coarsen recent time buckets before ever evicting the oldest
+  // sparse checkpoints.
   const qint64 newestMs = items.first().savedAtMs;
-  QSet<RetentionSlot> seenSlots;
-  QHash<RetentionSlot, int> slotCounts;
-  std::vector<RetentionSlot> itemSlot(static_cast<size_t>(n));
-  std::vector<bool> isRepresentative(static_cast<size_t>(n), false);
-
-  for (int i = 0; i < n; ++i) {
-    const qint64 ageMs = qMax<qint64>(0, newestMs - items.at(i).savedAtMs);
-    if (i < kTier0KeepCount) {
-      isRepresentative[static_cast<size_t>(i)] = true;
-      if (ageMs < kFiveMinMs) {
-        const RetentionSlot s{1, items.at(i).savedAtMs / kMinuteMs};
-        itemSlot[static_cast<size_t>(i)] = s;
-        seenSlots.insert(s);
-        slotCounts[s] += 1;
-      } else {
-        itemSlot[static_cast<size_t>(i)] = {0, i};
-      }
-      continue;
-    }
-    const RetentionSlot s = retentionSlotForAge(items.at(i).savedAtMs, ageMs);
-    itemSlot[static_cast<size_t>(i)] = s;
-    slotCounts[s] += 1;
-    if (!seenSlots.contains(s)) {
-      seenSlots.insert(s);
-      isRepresentative[static_cast<size_t>(i)] = true;
-    }
-  }
+  const qint64 avgBytes = totalBytes / qMax(1, n);
+  const qint64 anchorBytes = qMax(avgBytes, items.first().byteSize);
+  const qint64 byteCap = (anchorBytes > 0 && limits.maxBytesPerFile > 0)
+                             ? qMax<qint64>(1, limits.maxBytesPerFile / anchorBytes)
+                             : limits.maxPerFile;
+  const int effectiveCapacity = static_cast<int>(qMin<qint64>(limits.maxPerFile, byteCap));
+  const int baseTier0 =
+      (effectiveCapacity >= 20) ? kTier0KeepCount : qBound(2, effectiveCapacity / 3, kTier0KeepCount);
 
   std::vector<bool> removed(static_cast<size_t>(n), false);
   std::vector<bool> unremovable(static_cast<size_t>(n), false);
   int liveCount = n;
 
-  // Phase 1: Evict in-bucket redundant snapshots first, thinning the densest
-  // buckets first and breaking ties by oldest snapshot first.
-  while (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile) {
-    int victim = -1;
-    int victimDensity = -1;
+  for (int pass = 0; pass < 4 && (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile); ++pass) {
+    // The newest pair may be the saved version and draft from one reload.
+    const int passTier0Keep = (pass == 0) ? baseTier0 : 2;
+
+    QSet<RetentionSlot> seenSlots;
+    QHash<RetentionSlot, int> slotCounts;
+    std::vector<RetentionSlot> itemSlot(static_cast<size_t>(n));
+    std::vector<bool> isRepresentative(static_cast<size_t>(n), false);
+
+    int liveRank = 0;
     for (int i = 0; i < n; ++i) {
       const size_t idx = static_cast<size_t>(i);
-      if (removed[idx] || unremovable[idx] || isRepresentative[idx]) continue;
-      if (items.at(i).id == protectedId) continue;
-      const int density = slotCounts.value(itemSlot[idx], 1);
-      if (victim < 0 || density > victimDensity ||
-          (density == victimDensity &&
-           (items.at(i).savedAtMs < items.at(victim).savedAtMs ||
-            (items.at(i).savedAtMs == items.at(victim).savedAtMs &&
-             (items.at(i).seq < items.at(victim).seq ||
-              (items.at(i).seq == items.at(victim).seq && i > victim)))))) {
-        victim = i;
-        victimDensity = density;
+      if (removed[idx]) continue;
+      const qint64 ageMs = qMax<qint64>(0, newestMs - items.at(i).savedAtMs);
+      if (liveRank < passTier0Keep) {
+        isRepresentative[idx] = true;
+        if (pass == 0) {
+          if (ageMs < kFiveMinMs) {
+            const RetentionSlot s{1, items.at(i).savedAtMs / kMinuteMs};
+            itemSlot[idx] = s;
+            seenSlots.insert(s);
+            slotCounts[s] += 1;
+          } else {
+            itemSlot[idx] = {0, i};
+          }
+        } else {
+          const RetentionSlot s = retentionSlotForPass(pass, items.at(i).savedAtMs, ageMs);
+          itemSlot[idx] = s;
+          seenSlots.insert(s);
+          slotCounts[s] += 1;
+        }
+        ++liveRank;
+        continue;
       }
+      const RetentionSlot s = retentionSlotForPass(pass, items.at(i).savedAtMs, ageMs);
+      itemSlot[idx] = s;
+      slotCounts[s] += 1;
+      if (!seenSlots.contains(s)) {
+        seenSlots.insert(s);
+        isRepresentative[idx] = true;
+      }
+      ++liveRank;
     }
-    if (victim < 0) break;
-    const QString filePath = QDir(bucketDir).filePath(items.at(victim).fileName);
-    if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
-      const size_t idx = static_cast<size_t>(victim);
-      removed[idx] = true;
-      --liveCount;
-      totalBytes -= items.at(victim).byteSize;
-      slotCounts[itemSlot[idx]] = qMax(0, slotCounts.value(itemSlot[idx]) - 1);
-    } else {
-      unremovable[static_cast<size_t>(victim)] = true;
+
+    // Evict in-bucket redundant snapshots for this pass, thinning the densest
+    // buckets first and breaking ties by oldest snapshot first.
+    while (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile) {
+      int victim = -1;
+      int victimDensity = -1;
+      for (int i = 0; i < n; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        if (removed[idx] || unremovable[idx] || isRepresentative[idx]) continue;
+        if (items.at(i).id == protectedId) continue;
+        const int density = slotCounts.value(itemSlot[idx], 1);
+        if (victim < 0 || density > victimDensity ||
+            (density == victimDensity &&
+             (items.at(i).savedAtMs < items.at(victim).savedAtMs ||
+              (items.at(i).savedAtMs == items.at(victim).savedAtMs &&
+               (items.at(i).seq < items.at(victim).seq ||
+                (items.at(i).seq == items.at(victim).seq && i > victim)))))) {
+          victim = i;
+          victimDensity = density;
+        }
+      }
+      if (victim < 0) break;
+      const QString filePath = QDir(bucketDir).filePath(items.at(victim).fileName);
+      if (QFile::remove(filePath) || !QFileInfo::exists(filePath)) {
+        const size_t idx = static_cast<size_t>(victim);
+        removed[idx] = true;
+        --liveCount;
+        totalBytes -= items.at(victim).byteSize;
+        slotCounts[itemSlot[idx]] = qMax(0, slotCounts.value(itemSlot[idx]) - 1);
+      } else {
+        unremovable[static_cast<size_t>(victim)] = true;
+      }
     }
   }
 
-  // Phase 2: Only if still over quota after removing all in-bucket redundancy,
-  // evict the oldest representative snapshots while always keeping `protectedId`.
+  // Fallback: only if still over quota after progressive time coarsening,
+  // evict the oldest remaining snapshots while always keeping `protectedId`.
   if (liveCount > limits.maxPerFile || totalBytes > limits.maxBytesPerFile) {
     for (int i = n - 1; i >= 0; --i) {
       if (liveCount <= limits.maxPerFile && totalBytes <= limits.maxBytesPerFile) break;
@@ -587,7 +664,6 @@ void pruneBucket(const QString& bucketDir, const Limits& limits, const QString& 
 }
 
 struct GlobalItem {
-  bool newest = false;
   QString bucketHash;
   QString filePath;
   qint64 savedAtMs = 0;
@@ -655,14 +731,18 @@ void removeMetaAndEmptyBucketDir(const QString& rootDir, const QString& bucket) 
   QDir(rootDir).rmdir(bucket);
 }
 
+bool isNormalizedKeyUnderDir(const QString& key, const QString& dirKey) {
+  if (key.isEmpty() || dirKey.isEmpty()) return false;
+  if (dirKey.endsWith(QLatin1Char('/'))) return key.startsWith(dirKey);
+  return key.size() > dirKey.size() && key.startsWith(dirKey) && key.at(dirKey.size()) == QLatin1Char('/');
+}
+
 // Runs off-thread without holding `state().mutex`, aborting promptly if
-// `isCancelled()` flips (e.g. clearAll / mutation / test root override / shutdown).
-// Returns touched bucket hashes mapped to whether the bucket's newest snapshot
-// was removed (and therefore needs a mutex-guarded empty-dir / `.meta` check).
-QHash<QString, bool> pruneGlobalOffThread(const QString& rootDir, const Limits& limits,
+// `isCancelled()` flips (e.g. clearAll / mutation / new write / test override / shutdown).
+QSet<QString> pruneGlobalOffThread(const QString& rootDir, const Limits& limits,
                                           const QString& protectedFilePath,
                                           const std::function<bool()>& isCancelled) {
-  QHash<QString, bool> touchedBuckets;
+  QSet<QString> touchedBuckets;
   if (!safeRoot(rootDir) || isCancelled()) return touchedBuckets;
   QDir root(rootDir);
   QVector<GlobalItem> items;
@@ -676,99 +756,350 @@ QHash<QString, bool> pruneGlobalOffThread(const QString& rootDir, const Limits& 
     const auto bucketItems = scanBucketDir(sub.absoluteFilePath(), isCancelled);
     for (int i = 0; i < static_cast<int>(bucketItems.size()); ++i) {
       const ParsedRevision& parsed = bucketItems.at(i);
+      grandTotal += parsed.byteSize;
+      if (i == 0) continue;  // Each file's latest recovery point is exempt.
       GlobalItem item;
-      item.newest = i == 0;
       item.bucketHash = bucket;
       item.filePath = dir.filePath(parsed.fileName);
       item.savedAtMs = parsed.savedAtMs;
       item.seq = parsed.seq;
       item.byteSize = parsed.byteSize;
-      grandTotal += item.byteSize;
       items.push_back(std::move(item));
     }
   }
   if (grandTotal <= limits.maxTotalBytes || isCancelled()) return touchedBuckets;
 
-  // Only evict a document's last recovery point after exhausting older
-  // snapshots across all documents. Within each group, oldest goes first.
-  std::sort(items.begin(), items.end(), [](const GlobalItem& a, const GlobalItem& b) {
-    if (a.newest != b.newest) return !a.newest;
+  auto sortLargeThenOldest = [&limits](const GlobalItem& a, const GlobalItem& b) {
+    const bool aLarge = a.byteSize >= limits.largeSnapshotBytes;
+    const bool bLarge = b.byteSize >= limits.largeSnapshotBytes;
+    if (aLarge != bLarge) return aLarge;
     if (a.savedAtMs != b.savedAtMs) return a.savedAtMs < b.savedAtMs;
     if (a.seq != b.seq) return a.seq < b.seq;
     return a.filePath < b.filePath;
-  });
+  };
+
+  std::sort(items.begin(), items.end(), sortLargeThenOldest);
   for (const GlobalItem& item : std::as_const(items)) {
     if (grandTotal <= limits.maxTotalBytes || isCancelled()) break;
     if (!protectedFilePath.isEmpty() && FileTreePanel::samePath(item.filePath, protectedFilePath)) continue;
     if (QFile::remove(item.filePath) || !QFileInfo::exists(item.filePath)) {
       grandTotal -= item.byteSize;
-      touchedBuckets.insert(item.bucketHash, item.newest);
+      touchedBuckets.insert(item.bucketHash);
     }
   }
   return touchedBuckets;
 }
 
-void scheduleGlobalPruneLocked(StoreState& s, const QString& rootDir, const Limits& limits,
-                               const QString& protectedFilePath) {
-  s.pendingPruneRoot = rootDir;
-  s.pendingPruneLimits = limits;
-  s.pendingPruneProtectedPath = protectedFilePath;
-  s.bgPrunePending = true;
-  if (s.bgPruneRunning) return;
-  s.bgPruneRunning = true;
+void deliverTaskCallback(const std::shared_ptr<WriteTask>& task, RecordStatus status) {
+  task->completion.addResult(status);
+  task->completion.finish();
+}
+
+void deliverTaskCallbacks(QList<std::shared_ptr<WriteTask>>& tasks, RecordStatus status) {
+  for (auto& task : tasks) {
+    deliverTaskCallback(task, status);
+  }
+  tasks.clear();
+}
+
+RecordStatus executeWriteTask(StoreState& s, const WriteTask& task) {
+  Limits limits;
+  QString rootDir;
+  {
+    QMutexLocker lock(&s.mutex);
+    if (task.rootGeneration != s.writeRootGeneration) return RecordStatus::Failed;
+    limits = effectiveLimitsLocked(s);
+    rootDir = effectiveRootLocked(s);
+  }
+
+  if (task.bucket.isEmpty() || !safeBucket(rootDir, task.bucket)) return RecordStatus::Failed;
+  const qint64 maxAllowedBytes = qMin(limits.maxSnapshotBytes, limits.maxBytesPerFile);
+  if (task.markdown.size() > maxAllowedBytes) return RecordStatus::TooLarge;
+
+  // Perform UTF-8 encoding and SHA-256 hashing off-thread without holding `s.mutex`.
+  const QByteArray bytes = task.markdown.toUtf8();
+  const qint64 byteSize = bytes.size();
+  if (byteSize > maxAllowedBytes) return RecordStatus::TooLarge;
+  const QString contentHash = contentHashHex(bytes);
+  const QString bucketDir = QDir(rootDir).filePath(task.bucket);
+
+  // Check in-memory bucket cache first; fall back to an off-lock directory scan
+  // only when the bucket is cold or externally modified.
+  BucketCache bc;
+  bool haveCache = false;
+  {
+    QMutexLocker lock(&s.mutex);
+    if (task.rootGeneration != s.writeRootGeneration || effectiveRootLocked(s) != rootDir) {
+      return RecordStatus::Failed;
+    }
+    auto cached = s.buckets.find(task.bucket);
+    if (cached != s.buckets.end()) {
+      cached.value().touchOrder = ++s.touchCounter;
+      bc = cached.value();
+      haveCache = true;
+    }
+  }
+
+  if (haveCache && !bc.latestId.isEmpty()) {
+    const QString latestPath = QDir(bucketDir).filePath(bc.latestId + QLatin1String(".rev"));
+    if (!QFileInfo::exists(latestPath)) {
+      haveCache = false;
+      QMutexLocker lock(&s.mutex);
+      if (task.rootGeneration == s.writeRootGeneration) s.buckets.remove(task.bucket);
+    }
+  }
+
+  if (!haveCache) {
+    const QVector<ParsedRevision> scanned = scanBucketDir(bucketDir);
+    const QFileInfo metaInfo(QDir(bucketDir).filePath(QString(kMetaFileName)));
+    bc = cacheFromItems(scanned, 0);
+    bc.metaWritten = metaInfo.exists() && metaInfo.isFile() && !metaInfo.isSymLink();
+  }
+
+  // Deduplicate against the latest snapshot.
+  if (!bc.latestId.isEmpty() && bc.latestHash == contentHash && bc.latestBytes == byteSize) {
+    bool metaWritten = bc.metaWritten;
+    if (!metaWritten && !task.normalizedKey.isEmpty()) {
+      const QFileInfo metaInfo(QDir(bucketDir).filePath(QString(kMetaFileName)));
+      metaWritten = (metaInfo.exists() && metaInfo.isFile() && !metaInfo.isSymLink()) ||
+                    writeBucketMeta(bucketDir, task.normalizedKey);
+    }
+    QMutexLocker lock(&s.mutex);
+    if (task.rootGeneration == s.writeRootGeneration && effectiveRootLocked(s) == rootDir) {
+      if (!s.buckets.contains(task.bucket)) evictCacheIfFullLocked(s);
+      bc.metaWritten = metaWritten;
+      bc.touchOrder = ++s.touchCounter;
+      s.buckets.insert(task.bucket, bc);
+    }
+    return RecordStatus::Deduplicated;
+  }
+
+  qint64 savedAtMs = QDateTime::currentMSecsSinceEpoch();
+  if (savedAtMs < 0) savedAtMs = 0;
+  const QString prevLatestId = bc.latestId;
+  const qint64 prevLatestSavedAtMs = bc.latestSavedAtMs;
+  const bool isLarge = byteSize >= limits.largeSnapshotBytes;
+
+  // Anchor auto-save coalescing to an actual recovery point. For large
+  // documents (>= 2 MiB), enforce the longer interval across consecutive saves
+  // to avoid heavy write amplification while keeping manual saves immediate.
+  if (task.kind == SaveKind::AutoSave && !prevLatestId.isEmpty() && savedAtMs >= prevLatestSavedAtMs) {
+    const qint64 minInterval = isLarge ? limits.largeAutoSaveMinIntervalMs : limits.autoSaveMinIntervalMs;
+    const bool throttled = isLarge
+                               ? (savedAtMs - prevLatestSavedAtMs < minInterval)
+                               : (bc.latestIsAutoSave && savedAtMs - prevLatestSavedAtMs < minInterval);
+    if (throttled) {
+      QMutexLocker lock(&s.mutex);
+      if (task.rootGeneration == s.writeRootGeneration && effectiveRootLocked(s) == rootDir &&
+          !s.buckets.contains(task.bucket)) {
+        evictCacheIfFullLocked(s);
+        bc.touchOrder = ++s.touchCounter;
+        s.buckets.insert(task.bucket, bc);
+      }
+      return RecordStatus::Throttled;
+    }
+  }
+
+  quint16 seq = 0;
+  if (!prevLatestId.isEmpty() && savedAtMs <= prevLatestSavedAtMs) {
+    savedAtMs = prevLatestSavedAtMs;
+    if (bc.latestSeq < 0xFFFFu) {
+      seq = static_cast<quint16>(bc.latestSeq + 1u);
+    } else {
+      ++savedAtMs;
+      seq = 0;
+    }
+  }
+
+  if (!ensurePrivateDir(rootDir) || !ensurePrivateDir(bucketDir)) return RecordStatus::Failed;
+
+  const QString id = makeRevisionId(savedAtMs, seq, contentHash);
+  const QString filePath = QDir(bucketDir).filePath(id + QLatin1String(".rev"));
+  if (!writeAtomicUtf8(filePath, bytes)) return RecordStatus::Failed;
+  tightenFilePermissions(filePath);
+
+  bool metaWritten = bc.metaWritten;
+  if (!metaWritten && !task.normalizedKey.isEmpty()) {
+    metaWritten = writeBucketMeta(bucketDir, task.normalizedKey);
+  }
+
+  bc.latestId = id;
+  bc.latestHash = contentHash;
+  bc.latestBytes = byteSize;
+  bc.latestSavedAtMs = savedAtMs;
+  bc.latestSeq = seq;
+  bc.latestIsAutoSave = (task.kind == SaveKind::AutoSave);
+  bc.metaWritten = metaWritten;
+  bc.count += 1;
+  bc.totalBytes += byteSize;
+
+  if (bc.count > limits.maxPerFile || bc.totalBytes > limits.maxBytesPerFile) {
+    QVector<ParsedRevision> items = scanBucketDir(bucketDir);
+    pruneBucket(bucketDir, limits, id, items);
+    bc = cacheFromItems(items, 0);
+    bc.latestIsAutoSave = (task.kind == SaveKind::AutoSave && bc.latestId == id);
+    bc.metaWritten = metaWritten;
+  }
+
+  {
+    QMutexLocker lock(&s.mutex);
+    if (task.rootGeneration == s.writeRootGeneration && effectiveRootLocked(s) == rootDir) {
+      if (!s.buckets.contains(task.bucket)) evictCacheIfFullLocked(s);
+      bc.touchOrder = ++s.touchCounter;
+      s.buckets.insert(task.bucket, bc);
+
+      s.writesSinceGlobalPrune += 1;
+      s.bytesSinceGlobalPrune += byteSize;
+      const qint64 globalByteTrigger = qMax<qint64>(1, limits.maxTotalBytes / 16);
+      const bool needGlobalPrune =
+          s.writesSinceGlobalPrune >= kGlobalPruneWriteInterval || s.bytesSinceGlobalPrune >= globalByteTrigger;
+      if (needGlobalPrune && !s.shuttingDown) {
+        s.writesSinceGlobalPrune = 0;
+        s.bytesSinceGlobalPrune = 0;
+        s.pendingPruneRoot = rootDir;
+        s.pendingPruneLimits = limits;
+        s.pendingPruneProtectedPath = filePath;
+        s.bgPrunePending = true;
+      }
+    }
+  }
+
+  return RecordStatus::Recorded;
+}
+
+void ensureBackgroundWorkerLocked(StoreState& s) {
+  if (s.bgWorkerRunning) return;
+  if (s.writeQueue.isEmpty() && (!s.bgPrunePending || s.shuttingDown)) return;
+  s.bgWorkerRunning = true;
   s.bgPool.start([] {
     StoreState& st = state();
     for (;;) {
+      std::shared_ptr<WriteTask> task;
+      bool runPrune = false;
       QString rootDir;
       Limits limits;
       QString protectedPath;
-      quint64 gen = 0;
+      quint64 pruneGen = 0;
       {
         QMutexLocker lock(&st.mutex);
-        if (!st.bgPrunePending) {
-          st.bgPruneRunning = false;
-          st.bgPruneDone.wakeAll();
+        if (!st.writeQueue.isEmpty()) {
+          task = st.writeQueue.takeFirst();
+          st.pendingWriteBytes = qMax<qint64>(0, st.pendingWriteBytes - task->approxBytes);
+          st.activeWrite = task;
+        } else if (st.bgPrunePending && !st.shuttingDown) {
+          st.bgPrunePending = false;
+          st.bgPruneRunning = true;
+          runPrune = true;
+          rootDir = st.pendingPruneRoot;
+          limits = st.pendingPruneLimits;
+          protectedPath = st.pendingPruneProtectedPath;
+          pruneGen = st.bgPruneGeneration.load(std::memory_order_acquire);
+        } else {
+          st.bgWorkerRunning = false;
+          st.bgStateChanged.wakeAll();
           return;
         }
-        st.bgPrunePending = false;
-        rootDir = st.pendingPruneRoot;
-        limits = st.pendingPruneLimits;
-        protectedPath = st.pendingPruneProtectedPath;
-        gen = st.bgPruneGeneration.load(std::memory_order_acquire);
       }
-      const QHash<QString, bool> touched = pruneGlobalOffThread(
-          rootDir, limits, protectedPath,
-          [&st, gen] { return st.bgPruneGeneration.load(std::memory_order_acquire) != gen; });
-      if (!touched.isEmpty()) {
-        QMutexLocker lock(&st.mutex);
-        // Serialize `.meta` / empty bucket removal and cache invalidation with
-        // writers holding `st.mutex` so newly written `.meta` files are never removed.
-        if (effectiveRootLocked(st) == rootDir) {
-          for (auto it = touched.cbegin(); it != touched.cend(); ++it) {
-            if (it.value()) {
-              removeMetaAndEmptyBucketDir(rootDir, it.key());
-            }
-            st.buckets.remove(it.key());
+
+      if (task) {
+        const RecordStatus status = executeWriteTask(st, *task);
+        {
+          QMutexLocker lock(&st.mutex);
+          st.activeWrite.reset();
+          st.bgStateChanged.wakeAll();
+        }
+        deliverTaskCallback(task, status);
+        continue;
+      }
+
+      if (runPrune) {
+        const auto touched = pruneGlobalOffThread(
+            rootDir, limits, protectedPath,
+            [&st, pruneGen] { return st.bgPruneGeneration.load(std::memory_order_acquire) != pruneGen; });
+        {
+          QMutexLocker lock(&st.mutex);
+          if (!touched.isEmpty() && effectiveRootLocked(st) == rootDir) {
+            for (const auto& bucket : touched) st.buckets.remove(bucket);
           }
+          st.bgPruneRunning = false;
+          st.bgStateChanged.wakeAll();
         }
       }
     }
   });
 }
 
-void waitBackgroundTasksLocked(StoreState& s) {
-  while (s.bgPruneRunning || s.bgPrunePending) {
-    s.bgPruneDone.wait(&s.mutex);
+void preemptPruneForWriteLocked(StoreState& s) {
+  if (s.bgPruneRunning) {
+    s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
+    if (!s.shuttingDown) s.bgPrunePending = true;
   }
 }
 
-void cancelAndFlushBackgroundTasks() {
-  StoreState& s = state();
-  QMutexLocker lock(&s.mutex);
+void scheduleGlobalPruneLocked(StoreState& s, const QString& rootDir, const Limits& limits,
+                               const QString& protectedFilePath) {
+  if (s.shuttingDown) return;
+  s.pendingPruneRoot = rootDir;
+  s.pendingPruneLimits = limits;
+  s.pendingPruneProtectedPath = protectedFilePath;
+  s.bgPrunePending = true;
+  ensureBackgroundWorkerLocked(s);
+}
+
+bool hasPendingWriteForBucketLocked(const StoreState& s, const QString& bucket) {
+  if (s.activeWrite && s.activeWrite->bucket == bucket) return true;
+  for (const auto& t : s.writeQueue) {
+    if (t->bucket == bucket) return true;
+  }
+  return false;
+}
+
+void waitPendingWritesForBucketLocked(StoreState& s, const QString& bucket) {
+  while (hasPendingWriteForBucketLocked(s, bucket)) {
+    preemptPruneForWriteLocked(s);
+    ensureBackgroundWorkerLocked(s);
+    s.bgStateChanged.wait(&s.mutex);
+  }
+}
+
+void waitPendingWritesLocked(StoreState& s) {
+  while (!s.writeQueue.isEmpty() || s.activeWrite) {
+    preemptPruneForWriteLocked(s);
+    ensureBackgroundWorkerLocked(s);
+    s.bgStateChanged.wait(&s.mutex);
+  }
+}
+
+void waitBackgroundTasksLocked(StoreState& s) {
+  while (!s.writeQueue.isEmpty() || s.activeWrite || s.bgPruneRunning || s.bgPrunePending) {
+    ensureBackgroundWorkerLocked(s);
+    s.bgStateChanged.wait(&s.mutex);
+  }
+}
+
+void cancelQueuedWritesForBucketLocked(StoreState& s, const QString& bucket,
+                                       QList<std::shared_ptr<WriteTask>>& cancelledOut) {
+  for (qsizetype i = s.writeQueue.size() - 1; i >= 0; --i) {
+    if (s.writeQueue.at(i)->bucket == bucket) {
+      auto task = s.writeQueue.takeAt(i);
+      s.pendingWriteBytes = qMax<qint64>(0, s.pendingWriteBytes - task->approxBytes);
+      cancelledOut.push_back(std::move(task));
+    }
+  }
+}
+
+void cancelAllQueuedAndWaitLocked(StoreState& s, QList<std::shared_ptr<WriteTask>>& cancelledOut) {
+  ++s.writeRootGeneration;
   s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
   s.bgPrunePending = false;
-  while (s.bgPruneRunning) {
-    s.bgPruneDone.wait(&s.mutex);
+  while (!s.writeQueue.isEmpty()) {
+    auto task = s.writeQueue.takeFirst();
+    cancelledOut.push_back(std::move(task));
+  }
+  s.pendingWriteBytes = 0;
+  s.bgStateChanged.wakeAll();
+  while (s.activeWrite || s.bgPruneRunning) {
+    s.bgStateChanged.wait(&s.mutex);
   }
 }
 
@@ -787,7 +1118,7 @@ BackgroundPrunePause pauseBackgroundPruneLocked(StoreState& s) {
   s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
   s.bgPrunePending = false;
   while (s.bgPruneRunning) {
-    s.bgPruneDone.wait(&s.mutex);
+    s.bgStateChanged.wait(&s.mutex);
   }
   return paused;
 }
@@ -2290,133 +2621,96 @@ QString storageRoot() {
   return effectiveRootLocked(state());
 }
 
-bool record(const QString& path, const QString& markdown, SaveKind kind) {
+Limits currentLimits() {
+  QMutexLocker lock(&state().mutex);
+  return effectiveLimitsLocked(state());
+}
+
+static QFuture<RecordStatus> enqueueWrite(const QString& path, const QString& markdown, SaveKind kind) {
+  const auto ready = [](RecordStatus status) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    return QtFuture::makeReadyValueFuture(status);
+#else
+    return QtFuture::makeReadyFuture(status);
+#endif
+  };
   const QString normalizedKey = normalizedForKey(path);
   const QString bucket = bucketHashForNormalizedKey(normalizedKey);
-  if (bucket.isEmpty()) return false;
+  if (bucket.isEmpty()) return ready(RecordStatus::Failed);
 
-  QMutexLocker lock(&state().mutex);
-  StoreState& s = state();
-  const Limits limits = effectiveLimitsLocked(s);
-  if (markdown.size() > limits.maxSnapshotBytes) return false;
-  const QByteArray bytes = markdown.toUtf8();
-  if (bytes.size() > limits.maxSnapshotBytes || bytes.size() > limits.maxBytesPerFile ||
-      bytes.size() > limits.maxTotalBytes) {
-    return false;
-  }
+  std::shared_ptr<WriteTask> task;
+  QMutexLocker mutation(&state().mutationMutex);
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    if (s.shuttingDown) return ready(RecordStatus::Failed);
+    const Limits limits = effectiveLimitsLocked(s);
+    const qint64 maxAllowedBytes = qMin(limits.maxSnapshotBytes, limits.maxBytesPerFile);
+    if (markdown.size() > maxAllowedBytes) return ready(RecordStatus::TooLarge);
 
-  const QString rootDir = effectiveRootLocked(s);
-  if (!safeBucket(rootDir, bucket)) return false;
-  const QString contentHash = contentHashHex(bytes);
-  const QString bucketDir = QDir(rootDir).filePath(bucket);
-
-  // Fast O(1) deduplication path via bounded metadata cache (zero directory scan).
-  auto cached = s.buckets.find(bucket);
-  if (cached != s.buckets.end()) {
-    cached.value().touchOrder = ++s.touchCounter;
-    if (!cached.value().latestId.isEmpty()) {
-      const QString latestPath = QDir(bucketDir).filePath(cached.value().latestId + QLatin1String(".rev"));
-      if (QFileInfo::exists(latestPath)) {
-        if (cached.value().latestHash == contentHash && cached.value().latestBytes == bytes.size()) {
-          if (!cached.value().metaWritten && !normalizedKey.isEmpty()) {
-            const QString metaPath = QDir(bucketDir).filePath(QString(kMetaFileName));
-            const QFileInfo metaInfo(metaPath);
-            cached.value().metaWritten =
-                (metaInfo.exists() && metaInfo.isFile() && !metaInfo.isSymLink()) ||
-                writeBucketMeta(bucketDir, normalizedKey);
-          }
-          return true;
+    if (kind == SaveKind::AutoSave && limits.autoSaveMinIntervalMs > 0) {
+      for (qsizetype i = s.writeQueue.size() - 1; i >= 0; --i) {
+        const auto& queued = s.writeQueue.at(i);
+        if (queued->bucket == bucket) {
+          if (queued->kind == SaveKind::AutoSave) return ready(RecordStatus::Throttled);
+          break;
         }
-      } else {
-        // Directory was externally modified; drop stale cache entry.
-        s.buckets.erase(cached);
-        cached = s.buckets.end();
       }
     }
+
+    const qint64 approxBytes = static_cast<qint64>(markdown.size()) * 2;
+    if (s.writeQueue.size() >= kMaxPendingWriteCount || s.pendingWriteBytes + approxBytes > kMaxPendingWriteBytes)
+      return ready(RecordStatus::Failed);
+
+    task = std::make_shared<WriteTask>();
+    task->completion.start();
+    task->rootGeneration = s.writeRootGeneration;
+    task->approxBytes = approxBytes;
+    task->normalizedKey = normalizedKey;
+    task->bucket = bucket;
+    task->markdown = markdown;
+    task->kind = kind;
+    s.pendingWriteBytes += approxBytes;
+    s.writeQueue.push_back(task);
+    preemptPruneForWriteLocked(s);
+    ensureBackgroundWorkerLocked(s);
   }
+  return task->completion.future();
+}
 
-  QVector<ParsedRevision> scanned;
-  if (cached == s.buckets.end()) {
-    scanned = scanBucketDir(bucketDir);
-    evictCacheIfFullLocked(s);
-    BucketCache bc = cacheFromItems(scanned, ++s.touchCounter);
-    const QFileInfo metaInfo(QDir(bucketDir).filePath(QString(kMetaFileName)));
-    bc.metaWritten = metaInfo.exists() && metaInfo.isFile() && !metaInfo.isSymLink();
-    if (!bc.latestId.isEmpty() && bc.latestHash == contentHash && bc.latestBytes == bytes.size()) {
-      if (!bc.metaWritten && !normalizedKey.isEmpty()) {
-        bc.metaWritten = writeBucketMeta(bucketDir, normalizedKey);
-      }
-      s.buckets.insert(bucket, std::move(bc));
-      return true;
-    }
-    cached = s.buckets.insert(bucket, std::move(bc));
-  }
+void recordAsync(const QString& path, const QString& markdown, SaveKind kind, QObject* context,
+                 std::function<void(RecordStatus)> onFinished) {
+  const auto future = enqueueWrite(path, markdown, kind);
+  if (!context || !onFinished) return;
+  auto* watcher = new QFutureWatcher<RecordStatus>(context);
+  QObject::connect(watcher, &QFutureWatcher<RecordStatus>::finished, context,
+                   [watcher, done = std::move(onFinished)] {
+    watcher->deleteLater();
+    done(watcher->result());
+  });
+  watcher->setFuture(future);
+}
 
-  if (!ensurePrivateDir(rootDir) || !ensurePrivateDir(bucketDir)) return false;
+RecordStatus recordWithStatus(const QString& path, const QString& markdown, SaveKind kind) {
+  return enqueueWrite(path, markdown, kind).result();
+}
 
-  qint64 savedAtMs = QDateTime::currentMSecsSinceEpoch();
-  if (savedAtMs < 0) savedAtMs = 0;
-  const QString prevLatestId = cached.value().latestId;
-  const qint64 prevLatestSavedAtMs = cached.value().latestSavedAtMs;
-  // Anchor the interval to an actual recovery point. Sliding the timestamp
-  // on every keystroke would collapse an entire editing session into one save.
-  if (kind == SaveKind::AutoSave && cached.value().latestIsAutoSave && savedAtMs >= prevLatestSavedAtMs &&
-      savedAtMs - prevLatestSavedAtMs < kAutoSaveCoalesceWindowMs) return true;
+bool record(const QString& path, const QString& markdown, SaveKind kind) {
+  return isRecordSuccess(recordWithStatus(path, markdown, kind));
+}
 
-  quint16 seq = 0;
-  if (!prevLatestId.isEmpty() && savedAtMs <= prevLatestSavedAtMs) {
-    savedAtMs = prevLatestSavedAtMs;
-    if (cached.value().latestSeq < 0xFFFFu) {
-      seq = static_cast<quint16>(cached.value().latestSeq + 1u);
-    } else {
-      ++savedAtMs;
-      seq = 0;
-    }
-  }
-
-  const QString id = makeRevisionId(savedAtMs, seq, contentHash);
-  const QString filePath = QDir(bucketDir).filePath(id + QLatin1String(".rev"));
-  if (!writeAtomicUtf8(filePath, bytes)) return false;
-  tightenFilePermissions(filePath);
-
-  BucketCache& bc = cached.value();
-  if (!bc.metaWritten && !normalizedKey.isEmpty()) {
-    bc.metaWritten = writeBucketMeta(bucketDir, normalizedKey);
-  }
-
-  bc.latestId = id;
-  bc.latestHash = contentHash;
-  bc.latestBytes = bytes.size();
-  bc.latestSavedAtMs = savedAtMs;
-  bc.latestSeq = seq;
-  bc.latestIsAutoSave = (kind == SaveKind::AutoSave);
-  bc.count += 1;
-  bc.totalBytes += bytes.size();
-  bc.touchOrder = ++s.touchCounter;
-
-  if (bc.count > limits.maxPerFile || bc.totalBytes > limits.maxBytesPerFile) {
-    const bool hadMeta = bc.metaWritten;
-    QVector<ParsedRevision> items = scanBucketDir(bucketDir);
-    pruneBucket(bucketDir, limits, id, items);
-    bc = cacheFromItems(items, ++s.touchCounter);
-    bc.latestIsAutoSave = (kind == SaveKind::AutoSave && bc.latestId == id);
-    bc.metaWritten = hadMeta;
-  }
-
-  // Per-file pruning never forces a synchronous global scan; global quota pruning
-  // runs serially on a dedicated background worker so saving never stalls the UI.
-  s.writesSinceGlobalPrune += 1;
-  s.bytesSinceGlobalPrune += bytes.size();
-  const qint64 globalByteTrigger = qMax<qint64>(1, limits.maxTotalBytes / 16);
-  const bool needGlobalPrune =
-      s.writesSinceGlobalPrune >= kGlobalPruneWriteInterval || s.bytesSinceGlobalPrune >= globalByteTrigger;
-  if (needGlobalPrune) {
-    s.writesSinceGlobalPrune = 0;
-    s.bytesSinceGlobalPrune = 0;
-    scheduleGlobalPruneLocked(s, rootDir, limits, filePath);
-  }
-
-  return true;
+void flushPendingWrites() {
+  StoreState& s = state();
+  QMutexLocker mutation(&s.mutationMutex);
+  QMutexLocker lock(&s.mutex);
+  s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
+  s.bgPrunePending = false;
+  waitPendingWritesLocked(s);
+  // The last write may itself have scheduled a prune.
+  s.bgPruneGeneration.fetch_add(1, std::memory_order_release);
+  s.bgPrunePending = false;
+  lock.unlock();
+  s.bgPool.waitForDone();
 }
 
 void flushBackgroundTasks() {
@@ -2431,7 +2725,9 @@ QVector<Entry> list(const QString& path) {
   QString bucketDir;
   {
     QMutexLocker lock(&state().mutex);
-    const QString root = effectiveRootLocked(state());
+    StoreState& s = state();
+    waitPendingWritesForBucketLocked(s, bucket);
+    const QString root = effectiveRootLocked(s);
     if (!safeBucket(root, bucket)) return {};
     bucketDir = QDir(root).filePath(bucket);
   }
@@ -2453,6 +2749,7 @@ std::optional<QString> read(const QString& path, const QString& id) {
   {
     QMutexLocker lock(&state().mutex);
     StoreState& s = state();
+    waitPendingWritesForBucketLocked(s, bucket);
     maxBytes = effectiveLimitsLocked(s).maxSnapshotBytes;
     const QString root = effectiveRootLocked(s);
     if (!safeBucket(root, bucket)) return std::nullopt;
@@ -2475,22 +2772,37 @@ std::optional<QString> read(const QString& path, const QString& id) {
 }
 
 bool clear(const QString& path) {
+  QMutexLocker mutation(&state().mutationMutex);
   const QString bucket = bucketHashForNormalizedKey(normalizedForKey(path));
   if (bucket.isEmpty()) return false;
-  QMutexLocker lock(&state().mutex);
-  StoreState& s = state();
-  const QString rootDir = effectiveRootLocked(s);
-  if (!safeBucket(rootDir, bucket)) return false;
-  const QString bucketDir = QDir(rootDir).filePath(bucket);
-  if (!QDir(bucketDir).exists()) {
-    s.buckets.remove(bucket);
-    return true;
+  QList<std::shared_ptr<WriteTask>> cancelled;
+  bool ok = false;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelQueuedWritesForBucketLocked(s, bucket, cancelled);
+    s.bgStateChanged.wakeAll();
+    while (s.activeWrite && s.activeWrite->bucket == bucket) {
+      s.bgStateChanged.wait(&s.mutex);
+    }
+    const QString rootDir = effectiveRootLocked(s);
+    if (!safeBucket(rootDir, bucket)) {
+      ok = false;
+    } else {
+      const QString bucketDir = QDir(rootDir).filePath(bucket);
+      if (!QDir(bucketDir).exists()) {
+        s.buckets.remove(bucket);
+        ok = true;
+      } else {
+        const Limits limits = effectiveLimitsLocked(s);
+        const BackgroundPrunePause paused = pauseBackgroundPruneLocked(s);
+        s.buckets.remove(bucket);
+        ok = clearBucketDir(rootDir, bucket);
+        resumeBackgroundPruneLocked(s, paused, rootDir, limits);
+      }
+    }
   }
-  const Limits limits = effectiveLimitsLocked(s);
-  const BackgroundPrunePause paused = pauseBackgroundPruneLocked(s);
-  s.buckets.remove(bucket);
-  const bool ok = clearBucketDir(rootDir, bucket);
-  resumeBackgroundPruneLocked(s, paused, rootDir, limits);
+  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
   return ok;
 }
 
@@ -2498,7 +2810,9 @@ bool hasAny() {
   QString rootDir;
   {
     QMutexLocker lock(&state().mutex);
-    rootDir = effectiveRootLocked(state());
+    StoreState& s = state();
+    waitPendingWritesLocked(s);
+    rootDir = effectiveRootLocked(s);
   }
   if (!safeRoot(rootDir)) return false;
   QDir root(rootDir);
@@ -2523,6 +2837,7 @@ bool hasHistory(const QString& path, bool directory) {
     {
       QMutexLocker lock(&state().mutex);
       StoreState& s = state();
+      waitPendingWritesForBucketLocked(s, bucket);
       const QString rootDir = effectiveRootLocked(s);
       if (!safeBucket(rootDir, bucket)) return false;
       bucketDir = QDir(rootDir).filePath(bucket);
@@ -2540,7 +2855,9 @@ bool hasHistory(const QString& path, bool directory) {
   QString rootDir;
   {
     QMutexLocker lock(&state().mutex);
-    rootDir = effectiveRootLocked(state());
+    StoreState& s = state();
+    waitPendingWritesLocked(s);
+    rootDir = effectiveRootLocked(s);
   }
   if (!safeRoot(rootDir)) return false;
 
@@ -2572,7 +2889,9 @@ QStringList legacyBucketsForDirectory(const QString& dirPath) {
   QString rootDir;
   {
     QMutexLocker lock(&state().mutex);
-    rootDir = effectiveRootLocked(state());
+    StoreState& s = state();
+    waitPendingWritesLocked(s);
+    rootDir = effectiveRootLocked(s);
   }
   if (!safeRoot(rootDir)) return {};
 
@@ -2591,34 +2910,44 @@ QStringList legacyBucketsForDirectory(const QString& dirPath) {
 }
 
 bool clearAll() {
-  cancelAndFlushBackgroundTasks();
-  QMutexLocker lock(&state().mutex);
-  StoreState& s = state();
-  s.buckets.clear();
-  s.writesSinceGlobalPrune = 0;
-  s.bytesSinceGlobalPrune = 0;
-  const QString rootDir = effectiveRootLocked(s);
-  const QFileInfo rootInfo(QDir::cleanPath(rootDir));
-  if (rootInfo.isSymLink() || rootInfo.isJunction()) return false;
-  if (!rootInfo.exists() || !rootInfo.isDir()) return true;
-  QDir root(rootDir);
+  QMutexLocker mutation(&state().mutationMutex);
+  QList<std::shared_ptr<WriteTask>> cancelled;
   bool ok = true;
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
-    const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
-    if (!clearBucketDir(rootDir, bucket)) ok = false;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelAllQueuedAndWaitLocked(s, cancelled);
+    s.buckets.clear();
+    s.writesSinceGlobalPrune = 0;
+    s.bytesSinceGlobalPrune = 0;
+    const QString rootDir = effectiveRootLocked(s);
+    const QFileInfo rootInfo(QDir::cleanPath(rootDir));
+    if (rootInfo.isSymLink() || rootInfo.isJunction()) {
+      ok = false;
+    } else if (rootInfo.exists() && rootInfo.isDir()) {
+      QDir root(rootDir);
+      const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+      for (const QFileInfo& sub : subdirs) {
+        const QString bucket = sub.fileName();
+        if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
+        if (!clearBucketDir(rootDir, bucket)) ok = false;
+      }
+    }
   }
+  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
   return ok;
 }
 
 bool rekey(const QString& oldPath, const QString& newPath) {
+  QMutexLocker mutation(&state().mutationMutex);
   const QString newKey = normalizedForKey(newPath);
   const QString oldBucket = bucketHashForNormalizedKey(normalizedForKey(oldPath));
   const QString newBucket = bucketHashForNormalizedKey(newKey);
   if (oldBucket.isEmpty() || newBucket.isEmpty()) return false;
   QMutexLocker lock(&state().mutex);
   StoreState& s = state();
+  waitPendingWritesForBucketLocked(s, oldBucket);
+  if (newBucket != oldBucket) waitPendingWritesForBucketLocked(s, newBucket);
   const QString rootDir = effectiveRootLocked(s);
   if (!safeBucket(rootDir, oldBucket) || !safeBucket(rootDir, newBucket)) return false;
   if (!QDir(QDir(rootDir).filePath(oldBucket)).exists()) {
@@ -2633,21 +2962,44 @@ bool rekey(const QString& oldPath, const QString& newPath) {
 }
 
 int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets) {
+  QMutexLocker mutation(&state().mutationMutex);
   const QFileInfo dirInfo(QDir::cleanPath(dirPath));
   if (dirInfo.isSymLink() || dirInfo.isJunction()) return 0;
   const QString dirKey = normalizedDirKey(dirPath);
   if (dirKey.isEmpty() && legacyBuckets.isEmpty()) return 0;
 
-  QString rootDir;
-  {
-    QMutexLocker lock(&state().mutex);
-    rootDir = effectiveRootLocked(state());
-  }
-  if (!safeRoot(rootDir)) return 0;
-
   QSet<QString> toClear;
   for (const QString& bucket : legacyBuckets) {
     if (isValidBucketName(bucket)) toClear.insert(bucket);
+  }
+
+  QList<std::shared_ptr<WriteTask>> cancelled;
+  auto cancelMatchingWritesLocked = [&](StoreState& s) {
+    for (qsizetype i = s.writeQueue.size() - 1; i >= 0; --i) {
+      const auto& t = s.writeQueue.at(i);
+      if (isNormalizedKeyUnderDir(t->normalizedKey, dirKey) || toClear.contains(t->bucket)) {
+        auto removed = s.writeQueue.takeAt(i);
+        s.pendingWriteBytes = qMax<qint64>(0, s.pendingWriteBytes - removed->approxBytes);
+        cancelled.push_back(std::move(removed));
+      }
+    }
+    s.bgStateChanged.wakeAll();
+    while (s.activeWrite &&
+           (isNormalizedKeyUnderDir(s.activeWrite->normalizedKey, dirKey) || toClear.contains(s.activeWrite->bucket))) {
+      s.bgStateChanged.wait(&s.mutex);
+    }
+  };
+
+  QString rootDir;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelMatchingWritesLocked(s);
+    rootDir = effectiveRootLocked(s);
+  }
+  if (!safeRoot(rootDir)) {
+    deliverTaskCallbacks(cancelled, RecordStatus::Failed);
+    return 0;
   }
 
   const bool scanLiveLegacy = legacyBuckets.isEmpty() && !dirKey.isEmpty() && dirInfo.exists() && dirInfo.isDir();
@@ -2671,24 +3023,33 @@ int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets) 
     const QStringList matched = collectMatchingLegacyBuckets(dirPath, dirKey, std::move(legacyCandidates), false);
     for (const QString& bucket : matched) toClear.insert(bucket);
   }
-  if (toClear.isEmpty()) return 0;
-
-  QMutexLocker lock(&state().mutex);
-  StoreState& s = state();
-  if (effectiveRootLocked(s) != rootDir) return 0;
-  const Limits limits = effectiveLimitsLocked(s);
-  const BackgroundPrunePause paused = pauseBackgroundPruneLocked(s);
-  int cleared = 0;
-  for (const QString& bucket : toClear) {
-    if (!QDir(QDir(rootDir).filePath(bucket)).exists()) continue;
-    s.buckets.remove(bucket);
-    if (clearBucketDir(rootDir, bucket)) ++cleared;
+  if (toClear.isEmpty()) {
+    deliverTaskCallbacks(cancelled, RecordStatus::Failed);
+    return 0;
   }
-  resumeBackgroundPruneLocked(s, paused, rootDir, limits);
+
+  int cleared = 0;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelMatchingWritesLocked(s);
+    if (effectiveRootLocked(s) == rootDir) {
+      const Limits limits = effectiveLimitsLocked(s);
+      const BackgroundPrunePause paused = pauseBackgroundPruneLocked(s);
+      for (const QString& bucket : toClear) {
+        if (!QDir(QDir(rootDir).filePath(bucket)).exists()) continue;
+        s.buckets.remove(bucket);
+        if (clearBucketDir(rootDir, bucket)) ++cleared;
+      }
+      resumeBackgroundPruneLocked(s, paused, rootDir, limits);
+    }
+  }
+  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
   return cleared;
 }
 
 int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
+  QMutexLocker mutation(&state().mutationMutex);
   const QFileInfo oldDirInfo(QDir::cleanPath(oldDir));
   const QFileInfo newDirInfo(QDir::cleanPath(newDir));
   if (oldDirInfo.isSymLink() || oldDirInfo.isJunction() || newDirInfo.isSymLink() || newDirInfo.isJunction() ||
@@ -2702,7 +3063,9 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
   QString rootDir;
   {
     QMutexLocker lock(&state().mutex);
-    rootDir = effectiveRootLocked(state());
+    StoreState& s = state();
+    waitPendingWritesLocked(s);
+    rootDir = effectiveRootLocked(s);
   }
   if (!safeRoot(rootDir)) return 0;
 
@@ -2765,6 +3128,7 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
 
   QMutexLocker lock(&state().mutex);
   StoreState& s = state();
+  waitPendingWritesLocked(s);
   if (effectiveRootLocked(s) != rootDir) return 0;
   const Limits limits = effectiveLimitsLocked(s);
   const BackgroundPrunePause paused = pauseBackgroundPruneLocked(s);
@@ -2893,21 +3257,33 @@ void showDiff(QWidget* parent, const QString& before, const QString& after) {
 }
 
 void setRootOverrideForTesting(const QString& directory) {
-  cancelAndFlushBackgroundTasks();
-  QMutexLocker lock(&state().mutex);
-  state().rootOverride = directory;
-  state().buckets.clear();
-  state().writesSinceGlobalPrune = 0;
-  state().bytesSinceGlobalPrune = 0;
+  QMutexLocker mutation(&state().mutationMutex);
+  QList<std::shared_ptr<WriteTask>> cancelled;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelAllQueuedAndWaitLocked(s, cancelled);
+    s.rootOverride = directory;
+    s.buckets.clear();
+    s.writesSinceGlobalPrune = 0;
+    s.bytesSinceGlobalPrune = 0;
+  }
+  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
 }
 
 void setLimitsForTesting(std::optional<Limits> limits) {
-  cancelAndFlushBackgroundTasks();
-  QMutexLocker lock(&state().mutex);
-  state().limitsOverride = limits;
-  state().buckets.clear();
-  state().writesSinceGlobalPrune = 0;
-  state().bytesSinceGlobalPrune = 0;
+  QMutexLocker mutation(&state().mutationMutex);
+  QList<std::shared_ptr<WriteTask>> cancelled;
+  {
+    QMutexLocker lock(&state().mutex);
+    StoreState& s = state();
+    cancelAllQueuedAndWaitLocked(s, cancelled);
+    s.limitsOverride = limits;
+    s.buckets.clear();
+    s.writesSinceGlobalPrune = 0;
+    s.bytesSinceGlobalPrune = 0;
+  }
+  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
 }
 
 void setSaveTargetPickerForTesting(std::function<QString(QWidget* parent, const QString& suggestedPath)> picker) {

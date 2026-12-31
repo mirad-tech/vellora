@@ -21,7 +21,7 @@ fn is_forbidden_char(c: char) -> bool {
 }
 
 /// Returns true when `name` uses a Windows reserved device name (such as
-/// `CON`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, or superscript variants
+/// `CON`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, or superscript variants
 /// `COM¹`..`COM³` / `LPT¹`..`LPT³`), with or without extensions or trailing
 /// spaces/periods.
 pub fn is_reserved_windows_name(name: &str) -> bool {
@@ -34,7 +34,7 @@ pub fn is_reserved_windows_name(name: &str) -> bool {
     return false;
   };
   let mut chars = suffix.chars();
-  matches!(chars.next(), Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')) && chars.next().is_none()
+  matches!(chars.next(), Some('1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')) && chars.next().is_none()
 }
 
 /// Checks a proposed file or folder name. The rules follow Windows on every host
@@ -392,8 +392,6 @@ mod tests {
       "tab\t.md",
       "con.md",
       "LPT1.md",
-      "COM0.md",
-      "lpt0.md",
       "COM\u{00B9}.md",
       "LPT\u{00B2}.md",
       "com\u{00B3}.md",
@@ -407,6 +405,8 @@ mod tests {
       assert!(validate_new_name(name, true).is_err(), "{name:?}");
     }
     assert!(validate_new_name("COM9", false).is_err());
+    assert!(validate_new_name("COM0.md", true).is_ok());
+    assert!(validate_new_name("lpt0.md", true).is_ok());
     assert!(validate_new_name("notes.txt", true).is_err());
     assert!(validate_new_name(&"a".repeat(256), false).is_err());
   }
@@ -560,10 +560,6 @@ mod tests {
       "NUL.foo",
       "LPT1.assets",
       "COM9.tar.gz",
-      "COM0",
-      "com0.txt",
-      "LPT0",
-      "lpt0.assets",
       "COM\u{00B9}",
       "com\u{00B2}.png",
       "COM\u{00B3} .txt",
@@ -582,6 +578,10 @@ mod tests {
       "...",
       "console",
       "LPT10",
+      "COM0",
+      "com0.txt",
+      "LPT0",
+      "lpt0.assets",
       "COM\u{00B9}0",
       "COM\u{2074}",
       "my.CON",
