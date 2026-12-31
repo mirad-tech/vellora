@@ -305,6 +305,45 @@ class ConflictRegressions : public QObject {
     QVERIFY(grew);
   }
 
+  // Dragging the dialog onto another screen only re-renders the preview: it
+  // must not resize the window or move it back while the drag goes on.
+  void exportScreenChangeRerendersWithoutMovingTheWindow() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    w.openPath(fixture());
+    waitIdle(w);
+    bool checked = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto* dialog = w.findChild<QDialog*>("exportDialog");
+      if (!dialog) return;
+      const auto close = qScopeGuard([&] { dialog->reject(); });
+      auto* timer = dialog->findChild<QTimer*>("exportPreviewTimer");
+      QWindow* handle = dialog->windowHandle();
+      QVERIFY(timer && handle);
+      // Let the dialog's own first placement finish.
+      QTest::qWait(100);
+      QTRY_VERIFY(!timer->isActive());
+      // A size and place the user chose, half past the screen's edge as in the
+      // middle of a drag to the next screen.
+      const QRect avail = dialog->screen()->availableGeometry();
+      dialog->resize(qMax(dialog->minimumWidth(), 640), qMax(dialog->minimumHeight(), 420));
+      dialog->move(avail.right() - dialog->width() / 2, avail.top() + 10);
+      QTest::qWait(200);
+      QTRY_VERIFY(!timer->isActive());
+      const QRect before = dialog->geometry();
+      emit handle->screenChanged(handle->screen());
+      QVERIFY(timer->isActive());
+      QTest::qWait(300);
+      QCOMPARE(dialog->geometry(), before);
+      checked = true;
+    });
+    w.openExportDialog();
+    QVERIFY(checked);
+  }
+
   void cancelExportOverwriteLeavesDefaultsAlone() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
