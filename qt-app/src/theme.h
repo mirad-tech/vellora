@@ -182,6 +182,16 @@ inline QColor danger() { return pick(QColor("#bd503f"), QColor("#e57363")); }
 inline QColor dangerText() { return pick(QColor("#a33125"), QColor("#f08070")); }
 inline QColor dangerBg() { return pick(QColor("#faeeeb"), QColor("#3b2220")); }
 inline QColor dangerBgHover() { return pick(QColor("#f5dfd9"), QColor("#4b2b28")); }
+// Semantic status tokens (success, warning, diff) used by banners, updates, and diff views.
+inline QColor success() { return pick(QColor("#1a7f37"), QColor("#3fb950")); }
+inline QColor successText() { return pick(QColor("#14532d"), QColor("#86efac")); }
+inline QColor successBg() { return pick(QColor(26, 127, 55, 26), QColor(63, 185, 80, 44)); }
+inline QColor warning() { return pick(QColor("#9a6700"), QColor("#d29922")); }
+inline QColor warningText() { return pick(QColor("#7a5612"), QColor("#e5c47a")); }
+inline QColor warningBg() { return pick(QColor("#faf3df"), QColor("#2d2719")); }
+inline QColor diffRemovedText() { return pick(QColor("#88131d"), QColor("#fca5a5")); }
+inline QColor diffRemovedBg() { return pick(QColor(209, 36, 47, 28), QColor(248, 81, 73, 44)); }
+inline QColor popoverShadowColor() { return pick(QColor(11, 11, 11, 32), QColor(0, 0, 0, 128)); }
 
 // The --cds-alpha-* ramp: the primary ink (gray-900 light, gray-0 dark) at a
 // fixed opacity, so lines and fills sit on any surface.
@@ -205,17 +215,32 @@ inline QColor codeScrollThumb() { return inkAlpha(70, 70); }
 // The dialog backdrop: black at 40 %, as the confirmation dialog's bg-black/40.
 inline QColor scrim() { return QColor(0, 0, 0, 102); }
 
+// ---------------------------------------------------------------- Spacing (strict 4/8pt scale)
+// Every layout margin, padding, and gap derives from this 7-step scale.
+constexpr int kSpaceXs = 4;
+constexpr int kSpaceSm = 8;
+constexpr int kSpaceMd = 12;
+constexpr int kSpaceLg = 16;
+constexpr int kSpaceXl = 24;
+constexpr int kSpace2Xl = 32;
+constexpr int kSpace3Xl = 48;
+
 // ---------------------------------------------------------------- Geometry
 // Device-independent pixels, the same on every platform.
-inline int radiusRow() { return 6; }       // --cds-radius--xs: rows inside menus and lists
-inline int radiusControl() { return 8; }   // --cds-radius: buttons, selects, segments
+constexpr int radiusBadge() { return 4; }     // badges, tags, diff pills, close hits
+constexpr int radiusRow() { return 6; }       // --cds-radius--xs: rows inside menus and lists
+constexpr int radiusControl() { return 8; }   // --cds-radius: buttons, selects, segments
 // Every menu: pop-up and context menus, the settings selects' option lists.
 // One radius for all of them on every platform, the control radius.
-inline int menuRadius() { return radiusControl(); }
-inline int radiusCard() { return 12; }     // --cds-panel-radius: cards and floating panels
-inline int radiusInput() { return 14; }    // --cds-radius-composer: search and filter fields
-inline int radiusDialog() { return 16; }   // --cds-radius-dialog
-inline int controlHeight() { return 32; }  // --cds-h-control
+constexpr int menuRadius() { return radiusControl(); }
+constexpr int radiusCard() { return 12; }     // --cds-panel-radius: cards and floating panels
+constexpr int radiusInput() { return 12; }    // search and filter fields (aligned to 4/8pt scale)
+constexpr int radiusDialog() { return 16; }   // --cds-radius-dialog
+constexpr int controlHeight() { return 32; }  // --cds-h-control
+constexpr int compactControlHeight() { return 24; }
+constexpr int rowHeight() { return 32; }
+constexpr int iconSize() { return 16; }
+constexpr int iconGrid() { return 20; }
 
 // A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
 // one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
@@ -393,11 +418,91 @@ inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cd
 inline QString menuCss() {
   return QStringLiteral(
              "QMenu { background: transparent; border: 1px solid transparent; border-radius: 0; padding: 4px; color: %1; font-size: 13px; }"
-             "QMenu::item { padding: 6px %2px 6px %3px; background: transparent; }"
+             "QMenu::item { padding: 8px %2px 8px %3px; background: transparent; }"
              "QMenu::separator { height: 1px; background: transparent; margin: 4px 8px; }")
       .arg(text().name())
-      .arg(12 + 24)
-      .arg(12);
+      .arg(kSpaceMd + kSpaceXl)
+      .arg(kSpaceMd);
+}
+
+// Shared semantic button, input, combo-box, segmented-control and banner styles
+// for native dialogs (Export, History, Diff, Share Card) so every surface shares
+// identical interaction states, radii, and 4/8pt padding.
+inline QString dialogControlsCss() {
+  const QString rCtrl = QString::number(radiusControl());
+  const QString rRow = QString::number(radiusRow());
+  const QString borderCss = rgbaCss(border());
+  const QString borderStrongCss = rgbaCss(borderStrong());
+  const QString secFill = rgbaCss(secondaryFill());
+  const QString secHover = rgbaCss(secondaryFillHover());
+  const QString ghostHover = rgbaCss(hover());
+  const QString ghostPressed = rgbaCss(pressed());
+  const QString textName = text().name();
+  const QString mutedName = muted().name();
+  const QString disabledName = disabled().name();
+  const QString raisedName = raised().name();
+  const QString surfaceName = surface().name();
+  const QString primaryName = primaryFill().name();
+  const QString primaryHoverName = primaryFillHover().name();
+
+  const QString buttons =
+      QStringLiteral(
+          "QPushButton { background: %1; color: %2; border: 0; border-radius: %3px; padding: 0 16px;"
+          "  font-size: 13px; font-weight: 500; }"
+          "QPushButton:hover:enabled { background: %4; }"
+          "QPushButton:pressed:enabled { background: %5; }"
+          "QPushButton:disabled { color: %6; background: %1; }"
+          "QPushButton:focus { outline: 0; }"
+          "QPushButton[primary=\"true\"] { background: %7; color: %8; border: 0; }"
+          "QPushButton[primary=\"true\"]:hover:enabled { background: %9; }"
+          "QPushButton[primary=\"true\"]:pressed:enabled { background: %13; color: %8; }"
+          "QPushButton[primary=\"true\"]:disabled { background: %1; color: %6; }"
+          "QPushButton[destructive=\"true\"] { background: %10; color: %11; border: 0; }"
+          "QPushButton[destructive=\"true\"]:hover:enabled { background: %12; }"
+          "QPushButton[destructive=\"true\"]:pressed:enabled { background: %12; }"
+          "QPushButton[destructive=\"true\"]:disabled { background: %1; color: %6; }"
+          "QPushButton[ghostDanger=\"true\"] { background: transparent; color: %11; border: 0; padding: 0 12px; }"
+          "QPushButton[ghostDanger=\"true\"]:hover:enabled { background: %10; }"
+          "QPushButton[ghostDanger=\"true\"]:pressed:enabled { background: %12; }"
+          "QPushButton[ghostDanger=\"true\"]:disabled { color: %6; background: transparent; }")
+          .arg(secFill, textName, rCtrl, secHover, ghostPressed, disabledName, primaryName, raisedName,
+               primaryHoverName)
+          .arg(dangerBg().name(), dangerText().name(), dangerBgHover().name(), mutedName);
+
+  const QString segments =
+      QStringLiteral(
+          "QFrame[segmentTrack=\"true\"] { background: %1; border-radius: %2px; }"
+          "QPushButton[segment=\"true\"] { background: transparent; color: %3; border: 0; border-radius: %4px;"
+          "  padding: 0 12px; font-size: 13px; font-weight: 500; }"
+          "QPushButton[segment=\"true\"]:hover:enabled { color: %5; background: %6; }"
+          "QPushButton[segment=\"true\"]:pressed:enabled { color: %5; background: %8; }"
+          "QPushButton[segment=\"true\"][active=\"true\"]:enabled, QPushButton[segment=\"true\"]:checked:enabled {"
+          "  background: %5; color: %7; }")
+          .arg(rgbaCss(segmentedTrack()), rCtrl, mutedName, rRow, textName, ghostHover, raisedName, ghostPressed);
+
+  const QString fields =
+      QStringLiteral(
+          "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 12px;"
+          "  selection-background-color: %5; selection-color: %2; }"
+          "QLineEdit:hover:enabled { border-color: %6; }"
+          "QLineEdit:focus { border-color: %6; outline: 0; }"
+          "QLineEdit:disabled { color: %7; background: %8; }"
+          "QComboBox { background: %8; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 8px 0 12px; }"
+          "QComboBox::drop-down { border: 0; width: 24px; }"
+          "QComboBox:hover:enabled { border-color: %6; }"
+          "QComboBox:focus { border-color: %6; outline: 0; }"
+          "QComboBox QAbstractItemView { background: %9; color: %2; selection-background-color: %10;"
+          "  selection-color: %2; border: 1px solid %3; border-radius: %4px; padding: 4px; outline: 0; }"
+          "QComboBox QAbstractItemView::item { padding: 4px 8px; border-radius: 4px; }"
+          "QCheckBox { color: %2; spacing: 8px; }"
+          "QCheckBox::indicator { width: 14px; height: 14px; }"
+          "QLabel[banner=\"true\"] { background: %11; color: %12; border: 1px solid %3; border-radius: %4px;"
+          "  padding: 8px 12px; }")
+          .arg(surfaceName, textName, borderCss, rCtrl, selectionBg().name(), borderStrongCss, disabledName,
+               raisedName, popover().name())
+          .arg(ghostPressed, warningBg().name(), warningText().name());
+
+  return buttons + segments + fields;
 }
 
 inline QString verticalScrollBarCss(bool zeroBorder = false) {
@@ -466,8 +571,8 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
   return selectionPalette(palette);
 }
 
-inline int toolbarHeight() { return 52; }
-inline int searchWidth() { return 360; }
+constexpr int toolbarHeight() { return 48; }
+constexpr int searchWidth() { return 360; }
 // Settings > Reading width and Text size, kept on the application like the
 // theme mode. Without a choice: the designed 800 px column and 16 px body.
 inline int documentMaxWidth() {
@@ -607,6 +712,18 @@ inline QFont proportionalFont(int pixelSize, int weight, bool reading) {
 inline QFont uiFont(int pixelSize = 14, int weight = QFont::Normal) {
   return proportionalFont(pixelSize, weight, false);
 }
+
+// Refined 5-step UI type scale (sizes, weights, line-heights):
+//   PageTitle : 20px / DemiBold / 28px LH
+//   Title     : 16px / DemiBold / 24px LH
+//   Body      : 14px / Normal or Medium / 20px LH
+//   Control   : 13px / Normal or Medium / 20px LH
+//   Caption   : 12px / Normal or Medium / 16px LH
+inline QFont fontPageTitle() { return uiFont(20, QFont::DemiBold); }
+inline QFont fontTitle() { return uiFont(16, QFont::DemiBold); }
+inline QFont fontBody(int weight = QFont::Normal) { return uiFont(14, weight); }
+inline QFont fontControl(int weight = QFont::Normal) { return uiFont(13, weight); }
+inline QFont fontCaption(int weight = QFont::Normal) { return uiFont(12, weight); }
 
 // Document text in the reading view, including painted table cells. Sizes are
 // the designed ones; the Text size setting scales them.
