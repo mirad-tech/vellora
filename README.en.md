@@ -44,7 +44,7 @@ Vellora opens Markdown as a typeset document you can edit in place, with `F6` fo
 - 📤 **Export, ready to share.** Right-click **Export…** or press `Ctrl+Shift+E` to open the same preview window for HTML, PDF or one long PNG. Tune options per format and remember defaults; oversized PNGs cannot be exported.
 - 💾 **Recover earlier drafts.** Auto-save and local history are on by default. Right-click to browse versions, compare changes, preview, restore as a draft or save a copy. Restoring leaves the file untouched until you edit again or save.
 - **Handle external edits.** Vellora asks by default and optionally auto-reloads clean files. With an unsaved draft it always asks, letting you view the diff, keep your draft, reload or save a copy.
-- **Share text and images.** Images stay separate by default. Right-click to pick local images and embed them at the cursor, extract embedded images in a batch, or collapse Base64 in source view. Right-click selected text to make a card, choose a template, adjust margins and add a signature, then copy or save a high-resolution PNG.
+- **Share text and images.** Images stay separate by default. Right-click to pick local images and embed them at the cursor, extract embedded images in a batch, or collapse Base64 in source view. Right-click selected text to make a card, choose a template, adjust margins and add an attribution, then copy or save a high-resolution PNG.
 - 🎨 **Make it yours.** Light, dark or follow the system; text size, reading width and every shortcut can be changed.
 
 ## 📦 Download
@@ -87,9 +87,9 @@ Drag Vellora into Applications, then right-click it and choose Open the first ti
 2. **Just write.** Edit in the page, `F6` for source, `Ctrl+Shift+L` to see what links here.
 3. **Send it off.** Right-click **Export…** or press `Ctrl+Shift+E` to open the export preview window (HTML, PDF or a long PNG); `Ctrl+,` opens Settings.
 
-With local history enabled, Vellora tries to keep your draft before discarding changes and reloading. Versions are stored as plain text on this device, up to 50 versions and 16 MiB per file. Snapshots over 4 MiB are skipped. During continuous auto-save, Vellora keeps at most one new recovery point per minute. When space runs low, it removes closely spaced older versions first.
+With local history enabled, discarding changes and reloading keeps both the last saved version and your draft when they differ; if saving them fails, Vellora asks before continuing. Versions are stored as plain text on this device: up to 16 MiB per snapshot, 50 versions and 64 MiB per file, and 256 MiB total. When space runs low, Vellora keeps the latest version of each file first, then removes closely spaced older versions. During continuous auto-save, it keeps at most one new recovery point per minute.
 
-Stop recording or clear all history in Settings → Editing, or clear a single document’s history in Version history. Deleting a document in Vellora clears its history even if the document goes to the recycle bin.
+Stop recording or clear all history in Settings → Editing, or clear a single document’s history in Version history. Moving a document to the recycle bin keeps its history; permanent deletion asks whether to clear history when any exists.
 
 Extracted images go in the document folder or a subfolder and never overwrite existing files. Undo restores the embedded images in the document and leaves the extracted files on disk.
 

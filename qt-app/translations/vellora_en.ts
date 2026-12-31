@@ -150,7 +150,7 @@
     </message>
     <message>
         <source>提取到文件夹（须在当前文档目录内）</source>
-        <translation>Extract to a folder inside the document folder</translation>
+        <translation>Extract to the document folder or a subfolder</translation>
     </message>
     <message>
         <source>提取图片</source>
@@ -242,7 +242,7 @@
     </message>
     <message>
         <source>已内嵌 %1 张图片，另有 %2 张因格式不支持、超过限制或无法读取已跳过。</source>
-        <translation>Embedded %1 image(s). Skipped %2 image(s) that were unsupported, too large, or unreadable.</translation>
+        <translation>Images embedded: %1. Skipped: %2 (unsupported format, too large, or unreadable).</translation>
     </message>
     <message>
         <source>无法读取所选图片文件。</source>
@@ -378,7 +378,7 @@
     </message>
     <message>
         <source>将旧版本保存在本机。关闭时可选择清除已有版本。</source>
-        <translation>Save previous versions locally. You can clear them when you turn this off.</translation>
+        <translation>Keep earlier versions on this device. When you turn off history, you can choose to delete them.</translation>
     </message>
     <message>
         <source>清除全部历史版本</source>
@@ -399,10 +399,42 @@
     <message>
         <source>
 
-同时清除所删文档在本机的历史版本。</source>
+永久删除时，可以保留或清除本机的历史版本。</source>
         <translation>
 
-Local version history for deleted documents will also be cleared.</translation>
+You can keep or clear local version history when you delete these files.</translation>
+    </message>
+    <message>
+        <source>删除并保留历史</source>
+        <translation>Delete and keep history</translation>
+    </message>
+    <message>
+        <source>删除并清除历史</source>
+        <translation>Delete and clear history</translation>
+    </message>
+    <message>
+        <source>无法完整保存历史版本。继续重新加载可能会丢失当前内容。</source>
+        <translation>Some versions could not be saved. Reloading now may cause you to lose your changes.</translation>
+    </message>
+    <message>
+        <source>仍然重新加载</source>
+        <translation>Reload anyway</translation>
+    </message>
+    <message>
+        <source>文档已保存，但未能保留之前的历史版本。</source>
+        <translation>Document saved, but the previous version could not be added to history.</translation>
+    </message>
+    <message>
+        <source>请先展开 Base64 图片再编辑。</source>
+        <translation>Expand the Base64 image before editing it.</translation>
+    </message>
+    <message>
+        <source>已移除本次提取的文件。</source>
+        <translation>The files from this extraction have been removed.</translation>
+    </message>
+    <message>
+        <source>撤销仅恢复文档，已提取的图片会保留在磁盘上。</source>
+        <translation>Undo restores the document. Extracted images stay on disk.</translation>
     </message>
     <message>
         <source>已从磁盘重新加载</source>
@@ -433,6 +465,14 @@ Local version history for deleted documents will also be cleared.</translation>
     <message>
         <source>历史版本…</source>
         <translation>Version history…</translation>
+    </message>
+    <message>
+        <source>最后保存的版本</source>
+        <translation>Last saved version</translation>
+    </message>
+    <message>
+        <source>要用最后保存的版本替换当前草稿吗？不会立即写入磁盘。</source>
+        <translation>Replace this draft with the last saved version? The file on disk won’t change until you save.</translation>
     </message>
     <message>
         <source>外部版本有变化，请手动保存</source>
@@ -468,7 +508,7 @@ Local version history for deleted documents will also be cleared.</translation>
     </message>
     <message>
         <source>深色阅读</source>
-        <translation>Dark reading</translation>
+        <translation>Dark mode</translation>
     </message>
     <message>
         <source>引用卡片</source>
@@ -1878,15 +1918,15 @@ You can recreate the file where it was, or save it as another file.</translation
     </message>
     <message>
         <source>PNG %1 · %2 × %3 px（超出高度上限，无法导出，请降低清晰度或改用 PDF/HTML）</source>
-        <translation>PNG %1 · %2 × %3 px (too tall to export; lower the scale or use PDF/HTML)</translation>
+        <translation>PNG %1 · %2 × %3 px · Too tall to export. Reduce the scale or choose PDF or HTML.</translation>
     </message>
     <message>
         <source>PNG %1 · 宽度 %2 px（按预览片段估算约 %3 px）</source>
-        <translation>PNG %1 · %2 px wide (preview section ~%3 px tall)</translation>
+        <translation>PNG %1 · %2 px wide · Preview height: about %3 px</translation>
     </message>
     <message>
         <source>仅预览前段内容，按预览片段估算已超出高度上限</source>
-        <translation>The opening section alone exceeds the height limit</translation>
+        <translation>Even the part shown in the preview exceeds the height limit.</translation>
     </message>
     <message>
         <source>PNG %1 · 约 %2 × %3 px</source>

@@ -561,28 +561,39 @@ void MainWindow::deleteEntry(const QString& path) {
   }
   if (unsaved) message += ui::tr("\n\n当前文档有未保存的更改，删除后这些更改会丢失。");
   else if (closes) message += ui::tr("\n\n当前打开的文档会被关闭。");
-  if (settingsEnabled_) message += ui::tr("\n\n同时清除所删文档在本机的历史版本。");
   if (!unsavedTabs.isEmpty())
     message += ui::tr("\n\n其他标签中的“%1”有未保存的更改。删除后这些标签会保留更改，但只能另存为或在原位置重新创建。")
                    .arg(unsavedTabs.join(ui::tr("”、“")));
   const QString title = folder ? ui::tr("删除文件夹") : ui::tr("删除文件");
   const QString primary = unsaved ? ui::tr("放弃更改并删除") : permanent ? ui::tr("永久删除") : ui::tr("删除");
-  if (ask(title, message, primary, ui::tr("取消"), true) != 2) return;
-  QJsonObject result = removeEntry(path, permanent);
+  enum class Deletion { Cancel, KeepHistory, ClearHistory };
+  const auto confirm = [&](const QString& heading, QString text, const QString& label, bool permanentDelete) {
+    if (permanentDelete && settingsEnabled_ && revisions::hasHistory(removing.isEmpty() ? path : removing, folder)) {
+      text += ui::tr("\n\n永久删除时，可以保留或清除本机的历史版本。");
+      const int answer = ask(heading, text, ui::tr("删除并清除历史"), ui::tr("取消"), true, ui::tr("删除并保留历史"));
+      if (answer == 2) return Deletion::ClearHistory;
+      return answer == 3 ? Deletion::KeepHistory : Deletion::Cancel;
+    }
+    return ask(heading, text, label, ui::tr("取消"), true) == 2 ? Deletion::KeepHistory : Deletion::Cancel;
+  };
+  const auto choice = confirm(title, message, primary, permanent);
+  if (choice == Deletion::Cancel) return;
+  QJsonObject result = removeEntry(path, permanent, choice == Deletion::ClearHistory);
   if (!result.value("ok").toBool() && result.value("code").toString() == QStringLiteral("RECYCLE_UNAVAILABLE")) {
     const QString again = ui::trTrash("“%1”所在的位置不支持回收站，或者内容太大，回收站放不下。\n\n"
                                       "要永久删除吗？永久删除后无法恢复。").arg(name);
-    if (ask(ui::trTrash("无法移到回收站"), again, ui::tr("永久删除"), ui::tr("取消"), true) != 2) {
-      return;
-    }
-    result = removeEntry(path, true);
+    const auto retry = confirm(ui::trTrash("无法移到回收站"), again, ui::tr("永久删除"), true);
+    if (retry == Deletion::Cancel) return;
+    result = removeEntry(path, true, retry == Deletion::ClearHistory);
   }
   if (!result.value("ok").toBool()) showError(result.value("message").toString());
 }
 
-QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
+QJsonObject MainWindow::removeEntry(const QString& path, bool permanent, bool clearHistory) {
   QJsonObject result;
   const bool folder = QFileInfo(path).isDir();
+  const auto legacy = permanent && clearHistory && folder
+                          ? revisions::legacyBucketsForDirectory(path) : QStringList{};
   {
     // The shell may dispatch window messages while it works. Nothing may save,
     // open or prompt meanwhile: the core holds the session lock.
@@ -594,9 +605,9 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent) {
   pruneFreshFiles(path, result.value("path").toString());
   // The core's canonical path is the form the index holds; the panel's too.
   const QString removed = result.value("path").toString();
-  if (settingsEnabled_) {
+  if (permanent && clearHistory && settingsEnabled_) {
     const QString key = removed.isEmpty() ? path : removed;
-    if (folder) revisions::clearForDirectory(key);
+    if (folder) revisions::clearForDirectory(key, legacy);
     else revisions::clear(key);
   }
   WikiIndex* index = wikiIndexFor(path);

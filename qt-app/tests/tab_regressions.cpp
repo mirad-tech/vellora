@@ -1347,6 +1347,12 @@ class TabRegressions : public QObject {
   }
 
   void revisionsStoragePrivacyQuotasBomAndValidation() {
+    const revisions::Limits defaults;
+    QCOMPARE(defaults.maxPerFile, 50);
+    QCOMPARE(defaults.maxBytesPerFile, qint64(64) * 1024 * 1024);
+    QCOMPARE(defaults.maxTotalBytes, qint64(256) * 1024 * 1024);
+    QCOMPARE(defaults.maxSnapshotBytes, qint64(16) * 1024 * 1024);
+
     // Under VELLORA_CONFLICT_TEST_HOOKS without an override, default root stays inside temp.
     revisions::setRootOverrideForTesting(QString());
     const QString defaultTestRoot = FileTreePanel::expandedPath(revisions::storageRoot());
@@ -1468,6 +1474,271 @@ class TabRegressions : public QObject {
     QVERIFY(revisions::clear(doc2));
     QVERIFY(revisions::list(doc).isEmpty());
     QVERIFY(revisions::list(doc2).isEmpty());
+  }
+
+  void revisionsGlobalCleanupPrefersLatestAndPreservesMeta() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    auto findRevFile = [&](const QString& id) -> QString {
+      QDirIterator it(revRoot.path(), {id + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
+      return it.hasNext() ? it.next() : QString();
+    };
+    auto ageSnapshot = [&](const revisions::Entry& entry, qint64 deltaMs) -> bool {
+      revisions::flushBackgroundTasks();
+      const QString file = findRevFile(entry.id);
+      if (file.isEmpty()) return false;
+      const qint64 aged = qMax<qint64>(1, entry.savedAtMs - deltaMs);
+      const QString tsHex = QString::number(static_cast<quint64>(aged), 16).rightJustified(16, QLatin1Char('0'));
+      const QString newId = tsHex + entry.id.mid(16);
+      return QFile::rename(file, QFileInfo(file).dir().filePath(newId + QStringLiteral(".rev")));
+    };
+
+    const QString dir = folder();
+    const QString oldDoc = write(dir + QStringLiteral("/old.md"), "old");
+    const QString busyDoc = write(dir + QStringLiteral("/busy.md"), "busy");
+
+    // Phase 1: Global cleanup evicts non-latest snapshots of busyDoc first so
+    // oldDoc keeps its single (oldest overall) latest snapshot and `.meta`.
+    revisions::Limits limits;
+    limits.maxPerFile = 10;
+    limits.maxSnapshotBytes = 64;
+    limits.maxBytesPerFile = 256;
+    limits.maxTotalBytes = 100;
+    revisions::setLimitsForTesting(limits);
+
+    const QString oldPayload = QStringLiteral("old-") + QString(36, QLatin1Char('o'));
+    QVERIFY(revisions::record(oldDoc, oldPayload));
+    const auto oldEntries = revisions::list(oldDoc);
+    QCOMPARE(oldEntries.size(), 1);
+    const QString oldBucketDir = QFileInfo(findRevFile(oldEntries.first().id)).absolutePath();
+    QVERIFY(QFileInfo::exists(QDir(oldBucketDir).filePath(QStringLiteral(".meta"))));
+    QVERIFY(ageSnapshot(oldEntries.first(), 7200LL * 1000));
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+
+    for (int i = 0; i < 3; ++i) {
+      QVERIFY(revisions::record(busyDoc, QStringLiteral("busy-%1-").arg(i) + QString(23, QLatin1Char('a' + i))));
+    }
+    revisions::flushBackgroundTasks();
+
+    const auto keptOld = revisions::list(oldDoc);
+    const auto keptBusy = revisions::list(busyDoc);
+    QCOMPARE(keptOld.size(), 1);
+    QCOMPARE(revisions::read(oldDoc, keptOld.first().id).value_or(QString()), oldPayload);
+    QVERIFY(QFileInfo::exists(QDir(oldBucketDir).filePath(QStringLiteral(".meta"))));
+    QVERIFY(!keptBusy.isEmpty());
+    QCOMPARE(revisions::read(busyDoc, keptBusy.first().id).value_or(QString()),
+             QStringLiteral("busy-2-") + QString(23, QLatin1Char('c')));
+    const QString busyBucketDir = QFileInfo(findRevFile(keptBusy.first().id)).absolutePath();
+    QVERIFY(QFileInfo::exists(QDir(busyBucketDir).filePath(QStringLiteral(".meta"))));
+    qint64 phase1Bytes = 0;
+    for (const auto& e : keptOld) phase1Bytes += e.byteSize;
+    for (const auto& e : keptBusy) phase1Bytes += e.byteSize;
+    QVERIFY(phase1Bytes <= limits.maxTotalBytes);
+
+    // Phase 2: When latest snapshots alone exceed maxTotalBytes, evict the oldest
+    // document's latest snapshot and remove its empty bucket while keeping newer docs.
+    QVERIFY(revisions::clearAll());
+    limits.maxBytesPerFile = 64;
+    limits.maxTotalBytes = 90;
+    revisions::setLimitsForTesting(limits);
+
+    const QString docA = write(dir + QStringLiteral("/docA.md"), "a");
+    const QString docB = write(dir + QStringLiteral("/docB.md"), "b");
+    const QString docC = write(dir + QStringLiteral("/docC.md"), "c");
+    const QString payload40A = QString(40, QLatin1Char('A'));
+    const QString payload40B = QString(40, QLatin1Char('B'));
+    const QString payload40C = QString(40, QLatin1Char('C'));
+
+    QVERIFY(revisions::record(docA, payload40A));
+    const auto aEntries = revisions::list(docA);
+    QCOMPARE(aEntries.size(), 1);
+    const QString bucketDirA = QFileInfo(findRevFile(aEntries.first().id)).absolutePath();
+    QVERIFY(ageSnapshot(aEntries.first(), 7200LL * 1000));
+
+    QVERIFY(revisions::record(docB, payload40B));
+    const auto bEntries = revisions::list(docB);
+    QCOMPARE(bEntries.size(), 1);
+    const QString bucketDirB = QFileInfo(findRevFile(bEntries.first().id)).absolutePath();
+    QVERIFY(ageSnapshot(bEntries.first(), 3600LL * 1000));
+
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+
+    QVERIFY(revisions::record(docC, payload40C));
+    revisions::flushBackgroundTasks();
+
+    QVERIFY(revisions::list(docA).isEmpty());
+    QVERIFY(!QDir(bucketDirA).exists());
+    QVERIFY(!revisions::hasHistory(docA, false));
+    QCOMPARE(revisions::list(docB).size(), 1);
+    QCOMPARE(revisions::list(docC).size(), 1);
+    QVERIFY(revisions::hasHistory(docB, false));
+    QVERIFY(revisions::hasHistory(docC, false));
+    QVERIFY(QFileInfo::exists(QDir(bucketDirB).filePath(QStringLiteral(".meta"))));
+
+    // Re-writing into a previously pruned document restores both snapshot and `.meta`.
+    const QString payload40A2 = QString(40, QLatin1Char('D'));
+    QVERIFY(revisions::record(docA, payload40A2));
+    revisions::flushBackgroundTasks();
+    const auto newA = revisions::list(docA);
+    QCOMPARE(newA.size(), 1);
+    QCOMPARE(revisions::read(docA, newA.first().id).value_or(QString()), payload40A2);
+    QVERIFY(QFileInfo::exists(QDir(bucketDirA).filePath(QStringLiteral(".meta"))));
+  }
+
+  void revisionsLegacyDirectoryMigrationCleanupAndSymlinkSafety() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    auto bucketDirOf = [&](const QString& docPath) -> QString {
+      const auto entries = revisions::list(docPath);
+      if (entries.isEmpty()) return {};
+      QDirIterator it(revRoot.path(), {entries.first().id + QStringLiteral(".rev")}, QDir::Files,
+                      QDirIterator::Subdirectories);
+      return it.hasNext() ? QFileInfo(it.next()).absolutePath() : QString();
+    };
+
+    const QString base = folder();
+    const QString oldDir = base + QStringLiteral("/old-tree");
+    const QString newDir = base + QStringLiteral("/new-tree");
+    QVERIFY(QDir().mkpath(oldDir + QStringLiteral("/sub")));
+    QVERIFY(QDir().mkpath(oldDir + QStringLiteral("/empty_sub")));
+
+    const QString oldModern = write(oldDir + QStringLiteral("/modern.md"), "# modern\n");
+    const QString oldLegacy = write(oldDir + QStringLiteral("/sub/legacy.md"), "# legacy\n");
+    const QString oldPlain = write(oldDir + QStringLiteral("/empty_sub/plain.md"), "# plain\n");
+
+    QVERIFY(revisions::record(oldModern, QStringLiteral("modern-v1")));
+    QVERIFY(revisions::record(oldLegacy, QStringLiteral("legacy-v1")));
+
+    // Simulate #122 storage by deleting `.meta` from oldLegacy's bucket.
+    const QString oldLegacyBucketDir = bucketDirOf(oldLegacy);
+    QVERIFY(!oldLegacyBucketDir.isEmpty());
+    QVERIFY(QFile::remove(QDir(oldLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+
+    QVERIFY(revisions::hasHistory(oldModern, false));
+    QVERIFY(revisions::hasHistory(oldLegacy, false));
+    QVERIFY(!revisions::hasHistory(oldPlain, false));
+    QVERIFY(revisions::hasHistory(oldDir, true));
+    QVERIFY(revisions::hasHistory(oldDir + QStringLiteral("/sub"), true));
+    QVERIFY(!revisions::hasHistory(oldDir + QStringLiteral("/empty_sub"), true));
+
+    // Directory migration matches both `.meta`-indexed and #122 legacy buckets.
+    QVERIFY(QDir().rename(oldDir, newDir));
+    QCOMPARE(revisions::rekeyForDirectory(oldDir, newDir), 2);
+
+    const QString newModern = newDir + QStringLiteral("/modern.md");
+    const QString newLegacy = newDir + QStringLiteral("/sub/legacy.md");
+    QVERIFY(revisions::list(oldModern).isEmpty());
+    QVERIFY(revisions::list(oldLegacy).isEmpty());
+    const auto modernEntries = revisions::list(newModern);
+    const auto legacyEntries = revisions::list(newLegacy);
+    QCOMPARE(modernEntries.size(), 1);
+    QCOMPARE(legacyEntries.size(), 1);
+    QCOMPARE(revisions::read(newModern, modernEntries.first().id).value_or(QString()), QStringLiteral("modern-v1"));
+    QCOMPARE(revisions::read(newLegacy, legacyEntries.first().id).value_or(QString()), QStringLiteral("legacy-v1"));
+
+    // Migrated legacy bucket now has `.meta`, so no legacy buckets remain.
+    const QString newLegacyBucketDir = bucketDirOf(newLegacy);
+    QVERIFY(!newLegacyBucketDir.isEmpty());
+    QVERIFY(QFileInfo::exists(QDir(newLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+    QVERIFY(revisions::legacyBucketsForDirectory(newDir).isEmpty());
+
+    // Simulate #122 legacy buckets again and verify pre-delete collection + cleanup
+    // after the directory has already been permanently removed from disk.
+    QVERIFY(QFile::remove(QDir(newLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+    const QString outsideDoc = write(base + QStringLiteral("/outside.md"), "# out\n");
+    QVERIFY(revisions::record(outsideDoc, QStringLiteral("outside-v1")));
+    const QString outsideBucketDir = bucketDirOf(outsideDoc);
+    QVERIFY(!outsideBucketDir.isEmpty());
+    QVERIFY(QFile::remove(QDir(outsideBucketDir).filePath(QStringLiteral(".meta"))));
+
+    const QStringList collected = revisions::legacyBucketsForDirectory(newDir);
+    QCOMPARE(collected, QStringList{QFileInfo(newLegacyBucketDir).fileName()});
+    QVERIFY(revisions::hasHistory(newDir, true));
+    QVERIFY(QDir(newDir).removeRecursively());
+
+    QCOMPARE(revisions::clearForDirectory(newDir, collected), 2);
+    QVERIFY(revisions::list(newModern).isEmpty());
+    QVERIFY(revisions::list(newLegacy).isEmpty());
+    QVERIFY(!revisions::hasHistory(newDir, true));
+    QCOMPARE(revisions::clearForDirectory(newDir, {QStringLiteral("../invalid")}), 0);
+    // Unrelated legacy bucket outside the deleted directory stays intact.
+    QCOMPARE(revisions::list(outsideDoc).size(), 1);
+    QVERIFY(revisions::clear(outsideDoc));
+
+    // Symlinks / NTFS junctions must never be followed during query, collection,
+    // directory migration, or directory clearing.
+    const QString targetDir = base + QStringLiteral("/real-target");
+    const QString wrapperDir = base + QStringLiteral("/wrapper");
+    const QString wrapperMoved = base + QStringLiteral("/wrapper-moved");
+    const QString dirLink = base + QStringLiteral("/link-root");
+    const QString nestedLink = wrapperDir + QStringLiteral("/link-child");
+    const QString movedNestedLink = wrapperMoved + QStringLiteral("/link-child");
+    QVERIFY(QDir().mkpath(targetDir));
+    QVERIFY(QDir().mkpath(wrapperDir));
+
+    const QString targetModern = write(targetDir + QStringLiteral("/modern.md"), "# t1\n");
+    const QString targetLegacy = write(targetDir + QStringLiteral("/legacy.md"), "# t2\n");
+    QVERIFY(revisions::record(targetModern, QStringLiteral("target-modern-v1")));
+    QVERIFY(revisions::record(targetLegacy, QStringLiteral("target-legacy-v1")));
+    const QString targetLegacyBucketDir = bucketDirOf(targetLegacy);
+    QVERIFY(!targetLegacyBucketDir.isEmpty());
+    QVERIFY(QFile::remove(QDir(targetLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+
+    auto makeDirLink = [](const QString& target, const QString& link) -> bool {
+#ifdef Q_OS_WIN
+      return QProcess::execute(QStringLiteral("cmd.exe"),
+                               {QStringLiteral("/d"), QStringLiteral("/c"), QStringLiteral("mklink"),
+                                QStringLiteral("/J"), QDir::toNativeSeparators(link),
+                                QDir::toNativeSeparators(target)}) == 0;
+#else
+      return QFile::link(target, link);
+#endif
+    };
+    auto removeDirLink = [](const QString& link) {
+#ifdef Q_OS_WIN
+      QDir().rmdir(link);
+#else
+      QFile::remove(link);
+#endif
+    };
+    const auto unlinkCleanup = qScopeGuard([&] {
+      removeDirLink(dirLink);
+      removeDirLink(nestedLink);
+      removeDirLink(movedNestedLink);
+    });
+
+    if (makeDirLink(targetDir, dirLink) && makeDirLink(targetDir, nestedLink)) {
+      QVERIFY(!revisions::hasHistory(dirLink, true));
+      QVERIFY(!revisions::hasHistory(dirLink + QLatin1Char('/'), true));
+      QVERIFY(revisions::legacyBucketsForDirectory(dirLink).isEmpty());
+      QCOMPARE(revisions::clearForDirectory(dirLink), 0);
+
+      QVERIFY(!revisions::hasHistory(wrapperDir, true));
+      QVERIFY(revisions::legacyBucketsForDirectory(wrapperDir).isEmpty());
+      QVERIFY(QDir().rename(wrapperDir, wrapperMoved));
+      QCOMPARE(revisions::rekeyForDirectory(wrapperDir, wrapperMoved), 0);
+      QCOMPARE(revisions::clearForDirectory(wrapperMoved), 0);
+
+      // Target directory's snapshots (both `.meta` and legacy) remain untouched.
+      QCOMPARE(revisions::list(targetModern).size(), 1);
+      QCOMPARE(revisions::list(targetLegacy).size(), 1);
+    }
   }
 
   void revisionsBoundedDiffAndDegradation() {
@@ -1713,6 +1984,24 @@ class TabRegressions : public QObject {
     QVERIFY(!afterClear.has_value());
     QCOMPARE(countAfterClear, 1);
     QVERIFY(revisions::list(doc).isEmpty());
+
+    // The tab's saved baseline is independent of stored snapshots. It may
+    // even be an empty document, and may differ from today's file on disk.
+    runWhenDialogReady(
+        QStringLiteral("revisionHistoryDialog"),
+        [](QDialog* dlg) {
+          auto* restore = dlg->findChild<QPushButton*>("revisionRestoreButton");
+          return restore && restore->isEnabled();
+        },
+        [&](QDialog* dlg) {
+          answer_ = QStringLiteral("确认恢复");
+          dlg->findChild<QPushButton*>("revisionRestoreButton")->click();
+        });
+    const auto baseline = revisions::browse(&host, doc, QStringLiteral("Draft"), QString());
+    QVERIFY(baseline.has_value());
+    QVERIFY(baseline->isEmpty());
+    QCOMPARE(read(doc), QStringLiteral("# Current Disk\n"));
+    QVERIFY(revisions::list(doc).isEmpty());
   }
 
   void revisionsDiffScrollsToFirstChangedLine() {
@@ -1850,6 +2139,8 @@ class TabRegressions : public QObject {
     QString pdfMetaText;
     QString pdfTargetText;
     QSize dialogSize;
+    QRect dialogFrameRect;
+    QMargins dialogFrameMargins;
     bool customControlsOnly = false;
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
@@ -1859,6 +2150,18 @@ class TabRegressions : public QObject {
         },
         [&](QDialog* dlg) {
           dialogSize = dlg->size();
+          dialogFrameRect = dlg->frameGeometry();
+          if (const QWindow* wh = dlg->windowHandle()) {
+            dialogFrameMargins = wh->frameMargins();
+          }
+          if (dialogFrameMargins.isNull() && dialogFrameRect.isValid() && dlg->geometry().isValid() &&
+              dialogFrameRect != dlg->geometry()) {
+            const QRect g = dlg->geometry();
+            dialogFrameMargins = QMargins(qMax(0, g.left() - dialogFrameRect.left()),
+                                          qMax(0, g.top() - dialogFrameRect.top()),
+                                          qMax(0, dialogFrameRect.right() - g.right()),
+                                          qMax(0, dialogFrameRect.bottom() - g.bottom()));
+          }
           auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
           auto* embedImages = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportEmbedImagesCheck"));
           auto* printLight = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportPrintLightCheck"));
@@ -1906,9 +2209,24 @@ class TabRegressions : public QObject {
                                    : (QGuiApplication::primaryScreen()
                                           ? QGuiApplication::primaryScreen()->availableGeometry()
                                           : QRect());
-    const exporting::DialogGeometry expectedGeom = exporting::computeDialogGeometry(avail);
+    const exporting::DialogGeometry expectedGeom =
+        exporting::computeDialogGeometry(avail, std::nullopt, dialogFrameMargins);
     QVERIFY(dialogSize.width() >= expectedGeom.minimumSize.width());
     QVERIFY(dialogSize.height() >= expectedGeom.minimumSize.height());
+    if (avail.isValid() && dialogFrameRect.isValid() &&
+        avail.width() > dialogFrameMargins.left() + dialogFrameMargins.right() &&
+        avail.height() > dialogFrameMargins.top() + dialogFrameMargins.bottom()) {
+      QVERIFY2(avail.contains(dialogFrameRect),
+               qPrintable(QStringLiteral("frame=%1,%2 %3x%4 avail=%5,%6 %7x%8")
+                              .arg(dialogFrameRect.x())
+                              .arg(dialogFrameRect.y())
+                              .arg(dialogFrameRect.width())
+                              .arg(dialogFrameRect.height())
+                              .arg(avail.x())
+                              .arg(avail.y())
+                              .arg(avail.width())
+                              .arg(avail.height())));
+    }
     QCOMPARE(pdfConfirmText, ui::tr("导出为 PDF"));
     QVERIFY(pdfTargetText.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive));
     QVERIFY2(pdfMetaText.contains(QStringLiteral("Letter")) && pdfMetaText.contains(QStringLiteral("25.4")),
@@ -1972,6 +2290,61 @@ class TabRegressions : public QObject {
       const auto withCenter = exporting::computeDialogGeometry(QRect(), QPoint(500, 400));
       QVERIFY(withCenter.hasPosition);
       QCOMPARE(withCenter.position, QPoint(500 - 780 / 2, 400 - 560 / 2));
+    }
+
+    // 5. Windows 1280x720 at 150% DPI scaling (853x480 logical, ~853x448 with
+    //    taskbar) with native title bar + border frame margins must keep the
+    //    full outer frame inside availableGeometry.
+    for (const QRect& avail : {QRect(0, 0, 853, 448), QRect(0, 0, 853, 480), QRect(0, 0, 853, 432)}) {
+      for (const QMargins& frame : {QMargins(8, 32, 8, 8), QMargins(1, 31, 1, 1), QMargins(8, 40, 8, 8)}) {
+        const int frameW = frame.left() + frame.right();
+        const int frameH = frame.top() + frame.bottom();
+        const auto g = exporting::computeDialogGeometry(avail, std::nullopt, frame);
+        const QSize outerSize(g.size.width() + frameW, g.size.height() + frameH);
+        const QRect outerRect(g.position, outerSize);
+        const QRect clientRect(g.position + QPoint(frame.left(), frame.top()), g.size);
+
+        QVERIFY(g.hasPosition);
+        QVERIFY(g.minimumSize.width() <= g.size.width());
+        QVERIFY(g.minimumSize.height() <= g.size.height());
+        QVERIFY(g.minimumSize.width() + frameW <= avail.width());
+        QVERIFY(g.minimumSize.height() + frameH <= avail.height());
+        QVERIFY2(avail.contains(outerRect),
+                 qPrintable(QStringLiteral("outer=%1,%2 %3x%4 avail=%5,%6 %7x%8")
+                                .arg(outerRect.x())
+                                .arg(outerRect.y())
+                                .arg(outerRect.width())
+                                .arg(outerRect.height())
+                                .arg(avail.x())
+                                .arg(avail.y())
+                                .arg(avail.width())
+                                .arg(avail.height())));
+        QVERIFY(avail.contains(clientRect));
+
+        // Bottom-right preferred center must still keep title bar & bottom border inside avail.
+        const auto clampedBottomRight = exporting::computeDialogGeometry(avail, QPoint(9999, 9999), frame);
+        const QRect clampedOuter(clampedBottomRight.position,
+                                 QSize(clampedBottomRight.size.width() + frameW,
+                                       clampedBottomRight.size.height() + frameH));
+        QVERIFY(avail.contains(clampedOuter));
+        QCOMPARE(clampedOuter.bottom(), avail.bottom());
+        QCOMPARE(clampedOuter.right(), avail.right());
+
+        const auto clampedTopLeft = exporting::computeDialogGeometry(avail, QPoint(-500, -500), frame);
+        QCOMPARE(clampedTopLeft.position, avail.topLeft());
+      }
+    }
+
+    // 6. Frame margins larger than or near availableGeometry still clamp safely without inverted bounds.
+    {
+      const QRect cramped(0, 0, 320, 48);
+      const QMargins tallFrame(8, 40, 8, 8);
+      const auto g = exporting::computeDialogGeometry(cramped, QPoint(999, 999), tallFrame);
+      QVERIFY(g.minimumSize.width() >= 1 && g.minimumSize.height() >= 1);
+      QVERIFY(g.size.width() >= g.minimumSize.width() && g.size.height() >= g.minimumSize.height());
+      QVERIFY(g.hasPosition);
+      QVERIFY(g.position.x() >= cramped.left());
+      QVERIFY(g.position.y() >= cramped.top());
     }
   }
 
@@ -2113,6 +2486,163 @@ class TabRegressions : public QObject {
     const QString expectedPdf =
         QDir::cleanPath(QFileInfo(docPath).absoluteDir().absoluteFilePath(QStringLiteral("sub/report.pdf")));
     QCOMPARE(QDir::cleanPath(pdfChosen->targetPath), expectedPdf);
+  }
+
+  void exportDialogShortScreenControlsReachable() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString docPath = dir.filePath(QStringLiteral("compact-screen.md"));
+    const QString markdown = QStringLiteral("# Compact Screen\n\nParagraph for export dialog layout check.\n");
+    QVERIFY(test_helpers::writeBytes(docPath, markdown.toUtf8()));
+
+    QWidget host;
+    host.resize(853, 448);
+    host.show();
+
+    // Simulate Windows 1280x720 @ 150% (853x448 logical available area) with title bar + borders.
+    const QRect win150Avail(0, 0, 853, 448);
+    const QMargins winFrame(8, 32, 8, 8);
+    const exporting::DialogGeometry shortGeom =
+        exporting::computeDialogGeometry(win150Avail, std::nullopt, winFrame);
+
+    QSize actualSize;
+    bool confirmReachable = false;
+    bool cancelReachable = false;
+    bool saveDefaultsReachable = false;
+    bool footerDisjointFromScroll = false;
+    bool browseScrollableIntoView = false;
+
+    runWhenDialogReady(
+        QStringLiteral("exportDialog"),
+        [](QDialog* dlg) {
+          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+          return meta && !meta->text().isEmpty();
+        },
+        [&](QDialog* dlg) {
+          dlg->setMinimumSize(shortGeom.minimumSize);
+          dlg->resize(shortGeom.size);
+          QCoreApplication::processEvents();
+          actualSize = dlg->size();
+
+          auto* sideScroll = dlg->findChild<QScrollArea*>(QStringLiteral("exportSideScroll"));
+          auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
+          auto* cancel = dlg->findChild<QPushButton*>(QStringLiteral("exportCancelButton"));
+          auto* saveDefaults = dlg->findChild<ToggleSwitch*>(QStringLiteral("exportSaveDefaultsCheck"));
+          auto* browse = dlg->findChild<QPushButton*>(QStringLiteral("exportBrowseButton"));
+          auto* footer = dlg->findChild<QFrame*>(QStringLiteral("exportSideFooter"));
+
+          auto mappedRect = [dlg](const QWidget* w) {
+            return w ? QRect(w->mapTo(dlg, QPoint(0, 0)), w->size()) : QRect();
+          };
+
+          if (sideScroll && confirm && cancel && saveDefaults && browse && footer) {
+            const QRect dlgRect = dlg->rect();
+            const QRect confirmRect = mappedRect(confirm);
+            const QRect cancelRect = mappedRect(cancel);
+            const QRect saveRect = mappedRect(saveDefaults);
+            const QRect scrollVpRect = mappedRect(sideScroll->viewport());
+            const QRect footerRect = mappedRect(footer);
+
+            confirmReachable = confirm->isVisible() && confirm->isEnabled() && dlgRect.contains(confirmRect);
+            cancelReachable = cancel->isVisible() && dlgRect.contains(cancelRect);
+            saveDefaultsReachable = saveDefaults->isVisible() && dlgRect.contains(saveRect);
+            footerDisjointFromScroll = !scrollVpRect.intersects(footerRect);
+
+            sideScroll->ensureWidgetVisible(browse, 0, 0);
+            QCoreApplication::processEvents();
+            const QRect browseInVp(browse->mapTo(sideScroll->viewport(), QPoint(0, 0)), browse->size());
+            browseScrollableIntoView = sideScroll->viewport()->rect().contains(browseInVp);
+
+            if (confirmReachable) {
+              confirm->click();
+              return;
+            }
+          }
+          dlg->reject();
+        });
+
+    const auto chosen = exporting::chooseOptions(&host, docPath, markdown, {}, exporting::Format::Html);
+    QVERIFY(chosen.has_value());
+    QCOMPARE(actualSize, shortGeom.size);
+    QVERIFY(actualSize.height() + winFrame.top() + winFrame.bottom() <= win150Avail.height());
+    QVERIFY(confirmReachable);
+    QVERIFY(cancelReachable);
+    QVERIFY(saveDefaultsReachable);
+    QVERIFY(footerDisjointFromScroll);
+    QVERIFY(browseScrollableIntoView);
+  }
+
+  void exportPreviewCacheByteAndCountLimits() {
+    constexpr qint64 kMiB = 1024LL * 1024;
+    QCOMPARE(exporting::kMaxPreviewCacheEntries, 10);
+    QCOMPARE(exporting::kMaxPreviewCacheBytes, 64 * kMiB);
+
+    // 1. Byte budget (64 MiB) evicts oldest entries when inserting a new entry.
+    {
+      const QVector<qint64> cached = {24 * kMiB, 24 * kMiB, 16 * kMiB};  // 64 MiB total
+      const auto p1 = exporting::planPreviewCacheInsert(cached, -1, 16 * kMiB);
+      QVERIFY(p1.shouldCache);
+      QVERIFY(!p1.removeExisting);
+      QCOMPARE(p1.evictCount, 1);  // drops 24 MiB => 40 + 16 = 56 MiB <= 64 MiB
+
+      const auto p2 = exporting::planPreviewCacheInsert(cached, -1, 48 * kMiB);
+      QVERIFY(p2.shouldCache);
+      QCOMPARE(p2.evictCount, 2);  // drops 24 + 24 MiB => 16 + 48 = 64 MiB
+
+      const auto p3 = exporting::planPreviewCacheInsert(cached, -1, 64 * kMiB);
+      QVERIFY(p3.shouldCache);
+      QCOMPARE(p3.evictCount, 3);  // exact 64 MiB entry evicts all older entries
+    }
+
+    // 2. Entry-count cap (10) remains enforced even when total bytes are tiny.
+    {
+      const QVector<qint64> tenTiny(10, 1024);
+      const auto p = exporting::planPreviewCacheInsert(tenTiny, -1, 1024);
+      QVERIFY(p.shouldCache);
+      QVERIFY(!p.removeExisting);
+      QCOMPARE(p.evictCount, 1);
+    }
+
+    // 3. Oversized entry (> 64 MiB) is skipped without evicting unrelated entries;
+    //    if it replaces an existing key, that stale entry is still marked for removal.
+    {
+      const QVector<qint64> cached = {20 * kMiB, 20 * kMiB, 10 * kMiB};
+      const auto oversizedNew = exporting::planPreviewCacheInsert(cached, -1, 64 * kMiB + 1);
+      QVERIFY(!oversizedNew.shouldCache);
+      QVERIFY(!oversizedNew.removeExisting);
+      QCOMPARE(oversizedNew.evictCount, 0);
+
+      const auto oversizedUpdate = exporting::planPreviewCacheInsert(cached, 1, 80 * kMiB);
+      QVERIFY(!oversizedUpdate.shouldCache);
+      QVERIFY(oversizedUpdate.removeExisting);
+      QCOMPARE(oversizedUpdate.evictCount, 0);
+    }
+
+    // 4. Replacing an existing key subtracts its old bytes before eviction checks.
+    {
+      const QVector<qint64> cached = {20 * kMiB, 30 * kMiB, 10 * kMiB};  // 60 MiB
+      const auto fits = exporting::planPreviewCacheInsert(cached, 1, 34 * kMiB);
+      QVERIFY(fits.shouldCache);
+      QVERIFY(fits.removeExisting);
+      QCOMPARE(fits.evictCount, 0);  // 20 + 10 + 34 = 64 MiB
+
+      const auto evictsOne = exporting::planPreviewCacheInsert(cached, 1, 40 * kMiB);
+      QVERIFY(evictsOne.shouldCache);
+      QVERIFY(evictsOne.removeExisting);
+      QCOMPARE(evictsOne.evictCount, 1);  // drops 20 MiB => 10 + 40 = 50 MiB
+    }
+
+    // 5. Invalid/disabled budgets reject caching cleanly without evicting unrelated entries.
+    {
+      const QVector<qint64> cached = {kMiB};
+      const auto zeroBytes = exporting::planPreviewCacheInsert(cached, -1, 0, 10, 0);
+      QVERIFY(!zeroBytes.shouldCache);
+      QCOMPARE(zeroBytes.evictCount, 0);
+
+      const auto negIncoming = exporting::planPreviewCacheInsert(cached, -1, -1);
+      QVERIFY(!negIncoming.shouldCache);
+      QCOMPARE(negIncoming.evictCount, 0);
+    }
   }
 };
 

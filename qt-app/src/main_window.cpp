@@ -268,7 +268,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   externalChangeTimer_.setInterval(300);
   connect(&externalChangeTimer_, &QTimer::timeout, this, &MainWindow::checkExternalChange);
   documentWatcher_ = new QFileSystemWatcher(this);
-  connect(documentWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { externalChangeTimer_.start(); });
+  connect(documentWatcher_, &QFileSystemWatcher::fileChanged, this, [this] {
+    pendingReloadHash_.reset();
+    externalChangeTimer_.start();
+  });
   // Leaving Vellora for another window saves, when auto-save says so; returning
   // checks for external changes to the open file and folder links.
   connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
@@ -1095,6 +1098,20 @@ bool MainWindow::recordVersion(const QString& markdown, bool automatic) const {
                                                              : revisions::SaveKind::Manual);
 }
 
+bool MainWindow::preserveBeforeReload() {
+  if (!dirty_ || !settingsEnabled_ || !preferences_.keepHistory) return true;
+  // Opening the file replaces the core's session. Make the recovery decision
+  // while cancelling can still leave both the editor and the core untouched.
+  const bool saved = savedMarkdown_ == draftMarkdown_ || recordVersion(savedMarkdown_);
+  const bool draft = recordVersion(draftMarkdown_);
+  if (saved && draft) return true;
+  const auto session = session_;
+  QScopedValueRollback<bool> modal(modalOpen_, true);
+  return ModalDialog::ask(this, ui::tr("重新加载"),
+      ui::tr("无法完整保存历史版本。继续重新加载可能会丢失当前内容。"),
+      ui::tr("仍然重新加载"), ui::tr("继续编辑"), true) == 2 && session == session_;
+}
+
 void MainWindow::applyReload(QJsonObject payload) {
   const bool source = !documentMode_;
   int offset = source ? sourceView_->visibleTopOffset() : 0;
@@ -1106,8 +1123,8 @@ void MainWindow::applyReload(QJsonObject payload) {
   const auto anchor = source ? DocumentView::ReadingPositionAnchor{} : documentView_->readingPositionAnchor();
   const int caret = sourceView_->textCursor().position();
   const int selection = sourceView_->textCursor().anchor();
-  const bool recorded = payload.value("document").toObject().value("content").toString() == draftMarkdown_ ||
-                        recordVersion(draftMarkdown_);
+  const bool recorded = dirty_ || payload.value("document").toObject().value("content").toString() == savedMarkdown_ ||
+                        recordVersion(savedMarkdown_);
   applyDocument(std::move(payload), !source);
   // Reloading the same open tab keeps its position even when storing reading
   // positions across sessions has been disabled.
@@ -1162,6 +1179,8 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
   };
   const auto attempt = [this, path, current, automatic](bool reload, const QString& token) -> QJsonObject {
     if (!current() || busy_ || compositionActive()) return {};
+    if (reload && !preserveBeforeReload())
+      return QJsonObject{{"ok", false}, {"code", "RELOAD_CANCELLED"}};
     if (!reload && !collectDraft(false))
       return QJsonObject{{"ok", false}, {"message", failure_}};
     const QString content = draftMarkdown_;
@@ -1191,9 +1210,9 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
         wikiIndexFor(path)->updateFile(path);
       } else {
         const QString& previous = external ? *external : savedMarkdown_;
-        if (previous != content && (external || !previous.isEmpty() ||
-            (settingsEnabled_ && preferences_.keepHistory && !revisions::list(path).isEmpty())))
-          recordVersion(previous, automatic && token.isEmpty());
+        const bool needsHistory = previous != content && (external || !previous.isEmpty() ||
+            (settingsEnabled_ && preferences_.keepHistory && revisions::hasHistory(path, false)));
+        const bool recorded = !needsHistory || recordVersion(previous, automatic && token.isEmpty());
         savedMarkdown_ = content;
         restoredDraft_ = false;
         declinedDiskContent_.reset();
@@ -1202,7 +1221,7 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
         pruneFreshFiles(documentPath_);
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
-        failure_.clear();
+        failure_ = recorded ? QString() : ui::tr("文档已保存，但未能保留之前的历史版本。");
         // A text size chosen while there were unsaved edits applies now.
         if (textSizeStale_) QTimer::singleShot(0, this, [this] { if (!dirty_) applyTextSize(); });
       }
@@ -1425,6 +1444,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
           !collectDraft() || draftMarkdown_ != before) return;
       if (!documentMode_) {
         const QString snippet = image_transfer::formatEmbeddedMarkdown(picked, QStringLiteral("\n"));
+        if (!sourceView_->prepareForInsertion()) return;
         QTextCursor cursor = sourceView_->textCursor();
         cursor.beginEditBlock();
         cursor.insertText(snippet);
@@ -1458,7 +1478,8 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
     std::optional<QString> updated;
     {
       QScopedValueRollback<bool> modal(modalOpen_, true);
-      if (tool == DocumentTool::History) updated = revisions::browse(this, path, before);
+      if (tool == DocumentTool::History)
+        updated = revisions::browse(this, path, before, dirty_ ? std::optional(savedMarkdown_) : std::nullopt);
       else {
         extraction = image_transfer::run(this, path, before);
         if (extraction) updated = extraction->content;
@@ -1470,6 +1491,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       if (!extraction) return;
       const QStringList left = image_transfer::rollbackExtracted(*extraction);
       if (!left.isEmpty()) showError(ui::tr("未能更新文档，以下提取文件仍在磁盘上：\n%1").arg(left.join('\n')));
+      else if (!extraction->writtenFiles.isEmpty()) showError(ui::tr("已移除本次提取的文件。"));
     };
     if (*updated == before || session_ != session || path != documentPath_ || isBusy() ||
         !collectDraft() || draftMarkdown_ != before) {

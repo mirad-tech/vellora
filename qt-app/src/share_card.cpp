@@ -229,7 +229,7 @@ QString effectiveSignature(const Options& options) {
     if (cut > 0 && text.at(cut - 1).isHighSurrogate()) --cut;
     text = text.left(cut).trimmed() + QStringLiteral("…");
   }
-  return text.isEmpty() ? QStringLiteral("Vellora") : text;
+  return text;
 }
 
 struct LaidOutParagraph {

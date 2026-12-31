@@ -314,6 +314,7 @@ class DocumentView : public QAbstractScrollArea {
   void exportRequested();
   void documentStatsRequested();
   void documentToolsRequested(QMenu* menu);
+  void shareCardRequested(const QString& text);
 
  protected:
   // A platform writer can be substituted without touching the desktop clipboard.

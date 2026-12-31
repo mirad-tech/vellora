@@ -22,6 +22,7 @@
 #include "document_stats.h"
 #include "document_view.h"
 #include "file_tree_panel.h"
+#include "share_card.h"
 
 #include "source_view.h"
 #include "tab_strip.h"
@@ -39,6 +40,16 @@ constexpr int kClosedTabsKept = 20;
 void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   connect(document, &DocumentView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
   connect(source, &SourceView::documentToolsRequested, this, &MainWindow::appendDocumentTools);
+  const auto share = [this, document](const QString& text) {
+    if (document != documentView_ || isBusy() || exportJob_) return;
+    {
+      QScopedValueRollback<bool> modal(modalOpen_, true);
+      share_card::show(this, text);
+    }
+    restoreFocusAfterDialog();
+  };
+  connect(document, &DocumentView::shareCardRequested, this, share, Qt::QueuedConnection);
+  connect(source, &SourceView::shareCardRequested, this, share, Qt::QueuedConnection);
   connect(document, &DocumentView::replacementRequested, this, [this, document](const QString& markdown, bool undoing) {
     if (document == documentView_ && documentMode_ && !isBusy() && collectDraft())
       replaceDraft(markdown, false, undoing);

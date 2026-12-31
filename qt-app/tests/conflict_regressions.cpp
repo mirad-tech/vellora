@@ -178,6 +178,34 @@ class ConflictRegressions : public QObject {
     QCOMPARE(entries.last().id, oldId);
     QCOMPARE(revisions::read(path, entries.first().id).value_or(QString()), QString("69"));
   }
+  void recyclingAndRestoringRetainsHistory() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    revisions::setRootOverrideForTesting(isolated.path() + "/versions");
+    const auto reset = qScopeGuard([this] {
+      stopPrompts();
+      bridge::setDiskDeleterForTesting({});
+      revisions::setRootOverrideForTesting({});
+    });
+    const QString path = fixture();
+    const QString trash = path + ".trash";
+    bridge::setDiskDeleterForTesting([&](const QString& source, bool permanent) {
+      if (permanent || !FileTreePanel::samePath(path, source)) return -1;
+      return QFile::rename(source, trash) ? 0 : -1;
+    });
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    QVERIFY(w.preferences().moveToTrash);
+    QVERIFY(revisions::record(path, "old"));
+    answerPrompts({QStringLiteral("删除")});
+    w.deletePath(path);
+    QVERIFY(!promptsSeen_.join(' ').contains("历史"));
+    QVERIFY(QFile::rename(trash, path));
+    const auto versions = revisions::list(path);
+    QCOMPARE(versions.size(), 1);
+    QCOMPARE(revisions::read(path, versions.first().id).value_or(QString()), QString("old"));
+  }
   void historyFollowsTreeAndCanBeClearedFromSettings() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
@@ -206,9 +234,21 @@ class ConflictRegressions : public QObject {
     QVERIFY(file.value("ok").toBool());
     QVERIFY(revisions::list(moved).isEmpty());
     QCOMPARE(revisions::list(file.value("path").toString()).size(), 1);
-    answerPrompts({QStringLiteral("永久删除")});
+    answerPrompts({QStringLiteral("删除并清除历史")});
     w.deletePath(renamed.value("path").toString());
     QVERIFY(!revisions::hasAny());
+
+    const QString keep = fixture();
+    QVERIFY(revisions::record(keep, "keep this"));
+    answerPrompts({QStringLiteral("删除并保留历史")});
+    w.deletePath(keep);
+    QVERIFY(!QFileInfo::exists(keep));
+    QCOMPARE(revisions::list(keep).size(), 1);
+    const QString empty = fixture();
+    answerPrompts({QStringLiteral("永久删除")});
+    w.deletePath(empty);
+    QVERIFY(!QFileInfo::exists(empty));
+    QVERIFY(!promptsSeen_.join(' ').contains("历史"));
 
     const auto path = fixture();
     QVERIFY(revisions::record(path, "one"));
@@ -342,11 +382,14 @@ class ConflictRegressions : public QObject {
     QVERIFY(history && history->isEnabled());
     answerPrompts({QStringLiteral("确认恢复")});
     QTimer driver;
+    bool offeredSavedVersion = false;
     connect(&driver, &QTimer::timeout, &w, [&] {
       auto* dialog = w.findChild<QDialog*>("revisionHistoryDialog");
       if (!dialog || !dialog->isVisible()) return;
       auto* restore = dialog->findChild<QPushButton*>("revisionRestoreButton");
       if (!restore || !restore->isEnabled()) return;
+      auto* list = dialog->findChild<QListWidget*>("revisionList");
+      offeredSavedVersion = list && list->count() == 3 && list->item(1)->text() == QStringLiteral("最后保存的版本");
       driver.stop();
       restore->click();
     });
@@ -354,6 +397,7 @@ class ConflictRegressions : public QObject {
     history->trigger();
     QTRY_VERIFY(!driver.isActive());
     waitIdle(w);
+    QVERIFY(offeredSavedVersion);
     QVERIFY(w.tabDirty(0));
     QCOMPARE(w.currentSourceView()->isVisible(), source);
     QCOMPARE(draft(w, source), source ? QString("# Title\n\nbody\n") : QString::fromUtf8(original));
@@ -692,6 +736,50 @@ class ConflictRegressions : public QObject {
     QCOMPARE(w.windowTitle(),QString("Vellora"));
     w.showSourceMode();waitIdle(w);QCOMPARE(draft(w,true),QString("latest\n"));
   }
+  void cancelReloadOnHistoryFailureKeepsDraft() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    revisions::setRootOverrideForTesting(isolated.path() + "/versions");
+    revisions::Limits limits;
+    limits.maxSnapshotBytes = 1;
+    revisions::setLimitsForTesting(limits);
+    const auto cleanup = qScopeGuard([this] {
+      stopPrompts();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting({});
+    });
+    MainWindow w;
+    w.restoreWorkspace();
+    w.show();
+    const auto path = fixture();
+    w.openPath(path);
+    waitIdle(w);
+    edit(w, true);
+    const QString local = draft(w, true);
+    w.conflictSaveHook = [](const QString&, const QString&, const QString&) { return changed("one"); };
+    int reloads = 0;
+    w.conflictReloadHook = [&](const QString&) { ++reloads; return QJsonObject{}; };
+    answerPrompts({QStringLiteral("继续编辑")});
+    QTimer driver;
+    int step = 0;
+    connect(&driver, &QTimer::timeout, &w, [&] {
+      auto* modal = conflict(w);
+      if (!modal || modal->property("conflictBusy").toBool()) return;
+      if (!step++) {
+        button(modal, "重新加载")->click();
+        button(modal, "放弃草稿并重新加载")->click();
+      } else {
+        button(modal, "继续编辑")->click();
+      }
+    });
+    driver.start(10);
+    save(w);
+    driver.stop();
+    QCOMPARE(reloads, 0);
+    QVERIFY(promptsSeen_.join(' ').contains("仍然重新加载"));
+    QCOMPARE(draft(w, true), local);
+    QVERIFY(w.tabDirty(0));
+  }
   void reloadSuccessClosesConflict() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
@@ -711,6 +799,8 @@ class ConflictRegressions : public QObject {
     const auto versions = revisions::list(path);
     QVERIFY(!versions.isEmpty());
     QCOMPARE(revisions::read(path, versions.first().id).value_or(QString()), discarded);
+    QCOMPARE(versions.size(), 2);
+    QCOMPARE(revisions::read(path, versions.last().id).value_or(QString()), QString("# Title\n\nbody\n"));
   }
   void staleConflictCannotInvokeAction() {
     QWidget host;host.resize(820,900);host.show();bool current=true;int calls=0;

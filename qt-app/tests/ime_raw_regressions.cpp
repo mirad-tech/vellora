@@ -1076,6 +1076,107 @@ class ImeRawRegressions : public QObject {
     QCOMPARE(view.collapsedBase64ImageCount(), 1);
     QVERIFY(blockLineCount() <= 2);
   }
+  void foldedImageInsertion_data() {
+    QTest::addColumn<bool>("left");
+    QTest::addColumn<int>("method");
+    for (bool left : {true, false}) {
+      for (int method = 0; method < 3; ++method)
+        QTest::addRow("%s-%d", left ? "left" : "right", method) << left << method;
+    }
+  }
+  void foldedImageInsertion() {
+    QFETCH(bool, left);
+    QFETCH(int, method);
+    struct Editor : SourceView { using SourceView::insertFromMimeData; } view;
+    const QString payload(64, 'B');
+    const QString image = "![pic](data:image/png;base64," + payload + ")";
+    const QString source = image + " tail";
+    view.setMarkdown(source);
+    QTextCursor cursor(view.document());
+    cursor.setPosition(left ? image.size() - 1 : image.indexOf(payload));
+    view.setTextCursor(cursor);
+    QTest::keyClick(&view, left ? Qt::Key_Left : Qt::Key_Right);
+    if (method == 0) {
+      QTest::keyClicks(&view, "abc");
+    } else if (method == 1) {
+      QMimeData mime;
+      mime.setText("abc");
+      view.insertFromMimeData(&mime);
+    } else {
+      QInputMethodEvent preedit("a", {});
+      QApplication::sendEvent(&view, &preedit);
+      QCOMPARE(view.markdown(), source);
+      QInputMethodEvent commit;
+      commit.setCommitString("abc");
+      QApplication::sendEvent(&view, &commit);
+    }
+    QCOMPARE(view.markdown(), image + "abc tail");
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    view.undo();
+    QCOMPARE(view.markdown(), source);
+  }
+  void foldedImageHeaderEditable() {
+    const QString source = "![pic](data:image/png;base64," + QString(64, 'B') + ")";
+    for (bool backward : {true, false}) {
+      SourceView view;
+      view.setMarkdown(source);
+      QTextCursor cursor(view.document());
+      const int pos = source.indexOf("png");
+      cursor.setPosition(pos + int(backward));
+      view.setTextCursor(cursor);
+      QTest::keyClick(&view, backward ? Qt::Key_Backspace : Qt::Key_Delete);
+      QCOMPARE(view.markdown(), QString(source).remove(pos, 1));
+      QVERIFY(!view.textCursor().hasSelection());
+    }
+  }
+  void sourceShareCardSkipsImagesBeforeTruncating() {
+    SourceView view;
+    const QString payload(10000, 'B');
+    view.setMarkdown("- first\n2. ![photo](data:image/png;base64," + payload + ") after");
+    view.selectAll();
+    QCOMPARE(view.selectedShareCardText(), QString("first\nphoto after"));
+    auto cursor = view.textCursor();
+    cursor.setPosition(100);
+    cursor.setPosition(250, QTextCursor::KeepAnchor);
+    view.setTextCursor(cursor);
+    QVERIFY(view.selectedShareCardText().isEmpty());
+    view.setMarkdown("![tiny](data:image/png;base64,YWJj) caption");
+    view.selectAll();
+    QCOMPARE(view.selectedShareCardText(), QString("tiny caption"));
+  }
+  void foldedBareUriRequiresExplicitExpansion() {
+    SourceView view;
+    const QString source = "data:image/png;base64," + QString(64, 'B');
+    view.setMarkdown(source);
+    view.moveCursor(QTextCursor::End);
+    QTest::keyClicks(&view, "x");
+    QCOMPARE(view.markdown(), source);
+    view.setAllBase64ImagesFolded(false);
+    QTest::keyClicks(&view, "x");
+    QCOMPARE(view.markdown(), source + "x");
+  }
+  void foldedImageEditCost() {
+    SourceView view;
+    const QString source = "a ![pic](data:image/png;base64," +
+                           QString(qEnvironmentVariableIsSet("VELLORA_LARGE_FOLD") ? 8388608 : 32768, 'B') + ")";
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    view.moveCursor(QTextCursor::Start);
+    QApplication::processEvents();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTest::keyClicks(&view, "b");
+    QApplication::processEvents();
+    qInfo() << "Folded edit" << source.size() << "chars:" << elapsed.elapsed() << "ms";
+    QCOMPARE(view.markdown(), "b" + source);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    view.moveCursor(QTextCursor::End);
+    QTest::keyClick(&view, Qt::Key_Return);
+    QTest::keyClicks(&view, "next");
+    QCOMPARE(view.markdown(), "b" + source + "\nnext");
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+  }
   void sourceViewFoldedBase64ProtectedFromSilentDeletionAndPartialEdits() {
     const QString payload = QStringLiteral("iVBORw0KGgo") + QString(1024, QLatin1Char('B')) + QStringLiteral("==");
     const QString uri = QStringLiteral("data:image/png;base64,") + payload;

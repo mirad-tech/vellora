@@ -238,6 +238,7 @@ class MainWindow : public QMainWindow {
   // only reference and freed as soon as the view is built (see setPlan).
   void applyDocument(QJsonObject payload, bool restoreReadingPosition = true);
   void applyReload(QJsonObject payload);
+  bool preserveBeforeReload();
   enum class DocumentTool { History, EmbedImages, ExtractImages };
   void appendDocumentTools(QMenu* menu);
   void runDocumentTool(DocumentTool tool);
@@ -298,7 +299,7 @@ class MainWindow : public QMainWindow {
   // Asks, then deletes through the core; a second prompt before anything is
   // destroyed where the recycle bin cannot take it.
   void deleteEntry(const QString& path);
-  QJsonObject removeEntry(const QString& path, bool permanent);
+  QJsonObject removeEntry(const QString& path, bool permanent, bool clearHistory);
   // The core closed the session because the open document was deleted.
   void closeDeletedDocument();
   // Settings > Editing. All of them act only once restoreWorkspace() enabled
@@ -443,6 +444,7 @@ class MainWindow : public QMainWindow {
   QTimer externalChangeTimer_;
   // Disk content the user chose to keep their version over; not asked again.
   std::optional<QString> declinedDiskContent_;
+  std::optional<size_t> pendingReloadHash_;
   bool externalPromptOpen_ = false;
   QString autoSavePausedPath_;
   quint64 autoSavePausedSession_ = 0;
