@@ -2044,7 +2044,7 @@ class TabRegressions : public QObject {
     QVERIFY(historyHas(manualOne));
   }
 
-  void revisionsLegacyDirectoryMigrationCleanupAndSymlinkSafety() {
+  void revisionsDirectoryMigrationCleanupAndSymlinkSafety() {
     QTemporaryDir revRoot;
     QVERIFY(revRoot.isValid());
     revisions::setRootOverrideForTesting(revRoot.path());
@@ -2069,67 +2069,76 @@ class TabRegressions : public QObject {
     QVERIFY(QDir().mkpath(oldDir + QStringLiteral("/empty_sub")));
 
     const QString oldModern = write(oldDir + QStringLiteral("/modern.md"), "# modern\n");
-    const QString oldLegacy = write(oldDir + QStringLiteral("/sub/legacy.md"), "# legacy\n");
+    const QString oldNested = write(oldDir + QStringLiteral("/sub/nested.md"), "# nested\n");
+    const QString oldBare = write(oldDir + QStringLiteral("/sub/bare.md"), "# bare\n");
     const QString oldPlain = write(oldDir + QStringLiteral("/empty_sub/plain.md"), "# plain\n");
 
     QVERIFY(revisions::record(oldModern, QStringLiteral("modern-v1")));
-    QVERIFY(revisions::record(oldLegacy, QStringLiteral("legacy-v1")));
+    QVERIFY(revisions::record(oldNested, QStringLiteral("nested-v1")));
+    QVERIFY(revisions::record(oldBare, QStringLiteral("bare-v1")));
 
-    // Simulate #122 storage by deleting `.meta` from oldLegacy's bucket.
-    const QString oldLegacyBucketDir = bucketDirOf(oldLegacy);
-    QVERIFY(!oldLegacyBucketDir.isEmpty());
-    QVERIFY(QFile::remove(QDir(oldLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+    // A bucket without `.meta` (0.6.7 kept the snapshot when that write
+    // failed) still belongs to its own file, but directory operations, which
+    // find buckets by their `.meta`, pass it by and never touch it.
+    const QString bareBucketDir = bucketDirOf(oldBare);
+    QVERIFY(!bareBucketDir.isEmpty());
+    const QString bareMeta = QDir(bareBucketDir).filePath(QStringLiteral(".meta"));
+    QVERIFY(QFile::remove(bareMeta));
 
     QVERIFY(revisions::hasHistory(oldModern, false));
-    QVERIFY(revisions::hasHistory(oldLegacy, false));
+    QVERIFY(revisions::hasHistory(oldBare, false));
     QVERIFY(!revisions::hasHistory(oldPlain, false));
     QVERIFY(revisions::hasHistory(oldDir, true));
     QVERIFY(revisions::hasHistory(oldDir + QStringLiteral("/sub"), true));
     QVERIFY(!revisions::hasHistory(oldDir + QStringLiteral("/empty_sub"), true));
 
-    // Directory migration matches both `.meta`-indexed and #122 legacy buckets.
+    // Directory migration moves every `.meta`-indexed bucket.
     QVERIFY(QDir().rename(oldDir, newDir));
     QCOMPARE(revisions::rekeyForDirectory(oldDir, newDir), 2);
 
     const QString newModern = newDir + QStringLiteral("/modern.md");
-    const QString newLegacy = newDir + QStringLiteral("/sub/legacy.md");
+    const QString newNested = newDir + QStringLiteral("/sub/nested.md");
+    const QString newBare = newDir + QStringLiteral("/sub/bare.md");
     QVERIFY(revisions::list(oldModern).isEmpty());
-    QVERIFY(revisions::list(oldLegacy).isEmpty());
+    QVERIFY(revisions::list(oldNested).isEmpty());
     const auto modernEntries = revisions::list(newModern);
-    const auto legacyEntries = revisions::list(newLegacy);
+    const auto nestedEntries = revisions::list(newNested);
     QCOMPARE(modernEntries.size(), 1);
-    QCOMPARE(legacyEntries.size(), 1);
+    QCOMPARE(nestedEntries.size(), 1);
     QCOMPARE(revisions::read(newModern, modernEntries.first().id).value_or(QString()), QStringLiteral("modern-v1"));
-    QCOMPARE(revisions::read(newLegacy, legacyEntries.first().id).value_or(QString()), QStringLiteral("legacy-v1"));
+    QCOMPARE(revisions::read(newNested, nestedEntries.first().id).value_or(QString()), QStringLiteral("nested-v1"));
+    // The bucket without `.meta` stays where it was, whole and readable.
+    QVERIFY(revisions::list(newBare).isEmpty());
+    const auto bareEntries = revisions::list(oldBare);
+    QCOMPARE(bareEntries.size(), 1);
+    QCOMPARE(revisions::read(oldBare, bareEntries.first().id).value_or(QString()), QStringLiteral("bare-v1"));
+    QVERIFY(!QFileInfo::exists(bareMeta));
 
-    // Migrated legacy bucket now has `.meta`, so no legacy buckets remain.
-    const QString newLegacyBucketDir = bucketDirOf(newLegacy);
-    QVERIFY(!newLegacyBucketDir.isEmpty());
-    QVERIFY(QFileInfo::exists(QDir(newLegacyBucketDir).filePath(QStringLiteral(".meta"))));
-    QVERIFY(revisions::legacyBucketsForDirectory(newDir).isEmpty());
+    // Its file's next record (here after a restart, with nothing cached),
+    // even one with unchanged text, writes the missing `.meta`.
+    revisions::setRootOverrideForTesting(revRoot.path());
+    QCOMPARE(revisions::recordWithStatus(oldBare, QStringLiteral("bare-v1")), revisions::RecordStatus::Deduplicated);
+    QVERIFY(QFileInfo(bareMeta).isFile());
+    QVERIFY(QFile::remove(bareMeta));
 
-    // Simulate #122 legacy buckets again and verify pre-delete collection + cleanup
-    // after the directory has already been permanently removed from disk.
-    QVERIFY(QFile::remove(QDir(newLegacyBucketDir).filePath(QStringLiteral(".meta"))));
     const QString outsideDoc = write(base + QStringLiteral("/outside.md"), "# out\n");
     QVERIFY(revisions::record(outsideDoc, QStringLiteral("outside-v1")));
-    const QString outsideBucketDir = bucketDirOf(outsideDoc);
-    QVERIFY(!outsideBucketDir.isEmpty());
-    QVERIFY(QFile::remove(QDir(outsideBucketDir).filePath(QStringLiteral(".meta"))));
+    QVERIFY(!bucketDirOf(outsideDoc).isEmpty());
 
-    const QStringList collected = revisions::legacyBucketsForDirectory(newDir);
-    QCOMPARE(collected, QStringList{QFileInfo(newLegacyBucketDir).fileName()});
+    // Clearing a directory already removed from disk finds its buckets by `.meta`.
     QVERIFY(revisions::hasHistory(newDir, true));
     QVERIFY(QDir(newDir).removeRecursively());
-
-    QCOMPARE(revisions::clearForDirectory(newDir, collected), 2);
+    QCOMPARE(revisions::clearForDirectory(newDir), 2);
     QVERIFY(revisions::list(newModern).isEmpty());
-    QVERIFY(revisions::list(newLegacy).isEmpty());
+    QVERIFY(revisions::list(newNested).isEmpty());
     QVERIFY(!revisions::hasHistory(newDir, true));
-    QCOMPARE(revisions::clearForDirectory(newDir, {QStringLiteral("../invalid")}), 0);
-    // Unrelated legacy bucket outside the deleted directory stays intact.
+    QCOMPARE(revisions::clearForDirectory(newDir), 0);
+    // Buckets outside the deleted directory, and the one without `.meta`, stay intact.
     QCOMPARE(revisions::list(outsideDoc).size(), 1);
+    QCOMPARE(revisions::list(oldBare).size(), 1);
     QVERIFY(revisions::clear(outsideDoc));
+    QVERIFY(revisions::clear(oldBare));
+    QVERIFY(!QFileInfo::exists(bareBucketDir));
 
     // Symlinks / NTFS junctions must never be followed during query, collection,
     // directory migration, or directory clearing.
@@ -2143,12 +2152,12 @@ class TabRegressions : public QObject {
     QVERIFY(QDir().mkpath(wrapperDir));
 
     const QString targetModern = write(targetDir + QStringLiteral("/modern.md"), "# t1\n");
-    const QString targetLegacy = write(targetDir + QStringLiteral("/legacy.md"), "# t2\n");
+    const QString targetBare = write(targetDir + QStringLiteral("/bare.md"), "# t2\n");
     QVERIFY(revisions::record(targetModern, QStringLiteral("target-modern-v1")));
-    QVERIFY(revisions::record(targetLegacy, QStringLiteral("target-legacy-v1")));
-    const QString targetLegacyBucketDir = bucketDirOf(targetLegacy);
-    QVERIFY(!targetLegacyBucketDir.isEmpty());
-    QVERIFY(QFile::remove(QDir(targetLegacyBucketDir).filePath(QStringLiteral(".meta"))));
+    QVERIFY(revisions::record(targetBare, QStringLiteral("target-bare-v1")));
+    const QString targetBareBucketDir = bucketDirOf(targetBare);
+    QVERIFY(!targetBareBucketDir.isEmpty());
+    QVERIFY(QFile::remove(QDir(targetBareBucketDir).filePath(QStringLiteral(".meta"))));
 
     auto makeDirLink = [](const QString& target, const QString& link) -> bool {
 #ifdef Q_OS_WIN
@@ -2176,19 +2185,55 @@ class TabRegressions : public QObject {
     if (makeDirLink(targetDir, dirLink) && makeDirLink(targetDir, nestedLink)) {
       QVERIFY(!revisions::hasHistory(dirLink, true));
       QVERIFY(!revisions::hasHistory(dirLink + QLatin1Char('/'), true));
-      QVERIFY(revisions::legacyBucketsForDirectory(dirLink).isEmpty());
       QCOMPARE(revisions::clearForDirectory(dirLink), 0);
 
       QVERIFY(!revisions::hasHistory(wrapperDir, true));
-      QVERIFY(revisions::legacyBucketsForDirectory(wrapperDir).isEmpty());
       QVERIFY(QDir().rename(wrapperDir, wrapperMoved));
       QCOMPARE(revisions::rekeyForDirectory(wrapperDir, wrapperMoved), 0);
       QCOMPARE(revisions::clearForDirectory(wrapperMoved), 0);
 
-      // Target directory's snapshots (both `.meta` and legacy) remain untouched.
+      // Target directory's snapshots (with and without `.meta`) remain untouched.
       QCOMPARE(revisions::list(targetModern).size(), 1);
-      QCOMPARE(revisions::list(targetLegacy).size(), 1);
+      QCOMPARE(revisions::list(targetBare).size(), 1);
     }
+  }
+
+  void revisionsRecordNothingWhenTheBucketIndexCannotBeWritten() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setRootOverrideForTesting(QString());
+    });
+    const QString doc = write(folder() + QStringLiteral("/indexed.md"), "# indexed\n");
+    QCOMPARE(revisions::recordWithStatus(doc, QStringLiteral("v1")), revisions::RecordStatus::Recorded);
+    const auto first = revisions::list(doc);
+    QCOMPARE(first.size(), 1);
+    QDirIterator it(revRoot.path(), {first.first().id + QStringLiteral(".rev")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    QVERIFY(it.hasNext());
+    const QString bucketDir = QFileInfo(it.next()).absolutePath();
+    const QString meta = QDir(bucketDir).filePath(QStringLiteral(".meta"));
+
+    // `.meta` cannot be written (a folder stands in its place): a snapshot
+    // directory moves and deletes could never find is not written at all, and
+    // the document and the earlier snapshot are left as they were.
+    QVERIFY(QFile::remove(meta));
+    QVERIFY(QDir().mkdir(meta));
+    revisions::setRootOverrideForTesting(revRoot.path());
+    QCOMPARE(revisions::recordWithStatus(doc, QStringLiteral("v2")), revisions::RecordStatus::Failed);
+    QCOMPARE(revisions::list(doc).size(), 1);
+    QCOMPARE(QDir(bucketDir).entryList({QStringLiteral("*.rev")}, QDir::Files).size(), 1);
+    QCOMPARE(revisions::read(doc, first.first().id).value_or(QString()), QStringLiteral("v1"));
+    QCOMPARE(read(doc), QStringLiteral("# indexed\n"));
+
+    // Once it can be written again, the next record writes both.
+    QVERIFY(QDir().rmdir(meta));
+    QCOMPARE(revisions::recordWithStatus(doc, QStringLiteral("v2")), revisions::RecordStatus::Recorded);
+    QVERIFY(QFileInfo(meta).isFile());
+    QCOMPARE(revisions::list(doc).size(), 2);
+    QVERIFY(revisions::hasHistory(QFileInfo(doc).absolutePath(), true));
   }
 
   void revisionsBoundedDiffAndDegradation() {

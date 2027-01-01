@@ -686,40 +686,6 @@ bool bucketHasValidRevision(const QString& bucketDir) {
   return false;
 }
 
-QStringList collectMatchingLegacyBuckets(const QString& dirPath, const QString& dirKey,
-                                         QSet<QString> legacyCandidates, bool stopOnFirst) {
-  QStringList matched;
-  if (legacyCandidates.isEmpty() || dirKey.isEmpty()) return matched;
-  const QFileInfo dirInfo(QDir::cleanPath(dirPath));
-  if (dirInfo.isSymLink() || dirInfo.isJunction() || !dirInfo.exists() || !dirInfo.isDir()) return matched;
-
-  QVector<WalkDir> pending;
-  pending.push_back({dirInfo.absoluteFilePath(), QString()});
-  while (!pending.isEmpty() && !legacyCandidates.isEmpty()) {
-    const WalkDir cur = pending.takeLast();
-    const QFileInfoList children = QDir(cur.absPath).entryInfoList(
-        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::NoSort);
-    for (const QFileInfo& child : children) {
-      if (child.isSymLink() || child.isJunction()) continue;
-      QString name = child.fileName();
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-      name = name.toCaseFolded();
-#endif
-      const QString rel = cur.relPrefix.isEmpty() ? name : (cur.relPrefix + QLatin1Char('/') + name);
-      if (child.isDir()) {
-        pending.push_back({child.absoluteFilePath(), rel});
-      } else {
-        const QString bucket = bucketHashForNormalizedKey(joinNormalizedKey(dirKey, rel));
-        if (legacyCandidates.remove(bucket)) {
-          matched.push_back(bucket);
-          if (stopOnFirst) return matched;
-        }
-      }
-    }
-  }
-  return matched;
-}
-
 void removeMetaAndEmptyBucketDir(const QString& rootDir, const QString& bucket) {
   if (!safeBucket(rootDir, bucket)) return;
   const QString bucketDir = QDir(rootDir).filePath(bucket);
@@ -914,15 +880,17 @@ RecordStatus executeWriteTask(StoreState& s, const WriteTask& task) {
 
   if (!ensurePrivateDir(rootDir) || !ensurePrivateDir(bucketDir)) return RecordStatus::Failed;
 
+  // Directory moves and deletes find a bucket only by its `.meta`, so it is
+  // written before the snapshot: when it cannot be, nothing is recorded. (A
+  // bucket left without one, as 0.6.7 could when this write failed, is still
+  // listed for its own file and gets its `.meta` on that file's next record.)
+  const bool metaWritten = bc.metaWritten || writeBucketMeta(bucketDir, task.normalizedKey);
+  if (!metaWritten) return RecordStatus::Failed;
+
   const QString id = makeRevisionId(savedAtMs, seq, contentHash);
   const QString filePath = QDir(bucketDir).filePath(id + QLatin1String(".rev"));
   if (!writeAtomicUtf8(filePath, bytes)) return RecordStatus::Failed;
   tightenFilePermissions(filePath);
-
-  bool metaWritten = bc.metaWritten;
-  if (!metaWritten && !task.normalizedKey.isEmpty()) {
-    metaWritten = writeBucketMeta(bucketDir, task.normalizedKey);
-  }
 
   bc.latestId = id;
   bc.latestHash = contentHash;
@@ -2858,51 +2826,15 @@ bool hasHistory(const QString& path, bool directory) {
   if (!safeRoot(rootDir)) return false;
 
   const QByteArray dirTag = bucketHashForNormalizedKey(dirKey).toLatin1();
-  QSet<QString> legacyCandidates;
   QDir root(rootDir);
   const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
   for (const QFileInfo& sub : subdirs) {
     const QString bucket = sub.fileName();
     if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
-    if (meta.exists) {
-      if (meta.ancestors.contains(dirTag) && bucketHasValidRevision(sub.absoluteFilePath())) return true;
-    } else if (bucketHasValidRevision(sub.absoluteFilePath())) {
-      legacyCandidates.insert(bucket);
-    }
+    if (meta.exists && meta.ancestors.contains(dirTag) && bucketHasValidRevision(sub.absoluteFilePath())) return true;
   }
-  if (legacyCandidates.isEmpty()) return false;
-  return !collectMatchingLegacyBuckets(path, dirKey, std::move(legacyCandidates), true).isEmpty();
-}
-
-QStringList legacyBucketsForDirectory(const QString& dirPath) {
-  if (dirPath.trimmed().isEmpty()) return {};
-  const QFileInfo dirInfo(QDir::cleanPath(dirPath));
-  if (dirInfo.isSymLink() || dirInfo.isJunction() || !dirInfo.exists() || !dirInfo.isDir()) return {};
-  const QString dirKey = normalizedDirKey(dirPath);
-  if (dirKey.isEmpty()) return {};
-
-  QString rootDir;
-  {
-    QMutexLocker lock(&state().mutex);
-    StoreState& s = state();
-    waitPendingWritesLocked(s);
-    rootDir = effectiveRootLocked(s);
-  }
-  if (!safeRoot(rootDir)) return {};
-
-  QSet<QString> legacyCandidates;
-  QDir root(rootDir);
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
-    const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
-    if (!readBucketMeta(sub.absoluteFilePath()).exists && bucketHasValidRevision(sub.absoluteFilePath())) {
-      legacyCandidates.insert(bucket);
-    }
-  }
-  if (legacyCandidates.isEmpty()) return {};
-  return collectMatchingLegacyBuckets(dirPath, dirKey, std::move(legacyCandidates), false);
+  return false;
 }
 
 bool clearAll() {
@@ -2957,18 +2889,14 @@ bool rekey(const QString& oldPath, const QString& newPath) {
   return ok;
 }
 
-int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets) {
+int clearForDirectory(const QString& dirPath) {
   QMutexLocker mutation(&state().mutationMutex);
   const QFileInfo dirInfo(QDir::cleanPath(dirPath));
   if (dirInfo.isSymLink() || dirInfo.isJunction()) return 0;
   const QString dirKey = normalizedDirKey(dirPath);
-  if (dirKey.isEmpty() && legacyBuckets.isEmpty()) return 0;
+  if (dirKey.isEmpty()) return 0;
 
   QSet<QString> toClear;
-  for (const QString& bucket : legacyBuckets) {
-    if (isValidBucketName(bucket)) toClear.insert(bucket);
-  }
-
   QList<std::shared_ptr<WriteTask>> cancelled;
   auto cancelMatchingWritesLocked = [&](StoreState& s) {
     for (qsizetype i = s.writeQueue.size() - 1; i >= 0; --i) {
@@ -2998,26 +2926,14 @@ int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets) 
     return 0;
   }
 
-  const bool scanLiveLegacy = legacyBuckets.isEmpty() && !dirKey.isEmpty() && dirInfo.exists() && dirInfo.isDir();
-  QSet<QString> legacyCandidates;
-  if (!dirKey.isEmpty()) {
-    const QByteArray tag = bucketHashForNormalizedKey(dirKey).toLatin1();
-    QDir root(rootDir);
-    const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-    for (const QFileInfo& sub : subdirs) {
-      const QString bucket = sub.fileName();
-      if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
-      const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
-      if (meta.exists) {
-        if (meta.ancestors.contains(tag)) toClear.insert(bucket);
-      } else if (scanLiveLegacy && bucketHasValidRevision(sub.absoluteFilePath())) {
-        legacyCandidates.insert(bucket);
-      }
-    }
-  }
-  if (!legacyCandidates.isEmpty()) {
-    const QStringList matched = collectMatchingLegacyBuckets(dirPath, dirKey, std::move(legacyCandidates), false);
-    for (const QString& bucket : matched) toClear.insert(bucket);
+  const QByteArray tag = bucketHashForNormalizedKey(dirKey).toLatin1();
+  QDir root(rootDir);
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+  for (const QFileInfo& sub : subdirs) {
+    const QString bucket = sub.fileName();
+    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
+    const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
+    if (meta.exists && meta.ancestors.contains(tag)) toClear.insert(bucket);
   }
   if (toClear.isEmpty()) {
     deliverTaskCallbacks(cancelled, RecordStatus::Failed);
@@ -3068,22 +2984,17 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
   const QByteArray tag = bucketHashForNormalizedKey(oldDirKey).toLatin1();
   QSet<QByteArray> branches;
   QSet<QString> matches;
-  QSet<QString> legacyCandidates;
   QDir root(rootDir);
   const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
   for (const QFileInfo& sub : subdirs) {
     const QString bucket = sub.fileName();
     if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
-    if (meta.exists) {
-      if (!meta.ancestors.contains(tag)) continue;
-      matches.insert(bucket);
-      for (const QByteArray& ancestor : meta.ancestors) branches.insert(ancestor);
-    } else if (bucketHasValidRevision(sub.absoluteFilePath())) {
-      legacyCandidates.insert(bucket);
-    }
+    if (!meta.exists || !meta.ancestors.contains(tag)) continue;
+    matches.insert(bucket);
+    for (const QByteArray& ancestor : meta.ancestors) branches.insert(ancestor);
   }
-  if (matches.isEmpty() && legacyCandidates.isEmpty()) return 0;
+  if (matches.isEmpty()) return 0;
 
   struct PendingRekey {
     QString oldBucket;
@@ -3093,7 +3004,7 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
   QVector<PendingRekey> toMove;
   QVector<WalkDir> pending;
   pending.push_back({newDirInfo.absoluteFilePath(), QString()});
-  while (!pending.isEmpty() && (!matches.isEmpty() || !legacyCandidates.isEmpty())) {
+  while (!pending.isEmpty() && !matches.isEmpty()) {
     const WalkDir cur = pending.takeLast();
     const QFileInfoList children = QDir(cur.absPath).entryInfoList(
         QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::NoSort);
@@ -3106,17 +3017,11 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
       const QString rel = cur.relPrefix.isEmpty() ? name : (cur.relPrefix + QLatin1Char('/') + name);
       const QString oldBucket = bucketHashForNormalizedKey(joinNormalizedKey(oldDirKey, rel));
       if (child.isDir()) {
-        if (!legacyCandidates.isEmpty() || branches.contains(oldBucket.toLatin1())) {
-          pending.push_back({child.absoluteFilePath(), rel});
-        }
-      } else {
-        const bool hitMeta = matches.remove(oldBucket);
-        const bool hitLegacy = !hitMeta && legacyCandidates.remove(oldBucket);
-        if (hitMeta || hitLegacy) {
-          const QString key = joinNormalizedKey(newDirKey, rel);
-          toMove.push_back({oldBucket, bucketHashForNormalizedKey(key), key});
-          if (matches.isEmpty() && legacyCandidates.isEmpty()) break;
-        }
+        if (branches.contains(oldBucket.toLatin1())) pending.push_back({child.absoluteFilePath(), rel});
+      } else if (matches.remove(oldBucket)) {
+        const QString key = joinNormalizedKey(newDirKey, rel);
+        toMove.push_back({oldBucket, bucketHashForNormalizedKey(key), key});
+        if (matches.isEmpty()) break;
       }
     }
   }
