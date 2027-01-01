@@ -68,7 +68,7 @@ html{-webkit-text-size-adjust:100%;scroll-padding-top:84px}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}
 h1,h2,h3{margin:0;text-wrap:balance}
-:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--surface),0 0 0 1.5px var(--accent);border-radius:8px}
+:focus,:focus-visible{outline:none}
 ::selection{background:color-mix(in srgb,var(--accent) 28%,transparent)}
 html[lang="en"] .zh-only,html:not([lang="en"]) .en-only{display:none!important}
 
@@ -84,17 +84,17 @@ header .bar{display:grid;grid-template-columns:268px minmax(0,1fr) auto;align-it
 .brand img{width:24px;height:24px;border-radius:6px}
 .brand .crumb{color:var(--faint);font-weight:400;font-size:14px}
 .sbtn-open{justify-self:start;margin-left:32px;display:flex;align-items:center;gap:10px;height:40px;width:min(320px,100%);padding:0 8px 0 12px;border:0;border-radius:10px;background:var(--hover);color:var(--faint);font:14px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
-.sbtn-open:hover{background:var(--pressed)}
+.sbtn-open:hover,.sbtn-open:focus-visible{background:var(--pressed)}
 .sbtn-open svg{width:16px;height:16px}
 .sbtn-open .k{margin-left:auto;display:flex;gap:4px}
 header nav.top{display:flex;align-items:center;gap:4px;padding-right:28px}
 header nav.top .sep{width:1px;height:20px;background:var(--border);margin:0 8px}
 .tlink{display:inline-flex;align-items:center;height:32px;padding:0 10px;border-radius:8px;font-size:14px;color:var(--text)}
-.tlink:hover{background:var(--hover)}
+.tlink:hover,.tlink:focus-visible{background:var(--hover)}
 .tlink.on{color:var(--ink)}
 .ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;
   color:var(--text);font:400 14px/1 var(--sans);cursor:pointer}
-.ghost:hover{background:var(--hover)}
+.ghost:hover,.ghost:focus-visible{background:var(--hover)}
 .ghost svg{width:18px;height:18px}
 .theme-btn{width:34px;padding:0;justify-content:center}
 .theme-btn .sun,.theme-btn .moon,.theme-btn .sys{display:none}
@@ -113,13 +113,13 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 
 aside.nav{position:sticky;top:64px;height:calc(100vh - 64px);overflow:auto;padding:24px 16px 40px 16px;box-shadow:1px 0 0 var(--border);scrollbar-width:thin}
 aside.nav .g{margin-bottom:2px}
 aside.nav .gh{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:40px;padding:8px 8px 8px 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:15px/1.45 var(--sans);text-align:left;cursor:pointer}
-aside.nav .gh:hover{background:var(--hover)}
+aside.nav .gh:hover,aside.nav .gh:focus-visible{background:var(--hover)}
 aside.nav .gh svg{width:16px;height:16px;flex:none;color:var(--muted);transition:transform var(--d-base) var(--e-out)}
 aside.nav .g.open .gh svg{transform:rotate(90deg)}
 aside.nav .gl{display:none;margin:2px 0 6px 10px;padding-left:0;box-shadow:inset 1px 0 0 var(--border)}
 aside.nav .g.open .gl{display:block}
 aside.nav .gl a{position:relative;display:block;padding:9px 10px 9px 12px;margin:1px 0 1px 0;border-radius:10px;font-size:14.5px;line-height:1.4;color:var(--muted)}
-aside.nav .gl a:hover{color:var(--text);background:var(--hover)}
+aside.nav .gl a:hover,aside.nav .gl a:focus-visible{color:var(--text);background:var(--hover)}
 aside.nav .gl a.on{color:var(--text);background:var(--pressed)}
 aside.nav .gl a.on::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:1.5px;background:var(--text)}
 aside.right{position:sticky;top:64px;align-self:start;max-height:calc(100vh - 64px);overflow:auto;padding:56px 24px 40px 28px;scrollbar-width:thin}
@@ -138,7 +138,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .content .lead{font-size:19px;line-height:1.55;color:var(--muted);margin:18px 0 0}
 .metabar{display:flex;align-items:center;gap:8px;margin:20px 0 0;padding-bottom:24px;box-shadow:0 1px 0 var(--border);flex-wrap:wrap}
 .chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:7px;border:0;background:var(--hover);box-shadow:inset 0 0 0 1px var(--border);color:var(--text);font:500 13px var(--sans);cursor:pointer}
-.chip:hover{background:var(--pressed)}
+.chip:hover,.chip:focus-visible{background:var(--pressed)}
 .chip svg{width:14px;height:14px}
 .chip.o{background:transparent;color:var(--muted)}
 .metabar .upd{margin-left:auto;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -163,7 +163,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .demo .spec .sim{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0 8px}
 .demo .spec .sim b{font-weight:500;color:var(--muted);margin-right:2px}
 .demo .spec .sim button{height:28px;padding:0 10px;border:0;border-radius:8px;background:var(--hover);color:var(--text);font:12.5px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out)}
-.demo .spec .sim button:hover{background:var(--pressed)}
+.demo .spec .sim button:hover,.demo .spec .sim button:focus-visible{background:var(--pressed)}
 .demo .spec .sim button.on{background:var(--text);color:var(--bg)}
 .tag{display:inline-block;font:500 11.5px/1 var(--sans);padding:4px 8px;border-radius:999px;background:var(--ink-bg);color:var(--ink)}
 mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;border-radius:3px;padding:0 1px}
@@ -279,7 +279,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .ltoast>svg{width:17px;height:17px;color:var(--muted)}
 .ltoast .go{height:32px;padding:0 13px;border:0;border-radius:999px;background:var(--primary);color:var(--primary-fg);font:500 13.5px var(--sans);cursor:pointer}
 .ltoast .x{width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
-.ltoast .x:hover{background:var(--hover)}
+.ltoast .x:hover,.ltoast .x:focus-visible{background:var(--hover)}
 .ltoast .x svg{width:14px;height:14px}
 .ltoast.out{animation:toastout var(--d-base) var(--e-out) forwards}
 @keyframes toastin{from{opacity:0;transform:translateY(10px) scale(.98)}}
@@ -485,7 +485,17 @@ var F=[
  {id:'switch',g:'files',zh:['未保存的更改','关掉自动保存后，带着未保存的更改打开别的文件，会开在新标签页，原来的标签留着草稿，标签上显示一个圆点。在同一个标签里后退或前进时，会先问你：保存并切换、放弃更改，或者继续编辑。',[]],en:['Unsaved changes','With auto-save off, opening another file while you have unsaved changes puts it in a new tab; your draft stays in its own tab, marked with a dot. Going back or forward within a tab asks first: Save and Switch, Discard Changes, or Keep Editing.',[]],
   src:['qt-app/src/main_window.cpp'],app:{side:true,h:400,init:function(a){ a.s.autosave='off'; }},try:['改几个字，然后点侧边栏里的另一个文件。','Change a few words, then click another file in the sidebar.'],kw:'unsaved switch 切换 未保存 保存并切换 标签'},
 
- {id:"external",g:"files",zh:["文件在别处被修改或删除","文件被其他程序修改时默认询问，可在「设置 → 编辑 → 文件被其他程序修改时」改为无草稿时自动重新加载。有未保存草稿时始终询问，可点「查看差异」比较磁盘版本与草稿，再选择保留当前内容、放弃更改并重新加载，或另存新文件。",["开启本地历史后，选择「放弃更改并重新加载」时会保留有差异的最后保存版和草稿；保留失败时会先询问是否继续。右键选「历史版本」可比较旧稿、另存或恢复为草稿。", "历史单份上限 16 MiB，每文件 64 MiB / 50 份，全局 256 MiB；清理时优先保留每文件最近一份。在「设置 → 编辑」可关闭历史记录或清除全部历史；移入回收站会保留历史，永久删除且有历史时可选择是否一并清除。", "文件在其他程序中被删除或移走后，标签和草稿都还在，自动保存会暂停；手动保存时可以在原位置重新创建，或者另存为。"]],en:["Changed or deleted elsewhere","Vellora asks by default when another program edits the file; you can enable auto-reload for clean files under Settings → Editing → When another program changes the file. With an unsaved draft it always asks, letting you compare the diff, keep your draft, discard and reload, or save a new file.",["With local history enabled, discarding changes and reloading keeps both the last saved version and your draft when they differ; if saving them fails, Vellora asks before continuing. Right-click to browse versions, compare changes, save a copy or restore a draft.", "History caps: 16 MiB per snapshot, 64 MiB / 50 versions per file, and 256 MiB total; cleanup keeps each file’s latest version first. Turn off recording or clear all history in Settings → Editing; moving to the recycle bin keeps history, and permanent deletion asks whether to clear it when any exists.", "If another program deletes or moves the file, the tab and your draft stay and auto-save pauses. Saving by hand lets you recreate the file where it was or save it under another name."]],
+ {id:"external",g:"files",zh:["文件在别处被修改或删除","文件被其他程序修改时默认询问，可在「设置 → 编辑 → 文件被其他程序修改时」改为无草稿时自动重新加载。有未保存草稿时始终询问，可点「查看差异」比较磁盘版本与草稿，再选择保留当前内容、放弃更改并重新加载，或另存新文件。",[
+   "保留当前内容后，按 Ctrl+S 可确认是否覆盖外部版本。开启本地历史后，放弃更改并重新加载时会保留有差异的最后保存版和草稿；保留失败时会先询问是否继续。",
+   "右键选「历史版本」可比较旧稿、另存、恢复为草稿或清理当前文档的历史。恢复后要手动保存才会写回磁盘。",
+   "历史在后台以明文写入本机，单份上限 16 MiB，每文件最多 50 份、合计 64 MiB。连续自动保存时，每分钟最多新增一份，2 MiB 及以上的快照每 5 分钟最多新增一份。总量超过 256 MiB 时清理旧版本，每个文件的最后一份始终保留，因此总量可能超过该值。",
+   "在「设置 → 编辑」可关闭历史记录或清除全部历史。移入回收站会保留历史，永久删除时可选择是否一并清除。",
+   "文件在其他程序中被删除或移走后，标签和草稿都还在，自动保存会暂停；手动保存时可以在原位置重新创建，或者另存为。"]],en:["Changed or deleted elsewhere","Vellora asks by default when another program edits the file; you can enable auto-reload for clean files under Settings → Editing → When another program changes the file. With an unsaved draft it always asks, letting you compare the diff, keep your draft, discard and reload, or save a new file.",[
+   "If you keep your draft, press Ctrl+S to confirm whether to overwrite the external version. With local history enabled, discarding changes and reloading keeps both the last saved version and your draft when they differ. If saving them fails, Vellora asks before continuing.",
+   "Right-click to browse versions, compare changes, save a copy, restore a draft or clear this file’s history. Restoring a draft leaves the file on disk unchanged until you save.",
+   "History is written in the background as plain text on this device. Each snapshot can be up to 16 MiB, with up to 50 versions totalling 64 MiB per file. Continuous auto-save adds at most one snapshot per minute, or one every five minutes for snapshots of 2 MiB or more. Cleanup starts above 256 MiB and keeps each file’s latest version, so total storage can exceed that amount.",
+   "Turn off recording or clear all history in Settings → Editing. Moving to the Trash keeps history. When deleting permanently, you can choose whether to clear it.",
+   "If another program deletes or moves the file, the tab and your draft stay and auto-save pauses. Saving by hand lets you recreate the file where it was or save it under another name."]],
   keys:['save'],src:['qt-app/src/main_window_settings.cpp','qt-app/src/chrome.cpp','core/src/reliable_save.rs'],app:{side:true,h:420,notes:NOTES.external},sim:[['另一个程序改了这个文件','Another program changes this file',function(a){ a.simExternalEdit(); }],['另一个程序删除了这个文件','Another program deletes this file',function(a){ a.simExternalDelete(); }]],try:['改几个字，点「另一个程序改了这个文件」选「保留当前内容」，再按 Ctrl+S。','Change a few words, click “Another program changes this file”, choose Keep Current Version, then press Ctrl+S.'],kw:'external change reload conflict overwrite deleted moved recreate save as 外部修改 重新加载 覆盖 删除 另存为 冲突'},
  {id:'wikilinks',g:'links',zh:['Wiki 链接','用 `[[笔记]]`、`[[笔记|别名]]`、`[[笔记#标题]]` 链接文件夹里的其他笔记。按住 Ctrl 点击跳转；直接点击只移动光标，方便改链接文字。还不存在的笔记显示成虚线，按住 Ctrl 点击就能新建。',['链接按文件名（不区分大小写）查找，同名时优先同一文件夹，其次路径最短的那篇。']],en:['Wiki links','Link to other notes in the folder with `[[note]]`, `[[note|alias]]` or `[[note#heading]]`. Ctrl-click to follow; a plain click only moves the caret so you can edit the text. Notes that don’t exist yet are dashed: Ctrl-click to create them.',['Links resolve by file name, ignoring case; with duplicates, the same folder wins, then the shortest path.']],
   src:['qt-app/src/wiki_index.cpp','md/src/wikilink.rs'],app:{side:true,h:400,note:'@2'},tag:'0.5.0',try:['按住 Ctrl 点「欢迎使用」，再试试虚线的那条。','Ctrl-click “Welcome”, then try the dashed one.'],kw:'wiki link 双链 链接 笔记 obsidian [['},

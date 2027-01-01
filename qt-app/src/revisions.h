@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 
+class QObject;
 class QWidget;
 
 namespace revisions {
@@ -20,8 +21,17 @@ struct Entry {
 struct Limits {
   int maxPerFile = 50;
   qint64 maxBytesPerFile = 64 * 1024 * 1024;
+  // Global soft limit: evicts only non-latest snapshots (large snapshots first).
+  // Keeping each document's latest recovery point is allowed to exceed this soft
+  // limit so older documents are never silently wiped to zero.
   qint64 maxTotalBytes = 256 * 1024 * 1024;
+  // Per-snapshot hard cap.
   qint64 maxSnapshotBytes = 16 * 1024 * 1024;
+  // Threshold above which snapshots use slower auto-save cadence and priority
+  // global/per-file thinning.
+  qint64 largeSnapshotBytes = 2 * 1024 * 1024;
+  qint64 autoSaveMinIntervalMs = 60LL * 1000;
+  qint64 largeAutoSaveMinIntervalMs = 5LL * 60LL * 1000;
 };
 
 struct DiffLine {
@@ -41,19 +51,48 @@ struct DiffResult {
   bool lineEndingOnly = false;
 };
 
+// How the snapshot's content itself reached disk. Pass `AutoSave` only for a
+// version that an auto-save wrote (and an auto-save is now replacing): only
+// those may be coalesced by the throttle. A version written by a manual save,
+// opened, reloaded or changed outside the app is always `Manual`.
 enum class SaveKind {
   Manual,
   AutoSave,
 };
 
+enum class RecordStatus {
+  Recorded,
+  Deduplicated,
+  Throttled,
+  TooLarge,
+  Failed,
+};
+
+inline bool isRecordSuccess(RecordStatus status) {
+  return status == RecordStatus::Recorded || status == RecordStatus::Deduplicated ||
+         status == RecordStatus::Throttled;
+}
+
 // Saves `markdown` as a private local snapshot for `path` (keyed by path hash;
-// never persists the absolute path). Preserves empty snapshots, deduplicates
-// against the latest snapshot, writes atomically, and enforces per-file tiered
-// retention and asynchronous global quotas. For `SaveKind::AutoSave`, repeated
-// auto-saves within 60 seconds keep the first recovery point in the window.
-// Returns true on success or a deduplicated/throttled no-op;
-// false if `path` is empty, the snapshot exceeds limits, or writing fails.
+// never persists the absolute path) through the ordered background writer and
+// waits for the write to finish. Preserves empty snapshots, deduplicates against
+// the latest snapshot, writes atomically, and enforces per-file tiered retention
+// and asynchronous global soft/hard quotas. For `SaveKind::AutoSave`, repeated
+// auto-saves within the minimum interval (1 min, or 5 min for >= 2 MiB) keep
+// the first recovery point in the window.
+RecordStatus recordWithStatus(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual);
+
+// Returns true iff `isRecordSuccess(recordWithStatus(...))`.
 bool record(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual);
+
+// Enqueues a snapshot write onto the ordered background writer without blocking
+// the caller. To receive completion, supply a live context on the calling
+// thread and a callback. Destroying the context disconnects the callback.
+void recordAsync(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual,
+                 QObject* context = nullptr, std::function<void(RecordStatus)> onFinished = {});
+
+// Returns the currently effective limits (including test overrides).
+Limits currentLimits();
 
 // Lists snapshot metadata for `path`, newest first, without reading bodies.
 QVector<Entry> list(const QString& path);
@@ -96,7 +135,12 @@ int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets =
 // Returns the number of migrated file buckets.
 int rekeyForDirectory(const QString& oldDir, const QString& newDir);
 
-// Waits for any in-flight background quota pruning tasks to finish.
+// Waits for all queued/in-flight background snapshot writes to finish (and
+// cancels any non-essential global quota prune so shutdown stays fast).
+void flushPendingWrites();
+
+// Waits for all queued/in-flight background writes and global quota pruning
+// tasks to finish.
 void flushBackgroundTasks();
 
 // Private snapshot storage root (portable folder or per-user data directory).

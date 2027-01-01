@@ -1352,6 +1352,9 @@ class TabRegressions : public QObject {
     QCOMPARE(defaults.maxBytesPerFile, qint64(64) * 1024 * 1024);
     QCOMPARE(defaults.maxTotalBytes, qint64(256) * 1024 * 1024);
     QCOMPARE(defaults.maxSnapshotBytes, qint64(16) * 1024 * 1024);
+    QCOMPARE(defaults.largeSnapshotBytes, qint64(2) * 1024 * 1024);
+    QCOMPARE(defaults.autoSaveMinIntervalMs, qint64(60) * 1000);
+    QCOMPARE(defaults.largeAutoSaveMinIntervalMs, qint64(5) * 60 * 1000);
 
     // Under VELLORA_CONFLICT_TEST_HOOKS without an override, default root stays inside temp.
     revisions::setRootOverrideForTesting(QString());
@@ -1543,11 +1546,13 @@ class TabRegressions : public QObject {
     for (const auto& e : keptBusy) phase1Bytes += e.byteSize;
     QVERIFY(phase1Bytes <= limits.maxTotalBytes);
 
-    // Phase 2: When latest snapshots alone exceed maxTotalBytes, evict the oldest
-    // document's latest snapshot and remove its empty bucket while keeping newer docs.
+    // Phase 2: Global soft limit (`maxTotalBytes`) never silently wipes any
+    // document's sole/latest recovery point to zero, even when the sum of latest
+    // snapshots alone exceeds `maxTotalBytes`.
     QVERIFY(revisions::clearAll());
     limits.maxBytesPerFile = 64;
     limits.maxTotalBytes = 90;
+    limits.largeSnapshotBytes = 35;
     revisions::setLimitsForTesting(limits);
 
     const QString docA = write(dir + QStringLiteral("/docA.md"), "a");
@@ -1575,23 +1580,454 @@ class TabRegressions : public QObject {
     QVERIFY(revisions::record(docC, payload40C));
     revisions::flushBackgroundTasks();
 
-    QVERIFY(revisions::list(docA).isEmpty());
-    QVERIFY(!QDir(bucketDirA).exists());
-    QVERIFY(!revisions::hasHistory(docA, false));
+    // All three documents keep their latest snapshot and `.meta` despite 120 > 90 soft limit.
+    QCOMPARE(revisions::list(docA).size(), 1);
+    QCOMPARE(revisions::read(docA, revisions::list(docA).first().id).value_or(QString()), payload40A);
+    QVERIFY(QFileInfo::exists(QDir(bucketDirA).filePath(QStringLiteral(".meta"))));
     QCOMPARE(revisions::list(docB).size(), 1);
     QCOMPARE(revisions::list(docC).size(), 1);
+    QVERIFY(revisions::hasHistory(docA, false));
     QVERIFY(revisions::hasHistory(docB, false));
     QVERIFY(revisions::hasHistory(docC, false));
     QVERIFY(QFileInfo::exists(QDir(bucketDirB).filePath(QStringLiteral(".meta"))));
 
-    // Re-writing into a previously pruned document restores both snapshot and `.meta`.
-    const QString payload40A2 = QString(40, QLatin1Char('D'));
-    QVERIFY(revisions::record(docA, payload40A2));
+    // Phase 3: When evicting non-latest snapshots to meet the soft limit, large
+    // non-latest snapshots are thinned before older small non-latest snapshots.
+    QVERIFY(revisions::clearAll());
+    limits.maxPerFile = 10;
+    limits.maxSnapshotBytes = 64;
+    limits.maxBytesPerFile = 256;
+    limits.maxTotalBytes = 100;
+    limits.largeSnapshotBytes = 35;
+    revisions::setLimitsForTesting(limits);
+
+    const QString smallDoc = write(dir + QStringLiteral("/small_old.md"), "s");
+    const QString largeDoc = write(dir + QStringLiteral("/large_busy.md"), "l");
+    QVERIFY(revisions::record(smallDoc, QStringLiteral("small-v1-123456")));
+    QVERIFY(revisions::record(smallDoc, QStringLiteral("small-v2-123456")));
+    const auto smallEntries = revisions::list(smallDoc);
+    QCOMPARE(smallEntries.size(), 2);
+    QVERIFY(ageSnapshot(smallEntries.last(), 7200LL * 1000));
+    QVERIFY(ageSnapshot(smallEntries.first(), 3600LL * 1000));
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+
+    QVERIFY(revisions::record(largeDoc, QString(45, QLatin1Char('L'))));
+    QVERIFY(revisions::record(largeDoc, QString(45, QLatin1Char('M'))));
     revisions::flushBackgroundTasks();
-    const auto newA = revisions::list(docA);
-    QCOMPARE(newA.size(), 1);
-    QCOMPARE(revisions::read(docA, newA.first().id).value_or(QString()), payload40A2);
-    QVERIFY(QFileInfo::exists(QDir(bucketDirA).filePath(QStringLiteral(".meta"))));
+
+    // Total was 15+15+45+45 = 120 > 100; evicting largeDoc's older 45B snapshot
+    // drops total to 75 <= 100 while preserving both snapshots of smallDoc.
+    QCOMPARE(revisions::list(smallDoc).size(), 2);
+    QCOMPARE(revisions::list(largeDoc).size(), 1);
+    QCOMPARE(revisions::read(largeDoc, revisions::list(largeDoc).first().id).value_or(QString()),
+             QString(45, QLatin1Char('M')));
+  }
+
+  void revisionsAsyncOrderedQueueLifecycleAndSafety() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    const QString dir = folder();
+    const QString doc = write(dir + QStringLiteral("/ordered.md"), "# init\n");
+    const QString renamed = dir + QStringLiteral("/ordered-renamed.md");
+
+    // 1. Ordered async writes preserve strict FIFO order and are visible immediately
+    //    to list()/read() without manual flush.
+    QVector<revisions::RecordStatus> statuses;
+    QObject receiver;
+    for (int i = 1; i <= 4; ++i) {
+      revisions::recordAsync(doc, QStringLiteral("version-%1").arg(i), revisions::SaveKind::Manual, &receiver,
+                             [&](revisions::RecordStatus st) { statuses.push_back(st); });
+    }
+    const auto entries = revisions::list(doc);
+    QCOMPARE(entries.size(), 4);
+    QCOMPARE(revisions::read(doc, entries.first().id).value_or(QString()), QStringLiteral("version-4"));
+    QCOMPARE(revisions::read(doc, entries.last().id).value_or(QString()), QStringLiteral("version-1"));
+    QTRY_COMPARE(statuses.size(), 4);
+    for (const auto st : statuses) QCOMPARE(st, revisions::RecordStatus::Recorded);
+
+    // 2. Destroying the callback context while async writes are in flight never
+    //    dangles or crashes, and the snapshot still lands safely on disk.
+    {
+      auto ephemeral = std::make_unique<QObject>();
+      bool callbackRan = false;
+      revisions::recordAsync(doc, QStringLiteral("after-ephemeral-destroy"), revisions::SaveKind::Manual,
+                             ephemeral.get(), [&](revisions::RecordStatus) { callbackRan = true; });
+      ephemeral.reset();
+      revisions::flushPendingWrites();
+      QCoreApplication::processEvents();
+      QVERIFY(!callbackRan);
+    }
+    const auto afterEphemeral = revisions::list(doc);
+    QCOMPARE(afterEphemeral.size(), 5);
+    QCOMPARE(revisions::read(doc, afterEphemeral.first().id).value_or(QString()),
+             QStringLiteral("after-ephemeral-destroy"));
+
+    // 3. Rekey drains pending writes before migrating so fresh snapshots follow rename.
+    revisions::recordAsync(doc, QStringLiteral("before-rekey"), revisions::SaveKind::Manual);
+    QVERIFY(revisions::rekey(doc, renamed));
+    QVERIFY(revisions::list(doc).isEmpty());
+    const auto moved = revisions::list(renamed);
+    QCOMPARE(moved.size(), 6);
+    QCOMPARE(revisions::read(renamed, moved.first().id).value_or(QString()), QStringLiteral("before-rekey"));
+
+    // 4. Clear cancels/waits safely so queued writes never resurrect cleared history.
+    for (int i = 0; i < 8; ++i) {
+      revisions::recordAsync(renamed, QStringLiteral("burst-%1").arg(i), revisions::SaveKind::Manual);
+    }
+    QVERIFY(revisions::clear(renamed));
+    revisions::flushBackgroundTasks();
+    QVERIFY(revisions::list(renamed).isEmpty());
+
+    // 5. Status reporting distinguishes TooLarge, Failed, Deduplicated, and Throttled,
+    //    and leaves existing snapshots untouched on error/oversize.
+    revisions::Limits limits;
+    limits.maxSnapshotBytes = 32;
+    limits.maxBytesPerFile = 128;
+    revisions::setLimitsForTesting(limits);
+    QCOMPARE(revisions::recordWithStatus(QString(), QStringLiteral("bad")), revisions::RecordStatus::Failed);
+    QCOMPARE(revisions::recordWithStatus(renamed, QStringLiteral("ok-snap")), revisions::RecordStatus::Recorded);
+    QCOMPARE(revisions::recordWithStatus(renamed, QStringLiteral("ok-snap")), revisions::RecordStatus::Deduplicated);
+    QCOMPARE(revisions::recordWithStatus(renamed, QString(40, QLatin1Char('x'))), revisions::RecordStatus::TooLarge);
+    QCOMPARE(revisions::list(renamed).size(), 1);
+    QCOMPARE(revisions::read(renamed, revisions::list(renamed).first().id).value_or(QString()),
+             QStringLiteral("ok-snap"));
+
+    // 6. AutoSave burst coalescing avoids unbounded queue buildup.
+    const QString burstDoc = write(dir + QStringLiteral("/autosave_burst.md"), "# b\n");
+    int recordedCount = 0;
+    int throttledCount = 0;
+    QObject burstReceiver;
+    for (int i = 0; i < 20; ++i) {
+      revisions::recordAsync(burstDoc, QStringLiteral("auto-%1").arg(i), revisions::SaveKind::AutoSave, &burstReceiver,
+                             [&](revisions::RecordStatus st) {
+                               if (st == revisions::RecordStatus::Recorded) ++recordedCount;
+                               else if (st == revisions::RecordStatus::Throttled) ++throttledCount;
+                             });
+    }
+    revisions::flushPendingWrites();
+    QTRY_COMPARE(recordedCount + throttledCount, 20);
+    QCOMPARE(recordedCount, 1);
+    QCOMPARE(throttledCount, 19);
+    QCOMPARE(revisions::list(burstDoc).size(), 1);
+  }
+
+  void revisionsLargeSnapshotDistributionAndCadence() {
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    auto findRevFile = [&](const QString& id) -> QString {
+      QDirIterator it(revRoot.path(), {id + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
+      return it.hasNext() ? it.next() : QString();
+    };
+    auto ageSnapshot = [&](const revisions::Entry& entry, qint64 deltaMs) -> QString {
+      revisions::flushBackgroundTasks();
+      const QString file = findRevFile(entry.id);
+      if (file.isEmpty()) return {};
+      const qint64 aged = qMax<qint64>(1, entry.savedAtMs - deltaMs);
+      const QString tsHex = QString::number(static_cast<quint64>(aged), 16).rightJustified(16, QLatin1Char('0'));
+      const QString newId = tsHex + entry.id.mid(16);
+      return QFile::rename(file, QFileInfo(file).dir().filePath(newId + QStringLiteral(".rev"))) ? newId : QString();
+    };
+
+    const QString dir = folder();
+    const QString largeDoc = write(dir + QStringLiteral("/large_cadence.md"), "# large\n");
+    const QString smallDoc = write(dir + QStringLiteral("/small_cadence.md"), "# small\n");
+
+    // 1. Large snapshots (>= largeSnapshotBytes) use the longer auto-save cadence
+    //    (5 min default) while small snapshots keep 1 min and manual saves stay immediate.
+    revisions::Limits limits;
+    limits.maxPerFile = 20;
+    limits.maxSnapshotBytes = 512;
+    limits.maxBytesPerFile = 4096;
+    limits.maxTotalBytes = 8192;
+    limits.largeSnapshotBytes = 200;
+    limits.autoSaveMinIntervalMs = 60LL * 1000;
+    limits.largeAutoSaveMinIntervalMs = 5LL * 60LL * 1000;
+    revisions::setLimitsForTesting(limits);
+
+    const QString big1 = QStringLiteral("BIG1-") + QString(220, QLatin1Char('a'));
+    const QString big2 = QStringLiteral("BIG2-") + QString(220, QLatin1Char('b'));
+    const QString big3 = QStringLiteral("BIG3-") + QString(220, QLatin1Char('c'));
+    const QString bigManual = QStringLiteral("BIGM-") + QString(220, QLatin1Char('m'));
+
+    QCOMPARE(revisions::recordWithStatus(largeDoc, big1, revisions::SaveKind::AutoSave),
+             revisions::RecordStatus::Recorded);
+    // Age 2 minutes: past 1-minute normal window, still inside 5-minute large window.
+    QVERIFY(!ageSnapshot(revisions::list(largeDoc).first(), 2LL * 60LL * 1000).isEmpty());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+    QCOMPARE(revisions::recordWithStatus(largeDoc, big2, revisions::SaveKind::AutoSave),
+             revisions::RecordStatus::Throttled);
+    // Manual save is never throttled even inside the 5-minute large auto-save window.
+    QCOMPARE(revisions::recordWithStatus(largeDoc, bigManual, revisions::SaveKind::Manual),
+             revisions::RecordStatus::Recorded);
+    // Age both past 6 minutes: next large auto-save is recorded.
+    const auto largeNow = revisions::list(largeDoc);
+    QCOMPARE(largeNow.size(), 2);
+    for (const auto& entry : largeNow)
+      QVERIFY(!ageSnapshot(entry, 6LL * 60LL * 1000).isEmpty());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+    QCOMPARE(revisions::recordWithStatus(largeDoc, big3, revisions::SaveKind::AutoSave),
+             revisions::RecordStatus::Recorded);
+    QCOMPARE(revisions::list(largeDoc).size(), 3);
+
+    // Control check: small snapshot (< largeSnapshotBytes) aged 2 minutes records normally.
+    QCOMPARE(revisions::recordWithStatus(smallDoc, QStringLiteral("small-1"), revisions::SaveKind::AutoSave),
+             revisions::RecordStatus::Recorded);
+    QVERIFY(!ageSnapshot(revisions::list(smallDoc).first(), 2LL * 60LL * 1000).isEmpty());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::setLimitsForTesting(limits);
+    QCOMPARE(revisions::recordWithStatus(smallDoc, QStringLiteral("small-2"), revisions::SaveKind::AutoSave),
+             revisions::RecordStatus::Recorded);
+    QCOMPARE(revisions::list(smallDoc).size(), 2);
+
+    // 2. Large snapshots constrained by maxBytesPerFile preserve distant checkpoints
+    //    (7d, 1d, 3h) by progressively coarsening dense recent saves instead of wiping oldest.
+    QVERIFY(revisions::clearAll());
+    limits.maxPerFile = 50;
+    limits.maxSnapshotBytes = 200;
+    limits.maxBytesPerFile = 550;  // fits at most 5 snapshots of 100 B each
+    limits.maxTotalBytes = 4096;
+    limits.largeSnapshotBytes = 80;
+    revisions::setLimitsForTesting(limits);
+
+    const QString distDoc = write(dir + QStringLiteral("/dist.md"), "# dist\n");
+    auto make100 = [](QChar ch) { return QString(100, ch); };
+
+    struct Seed {
+      QChar ch;
+      qint64 ageMs;
+      QString id;
+    };
+    QVector<Seed> seeds = {
+        {QLatin1Char('A'), 7LL * 24LL * 3600LL * 1000},
+        {QLatin1Char('B'), 24LL * 3600LL * 1000},
+        {QLatin1Char('C'), 3LL * 3600LL * 1000},
+        {QLatin1Char('D'), 10LL * 60LL * 1000},
+        {QLatin1Char('E'), 5LL * 60LL * 1000},
+    };
+    for (Seed& seed : seeds) {
+      QVERIFY(revisions::record(distDoc, make100(seed.ch)));
+      const auto cur = revisions::list(distDoc);
+      seed.id = ageSnapshot(cur.first(), seed.ageMs);
+      QVERIFY(!seed.id.isEmpty());
+      revisions::setRootOverrideForTesting(revRoot.path());
+      revisions::setLimitsForTesting(limits);
+    }
+
+    // Two new dense saves push total to 700 B > 550 B; recent dense saves ('D'/'E')
+    // must thin out while distant checkpoints 7d ('A'), 1d ('B'), 3h ('C') survive.
+    QVERIFY(revisions::record(distDoc, make100(QLatin1Char('F'))));
+    QVERIFY(revisions::record(distDoc, make100(QLatin1Char('G'))));
+
+    const auto kept = revisions::list(distDoc);
+    qint64 keptBytes = 0;
+    QSet<QString> keptIds;
+    for (const auto& e : kept) {
+      keptBytes += e.byteSize;
+      keptIds.insert(e.id);
+    }
+    QVERIFY(keptBytes <= limits.maxBytesPerFile);
+    QCOMPARE(kept.size(), 5);
+    QVERIFY2(keptIds.contains(seeds[0].id), "7-day checkpoint should survive large-snapshot pruning");
+    QVERIFY2(keptIds.contains(seeds[1].id), "1-day checkpoint should survive large-snapshot pruning");
+    QVERIFY2(keptIds.contains(seeds[2].id), "3-hour checkpoint should survive large-snapshot pruning");
+    QCOMPARE(revisions::read(distDoc, kept.first().id).value_or(QString()), make100(QLatin1Char('G')));
+  }
+
+  void revisionsBackgroundWriteCost() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    revisions::setRootOverrideForTesting(root.path());
+    const auto reset = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setRootOverrideForTesting({});
+    });
+    const bool large = qEnvironmentVariableIsSet("VELLORA_LARGE_HISTORY");
+    const QString path = root.filePath("large.md");
+    const QString first(large ? 15 * 1024 * 1024 : 32768, 'a');
+    const QString second(first.size(), 'b');
+    QObject receiver;
+    int completed = 0;
+    QElapsedTimer timer;
+    timer.start();
+    for (const auto& text : {first, second}) {
+      revisions::recordAsync(path, text, revisions::SaveKind::Manual, &receiver,
+                             [&](revisions::RecordStatus status) {
+        QCOMPARE(status, revisions::RecordStatus::Recorded);
+        ++completed;
+      });
+    }
+    const auto enqueueMs = timer.elapsed();
+    QCOMPARE(completed, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(completed, 2, 15000);
+    qInfo() << "Two snapshots" << first.size() << "bytes each; enqueue ms:" << enqueueMs
+            << "completion observed ms:" << timer.elapsed();
+    if (large) QVERIFY(enqueueMs < 100);
+    const auto entries = revisions::list(path);
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(revisions::read(path, entries[0].id).value_or(QString()), second);
+    QCOMPARE(revisions::read(path, entries[1].id).value_or(QString()), first);
+  }
+
+  void revisionsOversizedSaveFeedbackDistinguishesSuccessAndSkip() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::Limits limits;
+    limits.maxSnapshotBytes = 32;
+    limits.maxBytesPerFile = 128;
+    revisions::setLimitsForTesting(limits);
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    const QString dir = folder();
+    const QString initial = QStringLiteral("# Oversized History Test\n") + QString(40, QLatin1Char('x')) + QLatin1Char('\n');
+    const QString path = write(dir + QStringLiteral("/oversized.md"), initial.toUtf8());
+
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSave = app_settings::AutoSave::Off;
+    w.setPreferences(prefs);
+    start(w);
+    w.openPath(path, true);
+    waitIdle(w);
+
+    auto* statusLabel = w.findChild<QLabel*>(QStringLiteral("documentStatusLabel"));
+    QVERIFY(statusLabel);
+    auto currentStatus = [&] {
+      const QString tip = statusLabel->toolTip();
+      return tip.isEmpty() ? statusLabel->text() : tip;
+    };
+
+    // Edit and save: document save must succeed on disk and clear dirty state,
+    // while status distinguishes "saved" from "history skipped due to size limit".
+    auto* src = w.currentSourceView();
+    QVERIFY(src);
+    src->setFocus();
+    QTest::keyClicks(src, QStringLiteral("EDITED "));
+    QTRY_VERIFY(w.tabDirty(0));
+
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QVERIFY(read(path).contains(QStringLiteral("EDITED ")));
+    QTRY_COMPARE(currentStatus(), ui::tr("已保存（超过 16 MiB，未记入历史）"));
+    QVERIFY(revisions::list(path).isEmpty());
+
+    // Subsequent normal-sized save recovers cleanly without being blocked as a save failure.
+    revisions::setLimitsForTesting(std::nullopt);
+    QTest::keyClicks(src, QStringLiteral("AGAIN "));
+    QTRY_VERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QVERIFY(read(path).contains(QStringLiteral("AGAIN ")));
+    QTRY_COMPARE(currentStatus(), ui::tr("已保存"));
+    QCOMPARE(revisions::list(path).size(), 1);
+  }
+
+  // History keeps the version a save overwrites. For a large document an
+  // auto-save shortly after Ctrl+S used to be throttled, so the manually saved
+  // version vanished from disk and from history. Closing the tab (auto-save on
+  // leave) must keep it as well.
+  void revisionsLargeAutoSaveKeepsManuallySavedVersion() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::Limits limits;
+    limits.largeSnapshotBytes = 16;  // Every snapshot here counts as large.
+    revisions::setLimitsForTesting(limits);
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    const QString dir = folder();
+    const QString path = write(dir + QStringLiteral("/large-cadence.md"),
+                               "# Large cadence\n\nbody text long enough\n");
+
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSave = app_settings::AutoSave::AfterPause;
+    prefs.autoSaveDelaySeconds = 1;
+    w.setPreferences(prefs);
+    start(w);
+    w.openPath(path, true);
+    waitIdle(w);
+
+    const auto historyHas = [&](const QString& marker) {
+      revisions::flushPendingWrites();
+      for (const auto& entry : revisions::list(path)) {
+        const auto body = revisions::read(path, entry.id);
+        if (body && body->contains(marker)) return true;
+      }
+      return false;
+    };
+
+    auto* src = w.currentSourceView();
+    QVERIFY(src);
+    src->setFocus();
+    src->moveCursor(QTextCursor::End);
+
+    // Ctrl+S writes MANUAL-ONE (the opened version goes to history).
+    QTest::keyClicks(src, QStringLiteral("MANUAL-ONE "));
+    QTRY_VERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QVERIFY(read(path).contains(QStringLiteral("MANUAL-ONE ")));
+
+    // An auto-save seconds later overwrites it: MANUAL-ONE must reach history.
+    QTest::keyClicks(src, QStringLiteral("AUTO-ONE "));
+    QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-ONE ")), 8000);
+    QTRY_VERIFY(!w.tabDirty(0));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
+
+    // A second auto-save within the window may coalesce AUTO-ONE: that version
+    // only ever existed as an auto-save.
+    QTest::keyClicks(src, QStringLiteral("AUTO-TWO "));
+    QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-TWO ")), 8000);
+    QTRY_VERIFY(!w.tabDirty(0));
+    QVERIFY(!historyHas(QStringLiteral("AUTO-ONE ")));
+
+    // Ctrl+S again, then close the tab with auto-save on leave: the version
+    // written by Ctrl+S is kept even though the close saves automatically.
+    prefs.autoSave = app_settings::AutoSave::OnLeave;
+    w.setPreferences(prefs);
+    QTest::keyClicks(src, QStringLiteral("MANUAL-TWO "));
+    QTRY_VERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QTest::keyClicks(src, QStringLiteral("LEAVE-ONE "));
+    QTRY_VERIFY(w.tabDirty(0));
+    w.closeTab(0);
+    waitIdle(w);
+    QVERIFY(read(path).contains(QStringLiteral("LEAVE-ONE ")));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-TWO ")));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
   }
 
   void revisionsLegacyDirectoryMigrationCleanupAndSymlinkSafety() {

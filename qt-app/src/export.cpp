@@ -2012,6 +2012,10 @@ class ExportDialog final : public QDialog {
     sideRoot->addWidget(footerPane);
     root->addWidget(sidePane_);
 
+    // Parented (and named) so the pending re-render can be observed; as a
+    // member it is destroyed before the dialog deletes its children.
+    previewTimer_.setParent(this);
+    previewTimer_.setObjectName(QStringLiteral("exportPreviewTimer"));
     previewTimer_.setSingleShot(true);
     previewTimer_.setInterval(120);
     connect(&previewTimer_, &QTimer::timeout, this, [this] { renderPreview(); });
@@ -2054,6 +2058,12 @@ class ExportDialog final : public QDialog {
   void showEvent(QShowEvent* event) override {
     QDialog::showEvent(event);
     if (!initialPreviewDone_) {
+      if (auto* handle = windowHandle()) {
+        // Moving to another screen (or another scale) only re-renders the
+        // preview at the new pixel density. Geometry is left alone: the move
+        // may still be in progress, and the user's size and position stay.
+        connect(handle, &QWindow::screenChanged, this, [this] { schedulePreview(false); });
+      }
       constrainToAvailableScreen();
       QTimer::singleShot(0, this, [this] { constrainToAvailableScreen(); });
     }
@@ -2068,12 +2078,21 @@ class ExportDialog final : public QDialog {
     QDialog::resizeEvent(event);
     if (sidePane_) sidePane_->setFixedWidth(qMin(344, qMax(1, width())));
     syncCanvasWidth();
+    if (initialPreviewDone_) schedulePreview(false);
   }
 
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Resize && watched == previewScroll_) syncCanvasWidth();
     return QDialog::eventFilter(watched, event);
   }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+  bool event(QEvent* event) override {
+    const bool handled = QDialog::event(event);
+    if (event->type() == QEvent::DevicePixelRatioChange && initialPreviewDone_) schedulePreview(false);
+    return handled;
+  }
+#endif
 
  private:
   QRect currentAvailableGeometry() const {

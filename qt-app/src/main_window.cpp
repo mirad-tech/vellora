@@ -9,6 +9,7 @@
 #include <QCursor>
 #include <QDir>
 #include <QDragEnterEvent>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -269,6 +270,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(&externalChangeTimer_, &QTimer::timeout, this, &MainWindow::checkExternalChange);
   documentWatcher_ = new QFileSystemWatcher(this);
   connect(documentWatcher_, &QFileSystemWatcher::fileChanged, this, [this] {
+    externalReadRetries_ = 0;
     pendingReloadHash_.reset();
     externalChangeTimer_.start();
   });
@@ -292,6 +294,7 @@ MainWindow::~MainWindow() {
     recordCurrentReadingPosition();
     flushReadingPositions();
   }
+  revisions::flushPendingWrites();
 }
 
 void MainWindow::buildUi() {
@@ -605,6 +608,8 @@ void MainWindow::noteDocumentEdited() {
   ++searchDocumentRevision_;
   resumeSearch_.clear();
   failure_.clear();
+  historyNotice_.clear();
+  ++historyNoticeToken_;
   savedFeedback_ = false;
   search_->setFeedback(QString());
   refreshIdentity();
@@ -737,6 +742,8 @@ void MainWindow::resetSessionState() {
   dirty_ = false;
   savedFeedback_ = false;
   failure_.clear();
+  historyNotice_.clear();
+  ++historyNoticeToken_;
   if (!exportJob_) {
     ++exportNotice_;
     exportStatus_.clear();
@@ -768,6 +775,7 @@ void MainWindow::setDocumentFields(const QString& path, const QString& name,
   documentPath_ = path;
   documentName_ = name;
   savedMarkdown_ = draftMarkdown_ = documentBaselineMarkdown_ = documentViewMarkdown_ = sourceBaselineMarkdown_ = content;
+  savedByAutoSave_ = false;
   lineEnding_ = lineEnding;
 }
 
@@ -1066,6 +1074,7 @@ void MainWindow::refreshIdentity() {
       : dirty_ && declinedDiskContent_ ? ui::tr("外部版本有变化，请手动保存")
       : dirty_ && restoredDraft_ ? ui::tr("已恢复为草稿，继续编辑或手动保存")
       : dirty_ && autoSavePaused() ? ui::tr("文件已被删除或移动，自动保存已暂停")
+      : !historyNotice_.isEmpty() ? historyNotice_
       : savedFeedback_ ? ui::tr("已保存")
       : documentPath_.isEmpty() ? ui::tr("未打开文件")
       : dirty_ ? ui::tr("有未保存更改") : ui::tr("Markdown 文档");
@@ -1092,24 +1101,104 @@ void MainWindow::refreshIdentity() {
   watchDocument();
 }
 
-bool MainWindow::recordVersion(const QString& markdown, bool automatic) const {
-  return !settingsEnabled_ || !preferences_.keepHistory ||
-         revisions::record(documentPath_, markdown, automatic ? revisions::SaveKind::AutoSave
-                                                             : revisions::SaveKind::Manual);
+void MainWindow::applyHistoryRecordResult(quint64 session, const QString& path, quint64 token, bool fromReload,
+                                          revisions::RecordStatus status) {
+  if (revisions::isRecordSuccess(status)) return;
+  const QString notice = fromReload
+      ? (status == revisions::RecordStatus::TooLarge
+             ? ui::tr("已重新加载（超过 16 MiB，未记入历史）")
+             : ui::tr("已重新加载，但未能保存之前的历史版本。"))
+      : (status == revisions::RecordStatus::TooLarge
+             ? ui::tr("已保存（超过 16 MiB，未记入历史）")
+             : ui::tr("文档已保存，但未能保留之前的历史版本。"));
+  if (session_ == session && documentPath_ == path && historyNoticeToken_ == token) {
+    historyNotice_ = notice;
+    if (fromReload && !exportJob_ && exportStatus_ == ui::tr("已从磁盘重新加载")) {
+      exportStatus_.clear();
+      ++exportNotice_;
+    }
+    refreshIdentity();
+    return;
+  }
+  for (int i = 0; i < int(tabs_.size()); ++i) {
+    if (i == activeTab_ || !tabs_[i]) continue;
+    if (tabs_[i]->documentPath == path && tabs_[i]->historyNoticeToken == token) {
+      tabs_[i]->historyNotice = notice;
+      break;
+    }
+  }
+}
+
+void MainWindow::recordVersionAsync(const QString& path, const QString& markdown, bool automatic, bool fromReload) {
+  if (!settingsEnabled_ || !preferences_.keepHistory || path.isEmpty()) return;
+  const quint64 expectedSession = session_;
+  const quint64 token = ++historyNoticeToken_;
+  historyNotice_.clear();
+  const auto kind = automatic ? revisions::SaveKind::AutoSave : revisions::SaveKind::Manual;
+  revisions::recordAsync(path, markdown, kind, this,
+                         [this, expectedSession, path, token, fromReload](revisions::RecordStatus status) {
+                           applyHistoryRecordResult(expectedSession, path, token, fromReload, status);
+                         });
+}
+
+revisions::RecordStatus MainWindow::recordVersionsAndWait(QString path, const QStringList& versions) {
+  if (!settingsEnabled_ || !preferences_.keepHistory) return revisions::RecordStatus::Recorded;
+  if (path.isEmpty()) return revisions::RecordStatus::Failed;
+
+  QPointer<MainWindow> guard(this);
+  const quint64 expectedSession = session_;
+  const bool prevBusy = busy_;
+  const bool prevModal = modalOpen_;
+  busy_ = true;
+  modalOpen_ = true;
+  refreshIdentity();
+
+  // Scope callbacks to the loop: an interrupted wait must never leave a
+  // callback referencing these locals. Keep paints and queued completions
+  // running without accepting edits to the draft being protected.
+  auto outcome = revisions::RecordStatus::Recorded;
+  auto remaining = versions.size();
+  QEventLoop loop;
+  connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
+  for (const auto& markdown : versions) {
+    revisions::recordAsync(path, markdown, revisions::SaveKind::Manual, &loop,
+                           [&](revisions::RecordStatus status) {
+      if (!revisions::isRecordSuccess(status)) outcome = status;
+      if (--remaining == 0) loop.quit();
+    });
+  }
+  if (remaining) loop.exec(QEventLoop::ExcludeUserInputEvents);
+  if (!guard) return revisions::RecordStatus::Failed;
+
+  busy_ = prevBusy;
+  modalOpen_ = prevModal;
+  refreshIdentity();
+  if (remaining || session_ != expectedSession || documentPath_ != path) return revisions::RecordStatus::Failed;
+  return outcome;
 }
 
 bool MainWindow::preserveBeforeReload() {
   if (!dirty_ || !settingsEnabled_ || !preferences_.keepHistory) return true;
-  // Opening the file replaces the core's session. Make the recovery decision
-  // while cancelling can still leave both the editor and the core untouched.
-  const bool saved = savedMarkdown_ == draftMarkdown_ || recordVersion(savedMarkdown_);
-  const bool draft = recordVersion(draftMarkdown_);
-  if (saved && draft) return true;
-  const auto session = session_;
+  // Opening the file replaces the core's session. Confirm ordered background
+  // snapshot writes without freezing the UI while cancelling can still leave
+  // both the editor and the core untouched.
+  const QString path = documentPath_;
+  if (path.isEmpty()) return false;
+  const QString draftCopy = draftMarkdown_;
+  const quint64 expectedSession = session_;
+  QStringList versions;
+  if (savedMarkdown_ != draftCopy) versions.append(savedMarkdown_);
+  versions.append(draftCopy);
+  const auto status = recordVersionsAndWait(path, versions);
+  if (session_ != expectedSession || documentPath_ != path || !collectDraft(false) || draftMarkdown_ != draftCopy)
+    return false;
+  if (revisions::isRecordSuccess(status)) return true;
+  const QString message = status == revisions::RecordStatus::TooLarge
+      ? ui::tr("文档超过 16 MiB 的历史版本上限，无法保留快照。继续重新加载可能会丢失当前内容。")
+      : ui::tr("无法完整保存历史版本。继续重新加载可能会丢失当前内容。");
   QScopedValueRollback<bool> modal(modalOpen_, true);
-  return ModalDialog::ask(this, ui::tr("重新加载"),
-      ui::tr("无法完整保存历史版本。继续重新加载可能会丢失当前内容。"),
-      ui::tr("仍然重新加载"), ui::tr("继续编辑"), true) == 2 && session == session_;
+  return ModalDialog::ask(this, ui::tr("重新加载"), message,
+      ui::tr("仍然重新加载"), ui::tr("继续编辑"), true) == 2 && session_ == expectedSession;
 }
 
 void MainWindow::applyReload(QJsonObject payload) {
@@ -1123,8 +1212,10 @@ void MainWindow::applyReload(QJsonObject payload) {
   const auto anchor = source ? DocumentView::ReadingPositionAnchor{} : documentView_->readingPositionAnchor();
   const int caret = sourceView_->textCursor().position();
   const int selection = sourceView_->textCursor().anchor();
-  const bool recorded = dirty_ || payload.value("document").toObject().value("content").toString() == savedMarkdown_ ||
-                        recordVersion(savedMarkdown_);
+  const bool needCleanHistory =
+      !dirty_ && payload.value("document").toObject().value("content").toString() != savedMarkdown_;
+  const QString previousSaved = savedMarkdown_;
+  const QString reloadPath = documentPath_;
   applyDocument(std::move(payload), !source);
   // Reloading the same open tab keeps its position even when storing reading
   // positions across sessions has been disabled.
@@ -1154,9 +1245,7 @@ void MainWindow::applyReload(QJsonObject payload) {
   } else if (!preferences_.rememberReadingPosition && !anchor.atTop) {
     documentView_->restoreReadingPositionAnchor(anchor);
   }
-  if (!recorded) {
-    failure_ = ui::tr("已重新加载，但未能保存之前的历史版本。");
-  } else if (!exportJob_) {
+  if (!exportJob_) {
     exportStatus_ = ui::tr("已从磁盘重新加载");
     const auto notice = ++exportNotice_;
     QTimer::singleShot(3000, this, [this, notice] {
@@ -1165,6 +1254,9 @@ void MainWindow::applyReload(QJsonObject payload) {
         refreshIdentity();
       }
     });
+  }
+  if (needCleanHistory) {
+    recordVersionAsync(reloadPath, previousSaved, false, true);
   }
   refreshIdentity();
   heap_trim::releaseSoon(this);
@@ -1209,19 +1301,28 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
         // The draft's links are gone: the index reads the file as it is.
         wikiIndexFor(path)->updateFile(path);
       } else {
-        const QString& previous = external ? *external : savedMarkdown_;
+        const QString previous = external ? *external : savedMarkdown_;
+        // History keeps the version being overwritten. The throttle may only
+        // coalesce a version that an auto-save produced: one written by a manual
+        // save (or opened, reloaded or changed outside) is always kept.
+        const bool previousFromAutoSave = !external && savedByAutoSave_;
         const bool needsHistory = previous != content && (external || !previous.isEmpty() ||
             (settingsEnabled_ && preferences_.keepHistory && revisions::hasHistory(path, false)));
-        const bool recorded = !needsHistory || recordVersion(previous, automatic && token.isEmpty());
         savedMarkdown_ = content;
+        savedByAutoSave_ = automatic && token.isEmpty();
         restoredDraft_ = false;
         declinedDiskContent_.reset();
         savedFeedback_ = true;
+        failure_.clear();
+        historyNotice_.clear();
+        ++historyNoticeToken_;
+        if (needsHistory) {
+          recordVersionAsync(path, previous, automatic && token.isEmpty() && previousFromAutoSave, false);
+        }
         wikiIndexFor(path)->updateFile(path);
         pruneFreshFiles(documentPath_);
         // Preserve both view histories and their original segment baselines.
         collectDraft(false);
-        failure_ = recorded ? QString() : ui::tr("文档已保存，但未能保留之前的历史版本。");
         // A text size chosen while there were unsaved edits applies now.
         if (textSizeStale_) QTimer::singleShot(0, this, [this] { if (!dirty_) applyTextSize(); });
       }
@@ -1363,6 +1464,7 @@ bool MainWindow::saveTo(const QString& target, bool requireNewFile) {
   documentPath_ = document.value("path").toString(path);
   documentName_ = document.value("name").toString(QFileInfo(path).fileName());
   savedMarkdown_ = document.value("content").toString();
+  savedByAutoSave_ = false;
   declinedDiskContent_.reset();
   failure_.clear();
   documentView_->setDocumentPath(documentPath_);
@@ -1462,9 +1564,17 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
         documentView_->setFocus();
         return;
       }
-      if (dirty_ && !(preferences_.keepHistory && recordVersion(before))) {
-        showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
-        return;
+      if (dirty_) {
+        const auto status = preferences_.keepHistory ? recordVersionsAndWait(path, {before})
+                                                     : revisions::RecordStatus::Failed;
+        if (!revisions::isRecordSuccess(status)) {
+          showError(status == revisions::RecordStatus::TooLarge
+                        ? ui::tr("当前草稿超过 16 MiB 的历史版本上限，无法保留，请先保存文档再试。")
+                        : ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
+          return;
+        }
+        if (session_ != session || path != documentPath_ || isBusy() || !collectDraft() || draftMarkdown_ != before)
+          return;
       }
       const QString eol = lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_;
       QString updated = before;
@@ -1498,9 +1608,16 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       rollback();
       return;
     }
-    if (tool == DocumentTool::History && dirty_ && !recordVersion(before)) {
-      showError(ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
-      return;
+    if (tool == DocumentTool::History && dirty_) {
+      const auto status = recordVersionsAndWait(path, {before});
+      if (!revisions::isRecordSuccess(status)) {
+        showError(status == revisions::RecordStatus::TooLarge
+                      ? ui::tr("当前草稿超过 16 MiB 的历史版本上限，无法保留，请先保存文档再试。")
+                      : ui::tr("无法保留当前草稿的历史版本，请先保存文档再试。"));
+        return;
+      }
+      if (session_ != session || path != documentPath_ || isBusy() || !collectDraft() || draftMarkdown_ != before)
+        return;
     }
     if (extraction && !documentMode_) {
       sourceView_->replaceAllUndoable(normalizedLines(*updated));
@@ -2445,6 +2562,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
   recordCurrentReadingPosition();
   flushReadingPositions();
   discardFreshFiles(false);
+  revisions::flushPendingWrites();
   event->accept();
 }
 

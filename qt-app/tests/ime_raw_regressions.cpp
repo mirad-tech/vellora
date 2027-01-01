@@ -9,6 +9,21 @@
 #include "source_view.h"
 #include "ui_text.h"
 #include "test_helpers.h"
+#include <QtGui/private/qdnd_p.h>
+
+// QDropEvent::source() reports the drag Qt is running. The offscreen platform
+// cannot run a real QDrag, so a move inside a view registers a QDrag started
+// from that view as the running one, as QDrag::exec does; Qt's text control
+// then takes its own "move within this widget" path (remove, then insert).
+namespace {
+using DragObjectMember = QPointer<QDrag> QDragManager::*;
+DragObjectMember dragObjectMember();
+template <DragObjectMember Member>
+struct DragObjectAccess {
+  friend DragObjectMember dragObjectMember() { return Member; }
+};
+template struct DragObjectAccess<&QDragManager::m_object>;
+}  // namespace
 
 class CapturingPreview : public DocumentView {
  public:
@@ -62,6 +77,54 @@ class ImeRawRegressions : public QObject {
   }
   static QTextBlock blockWith(DocumentView& view,const QString& text) {
     const auto found=view.document()->find(text);return found.isNull()?QTextBlock():found.block();
+  }
+  // A viewport point that the source view resolves to `position`.
+  static bool pointAt(SourceView& view, int position, QPoint* out) {
+    QTextCursor at(view.document());
+    at.setPosition(position);
+    const QPoint base = view.cursorRect(at).center();
+    for (int dx = 0; dx <= 12; dx = dx > 0 ? -dx : -dx + 1) {
+      const QPoint point = base + QPoint(dx, 0);
+      if (view.cursorForPosition(point).position() == position) {
+        *out = point;
+        return true;
+      }
+    }
+    return false;
+  }
+  // Drags `view`'s selection to `position`, as a move started in the view
+  // itself (internal) or as a copy coming from elsewhere (external).
+  // Returns whether the drop was accepted.
+  static bool dropAt(SourceView& view, int position, const QString& text, bool internal) {
+    QPoint point;
+    if (!pointAt(view, position, &point)) {
+      qWarning() << "no viewport point for position" << position;
+      return false;
+    }
+    QMimeData mime;
+    mime.setText(text);
+    QDrag* drag = internal ? new QDrag(view.viewport()) : nullptr;
+    QDragManager* manager = QDragManager::self();
+    if (drag) manager->*dragObjectMember() = drag;
+    const Qt::DropAction action = internal ? Qt::MoveAction : Qt::CopyAction;
+    QDragEnterEvent enter(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &enter);
+    QDragMoveEvent move(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &move);
+    QDropEvent drop(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &drop);
+    if (drag) {
+      manager->*dragObjectMember() = nullptr;
+      delete drag;
+    }
+    QApplication::processEvents();
+    return drop.isAccepted();
+  }
+  static void selectSource(SourceView& view, int from, int to) {
+    QTextCursor cursor(view.document());
+    cursor.setPosition(from);
+    cursor.setPosition(to, QTextCursor::KeepAnchor);
+    view.setTextCursor(cursor);
   }
  private slots:
   void boundarySelectionKeepsFollowingParagraph_data() {
@@ -1154,6 +1217,411 @@ class ImeRawRegressions : public QObject {
     view.setAllBase64ImagesFolded(false);
     QTest::keyClicks(&view, "x");
     QCOMPARE(view.markdown(), source + "x");
+  }
+  void foldedImageDelimiters_data() {
+    QTest::addColumn<QString>("prefix");
+    QTest::addColumn<QString>("suffix");
+    QTest::newRow("reference") << QString("[img]: ") << QString();
+    QTest::newRow("html") << QString("<img src=\"") << QString("\">");
+    QTest::newRow("title") << QString("![img](") << QString(" \"title\")");
+    QTest::newRow("angle") << QString("![img](<") << QString(">)");
+  }
+  void foldedImageDelimiters() {
+    QFETCH(QString, prefix);
+    QFETCH(QString, suffix);
+    const QString before = prefix + "data:image/png;base64," + QString(64, 'B');
+    SourceView view;
+    view.setMarkdown(before + suffix);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    QTextCursor cursor(view.document());
+    cursor.setPosition(before.size());
+    view.setTextCursor(cursor);
+    QTest::keyClicks(&view, "a");
+    QCOMPARE(view.markdown(), before + suffix);
+    QTest::keyClick(&view, Qt::Key_Return);
+    QCOMPARE(view.markdown(), before + "\n" + suffix);
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+  }
+  void foldedBareUriAllowsNonBase64TrailingEditsAndIme() {
+    struct Editor : SourceView { using SourceView::insertFromMimeData; };
+    const QString payload(64, 'B');
+    const QString source = "data:image/png;base64," + payload;
+
+    // 1. Space at non-')' trailing edge is allowed and preserves folding.
+    {
+      Editor view;
+      view.resize(820, 600);
+      view.setMarkdown(source);
+      view.show();
+      view.moveCursor(QTextCursor::End);
+      QTest::keyClick(&view, Qt::Key_Space);
+      QCOMPARE(view.markdown(), source + " ");
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+      view.undo();
+      QCOMPARE(view.markdown(), source);
+    }
+
+    // 2. Enter at non-')' trailing edge splits to a new line cleanly.
+    {
+      Editor view;
+      view.resize(820, 600);
+      view.setMarkdown(source);
+      view.show();
+      view.moveCursor(QTextCursor::End);
+      QTest::keyClick(&view, Qt::Key_Return);
+      QTest::keyClicks(&view, "next");
+      QCOMPARE(view.markdown(), source + "\nnext");
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    }
+
+    // 3. Chinese printable input at non-')' trailing edge is allowed.
+    {
+      Editor view;
+      view.resize(820, 600);
+      view.setMarkdown(source);
+      view.show();
+      view.moveCursor(QTextCursor::End);
+      QKeyEvent zh(QEvent::KeyPress, 0, Qt::NoModifier, QStringLiteral("中文"));
+      QApplication::sendEvent(&view, &zh);
+      QCOMPARE(view.markdown(), source + QStringLiteral("中文"));
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    }
+
+    // 4. Paste: non-Base64-leading text allowed; Base64-leading text rejected.
+    {
+      Editor view;
+      view.resize(820, 600);
+      view.setMarkdown(source);
+      view.show();
+      view.moveCursor(QTextCursor::End);
+      for (const QString& bad : {QStringLiteral("abc"), QStringLiteral("+x"), QStringLiteral("/x"),
+                                 QStringLiteral("=x"), QStringLiteral("-x"), QStringLiteral("_x"),
+                                 QStringLiteral("9x")}) {
+        QMimeData mime;
+        mime.setText(bad);
+        view.insertFromMimeData(&mime);
+        QCOMPARE(view.markdown(), source);
+      }
+      QMimeData good;
+      good.setText(QStringLiteral(" 中文"));
+      view.insertFromMimeData(&good);
+      QCOMPARE(view.markdown(), source + QStringLiteral(" 中文"));
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+      view.undo();
+      QCOMPARE(view.markdown(), source);
+      QMimeData goodNewline;
+      goodNewline.setText(QStringLiteral("\nline"));
+      view.insertFromMimeData(&goodNewline);
+      QCOMPARE(view.markdown(), source + QStringLiteral("\nline"));
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+    }
+
+    // 5. IME preedit + Chinese commit succeeds; Base64 commit is rejected and clears preedit.
+    {
+      Editor view;
+      view.resize(820, 600);
+      view.setMarkdown(source);
+      view.show();
+      view.setFocus();
+      view.moveCursor(QTextCursor::End);
+      QSignalSpy compSpy(&view, &SourceView::compositionStateChanged);
+
+      QInputMethodEvent preedit(QStringLiteral("ni"), {});
+      QApplication::sendEvent(&view, &preedit);
+      QVERIFY(view.isComposing());
+      QCOMPARE(view.markdown(), source);
+      QInputMethodEvent zhCommit;
+      zhCommit.setCommitString(QStringLiteral("你"));
+      QApplication::sendEvent(&view, &zhCommit);
+      QVERIFY(!view.isComposing());
+      QCOMPARE(view.markdown(), source + QStringLiteral("你"));
+      QCOMPARE(view.collapsedBase64ImageCount(), 1);
+      view.undo();
+      QCOMPARE(view.markdown(), source);
+
+      QInputMethodEvent preedit2(QStringLiteral("ni"), {});
+      QApplication::sendEvent(&view, &preedit2);
+      QVERIFY(view.isComposing());
+      QInputMethodEvent badCommit;
+      badCommit.setCommitString(QStringLiteral("ni"));
+      QApplication::sendEvent(&view, &badCommit);
+      QVERIFY(!view.isComposing());
+      QVERIFY(view.document()->begin().layout()->preeditAreaText().isEmpty());
+      QCOMPARE(view.markdown(), source);
+      QVERIFY(compSpy.count() >= 4);
+
+      // Inside the payload (not trailing edge), even preedit and space remain blocked.
+      QTextCursor inner(view.document());
+      inner.setPosition(source.indexOf(payload) + 10);
+      view.setTextCursor(inner);
+      QInputMethodEvent innerPreedit(QStringLiteral("ni"), {});
+      QApplication::sendEvent(&view, &innerPreedit);
+      QVERIFY(!view.isComposing());
+      QTest::keyClick(&view, Qt::Key_Space);
+      QCOMPARE(view.markdown(), source);
+    }
+  }
+  void foldedDropRejectionPreservesOriginalText() {
+    const QString payload(64, 'B');
+    const QString uri = "data:image/png;base64," + payload;
+    const QString source = "hello\n" + uri;
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QApplication::processEvents();
+    QVERIFY(!view.document()->isUndoAvailable());
+
+    // Select "hello" as the source text to drag.
+    QTextCursor sel(view.document());
+    sel.setPosition(0);
+    sel.setPosition(5, QTextCursor::KeepAnchor);
+    view.setTextCursor(sel);
+
+    const int uriEnd = source.size();
+    QTextCursor endCursor(view.document());
+    endCursor.setPosition(uriEnd);
+    const QPoint dropEnd = view.cursorRect(endCursor).center() + QPoint(8, 0);
+    QCOMPARE(view.cursorForPosition(dropEnd).position(), uriEnd);
+    QTextCursor midCursor(view.document());
+    midCursor.setPosition(source.indexOf(payload) + 4);
+    const QPoint dropMid = view.cursorRect(midCursor).center();
+
+    // DragMove / Drop with Base64-leading text onto bare URI end must be rejected without touching original text.
+    QMimeData badMime;
+    badMime.setText(QStringLiteral("hello"));
+    QDragEnterEvent enterBad(QPointF(dropEnd), Qt::MoveAction, &badMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &enterBad);
+    QDragMoveEvent moveBad(QPointF(dropEnd), Qt::MoveAction, &badMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &moveBad);
+    QVERIFY(!moveBad.isAccepted());
+
+    QDropEvent dropBadEnd(QPointF(dropEnd), Qt::MoveAction, &badMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &dropBadEnd);
+    QVERIFY(!dropBadEnd.isAccepted());
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.selectedText(), QStringLiteral("hello"));
+    QVERIFY(!view.document()->isUndoAvailable());
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+
+    // Drop with non-Base64 text strictly inside the bare URI must also be rejected cleanly.
+    QMimeData zhMime;
+    zhMime.setText(QStringLiteral(" 中文"));
+    QDragMoveEvent moveMid(QPointF(dropMid), Qt::CopyAction, &zhMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &moveMid);
+    QVERIFY(!moveMid.isAccepted());
+
+    QDropEvent dropMidEv(QPointF(dropMid), Qt::MoveAction, &zhMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &dropMidEv);
+    QVERIFY(!dropMidEv.isAccepted());
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.selectedText(), QStringLiteral("hello"));
+    QVERIFY(!view.document()->isUndoAvailable());
+
+    // Drop with non-Base64-leading text at the non-')' trailing edge is accepted.
+    QDragEnterEvent enterGood(QPointF(dropEnd), Qt::CopyAction, &zhMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &enterGood);
+    QDragMoveEvent moveGood(QPointF(dropEnd), Qt::CopyAction, &zhMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &moveGood);
+    QVERIFY2(moveGood.isAccepted(),
+             qPrintable(QStringLiteral("dropEnd=%1 pos=%2 uriEnd=%3 enter=%4")
+                            .arg(QStringLiteral("(%1,%2)").arg(dropEnd.x()).arg(dropEnd.y()))
+                            .arg(view.cursorForPosition(dropEnd).position())
+                            .arg(uriEnd)
+                            .arg(enterGood.isAccepted())));
+
+    QDropEvent dropGood(QPointF(dropEnd), Qt::CopyAction, &zhMime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &dropGood);
+    QVERIFY(dropGood.isAccepted());
+    QCOMPARE(view.markdown(), source + QStringLiteral(" 中文"));
+    QCOMPARE(view.collapsedBase64ImageCount(), 1);
+  }
+
+  // Moving text within the source view on the same line as a folded image.
+  // Qt removes the dragged text before it inserts, so the destination must be
+  // resolved against the folds as they were: never inside the Base64, never
+  // a removal without the insertion, and always one undo step.
+  void foldedInternalDragMoveOnTheImagesLine() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(4096, QLatin1Char('B')) + QStringLiteral("==");
+    const QString uri = QStringLiteral("data:image/png;base64,") + payload;
+    struct Fixture {
+      SourceView view;
+      explicit Fixture(const QString& text) {
+        view.resize(900, 500);
+        view.setMarkdown(text);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QApplication::processEvents();
+      }
+    };
+
+    const QString inlineDoc = QStringLiteral("word ![a](") + uri + QStringLiteral(") tail\nother line\n");
+    const int ps = inlineDoc.indexOf(payload);
+    const int pe = ps + payload.size();
+    const QString movedAfterImage = QStringLiteral("![a](") + uri + QStringLiteral(")word  tail\nother line\n");
+    for (const int target : {ps, pe}) {
+      // "word " from before the image, dropped on either edge of its chip:
+      // it lands after the closing ')' and the image stays whole.
+      Fixture f(inlineDoc);
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+      selectSource(f.view, 0, 5);
+      QVERIFY(dropAt(f.view, target, QStringLiteral("word "), true));
+      QCOMPARE(f.view.markdown(), movedAfterImage);
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+      f.view.undo();
+      QCOMPARE(f.view.markdown(), inlineDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+    }
+    {
+      // Text after the image, dropped on its own chip edge: nothing moves.
+      Fixture f(inlineDoc);
+      const int tail = inlineDoc.indexOf(QStringLiteral(" tail"));
+      selectSource(f.view, tail, tail + 5);
+      dropAt(f.view, ps, QStringLiteral(" tail"), true);
+      QCOMPARE(f.view.markdown(), inlineDoc);
+    }
+    {
+      // Text after the image moved to the start of the line.
+      Fixture f(inlineDoc);
+      const int tail = inlineDoc.indexOf(QStringLiteral("tail"));
+      selectSource(f.view, tail, tail + 4);
+      QVERIFY(dropAt(f.view, 0, QStringLiteral("tail"), true));
+      QCOMPARE(f.view.markdown(), QStringLiteral("tailword ![a](") + uri + QStringLiteral(") \nother line\n"));
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+    }
+    {
+      // From another line onto the payload's start: after the ')' as well.
+      Fixture f(inlineDoc);
+      const int other = inlineDoc.indexOf(QStringLiteral("other"));
+      selectSource(f.view, other, other + 5);
+      QVERIFY(dropAt(f.view, ps, QStringLiteral("other"), true));
+      QCOMPARE(f.view.markdown(),
+               QStringLiteral("word ![a](") + uri + QStringLiteral(")other tail\n line\n"));
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+    }
+    for (const int target : {ps, pe}) {
+      // A drop from outside the view on either edge also lands after ')'.
+      Fixture f(inlineDoc);
+      QVERIFY(dropAt(f.view, target, QStringLiteral("ext"), false));
+      QCOMPARE(f.view.markdown(), QStringLiteral("word ![a](") + uri + QStringLiteral(")ext tail\nother line\n"));
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+    }
+    {
+      // A selection reaching into the folded payload takes the whole payload
+      // along, as cutting it does: the Base64 is never split.
+      Fixture f(inlineDoc);
+      selectSource(f.view, 0, ps + 10);
+      const int other = inlineDoc.indexOf(QStringLiteral(" line"));
+      QVERIFY(dropAt(f.view, other, f.view.textCursor().selectedText(), true));
+      QCOMPARE(f.view.markdown(),
+               QStringLiteral(") tail\notherword ![a](") + uri + QStringLiteral(" line\n"));
+      f.view.undo();
+      QCOMPARE(f.view.markdown(), inlineDoc);
+    }
+
+    // A reference definition ends at the payload: "[img]" from the same line
+    // dropped on its end is inserted there, not just removed.
+    const QString refDoc = QStringLiteral("![x][img]\nother\n[img]: ") + uri + QStringLiteral("\nnext\n");
+    {
+      Fixture f(refDoc);
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+      const int label = refDoc.indexOf(QStringLiteral("[img]:"));
+      const int end = refDoc.indexOf(payload) + payload.size();
+      selectSource(f.view, label, label + 5);
+      QVERIFY(dropAt(f.view, end, QStringLiteral("[img]"), true));
+      QCOMPARE(f.view.markdown(),
+               QStringLiteral("![x][img]\nother\n: ") + uri + QStringLiteral("[img]\nnext\n"));
+      f.view.undo();
+      QCOMPARE(f.view.markdown(), refDoc);
+    }
+    {
+      // Base64-leading text cannot be dropped on that end: refused, and the
+      // dragged text stays where it was.
+      const QString doc = QStringLiteral("AAAA\n[img]: ") + uri + QStringLiteral("\n");
+      Fixture f(doc);
+      const int end = doc.indexOf(payload) + payload.size();
+      selectSource(f.view, 0, 4);
+      QVERIFY(!dropAt(f.view, end, QStringLiteral("AAAA"), true));
+      QCOMPARE(f.view.markdown(), doc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+    }
+  }
+  void foldedTwoImagesPauseEditCost_data() {
+    QTest::addColumn<QString>("gap");
+    QTest::newRow("separate-paragraph") << QString("\n\n");
+    QTest::newRow("adjacent") << QString("\n");
+  }
+  void foldedTwoImagesPauseEditCost() {
+    QFETCH(QString, gap);
+    const int payloadSize = qEnvironmentVariableIsSet("VELLORA_LARGE_FOLD") ? 4194304 : 32768;
+    const QString img1 = "p ![a](data:image/png;base64," + QString(payloadSize, 'B') + ")";
+    const QString img2 = "q ![b](data:image/png;base64," + QString(payloadSize, 'C') + ")";
+    const QString source = "header\n" + img1 + gap + "middle" + gap + img2 + "\nfooter\n";
+    SourceView view;
+    view.resize(820, 600);
+    view.setMarkdown(source);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QElapsedTimer elapsed;
+    elapsed.start();
+    view.viewport()->grab();
+    const qint64 initialGrabMs = elapsed.elapsed();
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+
+    // Edit an unrelated normal line between the two visible folded images.
+    QTextCursor cursor(view.document());
+    const int middlePos = view.markdown().indexOf(QStringLiteral("middle"));
+    cursor.setPosition(middlePos + 3);
+    view.setTextCursor(cursor);
+    QTest::qWait(200);
+    elapsed.restart();
+    QTest::keyClicks(&view, "X");
+    const qint64 key1 = elapsed.elapsed();
+    QApplication::processEvents();
+    const qint64 normalEdit1Ms = elapsed.elapsed();
+    QTest::qWait(200);
+    elapsed.restart();
+    QTest::keyClicks(&view, "Z");
+    const qint64 repeatKey = elapsed.elapsed();
+    QApplication::processEvents();
+    const qint64 repeatEditMs = elapsed.elapsed();
+
+    // Edit img1 prefix (arms transient cache), pause past the release timer, then edit the normal line again.
+    cursor.setPosition(view.markdown().indexOf(QStringLiteral("p ![a]")));
+    view.setTextCursor(cursor);
+    elapsed.restart();
+    QTest::keyClicks(&view, "1");
+    QApplication::processEvents();
+    const qint64 img1PrefixEditMs = elapsed.elapsed();
+
+    cursor.setPosition(view.markdown().indexOf(QStringLiteral("XZdle")));
+    view.setTextCursor(cursor);
+    QTest::qWait(200);
+    elapsed.restart();
+    QTest::keyClicks(&view, "Y");
+    const qint64 key2 = elapsed.elapsed();
+    QApplication::processEvents();
+    const qint64 normalEdit2Ms = elapsed.elapsed();
+
+    qInfo() << "Two folded images" << payloadSize << "x2:"
+            << "initialGrab=" << initialGrabMs << "ms"
+            << "keys=" << key1 << repeatKey << key2 << "ms"
+            << "repeatEdit=" << repeatEditMs << "ms"
+            << "normalEdit1=" << normalEdit1Ms << "ms"
+            << "img1PrefixEdit=" << img1PrefixEditMs << "ms"
+            << "normalEdit2=" << normalEdit2Ms << "ms";
+    if (qEnvironmentVariableIsSet("VELLORA_LARGE_FOLD")) {
+      QVERIFY2(qMax(repeatKey, key2) < 250, "A paused keystroke laid out the folded images again");
+      // Adjacent blocks can intersect Qt's dirty rectangle by a pixel. A
+      // separate paragraph must also be fast through the normal paint pass.
+      if (gap.size() == 2) QVERIFY(qMax(repeatEditMs, normalEdit2Ms) < 250);
+    }
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    QString expected = source;
+    expected.replace(QStringLiteral("\nmiddle\n"), QStringLiteral("\nmidYXZdle\n"));
+    expected.replace(QStringLiteral("\np ![a]"), QStringLiteral("\n1p ![a]"));
+    QCOMPARE(view.markdown(), expected);
   }
   void foldedImageEditCost() {
     SourceView view;

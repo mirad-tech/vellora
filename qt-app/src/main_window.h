@@ -49,6 +49,9 @@ namespace exporting {
 class Job;
 struct Options;
 }
+namespace revisions {
+enum class RecordStatus;
+}
 class WikiIndex;
 class WikiCompleter;
 class BacklinksPopup;
@@ -244,7 +247,10 @@ class MainWindow : public QMainWindow {
   void runDocumentTool(DocumentTool tool);
   void replaceDraft(const QString& markdown, bool restored, bool undoing = false,
                     std::function<void()> rollback = {});
-  bool recordVersion(const QString& markdown, bool automatic = false) const;
+  void recordVersionAsync(const QString& path, const QString& markdown, bool automatic, bool fromReload);
+  revisions::RecordStatus recordVersionsAndWait(QString path, const QStringList& versions);
+  void applyHistoryRecordResult(quint64 session, const QString& path, quint64 token, bool fromReload,
+                                revisions::RecordStatus status);
   void scheduleReadingPositionSave();
   void recordCurrentReadingPosition();
   void flushReadingPositions();
@@ -314,7 +320,7 @@ class MainWindow : public QMainWindow {
   void rememberLastView(bool source);
   void watchDocument();
   std::optional<QString> diskMarkdown() const;
-  std::optional<QString> changedDiskText() const;
+  std::optional<QString> changedDiskText(bool* readFailed = nullptr) const;
   void checkExternalChange();
   // Whether checkExternalChange would ask about the file on disk now.
   bool externalChangePromptPending() const;
@@ -442,6 +448,7 @@ class MainWindow : public QMainWindow {
   QTimer autoSaveTimer_;
   QFileSystemWatcher* documentWatcher_ = nullptr;
   QTimer externalChangeTimer_;
+  int externalReadRetries_ = 0;
   // Disk content the user chose to keep their version over; not asked again.
   std::optional<QString> declinedDiskContent_;
   std::optional<size_t> pendingReloadHash_;
@@ -487,6 +494,9 @@ class MainWindow : public QMainWindow {
   QString documentPath_;
   QString documentName_;
   QString savedMarkdown_;
+  // Whether savedMarkdown_ reached disk through an auto-save. Only a version
+  // written by an auto-save may later be coalesced away by the history throttle.
+  bool savedByAutoSave_ = false;
   QString draftMarkdown_;
   // The document's pending edits always address the same original segment tree.
   // Saving does not rebuild that tree or clear its undo stack.
@@ -495,6 +505,8 @@ class MainWindow : public QMainWindow {
   QString sourceBaselineMarkdown_;
   QString lineEnding_ = QStringLiteral("\n");
   QString failure_;
+  QString historyNotice_;
+  quint64 historyNoticeToken_ = 0;
   bool dirty_ = false;
   bool restoredDraft_ = false;
   bool documentMode_ = true;
@@ -587,9 +599,9 @@ class MainWindow : public QMainWindow {
   // the open document. The shown tab's own values live in the members above;
   // its entry here is out of date until the tab is left.
 #define VELLORA_TAB_FIELDS(X)                                                                       \
-  X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(draftMarkdown)    \
+  X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(savedByAutoSave) X(draftMarkdown) \
   X(documentBaselineMarkdown) X(documentViewMarkdown) X(sourceBaselineMarkdown) X(lineEnding)       \
-  X(failure) X(dirty) X(restoredDraft) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll) \
+  X(failure) X(historyNotice) X(historyNoticeToken) X(dirty) X(restoredDraft) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll) \
   X(sourceScroll) X(sourceTopInset) X(sourceSelectionStart) X(sourceSelectionEnd)                    \
   X(sourceSearchIndex) X(outlineMarkdown) X(outlineSynced) X(sourceMatches)                          \
   X(sourceHeadingPositions) X(headings) X(declinedDiskContent) X(autoSavePausedPath)                \
