@@ -2952,12 +2952,18 @@ class SettingsRegressions : public QObject {
   void updateFileIsVerifiedBeforeInstallAndCleanedUp() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
-    const QByteArray oldTmp = qgetenv("TMPDIR");
-    const auto restoreTmp = qScopeGuard([oldTmp] {
-      if (oldTmp.isEmpty()) qunsetenv("TMPDIR");
-      else qputenv("TMPDIR", oldTmp);
+    // The temp folder comes from TMPDIR on Unix and from TMP/TEMP on Windows.
+    const QList<QByteArray> tempVariables = {"TMPDIR", "TMP", "TEMP"};
+    QList<QPair<QByteArray, QByteArray>> oldTemp;
+    for (const QByteArray& name : tempVariables) oldTemp.append({name, qgetenv(name.constData())});
+    const auto restoreTmp = qScopeGuard([oldTemp] {
+      for (const auto& [name, value] : oldTemp) {
+        if (value.isEmpty()) qunsetenv(name.constData());
+        else qputenv(name.constData(), value);
+      }
     });
-    qputenv("TMPDIR", QFile::encodeName(temp.path()));
+    for (const QByteArray& name : tempVariables) qputenv(name.constData(), QFile::encodeName(QDir::toNativeSeparators(temp.path())));
+    QCOMPARE(QFileInfo(QDir::tempPath()).canonicalFilePath(), QFileInfo(temp.path()).canonicalFilePath());
     update_check::Asset asset;
     asset.name = QStringLiteral("Vellora-Setup-9.0.0.exe");
     const QString first = app_update::downloadPath(app_update::Kind::WindowsInstaller, asset);
