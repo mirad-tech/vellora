@@ -3,13 +3,12 @@
 //! ReplaceFileW recovery path are security-relevant, so they are not reshaped.
 
 use std::fs::{self, Metadata};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-#[cfg(windows)]
 use crate::i18n::is_english;
 use crate::i18n::text;
 use crate::types::{CommandResult, DocumentPayload};
@@ -24,7 +23,7 @@ pub fn content_digest(bytes: &[u8]) -> ContentDigest {
 pub enum SaveFailure {
   Changed(ContentDigest),
   Io(io::Error),
-  #[cfg(windows)]
+  /// The original could not be put back; `backup_path` holds a copy of it.
   Recovery {
     backup_path: std::path::PathBuf,
     replace_error: io::Error,
@@ -79,7 +78,6 @@ impl SaveBaseline {
       }
       Err(SaveFailure::Changed(digest)) => self.conflict(digest),
       Err(SaveFailure::Io(error)) => save_io_error(error),
-      #[cfg(windows)]
       Err(SaveFailure::Recovery { backup_path, replace_error, restore_error }) => CommandResult::failure(
         "SAVE_FAILED",
         if is_english() {
@@ -148,11 +146,23 @@ fn atomic_write_with(
   check_disk(path, expected)?;
   let parent =
     path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing directory"))?;
-  let mut temporary = tempfile::Builder::new().prefix(".vellora-save-").tempfile_in(parent)?;
+  let mut temporary = match tempfile::Builder::new().prefix(SAVE_TEMP_PREFIX).tempfile_in(parent) {
+    Ok(temporary) => temporary,
+    // The folder takes no new files while the file itself may be written (a
+    // shared folder, a file-only grant): write the file in place instead.
+    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+      return write_in_place(path, content, expected, before);
+    }
+    Err(error) => return Err(error.into()),
+  };
   before(SaveStage::Write)?;
   temporary.write_all(content)?;
   // Windows ReplaceFileW merges the original file's ACL and attributes. On Unix,
-  // rename replaces the inode, so copy its mode before making the new file durable.
+  // rename replaces the inode, so copy its owner, extended attributes (POSIX
+  // ACLs, Finder tags) and mode before making the new file durable. Owner and
+  // attributes are kept where the system allows it; the mode always.
+  #[cfg(unix)]
+  keep_unix_identity(path, &metadata, temporary.as_file());
   #[cfg(not(windows))]
   temporary.as_file().set_permissions(metadata.permissions())?;
   before(SaveStage::Sync)?;
@@ -177,6 +187,158 @@ fn atomic_write_with(
   // not turn an already committed save into a reported failure or a stale baseline.
   Ok(saved_metadata)
 }
+
+/// Names of the staging files a save creates beside the document. One left by
+/// a crash is removed when a document in that folder is opened again.
+pub(crate) const SAVE_TEMP_PREFIX: &str = ".vellora-save-";
+
+/// Staging files older than this are left over from a save that never
+/// finished (the process was killed or crashed between writing and replacing).
+const STALE_SAVE_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Removes the staging files a crashed save left beside `document`: a
+/// `.vellora-save-XXXXXX` temporary older than a day, and an empty
+/// `.vellora-save-backup-XXXXXX.md`. A backup with content is the copy a failed
+/// Windows recovery reported to the user, so it is never removed here.
+pub fn remove_stale_save_files(document: &Path) {
+  let Some(parent) = document.parent() else { return };
+  let Ok(entries) = fs::read_dir(parent) else { return };
+  let now = std::time::SystemTime::now();
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(SAVE_TEMP_PREFIX)) else { continue };
+    let (backup, random) = match rest.strip_prefix("backup-") {
+      Some(backup) => (true, backup.strip_suffix(".md").unwrap_or("")),
+      None => (false, rest),
+    };
+    if random.len() != 6 || !random.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+      continue;
+    }
+    // Not followed: a link is never a staging file of ours.
+    let Ok(metadata) = entry.metadata() else { continue };
+    let old = metadata
+      .modified()
+      .ok()
+      .and_then(|at| now.duration_since(at).ok())
+      .is_some_and(|age| age >= STALE_SAVE_FILE_AGE);
+    if metadata.is_file() && old && (!backup || metadata.len() == 0) {
+      let _ = fs::remove_file(entry.path());
+    }
+  }
+}
+
+/// Saving in place, for a file whose folder cannot take the staging file. The
+/// original bytes are checked against the baseline, kept in memory and in a
+/// copy outside the folder, and written back if the new content cannot be
+/// written completely. Only a copy that could not be put back is retained.
+fn write_in_place(
+  path: &Path,
+  content: &[u8],
+  expected: &ContentDigest,
+  mut before: impl FnMut(SaveStage) -> io::Result<()>,
+) -> Result<Metadata, SaveFailure> {
+  let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+  let mut original = Vec::new();
+  file.read_to_end(&mut original)?;
+  let actual = content_digest(&original);
+  if actual != *expected {
+    return Err(SaveFailure::Changed(actual));
+  }
+  let mut backup = tempfile::Builder::new().prefix("vellora-save-backup-").tempfile()?;
+  backup.write_all(&original)?;
+  backup.as_file().sync_all()?;
+  let backup = backup.into_temp_path();
+  before(SaveStage::Write)?;
+  let mut overwrite = |bytes: &[u8], before: &mut dyn FnMut(SaveStage) -> io::Result<()>| -> io::Result<()> {
+    file.rewind()?;
+    file.set_len(0)?;
+    file.write_all(bytes)?;
+    before(SaveStage::Sync)?;
+    file.sync_all()
+  };
+  if let Err(error) = overwrite(content, &mut before) {
+    if let Err(restore_error) = overwrite(&original, &mut |_| Ok(())) {
+      let backup_path = backup.to_path_buf();
+      let _ = backup.keep();
+      return Err(SaveFailure::Recovery { backup_path, replace_error: error, restore_error });
+    }
+    return Err(error.into());
+  }
+  Ok(file.metadata()?)
+}
+
+#[cfg(unix)]
+fn keep_unix_identity(path: &Path, metadata: &Metadata, replacement: &fs::File) {
+  use std::os::unix::fs::MetadataExt;
+  // Root may restore any owner; a user only a group they belong to.
+  if std::os::unix::fs::fchown(replacement, Some(metadata.uid()), Some(metadata.gid())).is_err() {
+    let _ = std::os::unix::fs::fchown(replacement, None, Some(metadata.gid()));
+  }
+  if let Ok(original) = fs::File::open(path) {
+    copy_extended_attributes(&original, replacement);
+  }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn copy_extended_attributes(from: &fs::File, to: &fs::File) {
+  use std::os::unix::io::AsRawFd;
+  #[cfg(target_os = "macos")]
+  unsafe fn list(fd: i32, buffer: *mut libc::c_char, size: usize) -> isize {
+    libc::flistxattr(fd, buffer, size, 0)
+  }
+  #[cfg(not(target_os = "macos"))]
+  unsafe fn list(fd: i32, buffer: *mut libc::c_char, size: usize) -> isize {
+    libc::flistxattr(fd, buffer, size)
+  }
+  #[cfg(target_os = "macos")]
+  unsafe fn get(fd: i32, name: *const libc::c_char, value: *mut libc::c_void, size: usize) -> isize {
+    libc::fgetxattr(fd, name, value, size, 0, 0)
+  }
+  #[cfg(not(target_os = "macos"))]
+  unsafe fn get(fd: i32, name: *const libc::c_char, value: *mut libc::c_void, size: usize) -> isize {
+    libc::fgetxattr(fd, name, value, size)
+  }
+  #[cfg(target_os = "macos")]
+  unsafe fn set(fd: i32, name: *const libc::c_char, value: *const libc::c_void, size: usize) -> i32 {
+    libc::fsetxattr(fd, name, value, size, 0, 0)
+  }
+  #[cfg(not(target_os = "macos"))]
+  unsafe fn set(fd: i32, name: *const libc::c_char, value: *const libc::c_void, size: usize) -> i32 {
+    libc::fsetxattr(fd, name, value, size, 0)
+  }
+  let (source, target) = (from.as_raw_fd(), to.as_raw_fd());
+  // SAFETY: every buffer passed is valid for the length given with it, and
+  // the names come NUL-terminated from flistxattr.
+  unsafe {
+    let size = list(source, std::ptr::null_mut(), 0);
+    if size <= 0 {
+      return;
+    }
+    let mut names = vec![0u8; size as usize];
+    let size = list(source, names.as_mut_ptr().cast(), names.len());
+    if size <= 0 {
+      return;
+    }
+    names.truncate(size as usize);
+    for name in names.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+      let Ok(name) = std::ffi::CString::new(name) else { continue };
+      let length = get(source, name.as_ptr(), std::ptr::null_mut(), 0);
+      if length < 0 {
+        continue;
+      }
+      let mut value = vec![0u8; length as usize];
+      let length = get(source, name.as_ptr(), value.as_mut_ptr().cast(), value.len());
+      if length < 0 {
+        continue;
+      }
+      // An attribute this user may not set (security.*, a system one) is left out.
+      let _ = set(target, name.as_ptr(), value.as_ptr().cast(), length as usize);
+    }
+  }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "macos"))))]
+fn copy_extended_attributes(_from: &fs::File, _to: &fs::File) {}
 
 #[cfg(windows)]
 pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
@@ -404,6 +566,91 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
       }
     }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn a_writable_file_in_a_read_only_folder_is_saved_in_place() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (dir, path) = temp_file("note.md", "orig\n");
+    let inode = fs::metadata(&path).unwrap().ino();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let saved = atomic_write(&path, b"draft\n", &content_digest(b"orig\n"));
+    // A changed file is still a conflict, never overwritten.
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&path, "external\n").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let conflict = atomic_write(&path, b"stale\n", &content_digest(b"draft\n"));
+    let after = fs::read(&path).unwrap();
+    let entries = fs::read_dir(dir.path()).unwrap().count();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(matches!(conflict, Err(SaveFailure::Changed(_))), "{conflict:?}");
+    assert_eq!(after, b"external\n");
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(entries, 1);
+  }
+
+  #[test]
+  fn an_in_place_save_that_fails_part_way_puts_the_original_back() {
+    let (dir, path) = temp_file("note.md", "original");
+    let result = write_in_place(&path, b"draft that fails", &content_digest(b"original"), |stage| {
+      if stage == SaveStage::Sync {
+        Err(io::Error::other("injected disk failure"))
+      } else {
+        Ok(())
+      }
+    });
+    assert!(matches!(result, Err(SaveFailure::Io(_))), "{result:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    write_in_place(&path, b"draft", &content_digest(b"original"), |_| Ok(())).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"draft");
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn replacement_keeps_extended_attributes() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_dir, path) = temp_file("tagged.md", "original");
+    let name = std::ffi::CString::new("user.vellora.tag").unwrap();
+    let location = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let value = b"blue";
+    // Some file systems take no user attributes: nothing to keep there.
+    if unsafe { libc::setxattr(location.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) } != 0
+    {
+      return;
+    }
+    atomic_write(&path, b"draft", &content_digest(b"original")).unwrap();
+    let mut read = [0u8; 16];
+    let length =
+      unsafe { libc::getxattr(location.as_ptr(), name.as_ptr(), read.as_mut_ptr().cast(), read.len()) };
+    assert_eq!(fs::read(&path).unwrap(), b"draft");
+    assert_eq!(length, value.len() as isize);
+    assert_eq!(&read[..value.len()], value);
+  }
+
+  #[test]
+  fn stale_save_files_are_removed_when_a_document_beside_them_opens() {
+    let (dir, path) = temp_file("note.md", "text");
+    let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    let make = |name: &str, content: &str, old: bool| {
+      let file = dir.path().join(name);
+      fs::write(&file, content).unwrap();
+      if old {
+        fs::File::options().write(true).open(&file).unwrap().set_modified(day_ago).unwrap();
+      }
+      file
+    };
+    let stale = make(".vellora-save-Ab12Cd", "partial", true);
+    let fresh = make(".vellora-save-Zz9911", "in progress", false);
+    let empty_backup = make(".vellora-save-backup-Qw34Er.md", "", true);
+    let kept_backup = make(".vellora-save-backup-Ty56Ui.md", "original the user was told about", true);
+    let other = make(".vellora-save-notes.md", "not ours", true);
+    remove_stale_save_files(&path);
+    assert!(!stale.exists());
+    assert!(!empty_backup.exists());
+    assert!(fresh.exists() && kept_backup.exists() && other.exists() && path.exists());
   }
 
   #[cfg(unix)]

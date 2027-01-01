@@ -141,6 +141,9 @@ pub fn open_document_session(state: &SessionState, path: &str) -> CommandResult<
   let _operation = lock_mutex(&state.document_operation);
   let result = file_access::read_markdown_file(path);
   remember_opened(state, &result);
+  if let CommandResult::Ok { data, .. } = &result {
+    crate::reliable_save::remove_stale_save_files(Path::new(&data.document.path));
+  }
   result
 }
 

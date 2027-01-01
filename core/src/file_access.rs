@@ -64,6 +64,9 @@ pub fn read_markdown_file(file_path: &str) -> CommandResult<DocumentPayload> {
 
   let content = match fs::read_to_string(&canonical) {
     Ok(c) => c,
+    // The bytes were read but are not UTF-8 (GBK, UTF-16 "Unicode" from Notepad):
+    // say so rather than suggesting a permission problem.
+    Err(err) if err.kind() == std::io::ErrorKind::InvalidData => return CommandResult::not_utf8(),
     Err(err) => return read_io_error(err),
   };
 
@@ -172,6 +175,25 @@ mod tests {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "saved bytes");
     assert_eq!(fs::read_to_string(&previous).unwrap(), "original bytes");
+  }
+
+  #[test]
+  fn a_file_that_is_not_utf8_is_reported_as_such() {
+    let dir = tempdir().unwrap();
+    // "中文" in GBK, and UTF-16 LE with its byte order mark.
+    for (name, bytes) in
+      [("gbk.md", &b"# \xd6\xd0\xce\xc4\n"[..]), ("utf16.md", &b"\xff\xfe#\x00 \x00a\x00"[..])]
+    {
+      let path = dir.path().join(name);
+      fs::write(&path, bytes).unwrap();
+      match read_markdown_file(path.to_str().unwrap()) {
+        CommandResult::Err { code, message, .. } => {
+          assert_eq!(code, "NOT_UTF8", "{name}");
+          assert!(message.contains("UTF-8"), "{message}");
+        }
+        _ => panic!("expected failure for {name}"),
+      }
+    }
   }
 
   #[test]
