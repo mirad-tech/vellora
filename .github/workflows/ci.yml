@@ -11,12 +11,17 @@ on:
 permissions:
   contents: read
 
+env:
+  # Let the cache client abandon a stalled segment before the step times out.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
+    timeout-minutes: 2
     name: Detect code changes
     runs-on: ubuntu-latest
     outputs:
@@ -47,6 +52,7 @@ jobs:
           fi
 
   rust:
+    timeout-minutes: 10
     name: Rust (fmt, clippy, tests)
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -72,7 +78,11 @@ jobs:
         shell: pwsh
         run: ./tools/check.ps1
 
+      - name: Verify retry policy
+        run: python -B -m unittest discover -s tools/ci
+
   build-windows:
+    timeout-minutes: 20
     name: Build Windows (Qt 6.12.1 + Rust)
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -89,14 +99,18 @@ jobs:
         with:
           key: qt
 
-      - name: Cache Qt 6.12.1 MSVC 2022 x64
+      - &windows-cache
+        name: Cache Qt 6.12.1 MSVC 2022 x64
+        timeout-minutes: 3
         id: qt-cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_64
           key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
 
-      - name: Install Qt 6.12.1 MSVC 2022 x64
+      - &windows-qt
+        name: Install Qt 6.12.1 MSVC 2022 x64
+        timeout-minutes: 5
         if: steps.qt-cache.outputs.cache-hit != 'true'
         uses: jurplel/install-qt-action@v4
         with:
@@ -111,12 +125,15 @@ jobs:
           modules: 'qtimageformats'
           cache: 'false'
 
-      - name: Export cached Qt environment
+      - &windows-qt-env
+        name: Export cached Qt environment
         if: steps.qt-cache.outputs.cache-hit == 'true'
         shell: pwsh
         run: |
           $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_64'
-          if (!(Test-Path -LiteralPath (Join-Path $qtRoot 'bin\qmake.exe'))) { throw "Missing cached Qt: $qtRoot" }
+          foreach ($file in 'qmake.exe','Qt6Core.dll') {
+            if (!(Test-Path -LiteralPath (Join-Path $qtRoot "bin\$file"))) { throw "Missing cached Qt: $file" }
+          }
           "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
@@ -153,6 +170,7 @@ jobs:
           "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Restore sccache
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sccache
@@ -232,6 +250,7 @@ jobs:
           retention-days: 1
 
   test-windows:
+    timeout-minutes: 10
     name: Test Windows (${{ matrix.shard }})
     needs: [changes, build-windows]
     if: needs.changes.outputs.code == 'true'
@@ -250,37 +269,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache Qt 6.12.1 MSVC 2022 x64
-        id: qt-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_64
-          key: qt-win-6.12.1-msvc2022_64-qtimageformats-v1
-
-      - name: Install Qt 6.12.1 MSVC 2022 x64
-        if: steps.qt-cache.outputs.cache-hit != 'true'
-        uses: jurplel/install-qt-action@v4
-        with:
-          dir: ${{ runner.temp }}
-          version: '6.12.1'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2022_64'
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
-          modules: 'qtimageformats'
-          cache: 'false'
-
-      - name: Export cached Qt environment
-        if: steps.qt-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: |
-          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_64'
-          if (!(Test-Path -LiteralPath (Join-Path $qtRoot 'bin\Qt6Core.dll'))) { throw "Missing cached Qt: $qtRoot" }
-          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - *windows-cache
+      - *windows-qt
+      - *windows-qt-env
 
       - name: Download prebuilt test binaries
+        timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           name: vellora-windows-tests
@@ -294,6 +288,7 @@ jobs:
 
   # Preserves the exact required status check name for branch protection.
   qt:
+    timeout-minutes: 2
     name: Qt 6.12.1 + Rust Full Regressions
     needs: [changes, build-windows, test-windows]
     if: always()
@@ -306,10 +301,11 @@ jobs:
           TESTS: ${{ needs.test-windows.result }}
         run: |
           echo "Code changed: $CODE; Build: $BUILD; Tests: $TESTS"
-          [ "$CODE" != true ] && exit 0
+          [ "$CODE" = false ] && exit 0
           [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   windows-installer:
+    timeout-minutes: 20
     name: Windows installer (test build)
     # Only on a manual run (Actions > CI > Run workflow, pick the branch): builds
     # Setup and the portable zip from that commit so it can be tried on a real
@@ -328,18 +324,9 @@ jobs:
         with:
           key: installer
 
-      - name: Install Qt 6.12.1 MSVC 2022 x64
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.12.1'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2022_64'
-          # aqtinstall 3.3.0 can't read Qt 6.12's per-compiler Windows repository
-          # (qt6_6121/qt6_6121_msvc2022_64); fixed on master, not yet released.
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
-          modules: 'qtimageformats'
-          cache: 'true'
+      - *windows-cache
+      - *windows-qt
+      - *windows-qt-env
 
       - name: Install NSIS
         shell: pwsh
@@ -411,6 +398,7 @@ jobs:
           $reopened | Stop-Process -Force
 
   build-linux:
+    timeout-minutes: 20
     name: Build Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
     # The oldest supported Ubuntu runner sets the AppImage's minimum glibc.
     needs: changes
@@ -424,13 +412,7 @@ jobs:
             arch: x86_64
             qt_host: linux
             qt_arch: linux_gcc_64
-          # Qt's own 6.12.1 linux_gcc_arm64 binaries are built on Ubuntu 24.04
-          # (libQt6Gui needs GLIBC_2.38), so the aarch64 build can't run on 22.04.
-          - os: ubuntu-24.04-arm
-            arch: aarch64
-            qt_host: linux_arm64
-            qt_arch: linux_gcc_arm64
-    steps:
+    steps: &linux-build
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -440,9 +422,10 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: linux-${{ matrix.arch }}
+          shared-key: linux-${{ matrix.arch }}
 
       - name: Restore ccache
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -463,6 +446,7 @@ jobs:
           key: linuxdeploy-${{ matrix.arch }}-v1
 
       - name: Install system packages
+        timeout-minutes: 5
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
@@ -472,6 +456,7 @@ jobs:
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core file
 
       - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
+        timeout-minutes: 5
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -535,44 +520,48 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  test-linux:
-    name: Test Linux ${{ matrix.arch }} (${{ matrix.shard }})
-    needs: [changes, build-linux]
+  # A matrix dependency waits for every architecture. Share the steps, but
+  # keep distinct job IDs so tests can start as soon as their binaries exist.
+  build-linux-arm:
+    timeout-minutes: 20
+    name: Build Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            arch: x86_64
-            qt_host: linux
-            qt_arch: linux_gcc_64
-            shard: serial
-            suites: 'regressions wikilink_regressions parity_document_regressions'
-          - os: ubuntu-22.04
-            arch: x86_64
-            qt_host: linux
-            qt_arch: linux_gcc_64
-            shard: parallel
-            suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
+          # Qt's ARM64 binaries need GLIBC_2.38.
           - os: ubuntu-24.04-arm
             arch: aarch64
             qt_host: linux_arm64
             qt_arch: linux_gcc_arm64
-            shard: serial
+    steps: *linux-build
+
+  test-linux:
+    timeout-minutes: 10
+    name: Test Linux ${{ matrix.arch }} (${{ matrix.shard }})
+    needs: [changes, build-linux]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64]
+        qt_host: [linux]
+        qt_arch: [linux_gcc_64]
+        shard: [serial, parallel]
+        include: &qt-shards
+          - shard: serial
             suites: 'regressions wikilink_regressions parity_document_regressions'
-          - os: ubuntu-24.04-arm
-            arch: aarch64
-            qt_host: linux_arm64
-            qt_arch: linux_gcc_arm64
-            shard: parallel
+          - shard: parallel
             suites: 'conflict_regressions i18n_regressions settings_regressions document_stats_regressions code_copy_regressions chrome_ui_regressions ime_raw_regressions file_tree_regressions focused_ui_feedback fidelity_regressions theme_regressions rename_regressions tab_regressions body_layout_regressions accessibility_regressions serialization_regressions feedback_document_regressions chrome_accessibility_regressions highlight_parity'
-    steps:
+    steps: &linux-tests
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Qt runtime packages
+        timeout-minutes: 5
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
@@ -582,6 +571,7 @@ jobs:
             libxcb-xkb1 libdbus-1-3 fonts-noto-core fonts-noto-cjk fonts-dejavu-core
 
       - name: Install Qt 6.12.1 (${{ matrix.qt_arch }})
+        timeout-minutes: 5
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -592,6 +582,7 @@ jobs:
           cache: 'true'
 
       - name: Download prebuilt test binaries
+        timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           name: vellora-linux-${{ matrix.arch }}-tests
@@ -608,29 +599,49 @@ jobs:
           tar -xf "$RUNNER_TEMP/tests-bundle/vellora-linux-tests.tar" -C target/qt-release
           ./qt-app/build.sh --test --run-only
 
-  # Preserves the exact required status check names for branch protection.
-  linux:
-    name: Linux ${{ matrix.arch }} (Qt 6.12.1 + Rust, AppImage)
-    needs: [changes, build-linux, test-linux]
-    if: always()
-    runs-on: ubuntu-latest
+  test-linux-arm:
+    timeout-minutes: 10
+    name: Test Linux ${{ matrix.arch }} (${{ matrix.shard }})
+    needs: [changes, build-linux-arm]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
-    steps:
+        arch: [aarch64]
+        qt_host: [linux_arm64]
+        qt_arch: [linux_gcc_arm64]
+        shard: [serial, parallel]
+        include: *qt-shards
+    steps: *linux-tests
+
+  # Preserves the exact required status check names for branch protection.
+  linux:
+    timeout-minutes: 2
+    name: Linux x86_64 (Qt 6.12.1 + Rust, AppImage)
+    needs: [changes, build-linux, test-linux]
+    if: always()
+    runs-on: ubuntu-latest
+    steps: &linux-gate
       - name: Verify Linux build and test shards passed
         env:
           CODE: ${{ needs.changes.outputs.code }}
-          BUILD: ${{ needs.build-linux.result }}
-          TESTS: ${{ needs.test-linux.result }}
+          RESULTS: ${{ join(needs.*.result, ',') }}
         run: |
-          echo "Code changed: $CODE; Build: $BUILD; Tests: $TESTS"
-          [ "$CODE" != true ] && exit 0
-          [ "$BUILD" = success ] && [ "$TESTS" = success ]
+          echo "Code changed: $CODE; Results: $RESULTS"
+          [ "$CODE" = false ] || [ "$RESULTS" = success,success,success ]
 
-  macos:
-    name: macOS (Qt 6.12.1 + Rust, tests)
+  linux-arm:
+    timeout-minutes: 2
+    name: Linux aarch64 (Qt 6.12.1 + Rust, AppImage)
+    needs: [changes, build-linux-arm, test-linux-arm]
+    if: always()
+    runs-on: ubuntu-latest
+    steps: *linux-gate
+
+  build-macos:
+    timeout-minutes: 25
+    name: Build macOS (Rust tests and Qt binaries)
     # Not a required check yet: no one has tried the macOS build on a real Mac.
     # Runs in parallel with macos-dmg so test suites do not block universal DMG
     # packaging or downstream Intel/dark-mode smoke tests.
@@ -647,9 +658,10 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos
+          shared-key: macos
 
       - name: Restore ccache
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -666,7 +678,9 @@ jobs:
       - name: Ensure ccache
         run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
 
-      - name: Install Qt 6.12.1 (macOS)
+      - &mac-qt
+        name: Install Qt 6.12.1 (macOS)
+        timeout-minutes: 5
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -676,19 +690,30 @@ jobs:
           modules: 'qtimageformats'
           cache: 'true'
 
-      - name: Build and run Rust + Qt regression suites
+      - name: Build app, Rust tests, and Qt suite binaries
         env:
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
           QT_QPA_PLATFORM: offscreen
           VELLORA_REUSE_MICROTEX: '1'
           VELLORA_CCACHE: '1'
-          VELLORA_TEST_JOBS: '2'
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 500M
         run: |
           ccache -z || true
-          ./qt-app/build.sh --test
+          ./qt-app/build.sh --test --build-only
           ccache -s || true
+
+      - name: Bundle prebuilt Qt test binaries
+        working-directory: target/qt-release
+        run: tar -cf "$RUNNER_TEMP/vellora-macos-tests.tar" test-app/Vellora tests/vellora-* *-tests/vellora-*
+
+      - name: Upload macOS test binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-macos-tests
+          path: ${{ runner.temp }}/vellora-macos-tests.tar
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Save ccache (main only)
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -722,7 +747,47 @@ jobs:
           path: shots/*.png
           if-no-files-found: warn
 
+  test-macos:
+    timeout-minutes: 10
+    name: Test macOS (${{ matrix.shard }})
+    needs: build-macos
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [serial, parallel]
+        include: *qt-shards
+    steps:
+      - uses: actions/checkout@v4
+      - *mac-qt
+      - name: Download prebuilt test binaries
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: vellora-macos-tests
+          path: ${{ runner.temp }}
+      - name: Run Qt regression shard (${{ matrix.shard }})
+        env:
+          QT_QPA_PLATFORM: offscreen
+          VELLORA_TEST_JOBS: '2'
+          VELLORA_QT_SUITES: ${{ matrix.suites }}
+        run: |
+          mkdir -p target/qt-release
+          tar -xf "$RUNNER_TEMP/vellora-macos-tests.tar" -C target/qt-release
+          ./qt-app/build.sh --test --run-only
+
+  macos:
+    timeout-minutes: 2
+    name: macOS (Qt 6.12.1 + Rust, tests)
+    needs: [changes, build-macos, test-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify macOS build and test shards passed
+        run: test "${{ needs.changes.outputs.code }}" = false || test "${{ join(needs.*.result, ',') }}" = success,success,success
+
   macos-dmg:
+    timeout-minutes: 25
     name: macOS (Qt 6.12.1 + Rust, universal dmg)
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -744,6 +809,7 @@ jobs:
           key: macos-dmg
 
       - name: Restore ccache
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -761,15 +827,7 @@ jobs:
       - name: Ensure ccache
         run: command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
 
-      - name: Install Qt 6.12.1 (macOS)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.12.1'
-          host: 'mac'
-          target: 'desktop'
-          arch: 'clang_64'
-          modules: 'qtimageformats'
-          cache: 'true'
+      - *mac-qt
 
       - name: Package dmg (Apple silicon + Intel)
         env:
@@ -833,6 +891,7 @@ jobs:
   # macos-14 runners.) Opens a document the way Finder does, checks the app is still
   # running and did not crash, and takes a desktop screenshot.
   macos-smoke:
+    timeout-minutes: 10
     name: macOS smoke (${{ matrix.label }})
     needs: macos-dmg
     if: ${{ !cancelled() && needs.macos-dmg.outputs.dmg_uploaded == 'true' }}
@@ -852,6 +911,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Download dmg
+        timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           name: vellora-macos-dmg
@@ -917,6 +977,7 @@ jobs:
   # measured the same way for comparison only. Results: the job summary and
   # the memory-results-* artifacts.
   memory-linux:
+    timeout-minutes: 10
     name: Memory budget (Linux)
     needs: [changes, build-linux]
     if: needs.changes.outputs.code == 'true'
@@ -933,6 +994,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install system packages
+        timeout-minutes: 5
         if: needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
@@ -944,6 +1006,7 @@ jobs:
           python -m pip install psutil
 
       - name: Download this run's AppImage
+        timeout-minutes: 3
         if: needs.changes.outputs.code == 'true'
         uses: actions/download-artifact@v4
         with:
@@ -965,7 +1028,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: memory-baseline.json
-          key: memory-baseline-linux-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
+          key: memory-baseline-linux-ubuntu-22.04-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
 
       - name: Prepare documents and apps
         if: needs.changes.outputs.code == 'true'
@@ -1014,6 +1077,7 @@ jobs:
           if-no-files-found: ignore
 
   memory-windows:
+    timeout-minutes: 10
     name: Memory budget (Windows)
     needs: [changes, build-windows]
     if: needs.changes.outputs.code == 'true'
@@ -1032,6 +1096,7 @@ jobs:
           python-version: '3.12'
 
       - name: Download this run's app
+        timeout-minutes: 3
         if: needs.changes.outputs.code == 'true'
         uses: actions/download-artifact@v4
         with:
@@ -1056,7 +1121,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: memory-baseline.json
-          key: memory-baseline-windows-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
+          key: memory-baseline-windows-windows-latest-${{ steps.prev.outputs.tag }}-${{ hashFiles('tools/memory/**') }}
 
       - name: Prepare documents and apps
         if: needs.changes.outputs.code == 'true'
@@ -1118,6 +1183,7 @@ jobs:
   # The one check to require: passes when both platforms stayed within budget
   # (or were skipped for a Markdown-only change), fails otherwise.
   memory:
+    timeout-minutes: 2
     name: Memory budget
     needs: [changes, memory-linux, memory-windows]
     if: always()
@@ -1134,6 +1200,6 @@ jobs:
             # Skipped is fine only for a Markdown-only change; otherwise a
             # skipped measurement means its build failed.
             [ "$result" = success ] && continue
-            [ "$result" = skipped ] && [ "$CODE" != true ] && continue
+            [ "$result" = skipped ] && [ "$CODE" = false ] && continue
             exit 1
           done

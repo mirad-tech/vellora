@@ -1,0 +1,42 @@
+name: Retry CI infrastructure failures
+
+on:
+  workflow_run:
+    workflows: [CI, Cache Warmup]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'CI or Cache Warmup run ID to evaluate'
+        required: true
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+
+concurrency: retry-${{ github.event.workflow_run.id || inputs.run_id }}
+
+jobs:
+  retry:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.run_attempt < 3 &&
+        contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only trusted default-branch policy. Never check out a PR or read its artifacts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Check infrastructure failures before retrying
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          EXPECTED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 -I tools/ci/retry.py

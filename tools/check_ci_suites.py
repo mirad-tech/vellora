@@ -7,8 +7,7 @@ Checks:
 2. .github/workflows/ci.yml Windows build-windows / test-windows select the same
    suites on pull_request, and build + run every suite on workflow_dispatch
    (modeling GitHub Actions truthiness for `A && B || C`, where '' is falsy).
-3. .github/workflows/ci.yml Linux build-linux builds all suites and every
-   test-linux architecture runs every suite across its shards with no duplicates.
+3. Linux and macOS each build all suites and run the shared shards exactly once.
 
 Run from anywhere; reads files only. Exit status 1 lists every problem.
 """
@@ -61,24 +60,6 @@ def parse_build_sh(text: str) -> list[str]:
   if not suites:
     raise ValueError("qt-app/build.sh: no suite entries found in `suites`")
   return suites
-
-
-def parse_linux_shards(test_linux: str) -> dict[str, list[str]]:
-  match = re.search(r"^\s+include:\n(.*?)\n    steps:\n", test_linux, re.M | re.S)
-  if not match:
-    raise ValueError("ci.yml: test-linux matrix include block not found")
-  by_arch: dict[str, list[str]] = {}
-  for entry in re.split(r"(?m)^\s+- ", match.group(1)):
-    if not entry.strip():
-      continue
-    arch = re.search(r"^\s*arch:\s*(\S+)", entry, re.M)
-    suites = re.search(r"^\s*suites:\s*'([^']*)'", entry, re.M)
-    if not arch or not suites:
-      raise ValueError(f"ci.yml: incomplete test-linux matrix entry: {entry.strip()!r}")
-    by_arch.setdefault(arch.group(1), []).extend(suites.group(1).split())
-  if not by_arch:
-    raise ValueError("ci.yml: no test-linux matrix entries found")
-  return by_arch
 
 
 def check_texts(
@@ -180,42 +161,34 @@ def check_texts(
         problems.append(f"ci.yml test-windows ({trigger}): missing from `{key}` shards: {', '.join(missing_req)}")
 
   try:
-    build_linux = section(ci_yml, "build-linux")
-    test_linux = section(ci_yml, "test-linux")
-    linux_shards = parse_linux_shards(test_linux)
+    # Follow only the three aliases used by these jobs; keep the check
+    # dependency-free on fresh Windows installations.
+    shared = section(ci_yml, "test-linux")
+    shards = re.findall(r"- shard: (\w+)\n +suites: '([^']+)'", shared)
+    if [name for name, _ in shards] != ["serial", "parallel"] or "include: &qt-shards" not in shared:
+      problems.append("ci.yml: expected serial and parallel entries in &qt-shards")
+    requested = [suite for _, names in shards for suite in names.split()]
+    if sorted(requested) != sorted(sh_suites):
+      problems.append(f"ci.yml: Qt shard mismatch: duplicates={duplicates(requested)}, "
+                      f"missing={sorted(sh_set-set(requested))}, unknown={sorted(set(requested)-sh_set)}")
+    for platform, arch in [("linux", "x86_64"), ("linux-arm", "aarch64"), ("macos", None)]:
+      build = section(ci_yml, "build-" + platform)
+      test = section(ci_yml, "test-" + platform)
+      if arch and (f"arch: {arch}\n" not in build or f"arch: [{arch}]" not in test):
+        problems.append(f"ci.yml: missing build/test architecture {arch}")
+      if "shard: [serial, parallel]" not in test or (platform != "linux" and "include: *qt-shards" not in test):
+        problems.append(f"ci.yml: test-{platform} must use both shared shards")
+      if platform == "linux-arm":
+        if "steps: *linux-build" not in build or "steps: *linux-tests" not in test:
+          problems.append("ci.yml: ARM must reuse Linux build and test steps")
+        continue
+      if "./qt-app/build.sh --test --build-only" not in build or "VELLORA_QT_SUITES:" in build:
+        problems.append(f"ci.yml: build-{platform} must build all suites")
+      if ("./qt-app/build.sh --test --run-only" not in test or
+          re.findall(r"^\s*VELLORA_QT_SUITES:\s*(.+)$", test, re.M) != ["${{ matrix.suites }}"]):
+        problems.append(f"ci.yml: test-{platform} must run only matrix.suites")
   except ValueError as exc:
     problems.append(str(exc))
-  else:
-    if "./qt-app/build.sh --test --build-only" not in build_linux:
-      problems.append("ci.yml build-linux: expected `./qt-app/build.sh --test --build-only`")
-    if "VELLORA_QT_SUITES:" in build_linux:
-      problems.append("ci.yml build-linux: unexpected VELLORA_QT_SUITES filter")
-    build_linux_inc = re.search(r"^\s+include:\n(.*?)\n    steps:\n", build_linux, re.M | re.S)
-    build_linux_arches = set(re.findall(r"^\s*arch:\s*(\S+)", build_linux_inc.group(1), re.M)) if build_linux_inc else set()
-    required_arches = {"x86_64", "aarch64"}
-    missing_build_arches = sorted(required_arches - build_linux_arches)
-    if missing_build_arches:
-      problems.append(f"ci.yml build-linux: missing architectures: {', '.join(missing_build_arches)}")
-    expected_test_arches = required_arches | build_linux_arches
-    missing_test_arches = sorted(expected_test_arches - set(linux_shards))
-    if missing_test_arches:
-      problems.append(f"ci.yml test-linux: missing architectures: {', '.join(missing_test_arches)}")
-    linux_run_envs = re.findall(r"^\s*VELLORA_QT_SUITES:\s*(.+?)\s*$", test_linux, re.M)
-    if len(linux_run_envs) != 1 or not re.fullmatch(r"\$\{\{\s*matrix\.suites\s*\}\}", linux_run_envs[0]):
-      problems.append(f"ci.yml test-linux: expected single `VELLORA_QT_SUITES: ${{{{ matrix.suites }}}}`, found {linux_run_envs!r}")
-    if "./qt-app/build.sh --test --run-only" not in test_linux:
-      problems.append("ci.yml test-linux: expected `./qt-app/build.sh --test --run-only`")
-    for arch, req_list in sorted(linux_shards.items()):
-      req_dups = duplicates(req_list)
-      if req_dups:
-        problems.append(f"ci.yml test-linux ({arch}): duplicate suites across shards: {', '.join(req_dups)}")
-      req_set = set(req_list)
-      unknown = sorted(req_set - sh_set)
-      missing = sorted(sh_set - req_set)
-      if unknown:
-        problems.append(f"ci.yml test-linux ({arch}): unknown suites: {', '.join(unknown)}")
-      if missing:
-        problems.append(f"ci.yml test-linux ({arch}): missing from shards: {', '.join(missing)}")
 
   return problems
 
