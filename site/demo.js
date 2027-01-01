@@ -1520,7 +1520,14 @@ App.prototype.openSettings=function(cat){
   this.setEl=set; this.body.appendChild(set);
   this.showCat(cat||this.cat||'appearance');
 };
-App.prototype.closeSettings=function(){ if(!this.settingsOpen) return; this.settingsOpen=false; this.recording=null; this.setEl.remove(); this.tb.querySelector('.b-gear').classList.remove('on'); this.renderDoc(); this.updateTitle(); };
+App.prototype.closeSettings=function(){
+  if(!this.settingsOpen) return;
+  var restoreFocus=this.setEl.contains(document.activeElement);
+  this.settingsOpen=false; this.recording=null; this.setEl.remove();
+  var gear=this.tb.querySelector('.b-gear');
+  gear.classList.remove('on'); this.renderDoc(); this.updateTitle();
+  if(restoreFocus) gear.focus({preventScroll:true});
+};
 function opt(label,desc,control){ return '<div class="opt"><div class="l"><b>'+label+'</b>'+(desc?'<small>'+desc+'</small>':'')+'</div>'+control+'</div>'; }
 function dd(name,value,items){ return '<select class="dd" data-s="'+name+'">'+items.map(function(i){ return '<option value="'+i[0]+'"'+(String(i[0])===String(value)?' selected':'')+'>'+i[1]+'</option>'; }).join('')+'</select>'; }
 function tg(name,on){ return '<button class="tg'+(on?' on':'')+'" data-s="'+name+'" role="switch" aria-checked="'+(on?'true':'false')+'"></button>'; }
