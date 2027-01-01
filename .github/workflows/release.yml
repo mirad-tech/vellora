@@ -199,13 +199,14 @@ jobs:
             qt-app/build.ps1
             installer/package-qt.ps1
             installer/vellora-qt-preview.nsi
+            qt-app/tests/smoke-portable.ps1
           sparse-checkout-cone-mode: false
 
       - name: Overlay packaging scripts
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
-          foreach ($file in 'qt-app/build.ps1','installer/package-qt.ps1','installer/vellora-qt-preview.nsi') {
+          foreach ($file in 'qt-app/build.ps1','installer/package-qt.ps1','installer/vellora-qt-preview.nsi','qt-app/tests/smoke-portable.ps1') {
             Copy-Item -LiteralPath (Join-Path '.packaging' $file) -Destination $file -Force
           }
           Remove-Item -LiteralPath '.packaging' -Recurse -Force

@@ -495,6 +495,14 @@ jobs:
           $portable = (Get-ChildItem dist -Directory -Filter 'Vellora-*-portable' | Select-Object -First 1).FullName
           ./qt-app/tests/smoke-portable.ps1 -PortableDir $portable -OutputDir "$env:RUNNER_TEMP\smoke"
 
+      - name: Upload portable smoke output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-windows-arm64-smoke
+          path: ${{ runner.temp }}/smoke
+          retention-days: 3
+
       - name: Upload Setup and portable zip
         uses: actions/upload-artifact@v4
         with:
