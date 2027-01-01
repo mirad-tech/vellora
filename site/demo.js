@@ -506,15 +506,29 @@ App.prototype.renderTabs=function(){
 };
 /* 通用菜单：[文字, 提示, 动作, 不可用, 悬停说明]，null 是分隔线 */
 App.prototype.menu=function(x,y,items,width){
-  var self=this; this.closePops();
+  var self=this, opener=this.app.contains(document.activeElement)?document.activeElement:null;
+  this.closePops();
   var ar=this.app.getBoundingClientRect(), pop=el('<div class="pop" role="menu" style="min-width:'+(width||150)+'px"></div>');
   items.forEach(function(it){
     if(!it){ pop.appendChild(el('<div class="sep"></div>')); return; }
-    var d=el('<div class="it'+(it[3]?' off':'')+'" role="menuitem"'+(it[4]?' title="'+esc(it[4])+'"':'')+'>'+it[0]+(it[1]?'<small>'+esc(it[1])+'</small>':'')+'</div>');
-    d.onclick=function(){ self.closePops(); if(it[2]) it[2](); }; pop.appendChild(d); });
+    var d=el('<div class="it'+(it[3]?' off':'')+'" role="menuitem"'+(it[3]?' aria-disabled="true"':' tabindex="0"')+(it[4]?' title="'+esc(it[4])+'"':'')+'>'+it[0]+(it[1]?'<small>'+esc(it[1])+'</small>':'')+'</div>');
+    d.onclick=function(){ self.closePops(); if(it[2]) it[2](); };
+    if(!it[3]) d.onkeydown=function(e){
+      if(e.key==='Enter'||e.key===' '){ e.preventDefault(); d.click(); }
+      else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+        e.preventDefault(); var list=[].slice.call(pop.querySelectorAll('.it[tabindex="0"]')), idx=list.indexOf(d);
+        if(idx>=0) list[(idx+(e.key==='ArrowDown'?1:list.length-1))%list.length].focus({preventScroll:true});
+      }
+    };
+    pop.appendChild(d); });
+  pop.addEventListener('keydown',function(e){
+    if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); self.closePops(); if(opener&&opener.isConnected) opener.focus({preventScroll:true}); }
+  });
   this.app.appendChild(pop);
   var w=pop.offsetWidth, h=pop.offsetHeight, left=x-ar.left, top=y-ar.top;
   pop.style.left=Math.max(8,Math.min(left,ar.width-w-8))+'px'; pop.style.top=Math.max(8,Math.min(top,ar.height-h-8))+'px';
+  var first=pop.querySelector('.it[tabindex="0"]');
+  if(opener&&first) first.focus({preventScroll:true});
   setTimeout(function(){ document.addEventListener('mousedown',function hdl(ev){ if(!pop.contains(ev.target)) pop.remove(); document.removeEventListener('mousedown',hdl); }); });
   return pop;
 };
@@ -1111,8 +1125,10 @@ App.prototype.showBacklinks=function(){
   if(!list.length) pop.innerHTML='<div class="hd">'+this.t('没有其他笔记链接到这里。','No other notes link here.')+'</div>';
   list.forEach(function(x){
     var line=esc(x.line.replace(/^#+ /,'')).replace(/\[\[[^\]]*\]\]/g,function(s){ return '<span style="color:var(--a-accent)">'+s+'</span>'; });
-    var d=el('<div class="it" style="display:block;height:auto;padding:8px 10px;white-space:normal"><div style="font-size:13.5px">'+esc(x.note.name)+'</div><div style="font-size:12px;color:var(--a-muted);margin-top:2px;line-height:1.5">'+line+'</div></div>');
-    d.onclick=function(e){ self.closePops(); self.switchTo(x.note.name,null,e.ctrlKey||e.metaKey); }; pop.appendChild(d); });
+    var d=el('<div class="it" role="button" tabindex="0" style="display:block;height:auto;padding:8px 10px;white-space:normal"><div style="font-size:13.5px">'+esc(x.note.name)+'</div><div style="font-size:12px;color:var(--a-muted);margin-top:2px;line-height:1.5">'+line+'</div></div>');
+    d.onclick=function(e){ self.closePops(); self.switchTo(x.note.name,null,e.ctrlKey||e.metaKey); };
+    d.onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); d.click(); } };
+    pop.appendChild(d); });
   var r=(refEl||this.tb.querySelector('.ttl')).getBoundingClientRect();
   pop.style.left=Math.max(8,r.left-ar.left-60)+'px'; pop.style.top=(r.bottom-ar.top+8)+'px';
   this.app.appendChild(pop);
@@ -1228,15 +1244,13 @@ App.prototype.moveNote=function(n,folder,root){
   (function next(){ var st=steps.shift(); if(!st){ apply(); return; } self.dialog(st[0],st[1],[{label:t('取消','Cancel')},{label:st[2],primary:true,run:next}]); })();
 };
 App.prototype.contextMenu=function(e,row,n){
-  var self=this, t=this.t.bind(this); this.closePops();
-  var ar=this.app.getBoundingClientRect();
-  var pop=el('<div class="pop" role="menu" style="width:130px"></div>');
-  [[t('新建','New'),'',function(){ self.newNote(n.root); }],[t('重命名','Rename'),this.keys.rename,function(){ self.inlineRename(row,n); }],[t('删除','Delete'),this.keys['delete'],function(){ self.deleteNote(n); }],null,[t('复制路径','Copy Path'),'',function(){ self.copyPath(n); }]].forEach(function(it){
-    if(!it){ pop.appendChild(el('<div style="height:1px;background:var(--a-border);margin:4px 8px"></div>')); return; }
-    var d=el('<div class="it">'+esc(it[0])+(it[1]?'<small>'+esc(it[1])+'</small>':'')+'</div>'); d.onclick=function(){ self.closePops(); it[2](); }; pop.appendChild(d); });
-  pop.style.left=(e.clientX-ar.left)+'px'; pop.style.top=(e.clientY-ar.top)+'px';
-  this.app.appendChild(pop);
-  setTimeout(function(){ document.addEventListener('mousedown',function h(ev){ if(!pop.contains(ev.target)){ pop.remove(); } document.removeEventListener('mousedown',h); }); });
+  var self=this, t=this.t.bind(this);
+  this.menu(e.clientX,e.clientY,[
+    [t('新建','New'),'',function(){ self.newNote(n.root); }],
+    [t('重命名','Rename'),this.keys.rename,function(){ self.inlineRename(row,n); }],
+    [t('删除','Delete'),this.keys['delete'],function(){ self.deleteNote(n); }],
+    null,[t('复制路径','Copy Path'),'',function(){ self.copyPath(n); }]
+  ],130);
 };
 App.prototype.renameCurrent=function(){ var row=this.focusRow&&this.side.contains(this.focusRow)?this.focusRow:this.side.querySelector('.row.cur'); if(!row||!row._note) return false; this.inlineRename(row,row._note); return true; };
 App.prototype.deleteFocused=function(){ var row=this.focusRow&&this.side.contains(this.focusRow)?this.focusRow:null; if(!row||!row._note) return false; this.deleteNote(row._note); return true; };
@@ -1496,12 +1510,13 @@ App.prototype.openSettings=function(cat){
   this.closeFind(); this.closePops(); this.syncFromDoc();
   this.settingsOpen=true; this.tb.querySelector('.b-gear').classList.add('on');
   var cats=[['appearance',I.sun,t('外观','Appearance')],['editing',I.pen,t('编辑','Editing')],['interface',I.layout,t('界面','Interface')],['shortcuts',I.keyboard,t('快捷键','Shortcuts')],['updates',I.refresh,t('更新','Updates')],['about',I.info,t('关于','About')]];
-  var set=el('<div class="set"><nav aria-label="'+t('设置分类','Settings Categories')+'"><div class="back">'+I.back+'<b style="font-size:15px;color:var(--a-text);font-weight:600;margin-left:6px">'+t('设置','Settings')+'</b></div></nav><div class="pane"></div></div>');
+  var set=el('<div class="set"><nav aria-label="'+t('设置分类','Settings Categories')+'"><div class="back" role="button" tabindex="0">'+I.back+'<b style="font-size:15px;color:var(--a-text);font-weight:600;margin-left:6px">'+t('设置','Settings')+'</b></div></nav><div class="pane"></div></div>');
   var nav=set.querySelector('nav');
-  cats.forEach(function(c){ var r=el('<div class="row" data-c="'+c[0]+'">'+c[1]+'<span>'+c[2]+'</span></div>'); r.onclick=function(){ self.showCat(c[0]); }; nav.appendChild(r); });
-  nav.insertAdjacentHTML('beforeend','<div class="foot"><div class="rs" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.2</div></div>');
-  nav.querySelector('.back').onclick=function(){ self.closeSettings(); };
-  nav.querySelector('.rs').onclick=function(){ self.dialog(t('恢复默认设置','Reset All Settings'),t('所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。','All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.'),[{label:t('取消','Cancel')},{label:t('恢复默认','Restore Defaults'),primary:true,run:function(){ var fresh=new App(document.createElement('div'),{}); instances.pop(); self.s=fresh.s; self.keys=fresh.keys; self.themeMode='system'; self.langMode='system'; self.lang=siteLang(); self.applyTheme(); self.applyReading(); self.rebuildChrome(); self.openSettings(self.cat); }}]); };
+  var onKey=function(elm){ elm.onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); elm.click(); } }; };
+  cats.forEach(function(c){ var r=el('<div class="row" role="button" tabindex="0" data-c="'+c[0]+'">'+c[1]+'<span>'+c[2]+'</span></div>'); r.onclick=function(){ self.showCat(c[0]); }; onKey(r); nav.appendChild(r); });
+  nav.insertAdjacentHTML('beforeend','<div class="foot"><div class="rs" role="button" tabindex="0" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.2</div></div>');
+  nav.querySelector('.back').onclick=function(){ self.closeSettings(); }; onKey(nav.querySelector('.back'));
+  nav.querySelector('.rs').onclick=function(){ self.dialog(t('恢复默认设置','Reset All Settings'),t('所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。','All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.'),[{label:t('取消','Cancel')},{label:t('恢复默认','Restore Defaults'),primary:true,run:function(){ var fresh=new App(document.createElement('div'),{}); instances.pop(); self.s=fresh.s; self.keys=fresh.keys; self.themeMode='system'; self.langMode='system'; self.lang=siteLang(); self.applyTheme(); self.applyReading(); self.rebuildChrome(); self.openSettings(self.cat); }}]); }; onKey(nav.querySelector('.rs'));
   this.setEl=set; this.body.appendChild(set);
   this.showCat(cat||this.cat||'appearance');
 };
@@ -1552,7 +1567,7 @@ App.prototype.showCat=function(c){
       opt(t('界面语言','Interface language'),'',dd('langMode',this.langMode,[['system',t('跟随系统','System')],['zh','简体中文'],['en','English']]))+'</div></div>';
   } else if(c==='shortcuts'){
     h=head(t('快捷键','Shortcuts'),t('点击快捷键即可修改。按 Esc 取消，按 Backspace 清除。','Click a shortcut to change it. Esc cancels, Backspace clears.'))+
-      '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:14px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border);color:var(--a-faint)">'+I.search+'<input class="ks" placeholder="'+t('搜索操作或按键','Search shortcuts')+'" style="flex:1;border:0;background:transparent;color:var(--a-text);font:13px var(--a-ui);outline:none"></div><button class="sbtn rsk">'+t('全部恢复默认','Reset All')+'</button></div><div class="klist"></div></div>';
+      '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:14px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border);color:var(--a-faint)">'+I.search+'<input class="ks" placeholder="'+t('搜索操作或按键','Search shortcuts')+'" style="flex:1;border:0;color:var(--a-text);font:13px var(--a-ui);outline:none"></div><button class="sbtn rsk">'+t('全部恢复默认','Reset All')+'</button></div><div class="klist"></div></div>';
   } else if(c==='updates'){
     h=head(t('更新','Updates'),t('从 GitHub Releases 获取新版本。','Get new versions from GitHub Releases.'))+
       '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.6.2</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+

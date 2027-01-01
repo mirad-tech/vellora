@@ -69,6 +69,7 @@ class SourceView : public QPlainTextEdit {
   void mouseReleaseEvent(QMouseEvent* event) override;
   void leaveEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
+  void dragEnterEvent(QDragEnterEvent* event) override;
   void dragMoveEvent(QDragMoveEvent* event) override;
   void dropEvent(QDropEvent* event) override;
   void insertFromMimeData(const QMimeData* source) override;
@@ -95,8 +96,7 @@ class SourceView : public QPlainTextEdit {
   enum class Insertion { Edit, Preedit, Drag, Drop };
   int resolveInsertionPosition(const QTextCursor& cursor, QStringView text, Insertion mode) const;
   bool canInsertAtCursor(QTextCursor cursor, QStringView text, Insertion mode);
-  bool acceptsDrop(QDropEvent* event, Insertion mode);
-  bool moveDroppedSelection(QDropEvent* event);
+  void handleDrop(QDropEvent* event, Insertion mode);
   bool tryFastUpdateBase64OnEdit(int start, int charsRemoved, int charsAdded);
   bool clampCursorOutsideFoldedSpan(QTextCursor& cursor, int direction) const;
   bool expandSelectionToCoverFoldedSpans(QTextCursor& cursor) const;

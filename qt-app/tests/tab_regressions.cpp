@@ -1979,11 +1979,11 @@ class TabRegressions : public QObject {
     w.openPath(path, true);
     waitIdle(w);
 
-    const auto historyHas = [&](const QString& marker) {
+    const auto historyHas = [&](const QString& expected) {
       revisions::flushPendingWrites();
       for (const auto& entry : revisions::list(path)) {
         const auto body = revisions::read(path, entry.id);
-        if (body && body->contains(marker)) return true;
+        if (body && *body == expected) return true;
       }
       return false;
     };
@@ -1998,20 +1998,32 @@ class TabRegressions : public QObject {
     QTRY_VERIFY(w.tabDirty(0));
     key(w, Qt::Key_S, Qt::ControlModifier);
     QVERIFY(!w.tabDirty(0));
-    QVERIFY(read(path).contains(QStringLiteral("MANUAL-ONE ")));
+    const QString manualOne = read(path);
+    QVERIFY(manualOne.contains(QStringLiteral("MANUAL-ONE ")));
 
     // An auto-save seconds later overwrites it: MANUAL-ONE must reach history.
     QTest::keyClicks(src, QStringLiteral("AUTO-ONE "));
     QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-ONE ")), 8000);
     QTRY_VERIFY(!w.tabDirty(0));
-    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
+    const QString autoOne = read(path);
+    QVERIFY(historyHas(manualOne));
+
+    // Opening a different file resets its own save origin. Returning to this
+    // tab must restore the auto-save origin along with the saved content.
+    w.openPath(write(dir + QStringLiteral("/other.md"), "other document\n"), true, false, true);
+    waitIdle(w);
+    QCOMPARE(w.currentTab(), 1);
+    w.activateTab(0);
+    waitIdle(w);
+    QCOMPARE(w.currentSourceView(), src);
+    src->setFocus();
 
     // A second auto-save within the window may coalesce AUTO-ONE: that version
     // only ever existed as an auto-save.
     QTest::keyClicks(src, QStringLiteral("AUTO-TWO "));
     QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-TWO ")), 8000);
     QTRY_VERIFY(!w.tabDirty(0));
-    QVERIFY(!historyHas(QStringLiteral("AUTO-ONE ")));
+    QVERIFY(!historyHas(autoOne));
 
     // Ctrl+S again, then close the tab with auto-save on leave: the version
     // written by Ctrl+S is kept even though the close saves automatically.
@@ -2021,13 +2033,15 @@ class TabRegressions : public QObject {
     QTRY_VERIFY(w.tabDirty(0));
     key(w, Qt::Key_S, Qt::ControlModifier);
     QVERIFY(!w.tabDirty(0));
+    const QString manualTwo = read(path);
+    QVERIFY(manualTwo.contains(QStringLiteral("MANUAL-TWO ")));
     QTest::keyClicks(src, QStringLiteral("LEAVE-ONE "));
     QTRY_VERIFY(w.tabDirty(0));
     w.closeTab(0);
     waitIdle(w);
     QVERIFY(read(path).contains(QStringLiteral("LEAVE-ONE ")));
-    QVERIFY(historyHas(QStringLiteral("MANUAL-TWO ")));
-    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
+    QVERIFY(historyHas(manualTwo));
+    QVERIFY(historyHas(manualOne));
   }
 
   void revisionsLegacyDirectoryMigrationCleanupAndSymlinkSafety() {

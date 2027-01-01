@@ -321,8 +321,9 @@ class ConflictRegressions : public QObject {
       if (!dialog) return;
       const auto close = qScopeGuard([&] { dialog->reject(); });
       auto* timer = dialog->findChild<QTimer*>("exportPreviewTimer");
+      auto* meta = dialog->findChild<QLabel*>("exportPreviewMeta");
       QWindow* handle = dialog->windowHandle();
-      QVERIFY(timer && handle);
+      QVERIFY(timer && handle && meta);
       // Let the dialog's own first placement finish.
       QTest::qWait(100);
       QTRY_VERIFY(!timer->isActive());
@@ -334,10 +335,33 @@ class ConflictRegressions : public QObject {
       QTest::qWait(200);
       QTRY_VERIFY(!timer->isActive());
       const QRect before = dialog->geometry();
+      // Even a cache hit on the same screen must refresh the preview metadata.
+      const QString expected = meta->text();
+      QVERIFY(!expected.isEmpty());
+      meta->clear();
       emit handle->screenChanged(handle->screen());
       QVERIFY(timer->isActive());
-      QTest::qWait(300);
+      QTRY_COMPARE(meta->text(), expected);
+      QVERIFY(!timer->isActive());
       QCOMPARE(dialog->geometry(), before);
+      // Optional native run: exercise Windows' actual screen and DPI events.
+      if (qEnvironmentVariableIsSet("VELLORA_TEST_DUAL_SCREEN")) {
+        auto screens = handle->screen()->virtualSiblings();
+        screens.removeAll(handle->screen());
+        QVERIFY2(!screens.isEmpty(), "Two screens on the same desktop are required");
+        auto* target = screens.first();
+        const qreal oldDpr = handle->devicePixelRatio();
+        QSignalSpy changed(handle, &QWindow::screenChanged);
+        meta->clear();
+        dialog->move(target->availableGeometry().center() - dialog->rect().center());
+        QTRY_COMPARE(handle->screen(), target);
+        QVERIFY(!changed.isEmpty());
+        QTRY_COMPARE(meta->text(), expected);
+        QTRY_VERIFY(!timer->isActive());
+        QCOMPARE(handle->screen(), target);
+        QCOMPARE(handle->devicePixelRatio(), target->devicePixelRatio());
+        qInfo() << "Export preview screen change, DPR:" << oldDpr << "->" << handle->devicePixelRatio();
+      }
       checked = true;
     });
     w.openExportDialog();

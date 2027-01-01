@@ -111,6 +111,8 @@ def main():
 
     print(f'{old} -> {new}.')
     print(f'Review site/docs.html for {new} and update its <meta name="vellora-version"> and "适用版本" label (keep historical demo tags).')
+    print(f'Prepend release {new} with its publication date and tag URL in installer/linux/io.github.mirad_tech.Vellora.metainfo.xml.')
+    print(f'For an in-app update card, add qt-app/whats-new/{new}.json and register it in qt-app/resources.qrc.')
     print('Then run: python3 installer/tests/test_release_policy.py')
 
 

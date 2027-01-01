@@ -80,6 +80,7 @@ class ImeRawRegressions : public QObject {
   }
   // A viewport point that the source view resolves to `position`.
   static bool pointAt(SourceView& view, int position, QPoint* out) {
+    if (position < 0 || position >= view.document()->characterCount()) return false;
     QTextCursor at(view.document());
     at.setPosition(position);
     const QPoint base = view.cursorRect(at).center();
@@ -92,33 +93,46 @@ class ImeRawRegressions : public QObject {
     }
     return false;
   }
-  // Drags `view`'s selection to `position`, as a move started in the view
-  // itself (internal) or as a copy coming from elsewhere (external).
-  // Returns whether the drop was accepted.
-  static bool dropAt(SourceView& view, int position, const QString& text, bool internal) {
+  struct DropResult {
+    bool located = false;
+    bool moveAccepted = false;
+    bool dropAccepted = false;
+  };
+  static DropResult dispatchDropAt(SourceView& view, int position, const QMimeData* mime,
+                                   bool internalSource, Qt::DropAction action) {
+    DropResult result;
     QPoint point;
     if (!pointAt(view, position, &point)) {
       qWarning() << "no viewport point for position" << position;
-      return false;
+      return result;
     }
-    QMimeData mime;
-    mime.setText(text);
-    QDrag* drag = internal ? new QDrag(view.viewport()) : nullptr;
+    result.located = true;
+    QDrag* drag = internalSource ? new QDrag(view.viewport()) : nullptr;
     QDragManager* manager = QDragManager::self();
     if (drag) manager->*dragObjectMember() = drag;
-    const Qt::DropAction action = internal ? Qt::MoveAction : Qt::CopyAction;
-    QDragEnterEvent enter(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(QPointF(point), action, mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(view.viewport(), &enter);
-    QDragMoveEvent move(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragMoveEvent move(QPointF(point), action, mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(view.viewport(), &move);
-    QDropEvent drop(QPointF(point), action, &mime, Qt::LeftButton, Qt::NoModifier);
+    result.moveAccepted = move.isAccepted();
+    QDropEvent drop(QPointF(point), action, mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(view.viewport(), &drop);
+    result.dropAccepted = drop.isAccepted();
     if (drag) {
       manager->*dragObjectMember() = nullptr;
       delete drag;
     }
     QApplication::processEvents();
-    return drop.isAccepted();
+    return result;
+  }
+  // Drags `view`'s selection to `position`, as a move started in the view
+  // itself (internal) or as a copy coming from elsewhere (external).
+  static DropResult dropAt(SourceView& view, int position, const QString& text, bool internal,
+                           Qt::DropAction action = Qt::MoveAction) {
+    QMimeData mime;
+    mime.setText(text);
+    const Qt::DropAction effectiveAction = internal ? action : Qt::CopyAction;
+    return dispatchDropAt(view, position, &mime, internal, effectiveAction);
   }
   static void selectSource(SourceView& view, int from, int to) {
     QTextCursor cursor(view.document());
@@ -1466,27 +1480,42 @@ class ImeRawRegressions : public QObject {
       Fixture f(inlineDoc);
       QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
       selectSource(f.view, 0, 5);
-      QVERIFY(dropAt(f.view, target, QStringLiteral("word "), true));
+      const auto res = dropAt(f.view, target, QStringLiteral("word "), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(), movedAfterImage);
       QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
       f.view.undo();
       QCOMPARE(f.view.markdown(), inlineDoc);
       QVERIFY(!f.view.document()->isUndoAvailable());
     }
-    {
-      // Text after the image, dropped on its own chip edge: nothing moves.
+    for (const int target : {ps, pe}) {
+      // Text immediately after the image's ')', dropped on its own chip edge:
+      // resolution lands back at the selection start, so nothing moves, and
+      // neither undo nor modified is set.
       Fixture f(inlineDoc);
       const int tail = inlineDoc.indexOf(QStringLiteral(" tail"));
       selectSource(f.view, tail, tail + 5);
-      dropAt(f.view, ps, QStringLiteral(" tail"), true);
+      const auto res = dropAt(f.view, target, QStringLiteral(" tail"), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
       QCOMPARE(f.view.markdown(), inlineDoc);
+      QCOMPARE(f.view.textCursor().selectionStart(), tail);
+      QCOMPARE(f.view.textCursor().selectionEnd(), tail + 5);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
     }
     {
       // Text after the image moved to the start of the line.
       Fixture f(inlineDoc);
       const int tail = inlineDoc.indexOf(QStringLiteral("tail"));
       selectSource(f.view, tail, tail + 4);
-      QVERIFY(dropAt(f.view, 0, QStringLiteral("tail"), true));
+      const auto res = dropAt(f.view, 0, QStringLiteral("tail"), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(), QStringLiteral("tailword ![a](") + uri + QStringLiteral(") \nother line\n"));
       QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
     }
@@ -1495,7 +1524,10 @@ class ImeRawRegressions : public QObject {
       Fixture f(inlineDoc);
       const int other = inlineDoc.indexOf(QStringLiteral("other"));
       selectSource(f.view, other, other + 5);
-      QVERIFY(dropAt(f.view, ps, QStringLiteral("other"), true));
+      const auto res = dropAt(f.view, ps, QStringLiteral("other"), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(),
                QStringLiteral("word ![a](") + uri + QStringLiteral(")other tail\n line\n"));
       QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
@@ -1503,7 +1535,10 @@ class ImeRawRegressions : public QObject {
     for (const int target : {ps, pe}) {
       // A drop from outside the view on either edge also lands after ')'.
       Fixture f(inlineDoc);
-      QVERIFY(dropAt(f.view, target, QStringLiteral("ext"), false));
+      const auto res = dropAt(f.view, target, QStringLiteral("ext"), false);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(), QStringLiteral("word ![a](") + uri + QStringLiteral(")ext tail\nother line\n"));
       QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
     }
@@ -1513,7 +1548,10 @@ class ImeRawRegressions : public QObject {
       Fixture f(inlineDoc);
       selectSource(f.view, 0, ps + 10);
       const int other = inlineDoc.indexOf(QStringLiteral(" line"));
-      QVERIFY(dropAt(f.view, other, f.view.textCursor().selectedText(), true));
+      const auto res = dropAt(f.view, other, f.view.textCursor().selectedText(), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(),
                QStringLiteral(") tail\notherword ![a](") + uri + QStringLiteral(" line\n"));
       f.view.undo();
@@ -1529,7 +1567,10 @@ class ImeRawRegressions : public QObject {
       const int label = refDoc.indexOf(QStringLiteral("[img]:"));
       const int end = refDoc.indexOf(payload) + payload.size();
       selectSource(f.view, label, label + 5);
-      QVERIFY(dropAt(f.view, end, QStringLiteral("[img]"), true));
+      const auto res = dropAt(f.view, end, QStringLiteral("[img]"), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(res.moveAccepted);
+      QVERIFY(res.dropAccepted);
       QCOMPARE(f.view.markdown(),
                QStringLiteral("![x][img]\nother\n: ") + uri + QStringLiteral("[img]\nnext\n"));
       f.view.undo();
@@ -1542,10 +1583,191 @@ class ImeRawRegressions : public QObject {
       Fixture f(doc);
       const int end = doc.indexOf(payload) + payload.size();
       selectSource(f.view, 0, 4);
-      QVERIFY(!dropAt(f.view, end, QStringLiteral("AAAA"), true));
+      const auto res = dropAt(f.view, end, QStringLiteral("AAAA"), true);
+      QVERIFY2(res.located, "failed to locate drop point");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
       QCOMPARE(f.view.markdown(), doc);
       QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
     }
+  }
+  void foldedDragDropConsistencyAndGuards() {
+    const QString payload = QStringLiteral("iVBORw0KGgo") + QString(4096, QLatin1Char('B')) + QStringLiteral("==");
+    const QString uri = QStringLiteral("data:image/png;base64,") + payload;
+    struct Fixture {
+      SourceView view;
+      explicit Fixture(const QString& text) {
+        view.resize(900, 500);
+        view.setMarkdown(text);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QApplication::processEvents();
+      }
+    };
+
+    const QString inlineDoc = QStringLiteral("word ![a](") + uri + QStringLiteral(") tail\nother line\n");
+    const int inlineUriStart = inlineDoc.indexOf(uri);
+    const int inlinePs = inlineDoc.indexOf(payload);
+    const int inlinePe = inlinePs + payload.size();
+    const int other = inlineDoc.indexOf(QStringLiteral("other"));
+
+    // 1. Selecting only ')' and dropping on the chip edge resolves to end (in-place):
+    //    no edit, no undo, no modified flag, and selection stays intact.
+    {
+      Fixture f(inlineDoc);
+      selectSource(f.view, inlinePe, inlinePe + 1);
+      const auto res = dropAt(f.view, inlinePs, QStringLiteral(")"), true);
+      QVERIFY2(res.located, "failed to locate chip start");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
+      QCOMPARE(f.view.markdown(), inlineDoc);
+      QCOMPARE(f.view.textCursor().selectionStart(), inlinePe);
+      QCOMPARE(f.view.textCursor().selectionEnd(), inlinePe + 1);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+    }
+
+    // 2. Dropping plain text directly back inside its own selection: rejected in both
+    //    dragMoveEvent and dropEvent without creating an undo step or marking modified.
+    {
+      Fixture f(inlineDoc);
+      selectSource(f.view, 0, 5);
+      const auto res = dropAt(f.view, 2, QStringLiteral("word "), true);
+      QVERIFY2(res.located, "failed to locate inner selection point");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
+      QCOMPARE(f.view.markdown(), inlineDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+    }
+
+    // 3. Expanded selection preview/drop agreement: dropping a partial payload selection
+    //    onto a point inside the expanded URI range (outside the raw selection) is in-place.
+    {
+      Fixture f(inlineDoc);
+      selectSource(f.view, inlinePs + 10, inlinePs + 20);
+      const auto res = dropAt(f.view, inlineUriStart + 2, QStringLiteral("BBBBBBBBBB"), true);
+      QVERIFY2(res.located, "failed to locate expanded URI point");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
+      QCOMPARE(f.view.markdown(), inlineDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+    }
+
+    // 4. Expanded selection preview/drop agreement for moved text: even if MIME carries
+    //    a non-Base64-leading string, the expanded URI ("data:image/...") is Base64-leading
+    //    and must be rejected by BOTH dragMoveEvent and dropEvent at a bare URI end.
+    const QString bareDoc = QStringLiteral("[img]: ") + uri + QStringLiteral("\n");
+    const int barePs = bareDoc.indexOf(payload);
+    const int barePe = barePs + payload.size();
+    {
+      Fixture f(bareDoc);
+      selectSource(f.view, barePs + 10, barePs + 20);
+      const auto res = dropAt(f.view, barePe, QStringLiteral(" ext"), true);
+      QVERIFY2(res.located, "failed to locate bare URI end");
+      QVERIFY(!res.moveAccepted);
+      QVERIFY(!res.dropAccepted);
+      QCOMPARE(f.view.markdown(), bareDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+    }
+
+    // 5. Empty / null / text-less MIME protection on internal MoveAction (folded and plain).
+    for (const QString& doc : {inlineDoc, QStringLiteral("hello world\nother line\n")}) {
+      const int moveTarget = doc.indexOf(QStringLiteral("other"));
+      {
+        Fixture f(doc);
+        selectSource(f.view, 0, 5);
+        const auto res = dispatchDropAt(f.view, moveTarget, nullptr, true, Qt::MoveAction);
+        QVERIFY2(res.located, "failed to locate move target for null MIME");
+        QVERIFY(!res.moveAccepted);
+        QVERIFY(!res.dropAccepted);
+        QCOMPARE(f.view.markdown(), doc);
+        QCOMPARE(f.view.textCursor().selectionStart(), 0);
+        QCOMPARE(f.view.textCursor().selectionEnd(), 5);
+        QVERIFY(!f.view.document()->isUndoAvailable());
+        QVERIFY(!f.view.document()->isModified());
+      }
+      {
+        Fixture f(doc);
+        selectSource(f.view, 0, 5);
+        QMimeData emptyMime;
+        const auto res = dispatchDropAt(f.view, moveTarget, &emptyMime, true, Qt::MoveAction);
+        QVERIFY2(res.located, "failed to locate move target for empty MIME");
+        QVERIFY(!res.moveAccepted);
+        QVERIFY(!res.dropAccepted);
+        QCOMPARE(f.view.markdown(), doc);
+        QCOMPARE(f.view.textCursor().selectionStart(), 0);
+        QCOMPARE(f.view.textCursor().selectionEnd(), 5);
+        QVERIFY(!f.view.document()->isUndoAvailable());
+        QVERIFY(!f.view.document()->isModified());
+      }
+      {
+        Fixture f(doc);
+        selectSource(f.view, 0, 5);
+        QMimeData emptyTextMime;
+        emptyTextMime.setText(QString());
+        const auto res = dispatchDropAt(f.view, moveTarget, &emptyTextMime, true, Qt::MoveAction);
+        QVERIFY2(res.located, "failed to locate move target for empty-text MIME");
+        QVERIFY(!res.moveAccepted);
+        QVERIFY(!res.dropAccepted);
+        QCOMPARE(f.view.markdown(), doc);
+        QCOMPARE(f.view.textCursor().selectionStart(), 0);
+        QCOMPARE(f.view.textCursor().selectionEnd(), 5);
+        QVERIFY(!f.view.document()->isUndoAvailable());
+        QVERIFY(!f.view.document()->isModified());
+      }
+    }
+
+    // 6. Internal CopyAction must NOT take the internal-move shortcut in dragMoveEvent
+    //    when dropping inside the source selection over a folded bare URI.
+    {
+      Fixture f(bareDoc);
+      const int bareUriStart = bareDoc.indexOf(uri);
+      selectSource(f.view, bareUriStart, barePe);
+      const auto resEnd = dropAt(f.view, barePe, f.view.textCursor().selectedText(), true, Qt::CopyAction);
+      QVERIFY2(resEnd.located, "failed to locate bare URI end for CopyAction");
+      QVERIFY(!resEnd.moveAccepted);
+      QVERIFY(!resEnd.dropAccepted);
+      QCOMPARE(f.view.markdown(), bareDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+
+      selectSource(f.view, 0, bareDoc.size() - 1);
+      const auto resMid = dropAt(f.view, barePs, f.view.textCursor().selectedText(), true, Qt::CopyAction);
+      QVERIFY2(resMid.located, "failed to locate bare URI start for CopyAction");
+      QVERIFY(!resMid.moveAccepted);
+      QVERIFY(!resMid.dropAccepted);
+      QCOMPARE(f.view.markdown(), bareDoc);
+      QVERIFY(!f.view.document()->isUndoAvailable());
+      QVERIFY(!f.view.document()->isModified());
+    }
+
+    // 7. Internal CopyAction onto a ')'-terminated chip edge or normal text copies without
+    //    deleting the source selection.
+    {
+      Fixture f(inlineDoc);
+      selectSource(f.view, 0, 5);
+      const auto resChip = dropAt(f.view, inlinePs, QStringLiteral("word "), true, Qt::CopyAction);
+      QVERIFY2(resChip.located, "failed to locate chip start for CopyAction");
+      QVERIFY(resChip.moveAccepted);
+      QVERIFY(resChip.dropAccepted);
+      QCOMPARE(f.view.markdown(), QStringLiteral("word ![a](") + uri + QStringLiteral(")word  tail\nother line\n"));
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+    }
+    {
+      Fixture f(inlineDoc);
+      selectSource(f.view, 0, 5);
+      const auto resNormal = dropAt(f.view, other, QStringLiteral("word "), true, Qt::CopyAction);
+      QVERIFY2(resNormal.located, "failed to locate other line for CopyAction");
+      QVERIFY(resNormal.moveAccepted);
+      QVERIFY(resNormal.dropAccepted);
+      QCOMPARE(f.view.markdown(), QStringLiteral("word ![a](") + uri + QStringLiteral(") tail\nword other line\n"));
+      QCOMPARE(f.view.collapsedBase64ImageCount(), 1);
+    }
+
   }
   void foldedTwoImagesPauseEditCost_data() {
     QTest::addColumn<QString>("gap");
