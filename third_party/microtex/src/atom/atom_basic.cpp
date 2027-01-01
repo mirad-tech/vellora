@@ -8,7 +8,6 @@
 #include "core/formula.h"
 #include "fonts/fonts.h"
 #include "graphic/graphic.h"
-#include "res/parser/formula_parser.h"
 
 using namespace std;
 using namespace tex;
@@ -283,9 +282,7 @@ AccentedAtom::AccentedAtom(const sptr<Atom>& base, const string& name) {
   } else {
     throw ex_invalid_symbol_type(
       "The symbol with the name '"
-      + name + "' is not defined as an accent ("
-      + TeXSymbolParser::TYPE_ATTR + "='acc') in '"
-      + TeXSymbolParser::RESOURCE_NAME + "'!"
+      + name + "' is not defined as an accent (type='acc') in 'TeXSymbols'!"
     );
   }
   _changeSize = true;
@@ -305,9 +302,7 @@ AccentedAtom::AccentedAtom(const sptr<Atom>& base, const sptr<Formula>& acc) {
   } else {
     throw ex_invalid_symbol_type(
       "The accent Formula represents a single symbol with the name '"
-      + _accent->getName() + "', but this symbol is not defined as accent ("
-      + TeXSymbolParser::TYPE_ATTR + "='acc') in '"
-      + TeXSymbolParser::RESOURCE_NAME + "'!"
+      + _accent->getName() + "', but this symbol is not defined as accent (type='acc') in 'TeXSymbols'!"
     );
   }
 }

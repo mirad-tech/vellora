@@ -37,45 +37,6 @@ public:
   static const UnicodeBlock& of(wchar_t c);
 };
 
-class AlphabetRegistration {
-public:
-  virtual const std::vector<UnicodeBlock>& getUnicodeBlock() const = 0;
-
-  virtual const std::string getPackage() const = 0;
-
-  virtual const std::string getTeXFontFile() const = 0;
-
-  virtual ~AlphabetRegistration();
-};
-
-class CyrillicRegistration : public AlphabetRegistration {
-private:
-  static const std::vector<UnicodeBlock> _block;
-  static const std::string _package;
-  static const std::string _font;
-
-public:
-  const std::vector<UnicodeBlock>& getUnicodeBlock() const override;
-
-  const std::string getPackage() const override;
-
-  const std::string getTeXFontFile() const override;
-};
-
-class GreekRegistration : public AlphabetRegistration {
-private:
-  static const std::vector<UnicodeBlock> _block;
-  static const std::string _package;
-  static const std::string _font;
-
-public:
-  const std::vector<UnicodeBlock>& getUnicodeBlock() const override;
-
-  const std::string getPackage() const override;
-
-  const std::string getTeXFontFile() const override;
-};
-
 }  // namespace tex
 
 #endif  // ALPHABET_H_INCLUDED

@@ -7,7 +7,7 @@ QT += core gui
 TARGET = microtex
 DESTDIR = $$OUT_PWD
 DEFINES += BUILD_QT NOMINMAX
-INCLUDEPATH += $$PWD/src $$PWD/tinyxml2
+INCLUDEPATH += $$PWD/src
 msvc: QMAKE_CXXFLAGS += /utf-8 /bigobj /MP
 
 SOURCES += \
@@ -78,8 +78,6 @@ SOURCES += \
     $$PWD/src/res/font/ss10.def.cpp \
     $$PWD/src/res/font/stmary10.def.cpp \
     $$PWD/src/res/font/tt10.def.cpp \
-    $$PWD/src/res/parser/font_parser.cpp \
-    $$PWD/src/res/parser/formula_parser.cpp \
     $$PWD/src/res/reg/builtin_font_reg.cpp \
     $$PWD/src/res/reg/builtin_syms_reg.cpp \
     $$PWD/src/res/sym/amsfonts.def.cpp \
@@ -89,8 +87,7 @@ SOURCES += \
     $$PWD/src/res/sym/symspecial.def.cpp \
     $$PWD/src/latex.cpp \
     $$PWD/src/render.cpp \
-    $$PWD/src/platform/qt/graphic_qt.cpp \
-    $$PWD/tinyxml2/tinyxml2.cpp
+    $$PWD/src/platform/qt/graphic_qt.cpp
 
 HEADERS += \
     $$PWD/src/atom/atom.h \
@@ -125,8 +122,6 @@ HEADERS += \
     $$PWD/src/platform/qt/graphic_qt.h \
     $$PWD/src/render.h \
     $$PWD/src/res/font_def.res.h \
-    $$PWD/src/res/parser/font_parser.h \
-    $$PWD/src/res/parser/formula_parser.h \
     $$PWD/src/res/reg/builtin_font_reg.h \
     $$PWD/src/res/reg/builtin_syms_reg.h \
     $$PWD/src/res/symbol_def.res.h \
@@ -138,5 +133,4 @@ HEADERS += \
     $$PWD/src/utils/nums.h \
     $$PWD/src/utils/string_utils.h \
     $$PWD/src/utils/utf.h \
-    $$PWD/src/utils/utils.h \
-    $$PWD/tinyxml2/tinyxml2.h
+    $$PWD/src/utils/utils.h

@@ -51,7 +51,6 @@ private:
 
 public:
   static std::vector<UnicodeBlock> _loadedAlphabets;
-  static std::map<UnicodeBlock, AlphabetRegistration*> _registeredAlphabets;
   // no extension part for that kind (TOP, MID, REP or BOT)
   static const int NONE;
 
@@ -83,17 +82,6 @@ public:
   static void __register_symbols_set(const SymbolsSet& set);
 
   static void __push_symbols(const __symbol_component* symbols, const int len);
-
-  static void addTeXFontDescription(const std::string& base, const std::string& file);
-
-  static void addAlphabet(AlphabetRegistration* reg);
-
-  static void addAlphabet(
-    const std::string& base,
-    const std::vector<UnicodeBlock>& alphabet,
-    const std::string& lang);
-
-  static void registerAlphabet(AlphabetRegistration* reg);
 
   inline static float getParameter(const std::string& name) {
     auto it = _parameters.find(name);

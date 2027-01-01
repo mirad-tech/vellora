@@ -20,6 +20,20 @@ class SerializationRegressions : public QObject {
     return text;
   }
  private slots:
+  // First in the suite, so this is the process's first Cyrillic formula:
+  // MicroTeX used to try loading a Cyrillic XML alphabet (never shipped) on
+  // the first Cyrillic letter it met, and that first formula came out ~4 px wide.
+  void firstCyrillicTextFormulaHasItsFullWidth() {
+    const auto first = math_render::measure(QStringLiteral("\\text{привет}"), false, 20);
+    QVERIFY2(first.ok, qPrintable(first.error));
+    const auto again = math_render::measure(QStringLiteral("\\text{привет} "), false, 20);
+    const auto bare = math_render::measure(QStringLiteral("привет"), false, 20);
+    const auto latin = math_render::measure(QStringLiteral("\\text{privet}"), false, 20);
+    QVERIFY2(first.width > latin.width / 2, qPrintable(QString::number(first.width)));
+    QCOMPARE(first.width, again.width);
+    QCOMPARE(first.width, bare.width);
+  }
+
   void paragraphPrefixes_data() {
     QTest::addColumn<QString>("text");
     QTest::newRow("four-spaces") << QString("    indented text");

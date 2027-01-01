@@ -144,8 +144,6 @@ public:
 
   static FontInfos* getExternalFont(const UnicodeBlock& block);
 
-  static void addSymbolMappings(const std::string& file);
-
   /** Enable or disable debug mode. */
   static void setDEBUG(bool b);
 

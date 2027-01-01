@@ -962,12 +962,6 @@ sptr<Atom> TeXParser::convertCharacter(wchar_t c, bool oneChar) {
     int idx = indexOf(DefaultTeXFont::_loadedAlphabets, block);
     __log << "block of char: " << std::to_string(c) << " is " << idx << endl;
 #endif  // HAVE_LOG
-    bool exist = (indexOf(DefaultTeXFont::_loadedAlphabets, block) != -1);
-    if (!_isLoading && !exist) {
-      auto it = DefaultTeXFont::_registeredAlphabets.find(block);
-      if (it != DefaultTeXFont::_registeredAlphabets.end())
-        DefaultTeXFont::addAlphabet(DefaultTeXFont::_registeredAlphabets[block]);
-    }
 
     auto sit = Formula::_symbolMappings.find(c);
     auto fit = Formula::_symbolFormulaMappings.find(c);

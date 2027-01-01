@@ -26,7 +26,6 @@ https://learn.microsoft.com/visualstudio/releases/2022/redistribution
 Math rendering (statically linked, not Qt)
 
 MicroTeX-MIT.txt          MicroTeX (https://github.com/NanoMichael/MicroTeX, commit 0e3707f), MIT
-tinyxml2-Zlib.txt         TinyXML-2 10.0.0 (https://github.com/leethomason/tinyxml2), zlib
 MicroTeX-fonts-Knuth.txt  Computer Modern fonts bundled with MicroTeX, Knuth license
 MicroTeX-fonts-OFL.txt    AMS Euler (eufb10, eufm10) bundled with MicroTeX, SIL OFL 1.1
 MicroTeX-fonts-dsrom.txt  dsrom10 bundled with MicroTeX
