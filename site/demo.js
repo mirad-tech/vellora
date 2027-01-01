@@ -2,6 +2,7 @@ function motionBehavior(){return matchMedia('(prefers-reduced-motion: reduce)').
 (function(){
 'use strict';
 var root=document.documentElement;
+var version=document.querySelector('meta[name="vellora-version"]').content;
 function siteLang(){ return root.lang==='en'?'en':'zh'; }
 function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
 function el(html){ var t=document.createElement('template'); t.innerHTML=html.trim(); return t.content.firstElementChild; }
@@ -1514,13 +1515,20 @@ App.prototype.openSettings=function(cat){
   var nav=set.querySelector('nav');
   var onKey=function(elm){ elm.onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); elm.click(); } }; };
   cats.forEach(function(c){ var r=el('<div class="row" role="button" tabindex="0" data-c="'+c[0]+'">'+c[1]+'<span>'+c[2]+'</span></div>'); r.onclick=function(){ self.showCat(c[0]); }; onKey(r); nav.appendChild(r); });
-  nav.insertAdjacentHTML('beforeend','<div class="foot"><div class="rs" role="button" tabindex="0" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora 0.6.2</div></div>');
+  nav.insertAdjacentHTML('beforeend','<div class="foot"><div class="rs" role="button" tabindex="0" style="font-size:13.5px;cursor:pointer;padding:4px 0">'+t('恢复默认设置','Reset All Settings')+'</div><div style="font-size:12px;color:var(--a-faint);margin-top:6px">Vellora '+esc(version)+'</div></div>');
   nav.querySelector('.back').onclick=function(){ self.closeSettings(); }; onKey(nav.querySelector('.back'));
   nav.querySelector('.rs').onclick=function(){ self.dialog(t('恢复默认设置','Reset All Settings'),t('所有设置都会恢复为默认值，包括自定义的快捷键和界面语言。此操作无法撤销。','All settings, including custom shortcuts and the interface language, will be reset to their defaults. This can’t be undone.'),[{label:t('取消','Cancel')},{label:t('恢复默认','Restore Defaults'),primary:true,run:function(){ var fresh=new App(document.createElement('div'),{}); instances.pop(); self.s=fresh.s; self.keys=fresh.keys; self.themeMode='system'; self.langMode='system'; self.lang=siteLang(); self.applyTheme(); self.applyReading(); self.rebuildChrome(); self.openSettings(self.cat); }}]); }; onKey(nav.querySelector('.rs'));
   this.setEl=set; this.body.appendChild(set);
   this.showCat(cat||this.cat||'appearance');
 };
-App.prototype.closeSettings=function(){ if(!this.settingsOpen) return; this.settingsOpen=false; this.recording=null; this.setEl.remove(); this.tb.querySelector('.b-gear').classList.remove('on'); this.renderDoc(); this.updateTitle(); };
+App.prototype.closeSettings=function(){
+  if(!this.settingsOpen) return;
+  var restoreFocus=this.setEl.contains(document.activeElement);
+  this.settingsOpen=false; this.recording=null; this.setEl.remove();
+  var gear=this.tb.querySelector('.b-gear');
+  gear.classList.remove('on'); this.renderDoc(); this.updateTitle();
+  if(restoreFocus) gear.focus({preventScroll:true});
+};
 function opt(label,desc,control){ return '<div class="opt"><div class="l"><b>'+label+'</b>'+(desc?'<small>'+desc+'</small>':'')+'</div>'+control+'</div>'; }
 function dd(name,value,items){ return '<select class="dd" data-s="'+name+'">'+items.map(function(i){ return '<option value="'+i[0]+'"'+(String(i[0])===String(value)?' selected':'')+'>'+i[1]+'</option>'; }).join('')+'</select>'; }
 function tg(name,on){ return '<button class="tg'+(on?' on':'')+'" data-s="'+name+'" role="switch" aria-checked="'+(on?'true':'false')+'"></button>'; }
@@ -1570,11 +1578,11 @@ App.prototype.showCat=function(c){
       '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:14px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border);color:var(--a-faint)">'+I.search+'<input class="ks" placeholder="'+t('搜索操作或按键','Search shortcuts')+'" style="flex:1;border:0;color:var(--a-text);font:13px var(--a-ui);outline:none"></div><button class="sbtn rsk">'+t('全部恢复默认','Reset All')+'</button></div><div class="klist"></div></div>';
   } else if(c==='updates'){
     h=head(t('更新','Updates'),t('从 GitHub Releases 获取新版本。','Get new versions from GitHub Releases.'))+
-      '<div class="card"><div class="opt"><div class="l"><b>Vellora 0.6.2</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
+      '<div class="card"><div class="opt"><div class="l"><b>Vellora '+esc(version)+'</b><small class="ust">● '+t('尚未检查','Not checked yet')+'</small><div class="bar" hidden><i></i></div></div><button class="sbtn ubt">'+t('检查更新','Check for Updates')+'</button></div>'+
       opt(t('启动时自动检查更新','Check for updates at startup'),t('只在有新版本时提示，不会自动下载或安装。','Only tells you about new versions. Never downloads or installs.'),tg('checkStartup',s.checkStartup))+'</div></div>';
   } else if(c==='about'){
     h=head(t('关于','About'),t('版本、设置保存位置和项目链接。','Version, where settings are kept, and project links.'))+
-      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora 0.6.2</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
+      '<div class="card"><div class="opt"><img src="assets/icon.png" alt="" style="width:32px;height:32px;border-radius:7px"><div class="l"><b style="font-weight:600">Vellora '+esc(version)+'</b><small>'+t('安装版','Installer')+' · Qt 6.12.1</small></div></div>'+
       '<div class="opt wn" style="cursor:pointer"><div class="l"><b>'+t('更新内容','What’s new')+'</b></div>'+I.chevR+'</div>'+
       '<div class="opt" style="display:block;padding:12px 0"><b style="font-weight:400;font-size:13.5px">'+t('设置保存位置','Settings stored in')+'</b><div style="margin-top:8px;font:12px var(--a-mono);color:var(--a-muted);background:var(--a-surface);box-shadow:0 0 0 1px var(--a-border);border-radius:8px;padding:7px 10px">~/.config/Vellora Contributors/Vellora.conf</div></div></div>'+
       label(t('链接','Links'))+'<div class="card">'+[[t('项目主页','Project page'),'https://github.com/mirad-tech/vellora'],[t('问题反馈','Feedback'),'https://github.com/mirad-tech/vellora/issues'],[t('许可证 (MIT)','License (MIT)'),'https://github.com/mirad-tech/vellora/blob/main/LICENSE']].map(function(x){ return '<a class="opt" href="'+x[1]+'" target="_blank" rel="noopener" style="min-height:44px;color:inherit;text-decoration:none"><div class="l"><b>'+x[0]+'</b></div>'+I.ext+'</a>'; }).join('')+'</div></div>';
@@ -1666,47 +1674,55 @@ App.prototype.whatsNew=function(){
   var en=this.lang==='en';
   var notes={
   "zh": {
-    "title": "从上次读到的地方继续",
+    "title": "676767\n元旦快乐！",
     "items": [
       {
-        "title": "记住阅读位置",
-        "description": "重新打开文件时，文档和源码模式各自回到上次的位置。"
+        "title": "对比和恢复旧稿",
+        "description": "右键打开「历史版本」。文件在别处被修改时，也可以先查看差异。"
       },
       {
-        "title": "查看字数",
-        "description": "点击顶部文件名查看全文统计。选中文字后再点，只统计选区。"
+        "title": "把图片放进文档",
+        "description": "右键内嵌图片或批量提取。源码模式会折叠长串 Base64。"
       },
       {
-        "title": "保护未保存的草稿",
-        "description": "修复切换页面时丢失公式编辑、关闭标签时误关其他草稿的问题。"
+        "title": "生成分享卡片",
+        "description": "选中文字后右键生成卡片，添加署名，复制或保存为 PNG。"
+      },
+      {
+        "title": "导出前预览",
+        "description": "按 Ctrl+Shift+E 预览 HTML、PDF 或 PNG 长图。"
       }
     ],
-    "extra": "还可以右键复制公式的 LaTeX 源码。修复了导出 HTML 后深色图片丢失的问题。"
+    "extra": "本地历史默认开启，旧稿以明文保存在本机。可在「设置 → 编辑」中关闭或清除。"
   },
   "en": {
-    "title": "Pick up where you left off",
+    "title": "676767\nHappy New Year!",
     "items": [
       {
-        "title": "Remember your reading position",
-        "description": "Document and Source views each remember where you left off when you reopen a file."
+        "title": "Compare and restore drafts",
+        "description": "Right-click to browse local history or compare changes when another app edits your file."
       },
       {
-        "title": "Check your word count",
-        "description": "Click the filename at the top for document stats. Select text first to count just that selection."
+        "title": "Keep images in your document",
+        "description": "Embed images or extract them in bulk. Source view folds long Base64 strings."
       },
       {
-        "title": "Protect unsaved drafts",
-        "description": "Fixed lost formula edits during navigation and a bug that could close the wrong draft."
+        "title": "Create a share card",
+        "description": "Right-click selected text, add a byline, then copy the card or save it as a PNG."
+      },
+      {
+        "title": "Preview before exporting",
+        "description": "Press Ctrl+Shift+E to preview HTML, PDF or a tall PNG."
       }
     ],
-    "extra": "Right-click a formula to copy its LaTeX. Dark-mode images now load correctly in HTML exports."
+    "extra": "Local history saves drafts as plain text on this device by default. Turn it off or clear it in Settings → Editing."
   }
 }[en?'en':'zh'];
-  var sc=el('<div class="scrim"><div class="dlg release-notes"><small>'+(en?'What’s new in Vellora 0.6.2':'Vellora 0.6.2 更新内容')+'</small><h4>'+esc(notes.title)+'</h4>'+
+  var sc=el('<div class="scrim"><div class="dlg release-notes"><small>'+(en?'What’s new in Vellora '+esc(version):'Vellora '+esc(version)+' 更新内容')+'</small><h4>'+esc(notes.title)+'</h4>'+
     notes.items.map(function(x){return '<b>'+esc(x.title)+'</b><p>'+esc(x.description)+'</p>';}).join('')+
     '<p>'+esc(notes.extra)+'</p>'+
     '<div class="acts"><button class="sbtn">'+(en?'View full release notes':'查看完整更新日志')+'</button><button class="pbtn">'+(en?'Close':'知道了')+'</button></div></div></div>');
-  sc.querySelectorAll('button').forEach(function(b,i){ b.onclick=function(){ if(i===0) window.open('https://github.com/mirad-tech/vellora/releases/tag/v0.6.2','_blank','noopener'); sc.remove(); }; });
+  sc.querySelectorAll('button').forEach(function(b,i){ b.onclick=function(){ if(i===0) window.open('https://github.com/mirad-tech/vellora/releases/tag/v'+version,'_blank','noopener'); sc.remove(); }; });
   sc.addEventListener('mousedown',function(e){ if(e.target===sc) sc.remove(); });
   this.app.appendChild(sc);
 };
