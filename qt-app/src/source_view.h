@@ -27,7 +27,13 @@ class SourceView : public QPlainTextEdit {
   void restoreReadingOffset(int offset, qreal fallbackRatio = -1.0);
   int topInset() const { return topInset_; }
   void restoreTopInset(int inset);
-  QString markdown() const { return toPlainText(); }
+  // The text exactly as typed. toPlainText() turns NBSP into a space and
+  // U+2028 into a line break; only the block separators become \n here.
+  QString markdown() const {
+    QString text = document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    return text;
+  }
   QString selectedText() const;
   // For a selection within one code block, return only its literal content.
   bool insideCodeBlock(QString* selectedCode = nullptr) const;

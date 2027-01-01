@@ -35,6 +35,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QSessionManager>
 #include <QStringDecoder>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -75,6 +76,42 @@ const QString kWikiLinkScheme = QStringLiteral("vellora-wikilink:");
 
 QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
+}
+
+// `text` (\n line ends) written with the line ends of `baseline`: the lines the
+// edit left alone at either end keep the break each had, and only breaks
+// between or beside changed lines take `eol`. A file with mixed or CR-only
+// endings is then changed only where it was edited, as in the document view.
+QString withBaselineLineEnds(const QString& text, const QString& baseline, const QString& eol) {
+  QStringList lines, breaks;
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < baseline.size(); ++i) {
+    const QChar c = baseline.at(i);
+    if (c != QLatin1Char('\r') && c != QLatin1Char('\n')) continue;
+    const qsizetype length = c == QLatin1Char('\r') && i + 1 < baseline.size() && baseline.at(i + 1) == QLatin1Char('\n') ? 2 : 1;
+    lines.append(baseline.mid(start, i - start));
+    breaks.append(baseline.mid(i, length));
+    i += length - 1;
+    start = i + 1;
+  }
+  lines.append(baseline.mid(start));
+  const QStringList edited = text.split(QLatin1Char('\n'));
+  const qsizetype m = edited.size() - 1, n = lines.size() - 1;
+  qsizetype prefix = 0;
+  while (prefix < m && prefix < n && edited.at(prefix) == lines.at(prefix)) ++prefix;
+  qsizetype suffix = 0;
+  while (suffix < qMin(m, n) + 1 - prefix && edited.at(m - suffix) == lines.at(n - suffix)) ++suffix;
+  QString out;
+  out.reserve(text.size() + text.size() / 16);
+  for (qsizetype j = 0; j <= m; ++j) {
+    out += edited.at(j);
+    if (j == m) break;
+    const qsizetype fromEnd = j - m + n;
+    if (j < prefix) out += breaks.at(j);
+    else if (j >= m - suffix && fromEnd >= 0) out += breaks.at(fromEnd);
+    else out += eol;
+  }
+  return out;
 }
 
 QString findDropTarget(const QMimeData* mime, bool* isDir) {
@@ -285,7 +322,81 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       if (settingsEnabled_) refreshWikiIndexes();
     }
   });
+#ifndef QT_NO_SESSIONMANAGER
+  // Log off or shutdown. Qt asks for a direct connection: the session manager
+  // reads the answer when the signal returns.
+  connect(qApp, &QGuiApplication::commitDataRequest, this, [this](QSessionManager& manager) {
+    if (!commitSessionData([&manager] { return manager.allowsInteraction(); })) manager.cancel();
+    manager.release();
+  }, Qt::DirectConnection);
+  connect(qApp, &QGuiApplication::saveStateRequest, this, [this](QSessionManager&) {
+    saveWorkspace();
+    recordCurrentReadingPosition();
+    flushReadingPositions();
+  }, Qt::DirectConnection);
+#endif
   qApp->installEventFilter(this);
+}
+
+bool MainWindow::commitSessionData(const std::function<bool()>& mayInteract) {
+  sessionAnswer_.reset();
+  if (!compositionActive() && !documentPath_.isEmpty()) collectDraft(false);
+  if (settingsEnabled_ && preferences_.autoSave != app_settings::AutoSave::Off && !modalOpen_ && !isOperationBusy())
+    saveAllForSessionEnd();
+  bool unsaved = false;
+  for (int i = 0; i < tabCount(); ++i) unsaved |= tabDirty(i);
+  revisions::flushPendingWrites();
+  if (!unsaved) return true;
+  // The same question as closing the window, only where the session manager
+  // lets Vellora ask and no other question or operation is open. Otherwise
+  // the shutdown is asked to wait: the system then shows that Vellora has
+  // unsaved changes and lets the user decide, instead of a prompt nobody
+  // answers until the system ends the process.
+  if (modalOpen_ || busy_ || isAsyncBusy() || exportJob_ || compositionActive() || !mayInteract()) return false;
+  if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
+      !confirmCloseAllTabs())
+    return false;
+  sessionAnswer_ = unsavedFingerprint();
+  return true;
+}
+
+void MainWindow::saveAllForSessionEnd() {
+  QScopedValueRollback<bool> quiet(quietSave_, true);
+  autoSaveTimer_.stop();
+  const quint64 shown = activeTab_ >= 0 && activeTab_ < tabCount() ? tabs_[activeTab_]->id : 0;
+  // What auto-save itself would save (autoSaveBeforeLeaving's conditions).
+  const auto saveShown = [this] {
+    if (documentPath_.isEmpty() || compositionActive()) return;
+    if (documentView_->mathEditorOpen()) documentView_->commitMathEditor(true);
+    if (collectDraft(false) && dirty_ && failure_.isEmpty() && !restoredDraft_ && !declinedDiskContent_ &&
+        !documentMissing() && !isBusy())
+      save({}, true);
+  };
+  saveShown();
+  QVector<quint64> pending;
+  for (int i = 0; i < tabCount(); ++i)
+    if (i != activeTab_ && tabDirty(i)) pending << tabs_[i]->id;
+  for (quint64 id : std::as_const(pending)) {
+    const int i = indexForTabId(id);
+    if (i < 0 || !tabDirty(i)) continue;
+    activateTab(i);
+    if (activeTab_ != i) break;
+    saveShown();
+  }
+  const int back = indexForTabId(shown);
+  if (back >= 0 && back != activeTab_) activateTab(back);
+}
+
+QByteArray MainWindow::unsavedFingerprint() {
+  if (!compositionActive() && !documentPath_.isEmpty()) collectDraft(false);
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  for (int i = 0; i < tabCount(); ++i) {
+    if (!tabDirty(i)) continue;
+    const quint64 id = tabs_[i]->id;
+    hash.addData(QByteArrayView(reinterpret_cast<const char*>(&id), sizeof id));
+    hash.addData((i == activeTab_ ? draftMarkdown_ : tabs_[i]->draftMarkdown).toUtf8());
+  }
+  return hash.result();
 }
 
 MainWindow::~MainWindow() {
@@ -855,9 +966,8 @@ void MainWindow::showSourceMode() { setMode(kModeSource); }
 QString MainWindow::sourceMarkdown() const {
   const QString text = sourceView_->markdown();
   if (text == normalizedLines(sourceBaselineMarkdown_)) return sourceBaselineMarkdown_;
-  QString content = normalizedLines(text);
-  if (lineEnding_ == QStringLiteral("\r\n")) content.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
-  return content;
+  return withBaselineLineEnds(normalizedLines(text), sourceBaselineMarkdown_,
+                              lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_);
 }
 
 QString MainWindow::currentMarkdown() const {
@@ -1336,9 +1446,16 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
     refreshIdentity();
     return result;
   };
-  const QJsonObject result = attempt(false, conflictToken);
+  QJsonObject result = attempt(false, conflictToken);
+  if (!current()) return false;
+  // Changed elsewhere only in its line ends or byte order mark: the same text,
+  // so the disk version becomes the baseline and the save goes ahead.
+  if (result.value("code").toString() == QStringLiteral("FILE_CHANGED") && adoptLineEndingChange() && current())
+    result = attempt(false, {});
   if (!current()) return false;
   if (result.value("ok").toBool()) return !dirty_;
+  // Nobody is asked while the session ends: the document stays unsaved.
+  if (quietSave_) return false;
   if (result.value("code").toString() == QStringLiteral("FILE_CHANGED") &&
       !result.value("conflictToken").toString().isEmpty()) {
     int answer;
@@ -1578,7 +1695,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       }
       const QString eol = lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_;
       QString updated = before;
-      if (!updated.isEmpty() && !updated.endsWith(QLatin1Char('\n'))) updated += eol;
+      if (!updated.isEmpty() && !updated.endsWith(QLatin1Char('\n')) && !updated.endsWith(QLatin1Char('\r'))) updated += eol;
       if (!updated.isEmpty()) updated += eol;
       updated += image_transfer::formatEmbeddedMarkdown(picked, eol) + eol;
       replaceDraft(updated, false);
@@ -2544,8 +2661,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}
     return;
   }
-  if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
-      !confirmCloseAllTabs()) {
+  // Already answered for these very drafts when the session began to end.
+  const bool answered = sessionAnswer_ && *sessionAnswer_ == unsavedFingerprint();
+  sessionAnswer_.reset();
+  if (!answered && (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
+      !confirmCloseAllTabs())) {
     event->ignore();
     return;
   }

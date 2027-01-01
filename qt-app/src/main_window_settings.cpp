@@ -159,6 +159,44 @@ std::optional<QString> MainWindow::changedDiskText(bool* readFailed) const {
   return disk;
 }
 
+bool MainWindow::adoptLineEndingChange() {
+  // Another program rewrote only the line ends or the byte order mark (a Git
+  // checkout with autocrlf, an editor saving CRLF). changedDiskText() calls
+  // that no change, so nothing is asked; but the core compares bytes, and the
+  // next save would report a conflict whose comparison shows no difference.
+  // The disk version becomes the baseline instead, its line ends kept for the
+  // text the user has not changed.
+  if (documentPath_.isEmpty() || isBusy() || modalOpen_) return false;
+  const auto disk = diskMarkdown();
+  if (!disk || *disk == savedMarkdown_ || comparableText(*disk) != comparableText(savedMarkdown_)) return false;
+  if (!collectDraft(false)) return false;
+  const bool wasDirty = dirty_;
+  QJsonObject opened = bridge::openDocument(documentPath_);
+  opened.remove(QStringLiteral("plan"));
+  if (!opened.value("ok").toBool()) return false;
+  const QString content = opened.value("document").toObject().value("content").toString();
+  if (comparableText(content) != comparableText(savedMarkdown_)) {
+    // Written again meanwhile with other text: the core now holds that
+    // version, which the watcher reports as a change like any other.
+    externalChangeTimer_.start();
+    return false;
+  }
+  savedMarkdown_ = documentBaselineMarkdown_ = sourceBaselineMarkdown_ = content;
+  if (!wasDirty) draftMarkdown_ = documentViewMarkdown_ = content;
+  savedByAutoSave_ = false;
+  lineEnding_ = opened.value("lineEnding").toString(QStringLiteral("\n"));
+  collectDraft(false);
+  // A byte order mark added under the source view's unchanged text: the view
+  // itself is read again, with nothing of the user's to lose.
+  if (!wasDirty && dirty_) {
+    dirty_ = false;
+    reloadFromDisk();
+    return false;
+  }
+  refreshIdentity();
+  return true;
+}
+
 bool MainWindow::externalChangePromptPending() const {
   // The same tests checkExternalChange makes before it asks.
   if (!changedDiskText()) return false;
@@ -185,7 +223,10 @@ void MainWindow::checkExternalChange() {
     return;
   }
   externalReadRetries_ = 0;
-  if (!disk) return;
+  if (!disk) {
+    if (!readFailed) adoptLineEndingChange();
+    return;
+  }
   if (!collectDraft(false)) return;
   if (!dirty_ && preferences_.externalChange == app_settings::ExternalChange::Reload) {
     // An in-place writer may pause after truncating the file. Require two

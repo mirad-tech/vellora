@@ -1162,6 +1162,158 @@ class ConflictRegressions : public QObject {
     QVERIFY(!view->toPlainText().contains("ELSEWHERE"));
   }
 
+  // The source view reads its text raw: a no-break space or a U+2028 in the
+  // file is neither turned into a space or a line break when saved, nor makes
+  // the untouched document look changed.
+  void sourceViewKeepsNoBreakSpacesAndLineSeparators_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::newRow("nbsp") << QByteArray("# T\n\nA\xC2\xA0" "B keep\n\nbody\n");
+    QTest::newRow("line separator") << QByteArray("para\xE2\x80\xA8same line\n\nbody\n");
+  }
+  void sourceViewKeepsNoBreakSpacesAndLineSeparators() {
+    QFETCH(QByteArray, bytes);
+    const QString path = fixture(bytes);
+    MainWindow w; w.show();
+    w.openPath(path, true); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    emit w.findChild<Toolbar*>()->modeChanged(0); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    emit w.findChild<Toolbar*>()->modeChanged(1); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+    QTest::keyClicks(view, "X"); save(w); waitIdle(w);
+    QCOMPARE(readBytes(path), bytes + "X");
+  }
+
+  // Saving from the source view changes line ends only where the text changed:
+  // a mixed or CR-only file keeps its other line ends, and a new line takes
+  // the file's own (the first line break's) ending.
+  void sourceViewSaveKeepsEachLineEnding_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<QByteArray>("expected");
+    QTest::newRow("mixed") << QByteArray("first\nsecond\r\nthird\r\n\r\nbody\r\n")
+                           << QByteArray("first\nsecond\r\nthird\r\n\r\nbody\r\nX\nY");
+    QTest::newRow("cr only") << QByteArray("line1\rline2\r\rbody\r") << QByteArray("line1\rline2\r\rbody\rX\rY");
+    QTest::newRow("edit inside") << QByteArray("a\r\nb\nc\r\n") << QByteArray("a\r\nbX\r\nY\nc\r\n");
+  }
+  void sourceViewSaveKeepsEachLineEnding() {
+    QFETCH(QByteArray, bytes);
+    QFETCH(QByteArray, expected);
+    const QString path = fixture(bytes);
+    MainWindow w; w.show();
+    w.openPath(path, true); waitIdle(w);
+    auto* view = w.currentSourceView(); view->setFocus();
+    if (QTest::currentDataTag() == QByteArray("edit inside")) {
+      QTextCursor cursor(view->document());
+      cursor.setPosition(3);
+      view->setTextCursor(cursor);
+    } else {
+      view->moveCursor(QTextCursor::End);
+    }
+    QTest::keyClicks(view, "X"); QTest::keyClick(view, Qt::Key_Return); QTest::keyClicks(view, "Y");
+    save(w); waitIdle(w);
+    QCOMPARE(readBytes(path), expected);
+  }
+
+  // Another program changed only the line ends or added a byte order mark:
+  // nothing is asked, and typing and auto-saving afterwards raises no conflict.
+  // The line ends written elsewhere stay for the text that was not edited.
+  void lineEndingOnlyExternalChangeIsNoConflict_data() {
+    QTest::addColumn<bool>("source");
+    QTest::addColumn<QByteArray>("external");
+    QTest::newRow("crlf source") << true << QByteArray("# T\r\n\r\nbody\r\n");
+    QTest::newRow("crlf document") << false << QByteArray("# T\r\n\r\nbody\r\n");
+    QTest::newRow("bom source") << true << QByteArray("\xEF\xBB\xBF# T\n\nbody\n");
+    QTest::newRow("bom document") << false << QByteArray("\xEF\xBB\xBF# T\n\nbody\n");
+  }
+  void lineEndingOnlyExternalChangeIsNoConflict() {
+    QFETCH(bool, source);
+    QFETCH(QByteArray, external);
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString path = fixture("# T\n\nbody\n");
+    answerPrompts({});
+    MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1;
+    prefs.externalChange = app_settings::ExternalChange::Ask;
+    w.setPreferences(prefs);
+    w.openPath(path, source); waitIdle(w); QTest::qWait(500);
+    bool conflictShown = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&] {
+      auto* modal = conflict(w);
+      if (!modal || !modal->isVisible()) return;
+      conflictShown = true;
+      QTest::keyClick(modal, Qt::Key_Escape);
+    });
+    watch.start(20);
+    writeBytes(path, external);
+    QTest::qWait(1500);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(!w.tabDirty(0));
+    if (source) {
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "LOCAL");
+    } else {
+      auto* view = w.currentDocumentView(); view->setFocus(); QVERIFY(view->revealText("body"));
+      QTest::keyClick(view, Qt::Key_Right); QTest::keyClicks(view, "LOCAL");
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(readBytes(path).contains("LOCAL") || conflictShown, 6000);
+    QVERIFY(!conflictShown);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    const QByteArray saved = readBytes(path);
+    QCOMPARE(saved.startsWith("\xEF\xBB\xBF"), external.startsWith("\xEF\xBB\xBF"));
+    if (external.contains("\r\n")) QVERIFY2(saved.startsWith("# T\r\n\r\nbody"), saved.constData());
+    QTRY_VERIFY(!w.tabDirty(0));
+  }
+
+  // Log off or shutdown: with auto-save on, every edited tab is saved without
+  // a prompt. With it off, nothing is asked unless the session manager allows
+  // it, and the shutdown is asked to wait; an answer given then is not asked
+  // again when the window closes.
+  void sessionEndSavesOrAsksOnce() {
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString first = fixture("# One\n\nbody\n");
+    const QString second = fixture("# Two\n\nbody\n");
+    answerPrompts({});
+    {
+      MainWindow w; w.restoreWorkspace(); w.show();
+      app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 30; w.setPreferences(prefs);
+      w.openPath(first, true); waitIdle(w);
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "ONE");
+      w.openPathInNewTab(second); waitIdle(w);
+      w.showSourceMode(); waitIdle(w);
+      view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "TWO");
+      bool asked = false;
+      QVERIFY(w.commitSessionData([&] { asked = true; return false; }));
+      QVERIFY(!asked);
+      QVERIFY(readBytes(first).contains("ONE"));
+      QVERIFY(readBytes(second).contains("TWO"));
+      QVERIFY(!w.tabDirty(0) && !w.tabDirty(1));
+      QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    }
+    {
+      MainWindow w; w.restoreWorkspace(); w.show();
+      app_settings::Preferences prefs; prefs.autoSave = app_settings::AutoSave::Off; w.setPreferences(prefs);
+      w.openPath(first, true); waitIdle(w);
+      const QByteArray before = readBytes(first);
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "DRAFT");
+      QVERIFY(!w.commitSessionData([] { return false; }));
+      QVERIFY(promptsSeen_.isEmpty());
+      QVERIFY(w.tabDirty(0));
+      answerPrompts({QStringLiteral("不保存并退出")});
+      QVERIFY(w.commitSessionData([] { return true; }));
+      QCOMPARE(promptsSeen_.size(), 1);
+      QVERIFY(w.close());
+      QCOMPARE(promptsSeen_.size(), 1);
+      QCOMPARE(readBytes(first), before);
+    }
+  }
+
   // The open file deleted by another program: saving offers to recreate it where
   // it was or to save the draft as another file (0.2.6: only an error).
   void deletedFileCanBeRecreatedOrSavedAs_data() {

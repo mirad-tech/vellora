@@ -714,7 +714,7 @@ void SourceView::setMarkdown(const QString& text) {
 }
 
 void SourceView::replaceAllUndoable(const QString& text) {
-  if (text == toPlainText()) return;
+  if (text == markdown()) return;
   const int prevScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
   const int prevPos = textCursor().position();
   const int prevAnchor = textCursor().anchor();
