@@ -149,8 +149,15 @@ class DocumentStatsRegressions : public QObject {
     const double mixed = doc_stats::estimateReadingMinutes(300, 200);
     QVERIFY(qFuzzyCompare(mixed, 2.0));
     QCOMPARE(doc_stats::formatReadingTime(mixed, 300, 200), ui::tr("约 %n 分钟", 2));
-    QCOMPARE(doc_stats::formatFileSize(512), QStringLiteral("512 B"));
-    QCOMPARE(doc_stats::formatFileSize(1536), QStringLiteral("1.50 KB"));
+    // One byte-size formatter for the statistics, history and image tools:
+    // the statistics keep two decimals below 10 KB.
+    QCOMPARE(ui::formatByteSize(512, true), QStringLiteral("512 B"));
+    QCOMPARE(ui::formatByteSize(1536, true), QStringLiteral("1.50 KB"));
+    QCOMPARE(ui::formatByteSize(20 * 1024 + 512, true), QStringLiteral("20.5 KB"));
+    QCOMPARE(ui::formatByteSize(0), QStringLiteral("0 B"));
+    QCOMPARE(ui::formatByteSize(1536), QStringLiteral("1.5 KB"));
+    QCOMPARE(ui::formatByteSize(3 * 1024 * 1024 + 256 * 1024), QStringLiteral("3.25 MB"));
+    QCOMPARE(ui::formatByteSize(-1536), QStringLiteral("-1.5 KB"));
   }
 
   void filenameClickOpensTogglesAndIgnoresStatusOrDrag() {

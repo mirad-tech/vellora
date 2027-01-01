@@ -255,19 +255,6 @@ DocumentStats calculateDocumentStats(const QString& markdown, qint64 headingCoun
   return stats;
 }
 
-QString formatFileSize(qint64 bytes) {
-  bytes = qMax<qint64>(0, bytes);
-  if (bytes < 1024) {
-    return QStringLiteral("%1 B").arg(bytes);
-  }
-  if (bytes < 1024LL * 1024LL) {
-    const double kb = bytes / 1024.0;
-    return QStringLiteral("%1 KB").arg(QString::number(kb, 'f', kb < 10.0 ? 2 : 1));
-  }
-  const double mb = bytes / (1024.0 * 1024.0);
-  return QStringLiteral("%1 MB").arg(QString::number(mb, 'f', 2));
-}
-
 QString formatReadingTime(double minutes, qint64 cjkChars, qint64 englishWords) {
   if (cjkChars <= 0 && englishWords <= 0) {
     return ui::tr("0 分钟");
@@ -471,7 +458,7 @@ void DocumentStatsPopup::setStats(const doc_stats::DocumentStats& stats) {
     readingValue_->setText(doc_stats::formatReadingTime(stats.readingMinutes, stats.cjkChars, stats.englishWords));
     headingsValue_->setText(QString::number(stats.headingCount));
     tasksValue_->setText(QStringLiteral("%1 / %2").arg(stats.tasksDone).arg(stats.tasksTotal));
-    sizeValue_->setText(doc_stats::formatFileSize(stats.fileBytes));
+    sizeValue_->setText(ui::formatByteSize(stats.fileBytes, true));
     sizeValue_->setToolTip(QStringLiteral("%1 B").arg(stats.fileBytes));
   }
 

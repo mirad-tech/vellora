@@ -56,7 +56,6 @@ DocumentStats calculateDocumentStats(const QString& markdown, qint64 headingCoun
 // raw Markdown source).
 SelectionStats calculateSelectionStats(const QString& selection, bool selectionIsMarkdown);
 
-QString formatFileSize(qint64 bytes);
 QString formatReadingTime(double minutes, qint64 cjkChars, qint64 englishWords);
 
 }  // namespace doc_stats

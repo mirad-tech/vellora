@@ -40,4 +40,21 @@ inline QString trWith(const char* source, const char* disambiguation) {
   return QCoreApplication::translate(kContext, source, disambiguation);
 }
 
+// A byte count for people: "512 B", "1.5 KB", "2.25 MB" (1024-based, the same
+// in every language). `fineSmallKb` gives two decimals below 10 KB ("1.50 KB"),
+// as the document statistics show it. A negative count keeps its sign.
+inline QString formatByteSize(qint64 bytes, bool fineSmallKb = false) {
+  const qint64 size = bytes < 0 ? -bytes : bytes;
+  QString text;
+  if (size < 1024) {
+    text = QStringLiteral("%1 B").arg(size);
+  } else if (size < 1024 * 1024) {
+    const double kb = size / 1024.0;
+    text = QStringLiteral("%1 KB").arg(kb, 0, 'f', fineSmallKb && kb < 10.0 ? 2 : 1);
+  } else {
+    text = QStringLiteral("%1 MB").arg(size / (1024.0 * 1024.0), 0, 'f', 2);
+  }
+  return bytes < 0 ? QLatin1Char('-') + text : text;
+}
+
 }  // namespace ui

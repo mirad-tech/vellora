@@ -1463,13 +1463,6 @@ void buildDegradedRange(const QVector<QString>& a, int prefix, int aMidLen,
 
 // ---------------------------------------------------------------- UI helpers
 
-QString formatByteSize(qint64 bytes) {
-  if (bytes <= 0) return QStringLiteral("0 B");
-  if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
-  if (bytes < 1024 * 1024) return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
-  return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
-}
-
 QString formatTimestamp(qint64 ms) {
   return QDateTime::fromMSecsSinceEpoch(ms).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
 }
@@ -2265,7 +2258,7 @@ class HistoryDialog final : public QDialog {
 
     auto* currentItem = new QListWidgetItem(
         ui::tr("当前版本") + QLatin1Char('\n') +
-            ui::tr("正在编辑的内容 · %1").arg(currentBytes_ == 0 ? ui::tr("空文件") : formatByteSize(currentBytes_)),
+            ui::tr("正在编辑的内容 · %1").arg(currentBytes_ == 0 ? ui::tr("空文件") : ui::formatByteSize(currentBytes_)),
         listWidget_);
     currentItem->setData(Qt::UserRole, QString());
     // The open tab owns the baseline. It stays available even when local
@@ -2273,7 +2266,7 @@ class HistoryDialog final : public QDialog {
     if (lastSaved_) new QListWidgetItem(ui::tr("最后保存的版本"), listWidget_);
 
     for (const Entry& entry : entries_) {
-      const QString sizeText = entry.byteSize == 0 ? ui::tr("空文件") : formatByteSize(entry.byteSize);
+      const QString sizeText = entry.byteSize == 0 ? ui::tr("空文件") : ui::formatByteSize(entry.byteSize);
       auto* item = new QListWidgetItem(formatTimestamp(entry.savedAtMs) + QLatin1Char('\n') + sizeText, listWidget_);
       item->setData(Qt::UserRole, entry.id);
     }

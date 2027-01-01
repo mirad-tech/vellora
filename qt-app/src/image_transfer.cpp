@@ -106,23 +106,9 @@ struct ScanItem {
   QString reason;
 };
 
-QString formatBytes(qint64 bytes) {
-  const bool negative = bytes < 0;
-  const qint64 absVal = negative ? -bytes : bytes;
-  QString formatted;
-  if (absVal < 1024) {
-    formatted = QStringLiteral("%1 B").arg(absVal);
-  } else if (absVal < 1024 * 1024) {
-    formatted = QStringLiteral("%1 KB").arg(double(absVal) / 1024.0, 0, 'f', 1);
-  } else {
-    formatted = QStringLiteral("%1 MB").arg(double(absVal) / (1024.0 * 1024.0), 0, 'f', 2);
-  }
-  return negative ? (QLatin1Char('-') + formatted) : formatted;
-}
-
 QString formatSignedDelta(qint64 delta) {
-  if (delta > 0) return QLatin1Char('+') + formatBytes(delta);
-  if (delta < 0) return formatBytes(delta);
+  if (delta > 0) return QLatin1Char('+') + ui::formatByteSize(delta);
+  if (delta < 0) return ui::formatByteSize(delta);
   return QStringLiteral("0 B");
 }
 
@@ -658,8 +644,8 @@ class ImageTransferDialog final : public QDialog {
         if (!fmt.isEmpty()) parts << fmt;
         if (item.width > 0 && item.height > 0)
           parts << QStringLiteral("%1×%2").arg(item.width).arg(item.height);
-        parts << formatBytes(item.binaryBytes);
-        parts << ui::tr("原内嵌 %1").arg(formatBytes(item.currentRefBytes));
+        parts << ui::formatByteSize(item.binaryBytes);
+        parts << ui::tr("原内嵌 %1").arg(ui::formatByteSize(item.currentRefBytes));
         if (!item.alt.trimmed().isEmpty()) {
           const QString trimmedAlt = item.alt.trimmed();
           const QString shortAlt = trimmedAlt.size() > 32 ? (trimmedAlt.left(32) + QStringLiteral("…")) : trimmedAlt;
@@ -834,7 +820,7 @@ class ImageTransferDialog final : public QDialog {
     const qint64 delta = afterBytes - originalUtf8Bytes_;
     sizeEstimateLabel_->setText(
         ui::tr("预计 UTF-8 大小：%1 → %2（%3）")
-            .arg(formatBytes(originalUtf8Bytes_), formatBytes(afterBytes), formatSignedDelta(delta)));
+            .arg(ui::formatByteSize(originalUtf8Bytes_), ui::formatByteSize(afterBytes), formatSignedDelta(delta)));
 
     if (selectedNum > 0 && folderCheck.valid) {
       const QString prefixHint = folderCheck.relativePrefix.isEmpty()
@@ -1112,7 +1098,7 @@ QVector<PreparedEmbeddedImage> pickAndPrepareLocalImages(
       continue;
     }
     if (info.size() > kMaxSingleImageBytes) {
-      recordError(ui::tr("单张图片超过 %1 上限。").arg(formatBytes(kMaxSingleImageBytes)));
+      recordError(ui::tr("单张图片超过 %1 上限。").arg(ui::formatByteSize(kMaxSingleImageBytes)));
       continue;
     }
     QFile file(filePath);
@@ -1123,7 +1109,7 @@ QVector<PreparedEmbeddedImage> pickAndPrepareLocalImages(
     const QByteArray bytes = file.read(kMaxSingleImageBytes + 1);
     file.close();
     if (bytes.isEmpty() || bytes.size() > kMaxSingleImageBytes) {
-      recordError(ui::tr("单张图片超过 %1 上限。").arg(formatBytes(kMaxSingleImageBytes)));
+      recordError(ui::tr("单张图片超过 %1 上限。").arg(ui::formatByteSize(kMaxSingleImageBytes)));
       continue;
     }
     const QString mime = sniffRasterMime(bytes);
@@ -1148,7 +1134,7 @@ QVector<PreparedEmbeddedImage> pickAndPrepareLocalImages(
     const QString dataUri = QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()));
     const qint64 addedBytes = escapeAltText(alt).toUtf8().size() + dataUri.size() + 8;
     if (projectedUtf8 + addedBytes > kMaxOutputUtf8Bytes) {
-      recordError(ui::tr("预计结果超过 %1 安全上限，请减少选择的图片数量。").arg(formatBytes(kMaxOutputUtf8Bytes)));
+      recordError(ui::tr("预计结果超过 %1 安全上限，请减少选择的图片数量。").arg(ui::formatByteSize(kMaxOutputUtf8Bytes)));
       continue;
     }
     projectedUtf8 += addedBytes;
