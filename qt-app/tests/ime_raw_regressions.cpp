@@ -787,6 +787,28 @@ class ImeRawRegressions : public QObject {
     }
     remote_images::setEnabled(false);
   }
+  // Turned off after loading: the image is neither shown from what was
+  // decoded nor sized from what was downloaded; it is alt text again.
+  void networkImagesTurnedOffAreNeitherShownNorSized() {
+    const QString url="https://example.invalid/off.png";
+    const QString source="![Off alt]("+url+")\n";
+    const auto restore=qScopeGuard([]{remote_images::setEnabled(false);remote_images::Store::instance().reset();});
+    QImage image(40,30,QImage::Format_ARGB32);image.fill(Qt::blue);QByteArray png;QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG");
+    remote_images::setEnabled(true);
+    remote_images::Store::instance().setBytesForTest(url,png);
+    DocumentView view;load(view,source);
+    QString key;
+    for(auto it=view.imageSources_.cbegin();it!=view.imageSources_.cend();++it) if(it.value()==url) key=it.key();
+    QVERIFY(!key.isEmpty());
+    QCOMPARE(view.imageSizes_.value(key),QSize(40,30));
+    QVERIFY(!view.decodedImage(key).isNull());
+    remote_images::setEnabled(false);
+    QVERIFY(view.decodedImage(key).isNull());
+    load(view,source);  // Settings lays the document out again
+    QVERIFY(view.imageSizes_.isEmpty());
+    QCOMPARE(draft(view,source),source);
+  }
   void draggingAndControlLinkDoNotActivateSource() {
     const QString source="<div><p>select words <a href=\"https://example.com\">link</a></p></div>\n";DocumentView view;load(view,source);
     const int node=view.rawSurfaces_.begin().value().node;auto* child=view.rawSurfaces_[node].preview.data();

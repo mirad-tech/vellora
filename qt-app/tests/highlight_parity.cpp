@@ -199,6 +199,29 @@ class HighlightParity : public QObject {
       }
     }
   }
+  // Unmatched emphasis, link and code delimiters on one long line used to
+  // rescan to the end of the text for every character (quadratic).
+  void markdownLongUnmatchedLinesStayLinear() {
+    const QList<QString> inputs = {QString(100000, QLatin1Char('[')), QStringLiteral("/*").repeated(100000),
+                                   QStringLiteral("a*").repeated(100000), QStringLiteral("``a`").repeated(50000),
+                                   QStringLiteral("[x]").repeated(60000)};
+    for (const QString& input : inputs) {
+      QElapsedTimer timer;
+      timer.start();
+      const auto ranges = codehighlight::ranges(input, QStringLiteral("md"));
+      QVERIFY2(timer.elapsed() < 1500, qPrintable(QStringLiteral("%1 chars of %2: %3 ms")
+                                                      .arg(input.size()).arg(input.left(4)).arg(timer.elapsed())));
+      for (const auto& range : ranges) QVERIFY(range.start >= 0 && range.start + range.length <= input.size());
+    }
+    // Still matched within a line, and never across one.
+    QVERIFY(span(QStringLiteral("a *em* b"), QStringLiteral("*em*"), "md"));
+    QVERIFY(span(QStringLiteral("__strong__ [l](u) ![i](p)"), QStringLiteral("__strong__"), "md"));
+    QVERIFY(isMuted(span(QStringLiteral("__strong__ [l](u) ![i](p)"), QStringLiteral("[l](u)"), "md")));
+    QVERIFY(isMuted(span(QStringLiteral("__strong__ [l](u) ![i](p)"), QStringLiteral("![i](p)"), "md")));
+    QVERIFY(!span(QStringLiteral("a *no\nspan* b"), QStringLiteral("*no\nspan*"), "md"));
+    QVERIFY(!span(QStringLiteral("[no\n](x)"), QStringLiteral("[no\n](x)"), "md"));
+    QVERIFY(span(QStringLiteral("x `code\nspan` y"), QStringLiteral("`code\nspan`"), "md"));
+  }
   void displayFormattingDoesNotEditDocument() {
     class DisplayHighlighter : public QSyntaxHighlighter {
      public: using QSyntaxHighlighter::QSyntaxHighlighter;
