@@ -514,7 +514,7 @@ std::optional<update_check::Asset> MainWindow::installableUpdateAsset() const {
   if (latestRelease_.status != update_check::Result::Status::NewVersion) return std::nullopt;
   const app_update::Kind kind = app_update::currentKind();
   const auto asset = app_update::pickAsset(latestRelease_.assets, latestRelease_.version, kind,
-                                           app_update::appImageArch());
+                                           app_update::updateArch(kind));
   // An AppImage is replaced in its own folder, which must be writable.
   if (!asset || (kind == app_update::Kind::AppImage &&
                  !QFileInfo(QFileInfo(app_update::downloadPath(kind, *asset)).absolutePath()).isWritable()))

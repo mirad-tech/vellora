@@ -16,6 +16,12 @@ $native = Split-Path -Parent $PSScriptRoot
 if (!$QtRoot) { $QtRoot = Join-Path $native 'qt\6.12.1\msvc2022_64' }
 $qtVersion = & (Join-Path $QtRoot 'bin\qmake.exe') -query QT_VERSION
 if ($LASTEXITCODE -ne 0) { throw 'Could not query Qt version.' }
+# The Qt kit decides the package: msvc2022_arm64 makes the Windows on Arm (arm64) one.
+$xspec = & (Join-Path $QtRoot 'bin\qmake.exe') -query QMAKE_XSPEC
+if ($LASTEXITCODE -ne 0) { throw 'Could not query the Qt kit target.' }
+$arch = if ($xspec -match 'arm64') { 'arm64' } else { 'x64' }
+# x64 keeps the names every earlier release used; arm64 adds its own suffix.
+$setupName = if ($arch -eq 'arm64') { "Vellora-Setup-$Version-arm64.exe" } else { "Vellora-Setup-$Version.exe" }
 if (!$BuildRoot) { $BuildRoot = Join-Path $native 'target\qt-release' }
 if (!$OutputDir) { $OutputDir = Join-Path $native ('target\qt-package-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 if (!$MakeNsis) { $MakeNsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe' }
@@ -44,15 +50,23 @@ Copy-Item -LiteralPath (Join-Path $BuildRoot 'app\vellora.exe') -Destination $po
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
 # Deploy the official app-local MSVC runtime, not a machine-wide redistributable installer.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vsComponent = if ($arch -eq 'arm64') { 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' } else { 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
+$vs = & $vswhere -latest -products '*' -requires $vsComponent -property installationPath
 if (!$vs) { throw 'VS C++ redistributable runtime not found.' }
 $redistRoot = Join-Path $vs 'VC\Redist\MSVC'
 $redist = Get-ChildItem -LiteralPath $redistRoot -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-$crt = Get-ChildItem -LiteralPath (Join-Path $redist.FullName 'x64') -Directory | Where-Object Name -Like 'Microsoft.VC*.CRT' | Select-Object -First 1
-if (!$crt) { throw 'App-local x64 VC CRT not found.' }
+$crt = Get-ChildItem -LiteralPath (Join-Path $redist.FullName $arch) -Directory | Where-Object Name -Like 'Microsoft.VC*.CRT' | Select-Object -First 1
+if (!$crt) { throw "App-local $arch VC CRT not found." }
 Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File | Copy-Item -Destination $portable
 foreach ($required in @('vellora.exe','Qt6Core.dll','Qt6Concurrent.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Svg.dll','Qt6Network.dll','tls\qschannelbackend.dll','platforms\qwindows.dll','imageformats\qwebp.dll','msvcp140.dll','vcruntime140.dll')) {
   if (!(Test-Path -LiteralPath (Join-Path $portable $required))) { throw "Missing portable dependency: $required" }
+}
+# The program and the Qt and C++ runtimes beside it must all be for this package's processor.
+$expectedMachine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+foreach ($binary in @('vellora.exe','Qt6Core.dll','platforms\qwindows.dll','vcruntime140.dll')) {
+  $bytes = [IO.File]::ReadAllBytes((Join-Path $portable $binary))
+  $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+  if ($machine -ne $expectedMachine) { throw ('{0} is for machine 0x{1:X4}, not {2}.' -f $binary, $machine, $arch) }
 }
 $licenses = Join-Path $portable 'licenses'
 New-Item -ItemType Directory -Path $licenses | Out-Null
@@ -90,10 +104,10 @@ Get-ChildItem -LiteralPath $portable -Recurse -Directory | Sort-Object { $_.Full
 $lines | Set-Content -LiteralPath $uninstall -Encoding utf8
 Push-Location $PSScriptRoot
 try {
-  & $MakeNsis "/DAPP_VERSION=$Version" "/DSOURCE_DIR=$portable" "/DOUT_DIR=$OutputDir" "/DUNINSTALL_LIST=$uninstall" 'vellora-qt-preview.nsi'
+  & $MakeNsis "/DAPP_VERSION=$Version" "/DAPP_ARCH=$arch" "/DSOURCE_DIR=$portable" "/DOUT_DIR=$OutputDir" "/DUNINSTALL_LIST=$uninstall" 'vellora-qt-preview.nsi'
   if ($LASTEXITCODE -ne 0) { throw "NSIS build failed: $LASTEXITCODE" }
 } finally { Pop-Location }
-$setup = Join-Path $OutputDir "Vellora-Setup-$Version.exe"
+$setup = Join-Path $OutputDir $setupName
 $setupVersion = (Get-Item -LiteralPath $setup).VersionInfo
 if ($setupVersion.ProductName -ne 'Vellora' -or $setupVersion.ProductVersion -ne $Version -or
     $setupVersion.FileMajorPart -ne ([version]$Version).Major -or
@@ -109,7 +123,7 @@ $zipRoot = Join-Path $zipStage "Vellora-$Version-portable"
 New-Item -ItemType Directory -Path $zipStage | Out-Null
 Copy-Item -LiteralPath $portable -Destination $zipRoot -Recurse
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets\portable.txt') -Destination $zipRoot
-$zip = Join-Path $OutputDir "Vellora-$Version-portable-x64.zip"
+$zip = Join-Path $OutputDir "Vellora-$Version-portable-$arch.zip"
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zipFiles = @(Get-ChildItem -LiteralPath $zipRoot -Recurse -File | Sort-Object FullName)
 $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
@@ -127,7 +141,7 @@ if ($zipNames.Count -ne ($entries.Count + 1) -or $zipNames -notcontains "Vellora
 }
 Remove-Item -LiteralPath $zipStage -Recurse
 $manifest = [ordered]@{
-  product='Vellora'; version=$Version; qt_version=$qtVersion; built_at=(Get-Date).ToUniversalTime().ToString('o')
+  product='Vellora'; version=$Version; arch=$arch; qt_version=$qtVersion; built_at=(Get-Date).ToUniversalTime().ToString('o')
   portable_dir=$portable; setup=$setup; setup_bytes=(Get-Item -LiteralPath $setup).Length
   setup_sha256=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
   portable_zip=$zip; portable_zip_bytes=(Get-Item -LiteralPath $zip).Length

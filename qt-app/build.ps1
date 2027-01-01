@@ -1,5 +1,6 @@
 # Build Rust first, then the Qt shell and optional event-driven regressions.
 # Requires an existing Qt MSVC kit, Rust MSVC, VS C++ tools and Windows SDK.
+# The target (x64 or arm64) follows the Qt kit: msvc2022_64 or msvc2022_arm64.
 param(
   [switch]$Debug,
   [switch]$Clean,
@@ -36,31 +37,53 @@ if ($RunOnly) {
   }
 } else {
 if (!(Test-Path -LiteralPath (Join-Path $QtRoot 'bin\qmake.exe'))) { throw "Qt qmake not found: $QtRoot" }
+# The Qt kit decides the target: win32-arm64-msvc builds for Windows on Arm, anything else x64.
+$xspec = & (Join-Path $QtRoot 'bin\qmake.exe') -query QMAKE_XSPEC
+if ($LASTEXITCODE -ne 0) { throw 'Could not query the Qt kit target.' }
+$arch = if ($xspec -match 'arm64') { 'arm64' } else { 'x64' }
+$vsComponent = if ($arch -eq 'arm64') { 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' } else { 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
+# Native compilers first; an x64 machine can still cross-build arm64 (not run it).
+$msvcHosts = if ($arch -eq 'arm64') { @('HostARM64', 'Hostx64') } else { @('Hostx64') }
 if (!$MsvcRoot) {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
   if (!(Test-Path -LiteralPath $vswhere)) { throw 'Set -MsvcRoot to VC\Tools\MSVC or a version directory.' }
-  $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-  if (!$vs) { throw 'No Visual Studio C++ x64 toolchain found.' }
+  $vs = & $vswhere -latest -products '*' -requires $vsComponent -property installationPath
+  if (!$vs) { throw "No Visual Studio C++ $arch toolchain found." }
   $MsvcRoot = Join-Path $vs 'VC\Tools\MSVC'
 }
-if (Test-Path -LiteralPath (Join-Path $MsvcRoot 'bin\Hostx64\x64\cl.exe')) { $msvc = Get-Item -LiteralPath $MsvcRoot }
-else { $msvc = Get-ChildItem -LiteralPath $MsvcRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cl.exe') } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 }
-if (!$msvc) { throw "MSVC not found: $MsvcRoot" }
+function Find-MsvcBin([string]$Dir) {
+  foreach ($h in $msvcHosts) {
+    $bin = Join-Path $Dir "bin\$h\$arch"
+    if (Test-Path -LiteralPath (Join-Path $bin 'cl.exe')) { return $bin }
+  }
+  return $null
+}
+if (Find-MsvcBin $MsvcRoot) { $msvc = Get-Item -LiteralPath $MsvcRoot }
+else { $msvc = Get-ChildItem -LiteralPath $MsvcRoot -Directory | Where-Object { Find-MsvcBin $_.FullName } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 }
+if (!$msvc) { throw "MSVC ($arch) not found: $MsvcRoot" }
+$msvcBin = Find-MsvcBin $msvc.FullName
 if (!$WindowsSdkRoot) { $WindowsSdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10' }
-$sdk = Get-ChildItem -LiteralPath (Join-Path $WindowsSdkRoot 'Lib') -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64\kernel32.lib') } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-if (!$sdk) { throw "Windows SDK not found: $WindowsSdkRoot" }
-$env:PATH = "$(Join-Path $msvc.FullName 'bin\Hostx64\x64');$(Join-Path $WindowsSdkRoot "bin\$($sdk.Name)\x64");$QtRoot\bin;$env:PATH"
+$sdk = Get-ChildItem -LiteralPath (Join-Path $WindowsSdkRoot 'Lib') -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "um\$arch\kernel32.lib") } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$sdk) { throw "Windows SDK ($arch) not found: $WindowsSdkRoot" }
+# rc.exe and mt.exe: the SDK's own arm64 tools when present, else x64 ones.
+$sdkBin = Join-Path $WindowsSdkRoot "bin\$($sdk.Name)\$arch"
+if (!(Test-Path -LiteralPath (Join-Path $sdkBin 'rc.exe'))) { $sdkBin = Join-Path $WindowsSdkRoot "bin\$($sdk.Name)\x64" }
+$env:PATH = "$msvcBin;$sdkBin;$QtRoot\bin;$env:PATH"
 $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $WindowsSdkRoot "Include\$($sdk.Name)\ucrt"), (Join-Path $WindowsSdkRoot "Include\$($sdk.Name)\shared"), (Join-Path $WindowsSdkRoot "Include\$($sdk.Name)\um")) -join ';'
-$env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $WindowsSdkRoot "Lib\$($sdk.Name)\ucrt\x64"), (Join-Path $WindowsSdkRoot "Lib\$($sdk.Name)\um\x64")) -join ';'
+$env:LIB = @((Join-Path $msvc.FullName "lib\$arch"), (Join-Path $WindowsSdkRoot "Lib\$($sdk.Name)\ucrt\$arch"), (Join-Path $WindowsSdkRoot "Lib\$($sdk.Name)\um\$arch")) -join ';'
 $env:CARGO_TARGET_DIR = $CargoTargetDir
-Write-Host "Qt: $QtRoot; MSVC: $($msvc.FullName); SDK: $($sdk.Name); output: $BuildRoot"
+Write-Host "Qt: $QtRoot ($xspec); MSVC: $msvcBin; SDK: $($sdk.Name); output: $BuildRoot"
+# Cargo builds for its host unless that is not the Qt kit's target.
+$rustTarget = if ($arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+$rustHost = (& rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
 $cargoArgs = @('build', '--manifest-path', (Join-Path $native 'Cargo.toml'), '--locked', '-p', 'vellora-bridge')
 if (!$Debug) { $cargoArgs += '--release' }
+if ($rustHost -ne $rustTarget) { $cargoArgs += @('--target', $rustTarget) }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw "Rust bridge build failed: $LASTEXITCODE" }
-$bridge = Join-Path $CargoTargetDir $spec
+$bridge = if ($rustHost -ne $rustTarget) { Join-Path $CargoTargetDir "$rustTarget\$spec" } else { Join-Path $CargoTargetDir $spec }
 if (!(Test-Path -LiteralPath (Join-Path $bridge 'vellora_bridge.lib'))) { throw "Missing newly built bridge: $bridge" }
-if ($Test -and !$SkipRustTests) {
+if ($Test -and !$SkipRustTests -and $rustHost -eq $rustTarget) {
   & cargo test --manifest-path (Join-Path $native 'Cargo.toml') --locked -p vellora-core -p vellora-md -p vellora-bridge
   if ($LASTEXITCODE -ne 0) { throw "Rust regressions failed: $LASTEXITCODE" }
 }

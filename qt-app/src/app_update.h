@@ -29,13 +29,19 @@ enum class Kind { None, WindowsInstaller, AppImage };
 Kind currentKind();
 
 // The release file this build installs: "Vellora-Setup-<version>.exe" for
-// the Windows installer, "Vellora-<version>-<arch>.AppImage" for an AppImage
-// (arch "x86_64" or "aarch64"). Empty when the release has none.
+// the Windows x64 installer, "Vellora-Setup-<version>-arm64.exe" for the
+// Windows ARM64 one (arch "arm64"), "Vellora-<version>-<arch>.AppImage" for
+// an AppImage (arch "x86_64" or "aarch64"). Empty when the release has none.
 std::optional<update_check::Asset> pickAsset(const QVector<update_check::Asset>& assets,
                                              const QString& version, Kind kind,
                                              const QString& arch);
 // The machine's AppImage architecture name, or empty.
 QString appImageArch();
+// "arm64" for a Windows on Arm build, "x86_64" otherwise: the build's own
+// processor type, so an x64 copy emulated on Arm keeps updating as x64.
+QString windowsInstallerArch();
+// The arch pickAsset needs for this kind of build.
+QString updateArch(Kind kind);
 
 // Where a downloaded file waits until it is installed: the temporary folder
 // for Setup, the AppImage's own folder (so it can replace it in one step).

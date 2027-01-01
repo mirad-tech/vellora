@@ -1902,6 +1902,18 @@ class SettingsRegressions : public QObject {
     update_check::Asset image{QStringLiteral("Vellora-9.0.0-aarch64.AppImage"), QUrl(), 1, hash};
     QCOMPARE(app_update::pickAsset({image}, QStringLiteral("9.0.0"), Kind::AppImage, QStringLiteral("aarch64"))->name,
              image.name);
+    // Windows: each processor type updates with its own Setup, never the other one.
+    update_check::Asset setupX64{QStringLiteral("Vellora-Setup-9.0.0.exe"), QUrl(), 1, hash};
+    update_check::Asset setupArm{QStringLiteral("Vellora-Setup-9.0.0-arm64.exe"), QUrl(), 1, hash};
+    QCOMPARE(app_update::pickAsset({setupArm, setupX64}, QStringLiteral("9.0.0"), Kind::WindowsInstaller,
+                                   QStringLiteral("x86_64"))->name, setupX64.name);
+    QCOMPARE(app_update::pickAsset({setupX64, setupArm}, QStringLiteral("9.0.0"), Kind::WindowsInstaller,
+                                   QStringLiteral("arm64"))->name, setupArm.name);
+    QVERIFY(!app_update::pickAsset({setupX64}, QStringLiteral("9.0.0"), Kind::WindowsInstaller, QStringLiteral("arm64")));
+    QVERIFY(!app_update::pickAsset({setupArm}, QStringLiteral("9.0.0"), Kind::WindowsInstaller, QStringLiteral("x86_64")));
+    QCOMPARE(app_update::updateArch(Kind::WindowsInstaller),
+             QSysInfo::buildCpuArchitecture() == QStringLiteral("arm64") ? QStringLiteral("arm64") : QStringLiteral("x86_64"));
+    QVERIFY(app_update::updateArch(Kind::None).isEmpty());
   }
 
   void installableUpdateDownloadsThenRestarts() {

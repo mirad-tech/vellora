@@ -57,6 +57,7 @@ Vellora 打开 Markdown 就是排好版的文档，直接在上面改，按 `F6`
 | 系统 | 下载 |
 | --- | --- |
 | Windows 10 / 11 x64 | `Vellora-Setup-版本号.exe` 安装版，或 `portable-x64.zip` 便携版 |
+| Windows 11 ARM64（骁龙等 ARM 处理器） | `Vellora-Setup-版本号-arm64.exe` 安装版，或 `portable-arm64.zip` 便携版（下一版起提供） |
 | Linux x86_64 / ARM64 | `x86_64.AppImage` / `aarch64.AppImage` |
 | Linux x86_64（Flatpak） | `x86_64.flatpak`，安装时需要 Flathub 提供的 KDE 运行时 |
 | macOS（Apple 芯片 / Intel） | `macos.dmg`（预览版） |

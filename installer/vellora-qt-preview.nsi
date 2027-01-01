@@ -4,6 +4,15 @@ ManifestDPIAware true
 !ifndef APP_VERSION
   !define APP_VERSION "0.6.7"
 !endif
+; The processor type the packaged vellora.exe was built for: x64 or arm64.
+!ifndef APP_ARCH
+  !define APP_ARCH "x64"
+!endif
+!if "${APP_ARCH}" != "x64"
+!if "${APP_ARCH}" != "arm64"
+  !error "APP_ARCH must be x64 or arm64"
+!endif
+!endif
 !ifndef SOURCE_DIR
   !error "SOURCE_DIR is required"
 !endif
@@ -17,7 +26,12 @@ ManifestDPIAware true
 !define INSTALL_KEY "Software\VelloraInstaller"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vellora"
 Name "Vellora"
+; x64 keeps the name every earlier release used; arm64 adds its own suffix.
+!if "${APP_ARCH}" == "arm64"
+OutFile "${OUT_DIR}\Vellora-Setup-${APP_VERSION}-arm64.exe"
+!else
 OutFile "${OUT_DIR}\Vellora-Setup-${APP_VERSION}.exe"
+!endif
 InstallDir "$LOCALAPPDATA\Programs\Vellora"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -33,6 +47,7 @@ VIAddVersionKey "LegalCopyright" "Vellora Contributors; third-party licenses inc
 !include "FileFunc.nsh"
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "x64.nsh"
 !include "nsDialogs.nsh"
 !define ASSOC_PROGID "Vellora.Markdown"
 !define ASSOC_CAPABILITIES "Software\Vellora\Capabilities"
@@ -125,6 +140,12 @@ LangString MarkerMismatch ${LANG_SIMPCHINESE} "安装标记不匹配，已停止
 LangString MarkerMismatch ${LANG_ENGLISH} "The installation marker doesn't match. Uninstall stopped to protect existing files."
 LangString CloseToUninstall ${LANG_SIMPCHINESE} "请先保存文档并关闭 Vellora，再卸载。"
 LangString CloseToUninstall ${LANG_ENGLISH} "Save your documents and close Vellora before uninstalling."
+LangString ArmOnly ${LANG_SIMPCHINESE} "这是 Windows ARM64 版安装程序，只能装在使用 ARM 处理器的电脑上。请改用 x64 版安装程序。"
+LangString ArmOnly ${LANG_ENGLISH} "This setup is for Windows on Arm (ARM64) PCs only. Use the x64 setup on this PC."
+LangString X64OnArm ${LANG_SIMPCHINESE} "这台电脑使用 ARM 处理器。Vellora 另有原生运行的 ARM64 版，速度更快、更省电。仍要安装 x64 版吗？"
+LangString X64OnArm ${LANG_ENGLISH} "This PC has an Arm processor. Vellora also comes as an ARM64 version that runs natively, faster and easier on the battery. Install the x64 version anyway?"
+LangString OtherArch ${LANG_SIMPCHINESE} "已安装的 Vellora 适用于另一种处理器（x64 或 ARM64）。请先卸载它，再运行本安装程序。"
+LangString OtherArch ${LANG_ENGLISH} "The installed Vellora is for another processor type (x64 or ARM64). Uninstall it first, then run this setup."
 
 Function .onInit
   !insertmacro VELLORA_PICK_LANGUAGE ""
@@ -144,6 +165,22 @@ Function .onInit
       StrCpy $INSTDIR $0
     ${EndIf}
   ${EndIf}
+  ; ARM64 Setup never runs on x64 or x86 Windows. x64 Setup on Windows on Arm
+  ; asks first; silent runs (in-app update) go on, as x64 runs emulated there.
+!if "${APP_ARCH}" == "arm64"
+  ${IfNot} ${IsNativeARM64}
+    MessageBox MB_ICONSTOP|MB_OK "$(ArmOnly)" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+!else
+  ${If} ${IsNativeARM64}
+    MessageBox MB_ICONQUESTION|MB_YESNO "$(X64OnArm)" /SD IDYES IDYES arch_accepted
+    SetErrorLevel 2
+    Abort
+    arch_accepted:
+  ${EndIf}
+!endif
 FunctionEnd
 
 Function AssociationPageCreate
@@ -392,6 +429,19 @@ Function VerifyDestination
       SetErrorLevel 2
       Abort
     ${EndIf}
+    ; Installs made before the arm64 package have no Arch: they are x64.
+    ReadINIStr $5 "$INSTDIR\vellora-install.ini" "Vellora" "Arch"
+    ${If} $5 == ""
+      StrCpy $5 "x64"
+    ${EndIf}
+    ; Switching processor type is uninstall + install, except for an in-app
+    ; update started by an older build, which only knew the x64 Setup name.
+    ${If} $5 != "${APP_ARCH}"
+    ${AndIf} $UpdateMode != 1
+      MessageBox MB_ICONSTOP|MB_OK "$(OtherArch)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
   ${Else}
     ; What an earlier uninstaller left in the default folder does not make it foreign.
     ${If} $INSTDIR == "$LOCALAPPDATA\Programs\Vellora"
@@ -449,6 +499,7 @@ Section "Vellora"
   copied:
   WriteINIStr "$INSTDIR\vellora-install.ini" "Vellora" "InstallerId" "${INSTALLER_ID}"
   WriteINIStr "$INSTDIR\vellora-install.ini" "Vellora" "Version" "${APP_VERSION}"
+  WriteINIStr "$INSTDIR\vellora-install.ini" "Vellora" "Arch" "${APP_ARCH}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateDirectory "$SMPROGRAMS\Vellora"
   CreateShortCut "$SMPROGRAMS\Vellora\Vellora.lnk" "$INSTDIR\vellora.exe" "" "$INSTDIR\vellora.exe" 0
