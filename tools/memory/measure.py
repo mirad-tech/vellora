@@ -193,7 +193,7 @@ def main() -> int:
                "| Document | Size | Peak, baseline | Peak | Peak budget | Settled, baseline | Settled | Settled budget | |",
                "|---|---:|---:|---:|---:|---:|---:|---:|---|", *rows, ""]
     if baseline:
-        summary.append("Baseline: the latest release, measured the same way on this runner.")
+        summary.append("Baseline: the latest release, measured on the same runner type (may be cached).")
     summary.append("Peak = " + ("VmHWM" if args.platform == "linux" else "peak working set") +
                    " of the app process from launch until loading settled; settled = resident memory then.")
     text = "\n".join(summary) + "\n"
