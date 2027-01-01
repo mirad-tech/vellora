@@ -201,6 +201,88 @@ class WikilinkRegressions : public QObject {
     QApplication::setQuitOnLastWindowClosed(false);
   }
 
+  // [[note#heading]], the export's PDF bookmarks and the heading picker slug a
+  // heading with WikiIndex::headingSlug; the outline, #id links and the HTML
+  // export take the id from the core (vellora_md::anchor::base_id). Both must
+  // name every heading alike.
+  void headingSlugAgreesWithTheCoreAnchorRule() {
+    const QStringList corpus = {
+        QStringLiteral("Hello World"),
+        QStringLiteral("  Leading and trailing  "),
+        QStringLiteral("Mixed CASE Title"),
+        QStringLiteral("中文标题"),
+        QStringLiteral("中文 与 English 混排"),
+        QStringLiteral("Ünïcödé Café"),
+        QStringLiteral("e\u0301tude decomposed"),
+        QStringLiteral("\uFB01 ligature \uFF26\uFF35\uFF2C\uFF2C \uFF11\uFF12\uFF13"),
+        QStringLiteral("x\u00B2\u00B3 \u00BD"),
+        QStringLiteral("snake_case_name"),
+        QStringLiteral("dash-separated--words"),
+        QStringLiteral("a - b \u2014 c \u2013 d"),
+        QStringLiteral("Punctuation!? (yes) {maybe}"),
+        QStringLiteral("C++ & Rust: 2027"),
+        QStringLiteral("emoji \U0001F389 party"),
+        QStringLiteral("Ελληνικά ΣΟΦΙΑΣ"),
+        QStringLiteral("Кириллица Заголовок"),
+        QStringLiteral("日本語のタイトル"),
+        QStringLiteral("한국어 제목"),
+        QStringLiteral("Straße"),
+        QStringLiteral("全角\u3000空格\u00A0不换行"),
+        QStringLiteral("__init__"),
+        QStringLiteral("--a--"),
+        QStringLiteral("1. 第一章"),
+        QStringLiteral("!!!"),
+        QStringLiteral("v0.6.7 更新"),
+    };
+    for (const QString& heading : corpus) {
+      const QJsonObject result = bridge::planFor(QStringLiteral("# ") + heading + QLatin1Char('\n'));
+      QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(heading));
+      const QJsonArray outline = result.value(QStringLiteral("plan")).toObject().value(QStringLiteral("outline")).toArray();
+      QCOMPARE(outline.size(), 1);
+      const QJsonObject item = outline.first().toObject();
+      const QString text = item.value(QStringLiteral("text")).toString();
+      QCOMPARE(QStringLiteral("heading-") + WikiIndex::headingSlug(text), item.value(QStringLiteral("id")).toString());
+    }
+  }
+
+  // The index matches a link's note name trimmed, with `\` read as `/`, and
+  // case-folded by QString::toCaseFolded; the core's rewrite checks an edit's
+  // note against the link with its own note_key. Both must call the same
+  // spellings one note.
+  void noteNameMatchingAgreesWithTheCore() {
+    const QList<QPair<QString, QString>> corpus = {
+        {QStringLiteral("Note"), QStringLiteral("note")},
+        {QStringLiteral("  Spaced Note "), QStringLiteral("spaced note")},
+        {QStringLiteral("dir\\Sub\\Note"), QStringLiteral("dir/sub/note")},
+        {QStringLiteral("ΟΔΟΣ"), QStringLiteral("οδος")},
+        {QStringLiteral("ΟΔΟΣ"), QStringLiteral("οδοσ")},
+        {QStringLiteral("Кириллица"), QStringLiteral("кириллица")},
+        {QStringLiteral("ÉCOLE"), QStringLiteral("école")},
+        {QStringLiteral("ＦＵＬＬ"), QStringLiteral("ｆｕｌｌ")},
+        {QStringLiteral("中文笔记"), QStringLiteral("中文笔记")},
+        {QStringLiteral("Straße"), QStringLiteral("STRASSE")},
+        {QStringLiteral("Note"), QStringLiteral("Notes")},
+        {QStringLiteral("a/b"), QStringLiteral("a-b")},
+    };
+    const auto foldedKey = [](const QString& note) {
+      QString key = note.trimmed();
+      key.replace(QLatin1Char('\\'), QLatin1Char('/'));
+      return key.toCaseFolded();
+    };
+    for (const auto& [written, edited] : corpus) {
+      const QString text = QStringLiteral("[[") + written + QStringLiteral("]]\n");
+      const auto links = WikiIndex::linksFrom(bridge::wikiScan(text));
+      QCOMPARE(links.size(), 1);
+      const QJsonArray edits{QJsonObject{{QStringLiteral("id"), links.first().id},
+                                         {QStringLiteral("note"), edited},
+                                         {QStringLiteral("target"), QStringLiteral("target")}}};
+      const QJsonObject result = bridge::wikiRewrite(text, edits);
+      QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(written));
+      const bool coreSame = result.value(QStringLiteral("changed")).toInt() == 1;
+      QVERIFY2(coreSame == (foldedKey(written) == foldedKey(edited)), qPrintable(written + QStringLiteral(" / ") + edited));
+    }
+  }
+
   void linksRenderAsLinksAndUnchangedDocumentsSaveAsWritten() {
     const QString source = QStringLiteral(
         "# Notes\n\nSee [[笔记]], [[笔记|别名]], [[笔记#标题]] and [[笔记#标题|别名]].\n\n"
