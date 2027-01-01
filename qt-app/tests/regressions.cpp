@@ -22,6 +22,7 @@
 #include "export.h"
 #include "main_window.h"
 #include "shortcuts.h"
+#include "single_instance.h"
 #include "source_view.h"
 #include "theme.h"
 #include "motion.h"
@@ -1333,7 +1334,9 @@ class NativeRegressions : public QObject {
     env.remove("VELLORA_DIALOG"); env.remove("VELLORA_SEARCH"); env.remove("VELLORA_DEBUG_TREE");
     QProcess primary; primary.setProcessEnvironment(env); primary.start(executable, {a}); QVERIFY(primary.waitForStarted(5000));
     // Probe only this test's random endpoint. Never contact the user's instance.
-    const QString serverName = "vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+    // The app puts its socket in a private per-user directory; resolve it the same way.
+    const QString serverName = single_instance::endpointName("vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24)));
+    QVERIFY(!serverName.isEmpty());
     // Readiness covers the primary's cold start (DLL load, first window) and is not a
     // latency assertion: on Windows CI the first launch of a fresh build can exceed
     // 1.8 s before its event loop accepts the probe. The secondary launch is a cold

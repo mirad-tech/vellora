@@ -16,6 +16,7 @@
 #include "single_instance.h"
 #include "source_view.h"
 #include "test_helpers.h"
+#include "wiki_index.h"
 #ifdef Q_OS_UNIX
 #include <cstring>
 #include <sys/socket.h>
@@ -1571,6 +1572,83 @@ class ConflictRegressions : public QObject {
     QLocalServer server;
     QCOMPARE(single_instance::claim(server, name, refuse), single_instance::Claim::Listening);
 #endif
+  }
+
+  // The endpoint never sits in a directory another user can write to, and a
+  // launch only forwards its file to a socket owned by this user.
+  void singleInstanceEndpointIsPrivatePerUser() {
+    const QString endpoint = single_instance::endpointName(QStringLiteral("vellora.test.private"));
+#ifdef Q_OS_UNIX
+    QVERIFY(!endpoint.isEmpty());
+    // A bare name would be put in the shared temp directory by QLocalServer.
+    QVERIFY2(QDir::isAbsolutePath(endpoint), qPrintable(endpoint));
+    const QString dir = QFileInfo(endpoint).absolutePath();
+    QVERIFY2(dir != QFileInfo(QStringLiteral("/tmp")).canonicalFilePath(), qPrintable(endpoint));
+    QVERIFY2(single_instance::privateDirectory(dir), qPrintable(dir));
+
+    QTemporaryDir scratch;
+    QVERIFY(scratch.isValid());
+    // A world-writable preferred location (a shared /tmp) is not used: the
+    // endpoint goes into a 0700 per-user directory under the temp root instead.
+    const QString shared = QDir(scratch.path()).filePath(QStringLiteral("shared"));
+    QVERIFY(QDir().mkdir(shared));
+    QVERIFY(::chmod(QFile::encodeName(shared).constData(), 01777) == 0);
+    QVERIFY(!single_instance::privateDirectory(shared));
+    const QString chosen = single_instance::privateEndpointDirectory(shared, shared);
+    QCOMPARE(chosen, QDir(shared).filePath(QStringLiteral("vellora-%1").arg(::geteuid())));
+    QVERIFY(single_instance::privateDirectory(chosen));
+    // A squatted name there (a file or a symlink, not a directory of ours) is refused.
+    const QString other = QDir(scratch.path()).filePath(QStringLiteral("other"));
+    QVERIFY(QDir().mkdir(other));
+    QVERIFY(QFile::link(scratch.path(), QDir(other).filePath(QStringLiteral("vellora-%1").arg(::geteuid()))));
+    QVERIFY(::chmod(QFile::encodeName(other).constData(), 01777) == 0);
+    QCOMPARE(single_instance::privateEndpointDirectory(other, other), QString());
+
+    // Forwarding: never to a missing path, a plain file or a directory; to a
+    // socket of this user, yes.
+    QVERIFY(!single_instance::mayForwardTo(QDir(chosen).filePath(QStringLiteral("missing"))));
+    QFile plain(QDir(chosen).filePath(QStringLiteral("plain")));
+    QVERIFY(plain.open(QIODevice::WriteOnly));
+    plain.close();
+    QVERIFY(!single_instance::mayForwardTo(plain.fileName()));
+    QVERIFY(!single_instance::mayForwardTo(chosen));
+    QLocalServer live;
+    QVERIFY(live.listen(QDir(chosen).filePath(QStringLiteral("live"))));
+    QVERIFY(single_instance::mayForwardTo(live.fullServerName()));
+#else
+    QCOMPARE(endpoint, QStringLiteral("vellora.test.private"));
+#endif
+  }
+
+  // Files whose names start with '-' open from the command line and from a
+  // file association; "--" ends the options.
+  void launchArgumentsOpenDashNamedFiles() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString previous = QDir::currentPath();
+    const auto restore = qScopeGuard([previous] { QDir::setCurrent(previous); });
+    QVERIFY(QDir::setCurrent(dir.path()));
+    for (const QString& name : {QStringLiteral("-draft.md"), QStringLiteral("--notes.md")}) {
+      QFile file(name);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    const auto markdown = [](const QString& path) { return WikiIndex::isMarkdownPath(path); };
+    const auto absolute = [&](const QString& name) { return QDir(dir.path()).absoluteFilePath(name); };
+    using single_instance::parseLaunchArguments;
+    QCOMPARE(parseLaunchArguments({"vellora", "-draft.md"}, markdown).path, absolute("-draft.md"));
+    QCOMPARE(parseLaunchArguments({"vellora", "--notes.md"}, markdown).path, absolute("--notes.md"));
+    auto request = parseLaunchArguments({"vellora", "--source", "--", "-missing.md"}, markdown);
+    QCOMPARE(request.path, absolute("-missing.md"));
+    QVERIFY(request.source);
+    // Options stay options: an unknown one that is no file is skipped, and
+    // "--source" after "--" is a file name, not the option.
+    request = parseLaunchArguments({"vellora", "-missing.md", "plain.md"}, markdown);
+    QCOMPARE(request.path, absolute("plain.md"));
+    QVERIFY(!request.source);
+    request = parseLaunchArguments({"vellora", "--", "--source", "x.md"}, markdown);
+    QVERIFY(!request.source);
+    QCOMPARE(request.path, absolute("x.md"));
+    QVERIFY(parseLaunchArguments({"vellora", "--source-mode", "a.md"}, markdown).source);
   }
 };
 QTEST_MAIN(ConflictRegressions)

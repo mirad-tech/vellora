@@ -2895,6 +2895,55 @@ class SettingsRegressions : public QObject {
     QVERIFY(!shortcuts::recording());
   }
 
+  // The downloaded update is checked again right before it runs, and a Setup
+  // waits under a fresh name that the next launch cleans up.
+  void updateFileIsVerifiedBeforeInstallAndCleanedUp() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldTmp = qgetenv("TMPDIR");
+    const auto restoreTmp = qScopeGuard([oldTmp] {
+      if (oldTmp.isEmpty()) qunsetenv("TMPDIR");
+      else qputenv("TMPDIR", oldTmp);
+    });
+    qputenv("TMPDIR", QFile::encodeName(temp.path()));
+    update_check::Asset asset;
+    asset.name = QStringLiteral("Vellora-Setup-9.0.0.exe");
+    const QString first = app_update::downloadPath(app_update::Kind::WindowsInstaller, asset);
+    const QString second = app_update::downloadPath(app_update::Kind::WindowsInstaller, asset);
+    QVERIFY(first != second);
+    QVERIFY(first.endsWith(asset.name));
+    QCOMPARE(QFileInfo(first).absolutePath(), QFileInfo(temp.path()).absoluteFilePath());
+
+    const QByteArray payload("setup bytes");
+    auto writeFile = [](const QString& path, const QByteArray& bytes) {
+      QFile file(path);
+      return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(writeFile(first, payload));
+    const QByteArray sha = QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
+    QVERIFY(app_update::fileMatches(first, sha));
+    QVERIFY(!app_update::fileMatches(first, QByteArray(64, 'a')));
+    // Matching: goes on to the install step (none for this kind).
+    QCOMPARE(app_update::install(app_update::Kind::None, first, sha), ui::tr("这个版本无法在应用内更新。"));
+    QVERIFY(QFileInfo::exists(first));
+    // Changed since the download: refused and deleted, never run.
+    QVERIFY(writeFile(first, QByteArray("tampered")));
+    QCOMPARE(app_update::install(app_update::Kind::WindowsInstaller, first, sha),
+             ui::tr("下载的文件校验不一致，已删除。"));
+    QVERIFY(!QFileInfo::exists(first));
+    QVERIFY(!app_update::install(app_update::Kind::WindowsInstaller, second, QByteArray()).isEmpty());
+
+    // Leftovers of earlier updates go; unrelated files stay.
+    QVERIFY(writeFile(second, payload));
+    QVERIFY(writeFile(second + QStringLiteral(".part"), payload));
+    const QString unrelated = QDir(temp.path()).filePath(QStringLiteral("Vellora-Setup-9.0.0.exe"));
+    QVERIFY(writeFile(unrelated, payload));
+    app_update::removeLeftovers(app_update::Kind::None);
+    QVERIFY(!QFileInfo::exists(second));
+    QVERIFY(!QFileInfo::exists(second + QStringLiteral(".part")));
+    QVERIFY(QFileInfo::exists(unrelated));
+  }
+
   void outlineJumpWorksBothWaysWithAutoHideToolbar() {
     qApp->setProperty("velloraTestSurfaceMotion", true);
     const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });

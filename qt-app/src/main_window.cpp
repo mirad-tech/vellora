@@ -2669,20 +2669,24 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
+  saveWorkspace();
+  recordCurrentReadingPosition();
+  flushReadingPositions();
+  discardFreshFiles(false);
+  revisions::flushPendingWrites();
+  // Only once everything above is on disk: Setup and the relaunched AppImage
+  // wait a limited time for this process to exit.
   if(installOnClose_) {
     installOnClose_=false;
-    const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_);
+    const auto asset=installableUpdateAsset();
+    const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_,
+                                            asset?asset->sha256:QByteArray());
     if(!error.isEmpty()) {
       downloadedUpdate_.clear(); updateFailure_=error;
       ask(ui::tr("无法完成更新"),error,ui::tr("知道了"),QString());
       event->ignore(); return;
     }
   }
-  saveWorkspace();
-  recordCurrentReadingPosition();
-  flushReadingPositions();
-  discardFreshFiles(false);
-  revisions::flushPendingWrites();
   event->accept();
 }
 
