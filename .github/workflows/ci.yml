@@ -538,8 +538,12 @@ jobs:
           function Uninstall([string]$dir) {
             $code = Run-Setup (Join-Path $dir 'uninstall.exe') "/S _?=$dir"
             if ($code -ne 0) { throw "Uninstall failed with exit code $code" }
-            # _?= keeps uninstall.exe itself in place; nothing else may remain.
-            Remove-Item -LiteralPath (Join-Path $dir 'uninstall.exe') -Force
+            # _?= keeps uninstall.exe itself in place (briefly locked after exit); nothing else may remain.
+            $self = Join-Path $dir 'uninstall.exe'
+            for ($i = 0; (Test-Path -LiteralPath $self) -and $i -lt 40; $i++) {
+              try { Remove-Item -LiteralPath $self -Force } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $self) { throw 'uninstall.exe stayed locked for 20 seconds' }
             $left = @(Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue)
             if ($left.Count) { throw "Uninstall left files: $($left.FullName -join ', ')" }
             Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
