@@ -1219,7 +1219,7 @@ void Dialog::applyTheme() {
           "QSlider#shareCardMarginSlider::handle:horizontal {"
           "  width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: %2; }")
           .arg(theme::bg().name(), theme::text().name(), theme::raised().name(), theme::muted().name(),
-               theme::faint().name(), theme::rgbaCss(theme::borderStrong()), theme::warningBg().name(),
+               theme::faintText().name(), theme::rgbaCss(theme::borderStrong()), theme::warningBg().name(),
                theme::warningText().name(), statusColor);
 
   const QString templateCss =

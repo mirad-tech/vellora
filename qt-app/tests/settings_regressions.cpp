@@ -2895,6 +2895,58 @@ class SettingsRegressions : public QObject {
     QVERIFY(!shortcuts::recording());
   }
 
+  // Recording an action's first default key again restores all of its default
+  // keys (Strike has two), unless another action took one of them meanwhile.
+  void rerecordingPrimaryDefaultKeepsSecondDefault() {
+    const auto restore = qScopeGuard([] { shortcuts::setOverrides({}); });
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.setPreferences(Preferences{});
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Shortcuts);
+    auto findKeyButton = [&](shortcuts::Action action) -> QAbstractButton* {
+      const QString name = ui::tr("%1 的快捷键").arg(shortcuts::name(action));
+      for (QAbstractButton* btn : page->findChildren<QAbstractButton*>())
+        if (btn->accessibleName() == name) return btn;
+      return nullptr;
+    };
+    const QString strike = shortcuts::id(shortcuts::Action::Strike);
+    QCOMPARE(shortcuts::defaults(shortcuts::Action::Strike).size(), 2);
+    QAbstractButton* strikeBtn = findKeyButton(shortcuts::Action::Strike);
+    QAbstractButton* boldBtn = findKeyButton(shortcuts::Action::Bold);
+    QVERIFY(strikeBtn && boldBtn);
+
+    // The default first key recorded as is: nothing is stored, both keys stay.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QVERIFY(!page->preferences().shortcuts.contains(strike));
+    QCOMPARE(shortcuts::bindings(shortcuts::Action::Strike, page->preferences().shortcuts),
+             shortcuts::defaults(shortcuts::Action::Strike));
+
+    // Changed, then back to the first default: the second default returns too.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::AltModifier);
+    QCOMPARE(page->preferences().shortcuts.value(strike), QStringLiteral("Ctrl+Alt+X"));
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QVERIFY(!page->preferences().shortcuts.contains(strike));
+    QVERIFY(strikeBtn->toolTip().contains(QStringLiteral("Ctrl+Shift+S")));
+
+    // Bold took the second default meanwhile: Strike keeps only its first key.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::AltModifier);
+    boldBtn->click();
+    QTest::keyClick(boldBtn, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(page->preferences().shortcuts.value(shortcuts::id(shortcuts::Action::Bold)),
+             QStringLiteral("Ctrl+Shift+S"));
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(page->preferences().shortcuts.value(strike), QStringLiteral("Ctrl+Shift+X"));
+  }
+
   // The downloaded update is checked again right before it runs, and a Setup
   // waits under a fresh name that the next launch cleans up.
   void updateFileIsVerifiedBeforeInstallAndCleanedUp() {

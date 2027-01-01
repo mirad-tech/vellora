@@ -124,6 +124,9 @@ inline QColor popover() { return pick(QColor("#ffffff"), QColor("#2c2c2a")); }
 inline QColor text() { return pick(QColor("#0b0b0b"), QColor("#ededeb")); }
 inline QColor muted() { return pick(QColor("#52514e"), QColor("#c3c2b7")); }
 inline QColor faint() { return pick(QColor("#898781"), QColor("#898781")); }
+// faint() when it is text (hints, placeholders, captions): at least 4.5:1
+// against every surface it sits on, hover fills and dark popovers included.
+inline QColor faintText() { return pick(QColor("#6b6964"), QColor("#9a9892")); }
 inline QColor disabled() { return pick(QColor("#b6b5b2"), QColor("#5c5b57")); }
 
 // ---------------------------------------------------------------- Accent roles
@@ -485,12 +488,12 @@ inline QString dialogControlsCss() {
           "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 12px;"
           "  selection-background-color: %5; selection-color: %2; }"
           "QLineEdit:hover:enabled { border-color: %6; }"
-          "QLineEdit:focus { border-color: %6; outline: 0; }"
+          "QLineEdit:focus { outline: 0; }"
           "QLineEdit:disabled { color: %7; background: %8; }"
           "QComboBox { background: %8; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 8px 0 12px; }"
           "QComboBox::drop-down { border: 0; width: 24px; }"
           "QComboBox:hover:enabled { border-color: %6; }"
-          "QComboBox:focus { border-color: %6; outline: 0; }"
+          "QComboBox:focus { outline: 0; }"
           "QComboBox QAbstractItemView { background: %9; color: %2; selection-background-color: %10;"
           "  selection-color: %2; border: 1px solid %3; border-radius: %4px; padding: 4px; outline: 0; }"
           "QComboBox QAbstractItemView::item { padding: 4px 8px; border-radius: 4px; }"
@@ -554,7 +557,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
       {QPalette::Button, base},
       {QPalette::ButtonText, fg},
       {QPalette::BrightText, searchCurrentText()},
-      {QPalette::PlaceholderText, faint()},
+      {QPalette::PlaceholderText, faintText()},
       {QPalette::ToolTipBase, popover()},
       {QPalette::ToolTipText, fg},
       {QPalette::Link, accent()},

@@ -188,7 +188,7 @@ void WikiCompletionPopup::paintEvent(QPaintEvent* event) {
                      QFontMetrics(titleFont).elidedText(item.title, Qt::ElideRight, titleRect.width()));
     if (!detail.isEmpty()) {
       painter.setFont(detailFont);
-      painter.setPen(theme::faint());
+      painter.setPen(theme::faintText());
       painter.drawText(text, Qt::AlignRight | Qt::AlignVCenter, detail);
     }
   }

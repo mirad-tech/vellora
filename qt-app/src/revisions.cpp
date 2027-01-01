@@ -1649,7 +1649,7 @@ bool applyDiffToEditor(QPlainTextEdit* edit, const DiffResult& diff, bool jumpTo
   const QColor addFg = diffAddedFg();
   const QColor remBg = diffRemovedBg();
   const QColor remFg = diffRemovedFg();
-  const QColor faintFg = theme::faint();
+  const QColor faintFg = theme::faintText();
 
   QTextBlock block = edit->document()->begin();
   for (qsizetype i = 0; i < diff.lines.size() && block.isValid(); ++i, block = block.next()) {

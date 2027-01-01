@@ -374,7 +374,7 @@ void WhatsNewDialog::applyTheme() {
                     "QPushButton#whatsNewPrimary { border: 0; background: transparent; padding: 0 16px; color: %4; }"
                     "QPushButton#whatsNewPrimary:hover { background: transparent; }"
                     "QScrollArea#whatsNewBody, QWidget#whatsNewBodyContent { background: transparent; border: 0; }")
-                    .arg(theme::faint().name(), theme::text().name(), theme::muted().name(),
+                    .arg(theme::faintText().name(), theme::text().name(), theme::muted().name(),
                          theme::raised().name()) +
                 chromeGhostButtonStyle(QStringLiteral("QToolButton#whatsNewClose"), 6, theme::secondaryFill()) +
                 theme::verticalScrollBarCss(true));

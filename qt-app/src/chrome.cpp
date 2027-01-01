@@ -850,7 +850,7 @@ void SearchPanel::applyTheme() {
   setPalette(sel);
   QPalette inputPalette = sel;
   inputPalette.setColor(QPalette::Text, theme::text());
-  inputPalette.setColor(QPalette::PlaceholderText, theme::faint());
+  inputPalette.setColor(QPalette::PlaceholderText, theme::faintText());
   query_->setPalette(inputPalette);
   replacement_->setPalette(inputPalette);
 
@@ -1350,7 +1350,7 @@ void Toolbar::styleName() {
 
 // Same colour and size on the status line and the backlink count beside it.
 void Toolbar::styleStatus() {
-  const QString baseColor = (statusMuted_ ? theme::muted() : theme::faint()).name();
+  const QString baseColor = (statusMuted_ ? theme::muted() : theme::faintText()).name();
   const bool hover = statusClickable_ && statusHovered_;
   const QString statusColor = hover ? theme::text().name() : baseColor;
   statusLabel_->setStyleSheet(

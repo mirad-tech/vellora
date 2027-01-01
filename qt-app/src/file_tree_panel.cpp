@@ -148,7 +148,7 @@ class FileTreeDelegate final : public QStyledItemDelegate {
       const QString base = name.left(split);
       painter->setPen(theme::text());
       painter->drawText(QPointF(text.left(), baseline), base);
-      painter->setPen(theme::faint());
+      painter->setPen(theme::faintText());
       painter->drawText(QPointF(text.left() + metrics.horizontalAdvance(base), baseline), name.mid(split));
     } else {
       painter->setPen(theme::text());
@@ -558,7 +558,7 @@ void FileTreePanel::applyTheme() {
           "QLineEdit#fileTreeRenameEditor { border: 1px solid transparent; border-radius: 6px; padding: 0 5px;"
           "  background: %2; color: %3; font-size: 13px; selection-background-color: %4; selection-color: %3; }")
           .arg(theme::muted().name(), theme::raised().name(), theme::text().name(),
-               theme::selectionBg().name(), theme::faint().name(),
+               theme::selectionBg().name(), theme::faintText().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())).arg(kSectionIndent) +
       chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
                              QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
@@ -1412,7 +1412,7 @@ void RootsPanel::applyTheme() {
           "#rootsPanel QPushButton:hover { background: %5; }"
           "#rootsPanel QPushButton:focus { outline: 0; }"
           "QScrollArea#rootsScroll, QWidget#rootsList { background: transparent; border: 0; }")
-          .arg(theme::muted().name(), theme::faint().name(), theme::text().name(),
+          .arg(theme::muted().name(), theme::faintText().name(), theme::text().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
       chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
                              QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +

@@ -748,7 +748,7 @@ void paintKeyCaps(QPainter* painter, const QRect& area, const QStringList& parts
   for (const QString& part : parts) {
     const int w = keyCapWidth(part, metrics);
     if (part == QStringLiteral("/")) {
-      painter->setPen(theme::faint());
+      painter->setPen(theme::faintText());
       painter->drawText(QRect(x, y, w, kHeight), Qt::AlignCenter, part);
     } else {
       painter->setPen(Qt::NoPen);
@@ -806,7 +806,7 @@ class FixedKeyCaps final : public QWidget {
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    paintKeyCaps(&painter, rect(), parts_, true, theme::faint(), theme::border(), theme::surface());
+    paintKeyCaps(&painter, rect(), parts_, true, theme::faintText(), theme::border(), theme::surface());
   }
 
  private:
@@ -962,7 +962,7 @@ class KeyCapsButton final : public SettingsButton {
       painter.drawRoundedRect(box, 8, 8);
     }
     if (combination_.isEmpty()) {
-      painter.setPen(theme::faint());
+      painter.setPen(theme::faintText());
       painter.setFont(theme::uiFont(12));
       painter.drawText(rect(), Qt::AlignCenter, ui::tr("未设置"));
       return;
@@ -1820,8 +1820,19 @@ void SettingsPage::storeShortcut(shortcuts::Action action, const QString& combin
   // Only differences from the defaults are stored.
   const QString id = shortcuts::id(action);
   const QList<QKeyCombination> defaults = shortcuts::defaults(action);
-  const bool isDefault = combination.isEmpty() ? defaults.isEmpty()
-                                               : (defaults.size() == 1 && shortcuts::toText(defaults.first()) == combination);
+  bool isDefault = combination.isEmpty() ? defaults.isEmpty()
+                                         : (!defaults.isEmpty() && shortcuts::toText(defaults.first()) == combination);
+  // Recording the first default again brings back the action's other default
+  // keys too, unless another action uses one of them by now.
+  for (qsizetype k = 1; isDefault && !combination.isEmpty() && k < defaults.size(); ++k) {
+    for (ShortcutRow* other : shortcutRows_) {
+      if (other->action() != action &&
+          shortcuts::bindings(other->action(), preferences_.shortcuts).contains(defaults.at(k))) {
+        isDefault = false;
+        break;
+      }
+    }
+  }
   if (isDefault) preferences_.shortcuts.remove(id);
   else preferences_.shortcuts.insert(id, combination);
 }
@@ -1852,10 +1863,13 @@ void SettingsPage::assignShortcut(ShortcutRow* row, const QString& combination) 
     connect(row->replaceButton(), &QPushButton::clicked, this, [this, row, other, combination] {
       clearShortcutConflicts();
       // The other action keeps any second default it has; otherwise it is left without one.
+      // This row takes the key first, so the other action never gets it back as a default.
       QList<QKeyCombination> remaining = shortcuts::bindings(other->action(), preferences_.shortcuts);
       remaining.removeAll(shortcuts::fromText(combination));
+      storeShortcut(row->action(), combination);
       storeShortcut(other->action(), remaining.isEmpty() ? QString() : shortcuts::toText(remaining.first()));
-      setShortcut(row->action(), combination);
+      refreshShortcuts();
+      publish();
     });
     return;
   }
@@ -2128,7 +2142,7 @@ void SettingsPage::applyTheme() {
           "  color: %2; font-size: 13px; }")
           .arg(theme::surface().name(), theme::text().name(), theme::muted().name(),
                theme::rgbaCss(theme::hover()), theme::dangerText().name(), theme::rgbaCss(theme::pressed()))
-          .arg(theme::faint().name(), theme::disabled().name(), theme::bg().name(), theme::raised().name(),
+          .arg(theme::faintText().name(), theme::disabled().name(), theme::bg().name(), theme::raised().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover()));
   css += theme::primaryFillCss(QStringLiteral("QPushButton[primary=\"true\"]"));
   css += QStringLiteral(
