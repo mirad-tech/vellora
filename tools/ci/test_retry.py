@@ -15,9 +15,9 @@ class RetryTests(unittest.TestCase):
     def setUp(self):
         self.run_info = dict(id=123, path=".github/workflows/ci.yml", workflow_id=42,
                              status="completed", conclusion="failure", event="pull_request",
-                             head_repository={"owner": {"login": "owner"}}, head_sha="abc",
+                             head_repository={"id": 11, "owner": {"login": "owner"}}, head_sha="abc",
                              head_branch="feature/test", run_attempt=1)
-        self.latest = self.run_info
+        self.runs = [self.run_info]
         self.jobs = [job("Install Qt 6.12.1 (linux_gcc_64)")]
         self.messages = {1: "The operation was canceled."}
         self.pr_sha = "abc"
@@ -34,9 +34,9 @@ class RetryTests(unittest.TestCase):
             msg = self.messages.get(int(path.split("/")[1]), "")
             return [{"message": msg, "annotation_level": "failure"}]
         elif path.startswith("actions/workflows/42/runs?"):
-            return {"workflow_runs": [self.latest]}
+            return {"workflow_runs": self.runs}
         elif path.startswith("pulls?"):
-            return [{"head": {"sha": self.pr_sha}}]
+            return [{"number": 130, "head": {"sha": self.pr_sha}}]
         else:
             self.fail(path)
 
@@ -80,7 +80,20 @@ class RetryTests(unittest.TestCase):
         self.evaluate()
 
     def test_replaced_run(self):
-        self.latest = dict(self.run_info, id=456)
+        self.runs.insert(0, dict(self.run_info, id=456))
+        self.evaluate()
+
+    def test_same_branch_from_another_fork(self):
+        self.runs.insert(0, dict(self.run_info, id=456, head_repository={"id": 22}))
+        self.evaluate("actions/jobs/1/rerun")
+
+    def test_different_pr_from_same_source(self):
+        self.run_info["pull_requests"] = [{"number": 130}]
+        self.runs.insert(0, dict(self.run_info, id=456, pull_requests=[{"number": 131}]))
+        self.evaluate("actions/jobs/1/rerun")
+
+    def test_closed_pr_with_another_open_on_same_branch(self):
+        self.run_info["pull_requests"] = [{"number": 131}]
         self.evaluate()
 
     def test_changed_head(self):

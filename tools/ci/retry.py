@@ -63,6 +63,27 @@ def eligible(run, expected):
             and (not expected or run["run_attempt"] == int(expected)))
 
 
+def latest_for_source(run):
+    # The branch filter alone also returns identically named branches on forks.
+    repo_id = run["head_repository"]["id"]
+    numbers = {pr["number"] for pr in run.get("pull_requests", [])}
+    for page in range(1, 11):  # GitHub caps filtered workflow searches at 1,000.
+        query = urlencode({"branch": run["head_branch"], "event": run["event"],
+                           "per_page": 100, "page": page})
+        runs = api(f"actions/workflows/{run['workflow_id']}/runs?{query}")["workflow_runs"]
+        for candidate in runs:
+            if (candidate.get("head_repository") or {}).get("id") != repo_id:
+                continue
+            # GitHub may omit PR associations for forks or closed PRs.
+            other = {pr["number"] for pr in candidate.get("pull_requests", [])}
+            if numbers and other and numbers.isdisjoint(other):
+                continue
+            return candidate
+        if len(runs) < 100:
+            break
+    return None
+
+
 def main():
     run_id = int(os.environ["RUN_ID"])
     path = f"actions/runs/{run_id}"
@@ -89,17 +110,18 @@ def main():
     if not retry:
         return "No infrastructure failure"
     # Compare IDs as well as SHAs: a newer run can target the same commit.
-    query = urlencode({"branch": run["head_branch"], "event": run["event"], "per_page": 1})
-    latest = api(f"actions/workflows/{run['workflow_id']}/runs?{query}")["workflow_runs"]
-    if not latest or latest[0]["id"] != run_id or not eligible(latest[0], attempt):
+    repo = run["head_repository"]
+    if not repo:
+        return "Source repository removed"
+    latest = latest_for_source(run)
+    if not latest or latest["id"] != run_id or not eligible(latest, attempt):
         return "Superseded or already retried"
     if run["event"] == "pull_request":
-        repo = run["head_repository"]
-        if not repo:
-            return "Source repository removed"
         head = f"{repo['owner']['login']}:{run['head_branch']}"
         prs = api("pulls?" + urlencode({"state": "open", "head": head}))
-        if not any(pr["head"]["sha"] == run["head_sha"] for pr in prs):
+        numbers = {pr["number"] for pr in run.get("pull_requests", [])}
+        if not any(pr["head"]["sha"] == run["head_sha"] and (not numbers or pr["number"] in numbers)
+                   for pr in prs):
             return "PR closed or head changed"
     target = f"actions/jobs/{retry[0]}/rerun" if len(retry) == 1 else f"{path}/rerun-failed-jobs"
     api(target, "POST")
