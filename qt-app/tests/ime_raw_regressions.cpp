@@ -1769,6 +1769,45 @@ class ImeRawRegressions : public QObject {
     }
 
   }
+  void foldedAdjacentLinePartialPaintMatchesFullPaint() {
+    struct View : SourceView {
+      QRectF geometryOf(const QTextBlock& block) const {
+        return blockBoundingGeometry(block).translated(contentOffset());
+      }
+    } view;
+    const QString image = "g ![a](data:image/png;base64," + QString(32768, 'B') + ") y";
+    const QString source = "top\n" + image + "\nmiddle\n" + image + "\nend";
+    view.resize(820, 320);
+    view.setMarkdown(source);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QTextCursor cursor(view.document()->findBlockByNumber(2));
+    view.setTextCursor(cursor);
+    QSignalSpy changes(view.document(), &QTextDocument::contentsChange);
+    QTest::keyClicks(&view, "X");
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.first().at(0).toInt(), cursor.block().position());
+    QCOMPARE(changes.first().at(1).toInt(), 0);
+    QCOMPARE(changes.first().at(2).toInt(), 1);
+    view.clearFocus();
+    auto* viewport = view.viewport();
+    const auto paint = [&](QRect clip) {
+      QImage frame(viewport->size(), QImage::Format_ARGB32_Premultiplied);
+      frame.fill(Qt::magenta);
+      viewport->render(&frame, clip.topLeft(), QRegion(clip));
+      return frame.copy(clip);
+    };
+    const auto middle = view.geometryOf(cursor.block()).toAlignedRect();
+    const QRect damage(0, middle.top() - 1, viewport->width(), middle.height() + 2);
+    QVERIFY(viewport->rect().contains(damage));
+    const QImage full = paint(viewport->rect());
+    QCOMPARE(paint(damage), full.copy(damage));
+    view.undo();
+    QCOMPARE(view.markdown(), source);
+    QCOMPARE(view.collapsedBase64ImageCount(), 2);
+    QVERIFY(!view.document()->isUndoAvailable());
+  }
+
   void foldedTwoImagesPauseEditCost_data() {
     QTest::addColumn<QString>("gap");
     QTest::newRow("separate-paragraph") << QString("\n\n");
@@ -1835,9 +1874,8 @@ class ImeRawRegressions : public QObject {
             << "normalEdit2=" << normalEdit2Ms << "ms";
     if (qEnvironmentVariableIsSet("VELLORA_LARGE_FOLD")) {
       QVERIFY2(qMax(repeatKey, key2) < 250, "A paused keystroke laid out the folded images again");
-      // Adjacent blocks can intersect Qt's dirty rectangle by a pixel. A
-      // separate paragraph must also be fast through the normal paint pass.
-      if (gap.size() == 2) QVERIFY(qMax(repeatEditMs, normalEdit2Ms) < 250);
+      QVERIFY2(normalEdit1Ms < 250, "The first keystroke inherited pending fold layout changes");
+      QVERIFY2(qMax(repeatEditMs, normalEdit2Ms) < 250, "Painting a neighbouring line reshaped a folded image");
     }
     QCOMPARE(view.collapsedBase64ImageCount(), 2);
     QString expected = source;

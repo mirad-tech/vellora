@@ -1092,15 +1092,19 @@ bool SourceView::trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool 
 
 void SourceView::syncBase64FoldsNow() {
   if (!base64Highlighter_) return;
-  bool touched = false;
+  int first = -1, end = 0;
   for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
     const QString text = block.text();
     if (block.userData() || text.contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
       base64Highlighter_->rehighlightBlock(block);
-      touched = true;
+      if (first < 0) first = block.position();
+      end = block.position() + block.length();
     }
   }
-  if (touched) {
+  if (first >= 0) {
+    // setFormats queues a document change. Flush it before the first keystroke
+    // can merge with it and invalidate every block between distant images.
+    document()->markContentsDirty(first, end - first);
     if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
       static_cast<SourceDocumentLayout*>(plain)->syncSize();
     }
@@ -1423,6 +1427,7 @@ void SourceView::paintEvent(QPaintEvent* event) {
   QVector<Pill> pills;
   const QRect clip = event->rect();
   bool paintedTransientBlock = false;
+  QRect textClip = clip;
   for (QTextBlock probe = firstVisibleBlock(); probe.isValid(); probe = probe.next()) {
     const QRectF geom = blockBoundingGeometry(probe).translated(contentOffset());
     if (geom.top() > clip.bottom() + 2) break;
@@ -1432,6 +1437,20 @@ void SourceView::paintEvent(QPaintEvent* event) {
       paintedTransientBlock = true;
     }
     if (const auto* data = static_cast<const Base64FoldData*>(probe.userData())) {
+      // Qt expands a line update into its neighbours' vertical padding. Even
+      // a single pixel makes QPlainTextEdit shape the entire hidden payload.
+      // Trim only blank padding at the edges of the native text pass. Chips
+      // are still painted against the original damage region below.
+      const auto* layout = probe.layout();
+      if (probe.length() >= kTransientLayoutCacheMinBlockLength && layout->lineCount() == 1 &&
+          base64Highlighter_->hasFoldedSpan(data) && layout->preeditAreaText().isEmpty() &&
+          probe.blockFormat().background().style() == Qt::NoBrush) {
+        const auto line = layout->lineAt(0).rect().translated(geom.topLeft());
+        if (line.bottom() + 1 <= clip.top() && geom.bottom() >= clip.top())
+          textClip.setTop(qFloor(geom.bottom()) + 1);
+        if (line.top() - 1 >= clip.bottom() + 1 && geom.top() <= clip.bottom())
+          textClip.setBottom(qCeil(geom.top()) - 1);
+      }
       for (int i = 0; i < data->spans.size(); ++i) {
         const auto& span = data->spans.at(i);
         if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
@@ -1447,7 +1466,12 @@ void SourceView::paintEvent(QPaintEvent* event) {
     // will immediately free it once drawing finishes.
     disarmTransientLayoutCache();
   }
-  QPlainTextEdit::paintEvent(event);
+  if (textClip == clip) {
+    QPlainTextEdit::paintEvent(event);
+  } else if (textClip.isValid()) {
+    QPaintEvent textEvent(textClip);
+    QPlainTextEdit::paintEvent(&textEvent);
+  }
   if (pills.isEmpty()) return;
   const QTextCursor cursor = textCursor();
   const bool hasSelection = cursor.hasSelection();
