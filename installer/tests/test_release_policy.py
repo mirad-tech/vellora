@@ -34,6 +34,15 @@ class ReleasePolicy(unittest.TestCase):
             self.assertIn(needle,(R/f).read_text(encoding='utf-8'))
         self.assertIn('!define APP_VERSION "0.6.2"',S)
         self.assertIn('VIAddVersionKey "ProductName" "Vellora"',S)
+    def test_appstream_latest_release(self):
+        from xml.etree import ElementTree
+        version = tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version']
+        metadata = ElementTree.parse(R/'installer/linux/io.github.mirad_tech.Vellora.metainfo.xml')
+        latest = metadata.find('releases/release')
+        self.assertIsNotNone(latest)
+        self.assertEqual(latest.get('version'), version)
+        self.assertEqual(latest.findtext("url[@type='details']"),
+                         f'https://github.com/mirad-tech/vellora/releases/tag/v{version}')
     def test_explicit_upgrade_allowlist_with_registered_directory(self):
         branch=V.split('!if "${APP_VERSION}" == "0.6.2"',1)[1].split('!endif',1)[0]
         self.assertEqual(re.findall(r'\$0 == "([0-9.]+)"',branch), ['0.1.0','0.1.1','0.1.2','0.1.3','0.1.4','0.1.5','0.1.6','0.1.7','0.1.8','0.2.0','0.2.1','0.2.2','0.2.3','0.2.4','0.2.5','0.2.6','0.2.7','0.2.8','0.2.9','0.2.10','0.2.11','0.2.12','0.2.13','0.3.0','0.3.1','0.4.0','0.4.1','0.4.2','0.5.0','0.5.1','0.5.2','0.6.0','0.6.1'])

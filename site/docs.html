@@ -81,6 +81,7 @@ header{position:sticky;top:0;z-index:30;height:64px;background:color-mix(in srgb
   backdrop-filter:saturate(1.6) blur(16px);-webkit-backdrop-filter:saturate(1.6) blur(16px);box-shadow:0 1px 0 var(--border)}
 header .bar{display:grid;grid-template-columns:268px minmax(0,1fr) auto;align-items:center;height:64px;max-width:1440px;margin:0 auto}
 .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:16px;letter-spacing:-.01em;padding-left:30px;height:64px;box-shadow:1px 0 0 var(--border)}
+.brand:focus-visible{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 .brand img{width:24px;height:24px;border-radius:6px}
 .brand .crumb{color:var(--faint);font-weight:400;font-size:14px}
 .sbtn-open{justify-self:start;margin-left:32px;display:flex;align-items:center;gap:10px;height:40px;width:min(320px,100%);padding:0 8px 0 12px;border:0;border-radius:10px;background:var(--hover);color:var(--faint);font:14px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
@@ -92,6 +93,7 @@ header nav.top .sep{width:1px;height:20px;background:var(--border);margin:0 8px}
 .tlink{display:inline-flex;align-items:center;height:32px;padding:0 10px;border-radius:8px;font-size:14px;color:var(--text)}
 .tlink:hover,.tlink:focus-visible{background:var(--hover)}
 .tlink.on{color:var(--ink)}
+.tlink.on:focus-visible{background:var(--hover);text-decoration:underline;text-underline-offset:4px}
 .ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;
   color:var(--text);font:400 14px/1 var(--sans);cursor:pointer}
 .ghost:hover,.ghost:focus-visible{background:var(--hover)}
@@ -121,14 +123,17 @@ aside.nav .g.open .gl{display:block}
 aside.nav .gl a{position:relative;display:block;padding:9px 10px 9px 12px;margin:1px 0 1px 0;border-radius:10px;font-size:14.5px;line-height:1.4;color:var(--muted)}
 aside.nav .gl a:hover,aside.nav .gl a:focus-visible{color:var(--text);background:var(--hover)}
 aside.nav .gl a.on{color:var(--text);background:var(--pressed)}
+aside.nav .gl a.on:focus-visible{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 aside.nav .gl a.on::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:1.5px;background:var(--text)}
 aside.right{position:sticky;top:64px;align-self:start;max-height:calc(100vh - 64px);overflow:auto;padding:56px 24px 40px 28px;scrollbar-width:thin}
 aside.right .h{display:flex;align-items:center;gap:8px;font-size:14.5px;color:var(--text);margin-bottom:14px}
 aside.right .h svg{width:16px;height:16px;color:var(--muted)}
 aside.right ul{list-style:none;margin:0;padding:0;box-shadow:inset 1px 0 0 var(--border)}
 aside.right li a{position:relative;display:block;padding:8px 0 8px 12px;font-size:14px;color:var(--muted);line-height:1.4}
-aside.right li a:hover{color:var(--text)}
+aside.right li a:hover,aside.right li a:focus-visible{color:var(--text)}
+aside.right li a:focus-visible{background:var(--hover);border-radius:6px;text-decoration:underline;text-underline-offset:3px}
 aside.right li a.on{color:var(--ink)}
+aside.right li a.on:focus-visible{background:var(--ink-bg);color:var(--ink)}
 aside.right li a.on::before{content:"";position:absolute;left:-.5px;top:6px;bottom:6px;width:1.5px;background:var(--ink)}
 
 main.docs{padding:56px 32px 120px;min-width:0}
@@ -148,7 +153,8 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .feat{margin-top:44px}
 .feat h3{font-size:22px;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
 .feat h3 a.anchor{opacity:0;color:var(--faint);font-weight:400;font-size:18px;transition:opacity var(--d-snap) var(--e-out)}
-.feat:hover h3 a.anchor{opacity:1}
+.feat:hover h3 a.anchor,.feat h3 a.anchor:focus-visible{opacity:1}
+.feat h3 a.anchor:focus-visible{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .feat > p{font-size:16px;line-height:1.75;margin:14px 0 0}
 .feat > ul{font-size:15px;line-height:1.75;margin:10px 0 0;padding-left:1.3em;color:var(--muted)}
 .demo{margin-top:18px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--border);background:var(--raised);overflow:hidden}
@@ -157,6 +163,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .demo .spec{padding:12px 16px;box-shadow:inset 0 1px 0 var(--border);font-size:13px;line-height:1.75;color:var(--muted)}
 .demo .spec .src{font:12px var(--mono);color:var(--muted)}
 .demo .spec .src a{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.demo .spec .src a:focus-visible{background:var(--ink-bg);color:var(--text);border-radius:3px}
 .demo .spec .keys{display:inline-flex;flex-wrap:wrap;gap:4px 12px}
 .demo .spec .keys span{display:inline-flex;gap:3px;align-items:center}
 .demo .spec .try{color:var(--text)}
@@ -165,6 +172,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .demo .spec .sim button{height:28px;padding:0 10px;border:0;border-radius:8px;background:var(--hover);color:var(--text);font:12.5px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out)}
 .demo .spec .sim button:hover,.demo .spec .sim button:focus-visible{background:var(--pressed)}
 .demo .spec .sim button.on{background:var(--text);color:var(--bg)}
+.demo .spec .sim button.on:focus-visible{opacity:.82;text-decoration:underline;text-underline-offset:3px}
 .tag{display:inline-block;font:500 11.5px/1 var(--sans);padding:4px 8px;border-radius:999px;background:var(--ink-bg);color:var(--ink)}
 mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;border-radius:3px;padding:0 1px}
 .hidden-by-q{display:none!important}
@@ -187,13 +195,16 @@ mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;borde
 .sk .r .p{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:4px}
 .sk .r .t{font-size:15.5px;color:var(--text);margin-top:2px}
 .sk .r .d{font-size:13.5px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sk .r:focus-visible{background:var(--hover);text-decoration:underline;text-underline-offset:3px}
 .sk .r.sel{background:var(--ink-bg)}
+.sk .r.sel:focus-visible{background:var(--ink-bg);color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .sk .r.sel .t{color:var(--ink)}
 .sk .r mark{background:transparent;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .sk .none{padding:28px 14px 30px;color:var(--faint);font-size:14px;text-align:center}
 .sk .none p{margin:0 0 14px}
 .sk .none .ask{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:9px;background:var(--ink-bg);color:var(--ink);font-size:14px;text-decoration:none}
-.sk .none .ask:hover{filter:brightness(1.08)}
+.sk .none .ask:hover,.sk .none .ask:focus-visible{filter:brightness(1.08)}
+.sk .none .ask:focus-visible{background:color-mix(in srgb,#d97757 22%,transparent);text-decoration:underline;text-underline-offset:3px}
 .sk .none .ask span{font-size:12px}
 .sk .foot{flex:none;display:flex;gap:14px;padding:8px 14px;box-shadow:0 -1px 0 var(--border);font-size:12px;color:var(--faint)}
 .sk .foot span{display:inline-flex;gap:4px;align-items:center}
@@ -258,6 +269,7 @@ aside.nav .g:not(.open) .gl{margin-bottom:0;margin-top:0}
 aside.nav .gl,aside.nav .g.open .gl{box-shadow:none}
 aside.nav .gl>.gi{box-shadow:inset 3px 0 0 -2px var(--border)}
 .sk .in input:focus,.sk .in input:focus-visible{outline:none;box-shadow:none}
+.sk .in input:focus-visible{background:var(--hover);border-radius:6px}
 
 
 @media (max-width:760px){.hide-sm{display:none!important}}
@@ -278,6 +290,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .ltoast[hidden]{display:none}
 .ltoast>svg{width:17px;height:17px;color:var(--muted)}
 .ltoast .go{height:32px;padding:0 13px;border:0;border-radius:999px;background:var(--primary);color:var(--primary-fg);font:500 13.5px var(--sans);cursor:pointer}
+.ltoast .go:hover,.ltoast .go:focus-visible{opacity:.88}
 .ltoast .x{width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
 .ltoast .x:hover,.ltoast .x:focus-visible{background:var(--hover)}
 .ltoast .x svg{width:14px;height:14px}

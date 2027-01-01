@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
@@ -820,28 +821,20 @@ bool SourceView::canInsertAtCursor(QTextCursor cursor, QStringView text, Inserti
   return true;
 }
 
-bool SourceView::acceptsDrop(QDropEvent* event, Insertion mode) {
-  if (isReadOnly() || !event->mimeData()) return false;
-  if (!base64Highlighter_) return true;
-  // Qt can remove a moved selection before insertFromMimeData runs. Validate
-  // the destination without changing the live cursor or the source selection.
-  const auto dest = cursorForPosition(event->position().toPoint());
-  const auto sel = textCursor();
-  if ((event->source() == this || event->source() == viewport()) && sel.hasSelection() &&
-      dest.position() >= sel.selectionStart() && dest.position() <= sel.selectionEnd()) return true;
-  if (!dest.block().userData()) return true;
-  return canInsertAtCursor(dest, event->mimeData()->text(), mode);
+void SourceView::dragEnterEvent(QDragEnterEvent* event) {
+  if (isReadOnly() || !event->mimeData() || !event->mimeData()->hasText() ||
+      event->mimeData()->text().isEmpty()) {
+    return event->ignore();
+  }
+  QPlainTextEdit::dragEnterEvent(event);
 }
 
 void SourceView::dragMoveEvent(QDragMoveEvent* event) {
-  if (!acceptsDrop(event, Insertion::Drag)) return event->ignore();
-  QPlainTextEdit::dragMoveEvent(event);
+  handleDrop(event, Insertion::Drag);
 }
 
 void SourceView::dropEvent(QDropEvent* event) {
-  if (!acceptsDrop(event, Insertion::Drop)) return event->ignore();
-  if (moveDroppedSelection(event)) return;
-  QPlainTextEdit::dropEvent(event);
+  handleDrop(event, Insertion::Drop);
 }
 
 // Moving text within the view. Qt removes the dragged selection first and
@@ -850,39 +843,47 @@ void SourceView::dropEvent(QDropEvent* event) {
 // could land inside its Base64 or be refused after the text was already gone.
 // Here the destination is resolved before anything changes, and the removal
 // and insertion form one undo step.
-bool SourceView::moveDroppedSelection(QDropEvent* event) {
-  if (!base64Highlighter_ || isReadOnly() || !event->mimeData()) return false;
-  if (event->source() != this && event->source() != viewport()) return false;
-  if (event->proposedAction() != Qt::MoveAction) return false;
-  QTextCursor source = textCursor();
-  if (!source.hasSelection()) return false;
-  // A selection that cuts into a folded payload moves the whole URL, as
-  // cutting it does, so the image is never split.
-  const bool expanded = expandSelectionToCoverFoldedSpans(source);
-  const int start = source.selectionStart();
-  const int end = source.selectionEnd();
-  const QTextCursor dest = cursorForPosition(event->position().toPoint());
-  // Qt's own drag state (drop caret, auto-scroll) ends here as on any drop.
-  QDragLeaveEvent leave;
-  QPlainTextEdit::dragLeaveEvent(&leave);
-  if (dest.position() >= start && dest.position() <= end) {
-    // Dropped back onto the text being moved: nothing to do.
-    event->ignore();
-    return true;
+void SourceView::handleDrop(QDropEvent* event, Insertion mode) {
+  const auto* mime = event->mimeData();
+  if (isReadOnly() || !mime || !mime->hasText()) return event->ignore();
+  QString text = mime->text();
+  if (text.isEmpty()) return event->ignore();
+  auto* drag = mode == Insertion::Drag ? static_cast<QDragMoveEvent*>(event) : nullptr;
+  QTextCursor edit = textCursor();
+  const auto dest = cursorForPosition(event->position().toPoint());
+  if (!base64Highlighter_ || event->proposedAction() != Qt::MoveAction || !edit.hasSelection() ||
+      (event->source() != this && event->source() != viewport())) {
+    if (!canInsertAtCursor(dest, text, mode)) return event->ignore();
+    if (drag) return QPlainTextEdit::dragMoveEvent(drag);
+    return QPlainTextEdit::dropEvent(event);
   }
-  QString text = expanded ? source.selectedText() : event->mimeData()->text();
-  text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-  const int target = resolveInsertionPosition(dest, text, Insertion::Drop);
+
+  if (!drag) {
+    QDragLeaveEvent leave;
+    QPlainTextEdit::dragLeaveEvent(&leave);
+  }
+  const bool expanded = expandSelectionToCoverFoldedSpans(edit);
+  const auto inPlace = [&](int pos) { return pos >= edit.selectionStart() && pos <= edit.selectionEnd(); };
+  if (inPlace(dest.position())) return event->ignore();
+  // Only the leading character matters at a bare URI boundary. Don't copy
+  // megabytes of expanded Base64 on every mouse move.
+  const QChar first = expanded ? document()->characterAt(edit.selectionStart()) : text.front();
+  const int target = resolveInsertionPosition(dest, QStringView(&first, 1), mode);
+  if (inPlace(target)) return event->ignore();
+  if (drag) {
+    if (target < 0) return event->ignore();
+    return QPlainTextEdit::dragMoveEvent(drag);
+  }
   if (target < 0) {
     QToolTip::showText(viewport()->mapToGlobal(cursorRect(dest).bottomLeft()),
                        ui::tr("请先展开 Base64 图片再编辑。"), this);
-    event->ignore();
-    return true;
+    return event->ignore();
   }
+  if (expanded) text = edit.selectedText();
+  text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
   // Follows the removal: text taken from before the target shifts it left.
   QTextCursor insertion(document());
   insertion.setPosition(target);
-  QTextCursor edit = source;
   edit.beginEditBlock();
   edit.removeSelectedText();
   edit.setPosition(insertion.position());
@@ -892,7 +893,6 @@ bool SourceView::moveDroppedSelection(QDropEvent* event) {
   ensureCursorVisible();
   event->setDropAction(Qt::MoveAction);
   event->accept();
-  return true;
 }
 
 void SourceView::insertFromMimeData(const QMimeData* source) {
@@ -1092,15 +1092,19 @@ bool SourceView::trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool 
 
 void SourceView::syncBase64FoldsNow() {
   if (!base64Highlighter_) return;
-  bool touched = false;
+  int first = -1, end = 0;
   for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
     const QString text = block.text();
     if (block.userData() || text.contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
       base64Highlighter_->rehighlightBlock(block);
-      touched = true;
+      if (first < 0) first = block.position();
+      end = block.position() + block.length();
     }
   }
-  if (touched) {
+  if (first >= 0) {
+    // setFormats queues a document change. Flush it before the first keystroke
+    // can merge with it and invalidate every block between distant images.
+    document()->markContentsDirty(first, end - first);
     if (auto* plain = qobject_cast<QPlainTextDocumentLayout*>(document()->documentLayout())) {
       static_cast<SourceDocumentLayout*>(plain)->syncSize();
     }
@@ -1423,6 +1427,7 @@ void SourceView::paintEvent(QPaintEvent* event) {
   QVector<Pill> pills;
   const QRect clip = event->rect();
   bool paintedTransientBlock = false;
+  QRect textClip = clip;
   for (QTextBlock probe = firstVisibleBlock(); probe.isValid(); probe = probe.next()) {
     const QRectF geom = blockBoundingGeometry(probe).translated(contentOffset());
     if (geom.top() > clip.bottom() + 2) break;
@@ -1432,6 +1437,20 @@ void SourceView::paintEvent(QPaintEvent* event) {
       paintedTransientBlock = true;
     }
     if (const auto* data = static_cast<const Base64FoldData*>(probe.userData())) {
+      // Qt expands a line update into its neighbours' vertical padding. Even
+      // a single pixel makes QPlainTextEdit shape the entire hidden payload.
+      // Trim only blank padding at the edges of the native text pass. Chips
+      // are still painted against the original damage region below.
+      const auto* layout = probe.layout();
+      if (probe.length() >= kTransientLayoutCacheMinBlockLength && layout->lineCount() == 1 &&
+          base64Highlighter_->hasFoldedSpan(data) && layout->preeditAreaText().isEmpty() &&
+          probe.blockFormat().background().style() == Qt::NoBrush) {
+        const auto line = layout->lineAt(0).rect().translated(geom.topLeft());
+        if (line.bottom() + 1 <= clip.top() && geom.bottom() >= clip.top())
+          textClip.setTop(qFloor(geom.bottom()) + 1);
+        if (line.top() - 1 >= clip.bottom() + 1 && geom.top() <= clip.bottom())
+          textClip.setBottom(qCeil(geom.top()) - 1);
+      }
       for (int i = 0; i < data->spans.size(); ++i) {
         const auto& span = data->spans.at(i);
         if (!base64Highlighter_->isSpanFolded(data, span.key)) continue;
@@ -1447,7 +1466,12 @@ void SourceView::paintEvent(QPaintEvent* event) {
     // will immediately free it once drawing finishes.
     disarmTransientLayoutCache();
   }
-  QPlainTextEdit::paintEvent(event);
+  if (textClip == clip) {
+    QPlainTextEdit::paintEvent(event);
+  } else if (textClip.isValid()) {
+    QPaintEvent textEvent(textClip);
+    QPlainTextEdit::paintEvent(&textEvent);
+  }
   if (pills.isEmpty()) return;
   const QTextCursor cursor = textCursor();
   const bool hasSelection = cursor.hasSelection();
