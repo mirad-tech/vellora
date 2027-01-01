@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能文档 — Vellora</title>
 <meta name="description" content="Vellora 的全部功能，每个功能都配有照真实界面复刻的可交互演示。">
-<meta name="vellora-version" content="0.6.2">
+<meta name="vellora-version" content="0.6.7">
 <link rel="canonical" href="https://mirad-tech.github.io/vellora/docs.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Vellora">
@@ -354,12 +354,12 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
   <main class="docs"><div class="content" id="content">
     <div class="crumbs" data-zh="Vellora 文档" data-en="Vellora docs">Vellora 文档</div>
     <h1 data-zh="功能文档" data-en="Features">功能文档</h1>
-    <p class="lead" data-zh="Vellora 0.6.2 会分别记住文档和源码模式的阅读位置。点击顶部文件名可查看全文统计，先选中文字再点击可查看选区统计。" data-en="Vellora 0.6.2 remembers your place separately in Document and Source views. Click the filename at the top for document stats, or select text first to count just the selection.">Vellora 0.6.2 会分别记住文档和源码模式的阅读位置。点击顶部文件名可查看全文统计，先选中文字再点击可查看选区统计。</p>
+    <p class="lead" data-zh="Vellora 0.6.7 支持找回旧稿、比较外部修改、内嵌和提取图片。你还可以把选中文字做成分享卡片，或在导出前预览全文排版。" data-en="With Vellora 0.6.7 you can recover drafts, compare external changes, embed or extract images, turn selected text into a share card and preview your export.">Vellora 0.6.7 支持找回旧稿、比较外部修改、内嵌和提取图片。你还可以把选中文字做成分享卡片，或在导出前预览全文排版。</p>
     <div class="metabar">
       <button type="button" class="chip" id="copy-link"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.6.6M9.5 6.5a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.6-.6"/></svg><span data-zh="复制链接" data-en="Copy link">复制链接</span></button>
-      <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.6.2 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2026-12-28</span>
+      <span class="upd"><span data-zh="适用版本" data-en="For version">适用版本</span> 0.6.7 · <span data-zh="最后更新" data-en="Updated">最后更新</span> 2027-01-01</span>
     </div>
-    <p class="intro" data-zh="以下为 0.6.2 功能模拟。点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。" data-en="Explore simulated 0.6.2 features. Click a demo and try F6 or Ctrl+F. Each demo can be reset independently.">以下为 0.6.2 功能模拟。点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。</p>
+    <p class="intro" data-zh="点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。" data-en="Click a demo and try F6 or Ctrl+F. Each demo can be reset independently.">点击演示窗口，试试 F6 或 Ctrl+F。每个演示都能单独重置。</p>
     <a id="resume" hidden></a>
     <div id="sections"></div>
     <div class="noresult" id="noresult"></div>
@@ -500,12 +500,12 @@ var F=[
 
  {id:"external",g:"files",zh:["文件在别处被修改或删除","文件被其他程序修改时默认询问，可在「设置 → 编辑 → 文件被其他程序修改时」改为无草稿时自动重新加载。有未保存草稿时始终询问，可点「查看差异」比较磁盘版本与草稿，再选择保留当前内容、放弃更改并重新加载，或另存新文件。",[
    "保留当前内容后，按 Ctrl+S 可确认是否覆盖外部版本。开启本地历史后，放弃更改并重新加载时会保留有差异的最后保存版和草稿；保留失败时会先询问是否继续。",
-   "右键选「历史版本」可比较旧稿、另存、恢复为草稿或清理当前文档的历史。恢复后要手动保存才会写回磁盘。",
+   "右键选「历史版本」可比较旧稿、另存、恢复为草稿或清理当前文档的历史。恢复后，继续编辑或手动保存才会写回文件。",
    "历史在后台以明文写入本机，单份上限 16 MiB，每文件最多 50 份、合计 64 MiB。连续自动保存时，每分钟最多新增一份，2 MiB 及以上的快照每 5 分钟最多新增一份。总量超过 256 MiB 时清理旧版本，每个文件的最后一份始终保留，因此总量可能超过该值。",
    "在「设置 → 编辑」可关闭历史记录或清除全部历史。移入回收站会保留历史，永久删除时可选择是否一并清除。",
    "文件在其他程序中被删除或移走后，标签和草稿都还在，自动保存会暂停；手动保存时可以在原位置重新创建，或者另存为。"]],en:["Changed or deleted elsewhere","Vellora asks by default when another program edits the file; you can enable auto-reload for clean files under Settings → Editing → When another program changes the file. With an unsaved draft it always asks, letting you compare the diff, keep your draft, discard and reload, or save a new file.",[
    "If you keep your draft, press Ctrl+S to confirm whether to overwrite the external version. With local history enabled, discarding changes and reloading keeps both the last saved version and your draft when they differ. If saving them fails, Vellora asks before continuing.",
-   "Right-click to browse versions, compare changes, save a copy, restore a draft or clear this file’s history. Restoring a draft leaves the file on disk unchanged until you save.",
+   "Right-click to browse versions, compare changes, save a copy, restore a draft or clear this file’s history. Restoring a draft leaves the file on disk unchanged until you continue editing or save it manually.",
    "History is written in the background as plain text on this device. Each snapshot can be up to 16 MiB, with up to 50 versions totalling 64 MiB per file. Continuous auto-save adds at most one snapshot per minute, or one every five minutes for snapshots of 2 MiB or more. Cleanup starts above 256 MiB and keeps each file’s latest version, so total storage can exceed that amount.",
    "Turn off recording or clear all history in Settings → Editing. Moving to the Trash keeps history. When deleting permanently, you can choose whether to clear it.",
    "If another program deletes or moves the file, the tab and your draft stay and auto-save pauses. Saving by hand lets you recreate the file where it was or save it under another name."]],
@@ -554,7 +554,7 @@ function portableDemo(host){
   function draw(){
     var files=[['vellora.exe','12.4 MB'],['Qt6Core.dll','6.1 MB'],['Qt6Gui.dll','8.3 MB'],['Qt6Widgets.dll','6.0 MB'],['platforms','']].concat(has?[['portable.txt','1 KB']]:[]).concat(has&&writable?[['Vellora.ini','2 KB']]:[]);
     var where=!has?t('注册表（安装版行为）','Registry (installed behaviour)'):writable?t('同一文件夹的 Vellora.ini','Vellora.ini in this folder'):'HKEY_CURRENT_USER\\Software\\Vellora Contributors\\Vellora';
-    host.innerHTML='<div class="app" style="--h:392px"><div class="tb" style="height:44px"><b style="font-weight:600;font-size:13.5px;padding:0 6px">D:\\Tools\\Vellora-0.6.2-portable-x64</b><div class="right"><button class="tbtn tp" style="font-size:13px">'+(has?t('删掉 portable.txt','Remove portable.txt'):t('放回 portable.txt','Restore portable.txt'))+'</button><button class="tbtn tw" style="font-size:13px"'+(has?'':' disabled')+'>'+(writable?t('设为只读','Make read-only'):t('恢复可写','Make writable'))+'</button></div></div>'+
+    host.innerHTML='<div class="app" style="--h:392px"><div class="tb" style="height:44px"><b style="font-weight:600;font-size:13.5px;padding:0 6px">D:\\Tools\\Vellora-0.6.7-portable-x64</b><div class="right"><button class="tbtn tp" style="font-size:13px">'+(has?t('删掉 portable.txt','Remove portable.txt'):t('放回 portable.txt','Restore portable.txt'))+'</button><button class="tbtn tw" style="font-size:13px"'+(has?'':' disabled')+'>'+(writable?t('设为只读','Make read-only'):t('恢复可写','Make writable'))+'</button></div></div>'+
       '<div class="body"><div class="page" style="padding:10px 14px;user-select:none">'+files.map(function(f){ return '<div class="row" style="height:32px">'+(f[1]?window.VelloraKit.I.file:window.VelloraKit.I.folder)+'<span style="flex:1">'+f[0]+'</span><span style="color:var(--a-faint);font-size:12.5px">'+f[1]+'</span></div>'; }).join('')+
       '<div class="card" style="margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--a-raised);box-shadow:0 0 0 1px var(--a-border)"><div style="font-size:12px;color:var(--a-muted)">'+t('设置保存位置','Settings stored in')+'</div><div style="font:12.5px var(--a-mono);margin-top:4px">'+where+'</div></div></div></div></div>';
     host.querySelector('.tp').onclick=function(){ has=!has; draw(); };

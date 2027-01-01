@@ -8,7 +8,7 @@ labels: bug
 <!-- 安全问题请不要在这里提交，见 SECURITY.md。 / For security issues, see SECURITY.md instead. -->
 
 **版本 / Version**
-<!-- 设置 → 关于 里可以看到，例如 / See Settings → About, e.g. 0.6.2 -->
+<!-- 设置 → 关于 里可以看到，例如 / See Settings → About, e.g. 0.6.7 -->
 
 **系统 / OS**
 <!-- 例如 / e.g. Windows 11 24H2, Ubuntu 24.04, macOS 15 -->

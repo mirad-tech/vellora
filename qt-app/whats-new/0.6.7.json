@@ -1,0 +1,46 @@
+{
+  "zh": {
+    "title": "676767\n元旦快乐！",
+    "items": [
+      {
+        "title": "对比和恢复旧稿",
+        "description": "右键打开「历史版本」。文件在别处被修改时，也可以先查看差异。"
+      },
+      {
+        "title": "把图片放进文档",
+        "description": "右键内嵌图片或批量提取。源码模式会折叠长串 Base64。"
+      },
+      {
+        "title": "生成分享卡片",
+        "description": "选中文字后右键生成卡片，添加署名，复制或保存为 PNG。"
+      },
+      {
+        "title": "导出前预览",
+        "description": "按 Ctrl+Shift+E 预览 HTML、PDF 或 PNG 长图。"
+      }
+    ],
+    "extra": "本地历史默认开启，旧稿以明文保存在本机。可在「设置 → 编辑」中关闭或清除。"
+  },
+  "en": {
+    "title": "676767\nHappy New Year!",
+    "items": [
+      {
+        "title": "Compare and restore drafts",
+        "description": "Right-click to browse local history or compare changes when another app edits your file."
+      },
+      {
+        "title": "Keep images in your document",
+        "description": "Embed images or extract them in bulk. Source view folds long Base64 strings."
+      },
+      {
+        "title": "Create a share card",
+        "description": "Right-click selected text, add a byline, then copy the card or save it as a PNG."
+      },
+      {
+        "title": "Preview before exporting",
+        "description": "Press Ctrl+Shift+E to preview HTML, PDF or a tall PNG."
+      }
+    ],
+    "extra": "Local history saves drafts as plain text on this device by default. Turn it off or clear it in Settings → Editing."
+  }
+}
