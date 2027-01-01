@@ -1612,8 +1612,12 @@ class ConflictRegressions : public QObject {
     plain.close();
     QVERIFY(!single_instance::mayForwardTo(plain.fileName()));
     QVERIFY(!single_instance::mayForwardTo(chosen));
+    // macOS caps socket paths at 104 bytes, so the live socket sits in a short
+    // directory rather than the deep scratch path.
+    QTemporaryDir shortDir(QStringLiteral("/tmp/vsi-XXXXXX"));
+    QVERIFY(shortDir.isValid());
     QLocalServer live;
-    QVERIFY(live.listen(QDir(chosen).filePath(QStringLiteral("live"))));
+    QVERIFY(live.listen(QDir(shortDir.path()).filePath(QStringLiteral("live"))));
     QVERIFY(single_instance::mayForwardTo(live.fullServerName()));
 #else
     QCOMPARE(endpoint, QStringLiteral("vellora.test.private"));
