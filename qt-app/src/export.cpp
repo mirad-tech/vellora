@@ -2012,6 +2012,10 @@ class ExportDialog final : public QDialog {
     sideRoot->addWidget(footerPane);
     root->addWidget(sidePane_);
 
+    // Parented (and named) so the pending re-render can be observed; as a
+    // member it is destroyed before the dialog deletes its children.
+    previewTimer_.setParent(this);
+    previewTimer_.setObjectName(QStringLiteral("exportPreviewTimer"));
     previewTimer_.setSingleShot(true);
     previewTimer_.setInterval(120);
     connect(&previewTimer_, &QTimer::timeout, this, [this] { renderPreview(); });
@@ -2055,10 +2059,10 @@ class ExportDialog final : public QDialog {
     QDialog::showEvent(event);
     if (!initialPreviewDone_) {
       if (auto* handle = windowHandle()) {
-        connect(handle, &QWindow::screenChanged, this, [this] {
-          constrainToAvailableScreen();
-          schedulePreview(false);
-        });
+        // Moving to another screen (or another scale) only re-renders the
+        // preview at the new pixel density. Geometry is left alone: the move
+        // may still be in progress, and the user's size and position stay.
+        connect(handle, &QWindow::screenChanged, this, [this] { schedulePreview(false); });
       }
       constrainToAvailableScreen();
       QTimer::singleShot(0, this, [this] { constrainToAvailableScreen(); });

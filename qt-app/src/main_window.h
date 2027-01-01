@@ -494,6 +494,9 @@ class MainWindow : public QMainWindow {
   QString documentPath_;
   QString documentName_;
   QString savedMarkdown_;
+  // Whether savedMarkdown_ reached disk through an auto-save. Only a version
+  // written by an auto-save may later be coalesced away by the history throttle.
+  bool savedByAutoSave_ = false;
   QString draftMarkdown_;
   // The document's pending edits always address the same original segment tree.
   // Saving does not rebuild that tree or clear its undo stack.
@@ -596,7 +599,7 @@ class MainWindow : public QMainWindow {
   // the open document. The shown tab's own values live in the members above;
   // its entry here is out of date until the tab is left.
 #define VELLORA_TAB_FIELDS(X)                                                                       \
-  X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(draftMarkdown)    \
+  X(documentView) X(sourceView) X(documentPath) X(documentName) X(savedMarkdown) X(savedByAutoSave) X(draftMarkdown) \
   X(documentBaselineMarkdown) X(documentViewMarkdown) X(sourceBaselineMarkdown) X(lineEnding)       \
   X(failure) X(historyNotice) X(historyNoticeToken) X(dirty) X(restoredDraft) X(documentMode) X(savedFeedback) X(sourceVisited) X(documentScroll) \
   X(sourceScroll) X(sourceTopInset) X(sourceSelectionStart) X(sourceSelectionEnd)                    \

@@ -369,20 +369,20 @@ You can keep or clear local version history.</translation>
         <translation>Some versions could not be saved. Reloading now may cause you to lose your changes.</translation>
     </message>
     <message>
-        <source>已保存（超过上限，已跳过历史）</source>
+        <source>已保存（超过 16 MiB，未记入历史）</source>
         <translation>Saved (too large for version history)</translation>
     </message>
     <message>
-        <source>已重新加载（超过上限，已跳过历史）</source>
+        <source>已重新加载（超过 16 MiB，未记入历史）</source>
         <translation>Reloaded (too large for version history)</translation>
     </message>
     <message>
-        <source>内容超过单份历史上限，无法完整保存历史版本。继续重新加载可能会丢失当前内容。</source>
-        <translation>The document is too large to keep a complete snapshot. Reloading now may cause you to lose your changes.</translation>
+        <source>文档超过 16 MiB 的历史版本上限，无法保留快照。继续重新加载可能会丢失当前内容。</source>
+        <translation>This document is over the 16 MiB version history limit, so no snapshot can be kept. Reloading now may cause you to lose your changes.</translation>
     </message>
     <message>
-        <source>当前草稿超过单份历史上限，无法保留为历史版本，请先保存文档再试。</source>
-        <translation>This draft is too large for version history. Save the document first, then try again.</translation>
+        <source>当前草稿超过 16 MiB 的历史版本上限，无法保留，请先保存文档再试。</source>
+        <translation>This draft is over the 16 MiB version history limit, so it can&apos;t be kept. Save the document first, then try again.</translation>
     </message>
     <message>
         <source>仍然重新加载</source>

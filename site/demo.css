@@ -37,7 +37,7 @@
 .app .tb .tbtn{font-size:13px;gap:4px}
 .app .tb.hidden{margin-top:-52px}
 .app .tbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;min-width:32px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--a-text);cursor:pointer;font-size:14px}
-.app .tbtn:hover{background:var(--a-hover)}
+.app .tbtn:hover,.app .tbtn:focus-visible{background:var(--a-hover)}
 .app .tbtn.on{background:var(--a-pressed)}
 .app .tbtn:disabled{color:var(--a-disabled);cursor:default;background:transparent}
 .app .tbtn.open{width:64px;padding:0}
@@ -70,8 +70,8 @@
 .app .tab.on{background:var(--a-surface);color:var(--a-text);box-shadow:0 0 0 1px var(--a-border)}
 .app .tab .tx{display:grid;place-items:center;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--a-muted);cursor:pointer;opacity:0}
 .app .tab .tx svg.i{width:12px;height:12px}
-.app .tab.on .tx,.app .tab:hover .tx,.app .tab.dirty .tx{opacity:1}
-.app .tab .tx:hover{background:var(--a-pressed);color:var(--a-text)}
+.app .tab.on .tx,.app .tab:hover .tx,.app .tab.dirty .tx,.app .tab .tx:focus-visible{opacity:1}
+.app .tab .tx:hover,.app .tab .tx:focus-visible{background:var(--a-pressed);color:var(--a-text)}
 .app .tab.dirty .tx::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .app .tab.dirty .tx svg{display:none}
 .app .tab.dirty .tx:hover::before{display:none}
@@ -82,7 +82,7 @@
 .app .side .sh{display:flex;align-items:center;gap:2px;height:32px;margin:8px 12px 4px 10px;flex:none}
 .app .stab{height:26px;min-width:55px;padding:0 12px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--a-text);cursor:pointer}
 .app .stab.on{background:var(--a-pressed)}
-.app .stab:hover:not(.on){background:var(--a-hover)}
+.app .stab:hover:not(.on),.app .stab:focus-visible:not(.on){background:var(--a-hover)}
 .app .side .sh .x{margin-left:auto;width:28px;height:28px;min-width:28px;padding:0}
 .app .side .fh{display:flex;align-items:center;height:32px;padding:0 12px 0 16px;color:var(--a-text);font-size:13px;flex:none}
 .app .side .fh span{margin-right:auto;color:var(--a-muted);font-size:12.5px}
@@ -106,7 +106,7 @@
 .app .row .ext{color:var(--a-faint)}
 .app .row.drop{box-shadow:inset 0 0 0 1.5px var(--a-focus)}
 .app .row.dragging{opacity:.45}
-.app .row input{font:inherit;color:var(--a-text);background:var(--a-raised);border:0;border-radius:4px;box-shadow:0 0 0 1.5px var(--a-focus);height:22px;padding:0 4px;width:150px;outline:none}
+.app .row input{font:inherit;color:var(--a-text);background:var(--a-raised);border:0;border-radius:4px;box-shadow:inset 0 0 0 1px var(--a-border);height:22px;padding:0 4px;width:150px;outline:none}
 .app .row .chev{width:12px;height:12px;transition:transform .2s}
 .app .row.collapsed .chev{transform:rotate(-90deg)}
 .app .outline .row{height:28px;font-size:13px}
@@ -148,7 +148,7 @@
 .app .md .task li{display:flex;align-items:flex-start;padding-left:7px;gap:6px;margin:0}
 .app .md .cb{flex:none;width:14px;height:14px;margin-top:calc(7px*var(--a-scale));border-radius:3px;box-shadow:inset 0 0 0 1px var(--a-bs);cursor:pointer;position:relative;background:var(--a-raised);transition:background .12s}
 .app .md .cb.on{background:color-mix(in srgb,var(--a-muted) 76%,var(--a-surface));box-shadow:none}
-.app .md .cb:focus-visible{outline:2px solid var(--a-focus);outline-offset:2px}
+.app .md .cb:focus-visible{outline:none}
 .app .md .cb.on::after{content:"";position:absolute;left:4.6px;top:1.8px;width:3.2px;height:7px;border:solid var(--a-surface);border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
 .app .md h2+.tbl{margin-top:29px}
 .app .md .tbl{border:1px solid var(--a-border);border-radius:12px;display:block;width:max-content;max-width:100%;overflow-x:auto;border-spacing:0;border-collapse:separate}
@@ -189,7 +189,7 @@
 .app .tab.dropl{box-shadow:inset 2px 0 0 var(--a-focus)}
 .app .tab.dropr{box-shadow:inset -2px 0 0 var(--a-focus)}
 .app .tabsbar .tlist{position:sticky;right:0;margin-left:auto;flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:var(--a-bg);color:var(--a-muted);cursor:pointer;box-shadow:-8px 0 8px var(--a-bg)}
-.app .tabsbar .tlist:hover{background:var(--a-hover);color:var(--a-text)}
+.app .tabsbar .tlist:hover,.app .tabsbar .tlist:focus-visible{background:var(--a-hover);color:var(--a-text)}
 .app .tabsbar .tlist svg.i{width:14px;height:14px}
 .app .row.root.temp span{font-style:italic;font-weight:600}
 .app .pop .it.off{opacity:.4;pointer-events:none}
@@ -234,9 +234,9 @@
 .app .dlg .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;flex-wrap:wrap}
 .app .pbtn,.app .sbtn{height:32px;padding:0 14px;border-radius:8px;border:0;cursor:pointer;font-size:13.5px}
 .app .pbtn{background:var(--a-text);color:var(--a-surface)}
-.app .pbtn:hover{opacity:.88}
+.app .pbtn:hover,.app .pbtn:focus-visible{opacity:.88}
 .app .sbtn{background:var(--a-sec);color:var(--a-text)}
-.app .sbtn:hover{background:var(--a-sec-hover)}
+.app .sbtn:hover,.app .sbtn:focus-visible{background:var(--a-sec-hover)}
 .app .pbtn.danger{background:var(--a-danger);color:#fff}
 .app .toast{position:absolute;left:50%;bottom:16px;z-index:15;transform:translateX(-50%);background:var(--a-popover);border-radius:12px;padding:9px 14px;font-size:13px;box-shadow:0 0 0 1px var(--a-border),var(--a-shadow);width:max-content;max-width:calc(100% - 24px);animation:afade .2s}
 /* 查找面板：360px */
@@ -261,7 +261,7 @@
 .app .set nav>*{flex:none}
 .app .set nav .foot{margin:auto -8px 0;padding:12px 18px;box-shadow:inset 0 1px 0 var(--a-border)}
 .app .set nav .back{display:flex;align-items:center;gap:6px;height:32px;padding:0 8px;margin:2px 0 10px;border-radius:8px;color:var(--a-muted);cursor:pointer;font-size:13px}
-.app .set nav .back:hover{background:var(--a-hover)}
+.app .set nav .back:hover,.app .set nav .back:focus-visible{background:var(--a-hover)}
 .app .set nav .row{height:34px;margin:1px;gap:10px;font-size:13px;padding-left:12px;cursor:pointer}
 .app .set .pane{flex:1;overflow:auto;padding:48px 18px 24px 28px;scrollbar-gutter:stable;user-select:none}
 .app .set .pane h5{margin:0;font-size:22px;line-height:30px;font-weight:600}
@@ -283,8 +283,8 @@
 .app .set .opt .l b{display:block;font-weight:400;font-size:13.5px}
 .app .set .opt .l small{display:block;font-size:12px;color:var(--a-muted);line-height:1.45;margin-top:1px}
 .app .set .kbd{font:12px var(--a-mono);background:var(--a-sec);border-radius:6px;padding:4px 8px;min-width:64px;text-align:center;cursor:pointer;border:0;color:var(--a-text)}
-.app .set .kbd:hover{background:var(--a-sec-hover)}
-.app .set .kbd.rec{box-shadow:0 0 0 1.5px var(--a-focus);background:var(--a-raised);color:var(--a-muted)}
+.app .set .kbd:hover,.app .set .kbd:focus-visible{background:var(--a-sec-hover)}
+.app .set .kbd.rec{box-shadow:inset 0 0 0 1px var(--a-text);background:var(--a-raised);color:var(--a-muted)}
 .app .set .kbd.def{color:var(--a-text)}
 .app .set .warn{font-size:12px;color:var(--a-danger-text);margin-top:2px}
 .app .tg{position:relative;width:34px;height:20px;border-radius:999px;background:var(--a-bs);border:0;cursor:pointer;flex:none;transition:background .2s}
@@ -302,15 +302,15 @@
 .app .set .kbd.rec{padding:4px 10px;border-radius:6px;font-size:12px}
 .app .set .kbd.def .kc{color:var(--a-text)}
 .app .tbtn.save.dirty{background:var(--a-text);color:var(--a-surface)}
-.app .tbtn.save.dirty:hover{opacity:.9}
+.app .tbtn.save.dirty:hover,.app .tbtn.save.dirty:focus-visible{opacity:.9}
 .app .md img{vertical-align:middle;border-radius:3px}
 .app .md h1,.app .md h2,.app .md h3,.app .md h4{letter-spacing:0}
 .app .md h1{letter-spacing:.25px}
 .app .set nav .row .i{color:var(--a-text)}
 .app a.opt:hover b{text-decoration:underline}
 .app [hidden]{display:none!important}
-.app:focus-visible,.app .md:focus-visible,.app .src:focus-visible,.app .page:focus-visible,.app .row:focus-visible{box-shadow:none;outline:none}
-.app button:focus-visible{box-shadow:0 0 0 2px var(--a-focus);border-radius:8px}
+.app:focus-visible,.app .md:focus-visible,.app .src:focus-visible,.app .page:focus-visible,.app .row:focus-visible{outline:none}
+.app :focus,.app :focus-visible{outline:none}
 .app .md:focus,.app .src:focus{outline:none}
 
 /* 和客户端一样，以每个演示窗口的宽度决定停靠和双行工具栏。 */
@@ -377,7 +377,7 @@
 .app .exp-doc{margin-top:2px;font-size:11.5px;color:var(--a-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app .exp-tabs{display:flex;gap:6px;margin:12px 0 10px}
 .app .exp-tab{flex:1;height:30px;border:1px solid var(--a-border);border-radius:8px;background:var(--a-sec);color:var(--a-muted);font:500 12.5px var(--a-ui);cursor:pointer}
-.app .exp-tab:hover{background:var(--a-sec-hover);color:var(--a-text)}
+.app .exp-tab:hover,.app .exp-tab:focus-visible{background:var(--a-sec-hover);color:var(--a-text)}
 .app .exp-tab.on{background:var(--a-text);border-color:var(--a-text);color:var(--a-surface)}
 .app .exp-card{background:var(--a-bg);border:1px solid var(--a-border);border-radius:10px;padding:2px 12px}
 .app .exp-opt{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;box-shadow:0 1px 0 var(--a-border)}
@@ -396,12 +396,6 @@
 .app .exp-foot .acts{margin-top:10px}
 .app .exp-foot .acts button{height:30px;padding:0 12px;font-size:12.5px}
 .app .exp-dlg :is(button,select,input):focus,.app .exp-dlg :is(button,select,input):focus-visible{outline:none;box-shadow:none}
-.app .exp-dlg .exp-tab:not(.on):focus-visible,.app .exp-dlg .sbtn:focus-visible{background:var(--a-sec-hover);color:var(--a-text)}
-.app .exp-dlg .dd:focus-visible{background-color:var(--a-sec-hover)}
-.app .exp-dlg .pbtn:focus-visible,.app .exp-dlg .exp-tab.on:focus-visible{opacity:.88}
-.app .exp-dlg .exp-path:focus-visible{background:var(--a-raised)}
-.app .exp-dlg .tg:focus-visible{border-radius:999px;background:color-mix(in srgb,var(--a-muted) 50%,var(--a-bs))}
-.app .exp-dlg .tg.on:focus-visible{background:color-mix(in srgb,var(--a-muted) 78%,var(--a-text))}
 @container window (width < 680px){
   .app .dlg.exp-dlg{flex-direction:column;overflow:auto}
   .app .exp-prev{box-shadow:inset 0 -1px 0 var(--a-border);max-height:190px;flex:none}

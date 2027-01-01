@@ -68,7 +68,7 @@ html{-webkit-text-size-adjust:100%;scroll-padding-top:84px}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}
 h1,h2,h3{margin:0;text-wrap:balance}
-:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--surface),0 0 0 1.5px var(--accent);border-radius:8px}
+:focus,:focus-visible{outline:none}
 ::selection{background:color-mix(in srgb,var(--accent) 28%,transparent)}
 html[lang="en"] .zh-only,html:not([lang="en"]) .en-only{display:none!important}
 
@@ -84,17 +84,17 @@ header .bar{display:grid;grid-template-columns:268px minmax(0,1fr) auto;align-it
 .brand img{width:24px;height:24px;border-radius:6px}
 .brand .crumb{color:var(--faint);font-weight:400;font-size:14px}
 .sbtn-open{justify-self:start;margin-left:32px;display:flex;align-items:center;gap:10px;height:40px;width:min(320px,100%);padding:0 8px 0 12px;border:0;border-radius:10px;background:var(--hover);color:var(--faint);font:14px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out)}
-.sbtn-open:hover{background:var(--pressed)}
+.sbtn-open:hover,.sbtn-open:focus-visible{background:var(--pressed)}
 .sbtn-open svg{width:16px;height:16px}
 .sbtn-open .k{margin-left:auto;display:flex;gap:4px}
 header nav.top{display:flex;align-items:center;gap:4px;padding-right:28px}
 header nav.top .sep{width:1px;height:20px;background:var(--border);margin:0 8px}
 .tlink{display:inline-flex;align-items:center;height:32px;padding:0 10px;border-radius:8px;font-size:14px;color:var(--text)}
-.tlink:hover{background:var(--hover)}
+.tlink:hover,.tlink:focus-visible{background:var(--hover)}
 .tlink.on{color:var(--ink)}
 .ghost{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;
   color:var(--text);font:400 14px/1 var(--sans);cursor:pointer}
-.ghost:hover{background:var(--hover)}
+.ghost:hover,.ghost:focus-visible{background:var(--hover)}
 .ghost svg{width:18px;height:18px}
 .theme-btn{width:34px;padding:0;justify-content:center}
 .theme-btn .sun,.theme-btn .moon,.theme-btn .sys{display:none}
@@ -113,13 +113,13 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 
 aside.nav{position:sticky;top:64px;height:calc(100vh - 64px);overflow:auto;padding:24px 16px 40px 16px;box-shadow:1px 0 0 var(--border);scrollbar-width:thin}
 aside.nav .g{margin-bottom:2px}
 aside.nav .gh{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:40px;padding:8px 8px 8px 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:15px/1.45 var(--sans);text-align:left;cursor:pointer}
-aside.nav .gh:hover{background:var(--hover)}
+aside.nav .gh:hover,aside.nav .gh:focus-visible{background:var(--hover)}
 aside.nav .gh svg{width:16px;height:16px;flex:none;color:var(--muted);transition:transform var(--d-base) var(--e-out)}
 aside.nav .g.open .gh svg{transform:rotate(90deg)}
 aside.nav .gl{display:none;margin:2px 0 6px 10px;padding-left:0;box-shadow:inset 1px 0 0 var(--border)}
 aside.nav .g.open .gl{display:block}
 aside.nav .gl a{position:relative;display:block;padding:9px 10px 9px 12px;margin:1px 0 1px 0;border-radius:10px;font-size:14.5px;line-height:1.4;color:var(--muted)}
-aside.nav .gl a:hover{color:var(--text);background:var(--hover)}
+aside.nav .gl a:hover,aside.nav .gl a:focus-visible{color:var(--text);background:var(--hover)}
 aside.nav .gl a.on{color:var(--text);background:var(--pressed)}
 aside.nav .gl a.on::before{content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:1.5px;background:var(--text)}
 aside.right{position:sticky;top:64px;align-self:start;max-height:calc(100vh - 64px);overflow:auto;padding:56px 24px 40px 28px;scrollbar-width:thin}
@@ -138,7 +138,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .content .lead{font-size:19px;line-height:1.55;color:var(--muted);margin:18px 0 0}
 .metabar{display:flex;align-items:center;gap:8px;margin:20px 0 0;padding-bottom:24px;box-shadow:0 1px 0 var(--border);flex-wrap:wrap}
 .chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:7px;border:0;background:var(--hover);box-shadow:inset 0 0 0 1px var(--border);color:var(--text);font:500 13px var(--sans);cursor:pointer}
-.chip:hover{background:var(--pressed)}
+.chip:hover,.chip:focus-visible{background:var(--pressed)}
 .chip svg{width:14px;height:14px}
 .chip.o{background:transparent;color:var(--muted)}
 .metabar .upd{margin-left:auto;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -163,7 +163,7 @@ main.docs{padding:56px 32px 120px;min-width:0}
 .demo .spec .sim{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0 8px}
 .demo .spec .sim b{font-weight:500;color:var(--muted);margin-right:2px}
 .demo .spec .sim button{height:28px;padding:0 10px;border:0;border-radius:8px;background:var(--hover);color:var(--text);font:12.5px var(--sans);cursor:pointer;transition:background var(--d-snap) var(--e-out),color var(--d-snap) var(--e-out)}
-.demo .spec .sim button:hover{background:var(--pressed)}
+.demo .spec .sim button:hover,.demo .spec .sim button:focus-visible{background:var(--pressed)}
 .demo .spec .sim button.on{background:var(--text);color:var(--bg)}
 .tag{display:inline-block;font:500 11.5px/1 var(--sans);padding:4px 8px;border-radius:999px;background:var(--ink-bg);color:var(--ink)}
 mark.q{background:color-mix(in srgb,#d97757 26%,transparent);color:inherit;border-radius:3px;padding:0 1px}
@@ -279,7 +279,7 @@ aside.right .ind::after{content:"";position:absolute;left:-1.75px;bottom:-2.5px;
 .ltoast>svg{width:17px;height:17px;color:var(--muted)}
 .ltoast .go{height:32px;padding:0 13px;border:0;border-radius:999px;background:var(--primary);color:var(--primary-fg);font:500 13.5px var(--sans);cursor:pointer}
 .ltoast .x{width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
-.ltoast .x:hover{background:var(--hover)}
+.ltoast .x:hover,.ltoast .x:focus-visible{background:var(--hover)}
 .ltoast .x svg{width:14px;height:14px}
 .ltoast.out{animation:toastout var(--d-base) var(--e-out) forwards}
 @keyframes toastin{from{opacity:0;transform:translateY(10px) scale(.98)}}

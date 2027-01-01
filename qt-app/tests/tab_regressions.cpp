@@ -1932,7 +1932,7 @@ class TabRegressions : public QObject {
     key(w, Qt::Key_S, Qt::ControlModifier);
     QVERIFY(!w.tabDirty(0));
     QVERIFY(read(path).contains(QStringLiteral("EDITED ")));
-    QTRY_COMPARE(currentStatus(), ui::tr("已保存（超过上限，已跳过历史）"));
+    QTRY_COMPARE(currentStatus(), ui::tr("已保存（超过 16 MiB，未记入历史）"));
     QVERIFY(revisions::list(path).isEmpty());
 
     // Subsequent normal-sized save recovers cleanly without being blocked as a save failure.
@@ -1944,6 +1944,90 @@ class TabRegressions : public QObject {
     QVERIFY(read(path).contains(QStringLiteral("AGAIN ")));
     QTRY_COMPARE(currentStatus(), ui::tr("已保存"));
     QCOMPARE(revisions::list(path).size(), 1);
+  }
+
+  // History keeps the version a save overwrites. For a large document an
+  // auto-save shortly after Ctrl+S used to be throttled, so the manually saved
+  // version vanished from disk and from history. Closing the tab (auto-save on
+  // leave) must keep it as well.
+  void revisionsLargeAutoSaveKeepsManuallySavedVersion() {
+    test_helpers::ScopedIsolatedSettings isolated;
+    QVERIFY(isolated.isValid());
+    QTemporaryDir revRoot;
+    QVERIFY(revRoot.isValid());
+    revisions::setRootOverrideForTesting(revRoot.path());
+    revisions::Limits limits;
+    limits.largeSnapshotBytes = 16;  // Every snapshot here counts as large.
+    revisions::setLimitsForTesting(limits);
+    const auto cleanup = qScopeGuard([] {
+      revisions::flushBackgroundTasks();
+      revisions::setLimitsForTesting(std::nullopt);
+      revisions::setRootOverrideForTesting(QString());
+    });
+
+    const QString dir = folder();
+    const QString path = write(dir + QStringLiteral("/large-cadence.md"),
+                               "# Large cadence\n\nbody text long enough\n");
+
+    MainWindow w;
+    w.restoreWorkspace();
+    auto prefs = w.preferences();
+    prefs.autoSave = app_settings::AutoSave::AfterPause;
+    prefs.autoSaveDelaySeconds = 1;
+    w.setPreferences(prefs);
+    start(w);
+    w.openPath(path, true);
+    waitIdle(w);
+
+    const auto historyHas = [&](const QString& marker) {
+      revisions::flushPendingWrites();
+      for (const auto& entry : revisions::list(path)) {
+        const auto body = revisions::read(path, entry.id);
+        if (body && body->contains(marker)) return true;
+      }
+      return false;
+    };
+
+    auto* src = w.currentSourceView();
+    QVERIFY(src);
+    src->setFocus();
+    src->moveCursor(QTextCursor::End);
+
+    // Ctrl+S writes MANUAL-ONE (the opened version goes to history).
+    QTest::keyClicks(src, QStringLiteral("MANUAL-ONE "));
+    QTRY_VERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QVERIFY(read(path).contains(QStringLiteral("MANUAL-ONE ")));
+
+    // An auto-save seconds later overwrites it: MANUAL-ONE must reach history.
+    QTest::keyClicks(src, QStringLiteral("AUTO-ONE "));
+    QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-ONE ")), 8000);
+    QTRY_VERIFY(!w.tabDirty(0));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
+
+    // A second auto-save within the window may coalesce AUTO-ONE: that version
+    // only ever existed as an auto-save.
+    QTest::keyClicks(src, QStringLiteral("AUTO-TWO "));
+    QTRY_VERIFY_WITH_TIMEOUT(read(path).contains(QStringLiteral("AUTO-TWO ")), 8000);
+    QTRY_VERIFY(!w.tabDirty(0));
+    QVERIFY(!historyHas(QStringLiteral("AUTO-ONE ")));
+
+    // Ctrl+S again, then close the tab with auto-save on leave: the version
+    // written by Ctrl+S is kept even though the close saves automatically.
+    prefs.autoSave = app_settings::AutoSave::OnLeave;
+    w.setPreferences(prefs);
+    QTest::keyClicks(src, QStringLiteral("MANUAL-TWO "));
+    QTRY_VERIFY(w.tabDirty(0));
+    key(w, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(!w.tabDirty(0));
+    QTest::keyClicks(src, QStringLiteral("LEAVE-ONE "));
+    QTRY_VERIFY(w.tabDirty(0));
+    w.closeTab(0);
+    waitIdle(w);
+    QVERIFY(read(path).contains(QStringLiteral("LEAVE-ONE ")));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-TWO ")));
+    QVERIFY(historyHas(QStringLiteral("MANUAL-ONE ")));
   }
 
   void revisionsLegacyDirectoryMigrationCleanupAndSymlinkSafety() {
