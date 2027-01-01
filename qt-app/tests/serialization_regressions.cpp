@@ -72,6 +72,37 @@ class SerializationRegressions : public QObject {
     DocumentView reopened; load(reopened, saved);
     QVERIFY(reopened.document()->toPlainText().contains("| A | B |\n:--- | ---:"));
   }
+  // Editing a block keeps how its source wrote hard breaks and no-break
+  // spaces: a `\` hard break does not become trailing spaces (which trimming
+  // tools remove), and `&nbsp;` does not become a literal character.
+  void editedBlockKeepsBreakAndNoBreakSpaceSpelling_data() {
+    QTest::addColumn<QString>("original");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("backslash") << QString("back\\\nnext line\n\nTail\n") << QString("back\\\nnext lineX\n\nTail\n");
+    QTest::newRow("spaces") << QString("back  \nnext line\n\nTail\n") << QString("back  \nnext lineX\n\nTail\n");
+    QTest::newRow("bold") << QString("**bold**\\\nnext line\n\nTail\n") << QString("**bold**\\\nnext lineX\n\nTail\n");
+    QTest::newRow("entity") << QString("A&nbsp;B next line\n\nTail\n") << QString("A&nbsp;B next lineX\n\nTail\n");
+    QTest::newRow("literal") << QString::fromUtf8("A\u00A0B next line\n\nTail\n")
+                             << QString::fromUtf8("A\u00A0B next lineX\n\nTail\n");
+  }
+  void editedBlockKeepsBreakAndNoBreakSpaceSpelling() {
+    QFETCH(QString, original);
+    QFETCH(QString, expected);
+    DocumentView view; load(view, original); QVERIFY(view.revealText("next line"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "X");
+    QCOMPARE(save(original, view), expected);
+  }
+  void newHardBreakFollowsTheBlocksBackslashes() {
+    const QString original = QStringLiteral("a\\\nb\n\nTail\n");
+    DocumentView view; load(view, original); QVERIFY(view.revealText("b"));
+    QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Return, Qt::ControlModifier);
+    insert(view, "c");
+    QCOMPARE(save(original, view), QStringLiteral("a\\\nb\\\nc\n\nTail\n"));
+    // A break at the end of the block stays two spaces: a `\` there is text.
+    QTest::keyClick(&view, Qt::Key_Return, Qt::ControlModifier);
+    const QString ended = save(original, view);
+    QVERIFY2(!ended.contains("c\\"), qPrintable(ended));
+  }
   void indentedOrderedItemStartsItsOwnListAtOne() {
     const QString original = QStringLiteral("1. a\n2. b\n3. c\n4. d\n");
     DocumentView view; load(view, original); QVERIFY(view.revealText("c"));

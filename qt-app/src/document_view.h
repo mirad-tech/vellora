@@ -617,6 +617,9 @@ class DocumentView : public QAbstractScrollArea {
   QHash<int, QVector<QTextBlock>> nodeBlocks_;
   QHash<int, QVector<QTextBlock>> segmentBlocks_;
   QHash<int, QJsonObject> segmentModels_;
+  // Set by serializeSegment from the segment's source (see respelledText).
+  mutable bool backslashBreaks_ = false;
+  mutable bool nbspEntities_ = false;
   struct BlockSnapshot { int start; int end; int segment; int node; int role; };
   QVector<BlockSnapshot> blockSnapshot_;
   QHash<int,QRectF> blockRectCache_;
