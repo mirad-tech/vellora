@@ -534,11 +534,6 @@ void saveReadingPositions(QSettings& settings, QVector<ReadingPosition> position
   settings.sync();
 }
 
-void clearReadingPositions(QSettings& settings) {
-  settings.remove(kReadingPositionsGroup);
-  settings.sync();
-}
-
 QDateTime loadLastUpdateCheck(const QSettings& settings, const QString& currentVersion) {
   if (currentVersion.isEmpty()) return {};
   if (settings.value(kLastUpdateCheckVersionKey).toString() != currentVersion) return {};

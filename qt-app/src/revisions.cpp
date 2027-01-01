@@ -2622,11 +2622,6 @@ QString storageRoot() {
   return effectiveRootLocked(state());
 }
 
-Limits currentLimits() {
-  QMutexLocker lock(&state().mutex);
-  return effectiveLimitsLocked(state());
-}
-
 static QFuture<RecordStatus> enqueueWrite(const QString& path, const QString& markdown, SaveKind kind) {
   const auto ready = [](RecordStatus status) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)

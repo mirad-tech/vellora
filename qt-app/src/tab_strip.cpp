@@ -284,10 +284,6 @@ QRect TabStrip::tabRect(int index) const {
   return rects_.at(index).translated(-offset_, 0);
 }
 
-QRect TabStrip::closeRect(int index) const {
-  return closeRectForTab(tabRect(index));
-}
-
 TabStrip::HitTab TabStrip::hitTabAt(const QPoint& position) const {
   const QRect visible(0, 0, qMax(0, width() - kListWidth), height());
   if (!visible.contains(position)) return {};

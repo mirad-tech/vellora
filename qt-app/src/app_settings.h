@@ -201,7 +201,6 @@ struct ReadingPosition {
 
 QVector<ReadingPosition> loadReadingPositions(QSettings& settings);
 void saveReadingPositions(QSettings& settings, QVector<ReadingPosition> positions);
-void clearReadingPositions(QSettings& settings);
 
 // The last completed update check that confirmed `currentVersion` is up to
 // date. Stored as UTC ISO-8601 under updates/lastCheckedAt along with

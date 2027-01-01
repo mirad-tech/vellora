@@ -213,7 +213,6 @@ class DocumentView : public QAbstractScrollArea {
   // Extra top pixels of this viewport currently occluded by floating chrome
   // (for example, the auto-hiding toolbar sliding back over the document).
   void setHeadingTopInset(int pixels);
-  int headingTopInset() const { return headingTopInset_; }
 
   QTextDocument* document() const { return document_; }
 

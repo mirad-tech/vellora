@@ -3,7 +3,6 @@
 #pragma once
 
 #include <QColor>
-#include <QEasingCurve>
 #include <QList>
 #include <QMargins>
 #include <QPaintDevice>
@@ -243,7 +242,6 @@ constexpr int controlHeight() { return 32; }  // --cds-h-control
 constexpr int compactControlHeight() { return 24; }
 constexpr int rowHeight() { return 32; }
 constexpr int iconSize() { return 16; }
-constexpr int iconGrid() { return 20; }
 
 // A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
 // one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
@@ -397,19 +395,6 @@ inline void paintCardShadow(QPainter& painter, const QRectF& card, qreal radius)
 // How far a surface sits above the page. A card gets the card shadow; every
 // other surface (menus, select lists, the settings page) gets none.
 enum class Elevation { None, Card };
-
-// ---------------------------------------------------------------- Motion
-// --cds-dur-*: snap 120 / base 200 / slow 450 ms.
-constexpr int kDurSnap = 120;
-constexpr int kDurBase = 200;
-constexpr int kDurSlow = 450;
-inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
-  QEasingCurve curve(QEasingCurve::BezierSpline);
-  curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1));
-  return curve;
-}
-inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cds-ease-out
-inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
 
 // Every pop-up menu in the app (document, source, file tree, export, and
 // Qt's own text field menus) on a see-through window. Only the geometry comes
@@ -722,9 +707,7 @@ inline QFont uiFont(int pixelSize = 14, int weight = QFont::Normal) {
 //   Body      : 14px / Normal or Medium / 20px LH
 //   Control   : 13px / Normal or Medium / 20px LH
 //   Caption   : 12px / Normal or Medium / 16px LH
-inline QFont fontPageTitle() { return uiFont(20, QFont::DemiBold); }
 inline QFont fontTitle() { return uiFont(16, QFont::DemiBold); }
-inline QFont fontBody(int weight = QFont::Normal) { return uiFont(14, weight); }
 inline QFont fontControl(int weight = QFont::Normal) { return uiFont(13, weight); }
 inline QFont fontCaption(int weight = QFont::Normal) { return uiFont(12, weight); }
 

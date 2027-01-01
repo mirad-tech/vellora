@@ -112,7 +112,6 @@ class FileTreePanel : public QFrame {
   // sidebar scrolls them all together), and entries dragged from the other
   // folders may be dropped here.
   void setSectionMode(bool section);
-  bool isSectionMode() const { return section_; }
   void setCollapsed(bool collapsed);
   bool isCollapsed() const { return collapsed_; }
   // Marks a folder shown only because a document outside every sidebar folder

@@ -91,9 +91,6 @@ bool record(const QString& path, const QString& markdown, SaveKind kind = SaveKi
 void recordAsync(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual,
                  QObject* context = nullptr, std::function<void(RecordStatus)> onFinished = {});
 
-// Returns the currently effective limits (including test overrides).
-Limits currentLimits();
-
 // Lists snapshot metadata for `path`, newest first, without reading bodies.
 QVector<Entry> list(const QString& path);
 
