@@ -54,6 +54,7 @@ Grab the file for your system from the [latest release](https://github.com/mirad
 | System | Download |
 | --- | --- |
 | Windows 10 / 11 x64 | `Vellora-Setup-<version>.exe` installer, or `portable-x64.zip` |
+| Windows 11 ARM64 (Snapdragon and other Arm PCs) | `Vellora-Setup-<version>-arm64.exe` installer, or `portable-arm64.zip` (from the next release) |
 | Linux x86_64 / ARM64 | `x86_64.AppImage` / `aarch64.AppImage` |
 | Linux x86_64 (Flatpak) | `x86_64.flatpak` · Requires the KDE runtime from Flathub during installation |
 | macOS (Apple silicon / Intel) | `macos.dmg` (preview) |

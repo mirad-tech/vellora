@@ -6,6 +6,8 @@
 
 需要已有 Rust MSVC 工具链、Visual Studio C++ x64 Build Tools、Windows SDK、Qt 6.12.1 MSVC2022 x64（qtbase、qtsvg、qtimageformats）和官方 NSIS。Qt 安装须保留这三个模块的 `sbom/*.spdx.json`。
 
+Windows ARM64 包用同一脚本，在 ARM64 电脑上换用 Qt 6.12.1 MSVC2022 ARM64 kit（`msvc2022_arm64`，aqtinstall 的 host 为 `windows_arm64`、arch 为 `win64_msvc2022_arm64`）和 VS 的 ARM64 C++ 工具即可：脚本按 Qt kit 的 `QMAKE_XSPEC` 判断架构，Rust 目标相应为 `aarch64-pc-windows-msvc`，部署 ARM64 版 MSVC CRT，并检查程序和运行库的 PE 机器类型。NSIS 本身是 x86 程序，在 ARM64 上模拟运行，不影响安装结果。
+
 在仓库根目录的 PowerShell 中运行，按实际安装位置调整路径：
 
 ```powershell
@@ -24,8 +26,8 @@
 | 产物 | 内容 |
 |---|---|
 | `Vellora-0.6.7-portable/` | `vellora.exe`、Qt/MSVC 运行库、插件、许可证和用户说明 `README.txt`；安装包由它生成，不含 `portable.txt` |
-| `Vellora-Setup-0.6.7.exe` | 当前用户范围的 NSIS 安装包 |
-| `Vellora-0.6.7-portable-x64.zip` | 便携版：上面的目录另加 `portable.txt`，压缩后顶层为 `Vellora-0.6.7-portable/` |
+| `Vellora-Setup-0.6.7.exe` | 当前用户范围的 NSIS 安装包（x64）；ARM64 kit 生成 `Vellora-Setup-0.6.7-arm64.exe` |
+| `Vellora-0.6.7-portable-x64.zip` | 便携版：上面的目录另加 `portable.txt`，压缩后顶层为 `Vellora-0.6.7-portable/`；ARM64 为 `Vellora-0.6.7-portable-arm64.zip` |
 | `manifest.json` | 实际版本、文件路径、大小、SHA256（含安装包和便携版 zip），以及生产构建标记 |
 | `uninstall-files.nsh` | 从本次便携目录生成的卸载文件清单 |
 
@@ -46,6 +48,7 @@
 - 带有相同安装器标记的目录允许同版本修复安装。当前 0.6.7 还允许从 0.1.0/0.1.1/0.1.2/0.1.3/0.1.4/0.1.5/0.1.6/0.1.7/0.1.8/0.2.0/0.2.1/0.2.2/0.2.3/0.2.4/0.2.5/0.2.6/0.2.7/0.2.8/0.2.9/0.2.10/0.2.11/0.2.12/0.2.13/0.3.0/0.3.1/0.4.0/0.4.1/0.4.2/0.5.0/0.5.1/0.5.2/0.6.0/0.6.1/0.6.2 原目录升级，但要求安装标记匹配，且注册的安装路径等于目标目录；其他版本不在此升级范围内。
 - 安装和卸载前检查程序文件是否可独占打开；无法替换时要求先保存文档并关闭程序。
 - 应用内更新以 `/S /UPDATE /LANG=zh|en` 静默运行新安装包：装到已登记的安装目录，最多等待 15 秒让正在退出的 Vellora 释放程序文件，成功或失败后都重新打开 Vellora；不带 `/UPDATE` 时行为与以前相同。
+- x64 与 ARM64 安装包共用同一安装标记和目录，`vellora-install.ini` 另记 `Arch`（旧版本没有此项，视为 x64）。ARM64 安装包在非 ARM64 的 Windows 上直接拒绝；x64 安装包在 ARM64 电脑上先询问是否仍装 x64 版（静默运行时继续）。已装的是另一种架构时，交互安装拒绝覆盖，需先卸载；仅应用内更新（`/UPDATE`）允许替换，因为较早版本的应用只认识 x64 安装包。应用内更新按程序自身的构建架构下载 `Vellora-Setup-<版本>.exe` 或 `Vellora-Setup-<版本>-arm64.exe`。
 - 卸载按本次包内清单删除文件，保留额外用户文件；仅当登记的安装路径仍属于本安装时清理快捷方式、卸载登记及所属文件关联，不清理应用用户设置。
 
 ## 可选 Markdown 关联

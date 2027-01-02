@@ -24,7 +24,8 @@ try{
  $modules=@($p.Modules | Where-Object {$_.ModuleName -like 'Qt6*.dll' -or $_.ModuleName -eq 'qwindows.dll' -or $_.ModuleName -like 'msvcp140*.dll' -or $_.ModuleName -like 'vcruntime140*.dll' -or $_.ModuleName -eq 'concrt140.dll'} | ForEach-Object { @{name=$_.ModuleName;path=$_.FileName} })
  if(!($modules | Where-Object name -EQ 'qwindows.dll')){throw 'The qwindows runtime plugin was not loaded.'}
  foreach($module in $modules){if(!$module.path.StartsWith($PortableDir+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw "Nonportable runtime dependency: $($module.path)"}}
- $observed=[VelloraTestWindow]::Observe($p.Id)
+ # A cold start (first run, font cache, slower CI machines) can take a few seconds to show the window.
+ $observed=[VelloraTestWindow]::Observe($p.Id);for($i=0;$i -lt 40 -and !$observed[0].Contains('Vellora');$i++){Start-Sleep -Milliseconds 500;$p.Refresh();if($p.HasExited){throw "Portable app exited early: $($p.ExitCode)"};$observed=[VelloraTestWindow]::Observe($p.Id)}
  if(!$observed[0].Contains('Vellora')){throw 'Owned production process did not create its window.'}
  Start-Sleep -Seconds 3;$p.Refresh();if($p.HasExited){throw 'Production app exited through a test hook or crashed.'}
  if(Test-Path -LiteralPath (Join-Path $OutputDir 'state.json')){throw 'Production app unexpectedly wrote test state.'}

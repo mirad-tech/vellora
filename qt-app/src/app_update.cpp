@@ -46,10 +46,23 @@ QString appImageArch() {
   return {};
 }
 
+QString windowsInstallerArch() {
+  return QSysInfo::buildCpuArchitecture() == QStringLiteral("arm64") ? QStringLiteral("arm64")
+                                                                    : QStringLiteral("x86_64");
+}
+
+QString updateArch(Kind kind) {
+  if (kind == Kind::WindowsInstaller) return windowsInstallerArch();
+  if (kind == Kind::AppImage) return appImageArch();
+  return {};
+}
+
 std::optional<update_check::Asset> pickAsset(const QVector<update_check::Asset>& assets,
                                              const QString& version, Kind kind, const QString& arch) {
   QString wanted;
-  if (kind == Kind::WindowsInstaller) wanted = QStringLiteral("Vellora-Setup-%1.exe").arg(version);
+  if (kind == Kind::WindowsInstaller)
+    wanted = arch == QStringLiteral("arm64") ? QStringLiteral("Vellora-Setup-%1-arm64.exe").arg(version)
+                                             : QStringLiteral("Vellora-Setup-%1.exe").arg(version);
   else if (kind == Kind::AppImage && !arch.isEmpty())
     wanted = QStringLiteral("Vellora-%1-%2.AppImage").arg(version, arch);
   if (wanted.isEmpty()) return std::nullopt;

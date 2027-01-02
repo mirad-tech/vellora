@@ -368,8 +368,9 @@ jobs:
           $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
           $old = Join-Path $env:RUNNER_TEMP 'previous'
           gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern 'Vellora-Setup-*.exe' --dir $old
-          $oldSetup = (Get-ChildItem $old -Filter 'Vellora-Setup-*.exe' | Select-Object -First 1).FullName
-          $newSetup = (Get-ChildItem dist -Filter 'Vellora-Setup-*.exe' | Select-Object -First 1).FullName
+          # The x64 Setup only: a release may also carry Vellora-Setup-<version>-arm64.exe.
+          $oldSetup = (Get-ChildItem $old -File | Where-Object Name -Match '^Vellora-Setup-\d+\.\d+\.\d+\.exe$' | Select-Object -First 1).FullName
+          $newSetup = (Get-ChildItem dist -File | Where-Object Name -Match '^Vellora-Setup-\d+\.\d+\.\d+\.exe$' | Select-Object -First 1).FullName
           $code = Run-Setup $oldSetup '/S'
           if ($code -ne 0) { throw "Installing $previous failed with exit code $code" }
           $dir = (Get-ItemProperty 'HKCU:\Software\VelloraInstaller').InstallDir
@@ -396,6 +397,195 @@ jobs:
           if (!$reopened) { throw 'Vellora was not opened again after the update' }
           Write-Host "Updated $previous -> $version in place and Vellora reopened."
           $reopened | Stop-Process -Force
+
+  # Windows on Arm, native: not a required check. Builds with the ARM64 Qt kit,
+  # runs the Rust tests and the PR Qt suites, packages Setup and the portable
+  # zip, then smoke-tests both on the ARM64 runner.
+  windows-arm64:
+    timeout-minutes: 75
+    name: Windows ARM64 (build, tests, installer)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: qt-arm64
+
+      - name: Cache Qt 6.12.1 MSVC 2022 ARM64
+        timeout-minutes: 3
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt/6.12.1/msvc2022_arm64
+          key: qt-win-6.12.1-msvc2022_arm64-qtimageformats-v1
+
+      # aqtinstall's archive dependencies have x64 wheels only; x64 Python runs emulated.
+      - name: Install Python for aqtinstall
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+
+      - name: Install Qt 6.12.1 MSVC 2022 ARM64
+        timeout-minutes: 8
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          # Same aqtinstall revision as the x64 jobs (3.3.0 can't read Qt 6.12's repository).
+          python -m pip install --disable-pip-version-check 'aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
+          if ($LASTEXITCODE -ne 0) { throw "pip failed: $LASTEXITCODE" }
+          python -m aqt install-qt windows_arm64 desktop 6.12.1 win64_msvc2022_arm64 -m qtimageformats -O (Join-Path $env:RUNNER_TEMP 'Qt')
+          if ($LASTEXITCODE -ne 0) { throw "aqt failed: $LASTEXITCODE" }
+
+      - name: Export Qt environment
+        shell: pwsh
+        run: |
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt\6.12.1\msvc2022_arm64'
+          foreach ($file in 'qmake.exe','windeployqt.exe','Qt6Core.dll') {
+            if (!(Test-Path -LiteralPath (Join-Path $qtRoot "bin\$file"))) { throw "Missing Qt: $file" }
+          }
+          & (Join-Path $qtRoot 'bin\qmake.exe') -query QMAKE_XSPEC
+          "QT_ROOT_DIR=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QT_PLUGIN_PATH=$qtRoot\plugins" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Compute Windows build cache key
+        id: microtex-key
+        shell: pwsh
+        run: |
+          $img = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
+          "image=$img" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache MicroTeX static library
+        uses: actions/cache@v4
+        with:
+          path: target/qt-release/microtex/microtex.lib
+          key: microtex-win-arm64-qt6.12.1-${{ steps.microtex-key.outputs.image }}-${{ hashFiles('third_party/microtex/**') }}
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis)) { choco install nsis -y --no-progress }
+          if (!(Test-Path -LiteralPath $nsis)) { throw 'makensis.exe not found' }
+          "MAKENSIS=$nsis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build, run Rust and Qt tests, package Setup and portable zip
+        shell: pwsh
+        env:
+          VELLORA_REUSE_MICROTEX: '1'
+          # The same suites a pull request runs on x64; a manual run builds and runs all.
+          VELLORA_QT_SUITES: ${{ github.event_name == 'pull_request' && 'regressions file_tree_regressions settings_regressions document_stats_regressions conflict_regressions ime_raw_regressions tab_regressions' || '' }}
+        run: ./installer/package-qt.ps1 -QtRoot $env:QT_ROOT_DIR -MakeNsis $env:MAKENSIS -OutputDir "$env:GITHUB_WORKSPACE\dist" -RunTests $true
+
+      - name: Portable smoke test (native ARM64)
+        shell: pwsh
+        run: |
+          $portable = (Get-ChildItem dist -Directory -Filter 'Vellora-*-portable' | Select-Object -First 1).FullName
+          ./qt-app/tests/smoke-portable.ps1 -PortableDir $portable -OutputDir "$env:RUNNER_TEMP\smoke"
+
+      - name: Upload portable smoke output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-windows-arm64-smoke
+          path: ${{ runner.temp }}/smoke
+          retention-days: 3
+
+      - name: Upload Setup and portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: vellora-windows-arm64-installer
+          retention-days: 3
+          path: |
+            dist/Vellora-Setup-*-arm64.exe
+            dist/Vellora-*-portable-arm64.zip
+            dist/manifest.json
+          if-no-files-found: error
+
+      # Silent install, repair and uninstall of the ARM64 Setup, and its refusal
+      # to replace the x64 copy the last release installs.
+      - name: Installer smoke test (ARM64 Setup)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Run-Setup([string]$exe, [string]$arguments) {
+            $p = [System.Diagnostics.Process]::Start($exe, $arguments)
+            if (!$p.WaitForExit(180000)) { throw "$exe did not finish in 3 minutes" }
+            return $p.ExitCode
+          }
+          function Machine([string]$file) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            return '0x{0:X4}' -f [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+          }
+          function Ini([string]$dir, [string]$key) {
+            $m = Select-String -Path (Join-Path $dir 'vellora-install.ini') -Pattern "^$key=(.*)$"
+            if ($m) { return $m.Matches[0].Groups[1].Value } else { return '' }
+          }
+          function Uninstall([string]$dir) {
+            $code = Run-Setup (Join-Path $dir 'uninstall.exe') "/S _?=$dir"
+            if ($code -ne 0) { throw "Uninstall failed with exit code $code" }
+            # _?= keeps uninstall.exe itself in place (briefly locked after exit); nothing else may remain.
+            $self = Join-Path $dir 'uninstall.exe'
+            for ($i = 0; (Test-Path -LiteralPath $self) -and $i -lt 40; $i++) {
+              try { Remove-Item -LiteralPath $self -Force } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (Test-Path -LiteralPath $self) { throw 'uninstall.exe stayed locked for 20 seconds' }
+            $left = @(Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue)
+            if ($left.Count) { throw "Uninstall left files: $($left.FullName -join ', ')" }
+            Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+            if (Test-Path 'HKCU:\Software\VelloraInstaller') { throw 'Uninstall left its registry key' }
+          }
+          $setup = (Get-ChildItem dist -Filter 'Vellora-Setup-*-arm64.exe' | Select-Object -First 1).FullName
+          $version = $setup -replace '.*Vellora-Setup-(\d+\.\d+\.\d+)-arm64\.exe$', '$1'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Vellora'
+
+          # 1. An x64 copy from the last release stays: ARM64 Setup refuses to replace it.
+          $previous = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          $old = Join-Path $env:RUNNER_TEMP 'previous'
+          gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern 'Vellora-Setup-*.exe' --dir $old
+          $oldSetup = (Get-ChildItem $old -File | Where-Object Name -Match '^Vellora-Setup-\d+\.\d+\.\d+\.exe$' | Select-Object -First 1).FullName
+          $code = Run-Setup $oldSetup '/S'
+          if ($code -ne 0) { throw "Installing $previous (x64) failed with exit code $code" }
+          $code = Run-Setup $setup '/S'
+          if ($code -ne 2) { throw "ARM64 Setup over the x64 copy exited $code, expected the refusal (2)" }
+          if ((Machine (Join-Path $dir 'vellora.exe')) -ne '0x8664') { throw 'ARM64 Setup changed the x64 copy' }
+          Write-Host "ARM64 Setup left the $previous x64 copy in place."
+          Uninstall $dir
+
+          # 2. Fresh install: native ARM64 program, marked arm64, starts and stays up.
+          $code = Run-Setup $setup '/S'
+          if ($code -ne 0) { throw "ARM64 Setup failed with exit code $code" }
+          if ((Ini $dir 'Version') -ne $version) { throw "Installed version is $(Ini $dir 'Version'), expected $version" }
+          if ((Ini $dir 'Arch') -ne 'arm64') { throw "Installed Arch is '$(Ini $dir 'Arch')', expected arm64" }
+          foreach ($file in 'vellora.exe','Qt6Core.dll','platforms\qwindows.dll','vcruntime140.dll') {
+            $m = Machine (Join-Path $dir $file)
+            if ($m -ne '0xAA64') { throw "$file is $m, not ARM64 (0xAA64)" }
+          }
+          $app = Start-Process -FilePath (Join-Path $dir 'vellora.exe') -PassThru
+          Start-Sleep -Seconds 6
+          if ($app.HasExited) { throw "Installed ARM64 Vellora exited on its own ($($app.ExitCode))" }
+          Stop-Process -Id $app.Id
+          $app.WaitForExit(10000) | Out-Null
+
+          # 3. Same-version repair, then uninstall.
+          $code = Run-Setup $setup '/S'
+          if ($code -ne 0) { throw "ARM64 repair install failed with exit code $code" }
+          Uninstall $dir
+          Write-Host "ARM64 Setup $version installed, ran, repaired and uninstalled cleanly."
 
   build-linux:
     timeout-minutes: 20

@@ -112,6 +112,45 @@ class ReleasePolicy(unittest.TestCase):
         self.assertTrue((R/'installer/assets/portable.txt').is_file())
         note=(R/'installer/assets/README-dist.txt').read_text(encoding='utf-8-sig')
         self.assertIn('{VERSION}',note);self.assertIn('portable.txt',note)
+class WindowsArchitectures(unittest.TestCase):
+    """x64 and ARM64 Windows packages: their own names, processor guards and update files."""
+    REL=(R/'.github/workflows/release.yml').read_text(encoding='utf-8')
+    def test_setup_names_and_default_arch(self):
+        self.assertIn('!ifndef APP_ARCH\n  !define APP_ARCH "x64"\n!endif',S)
+        self.assertIn('!if "${APP_ARCH}" == "arm64"\nOutFile "${OUT_DIR}\\Vellora-Setup-${APP_VERSION}-arm64.exe"\n!else\nOutFile "${OUT_DIR}\\Vellora-Setup-${APP_VERSION}.exe"\n!endif',S)
+        self.assertIn('"/DAPP_ARCH=$arch"',PKG)
+        self.assertIn('"Vellora-Setup-$Version-arm64.exe"',PKG)
+        self.assertIn('"Vellora-$Version-portable-$arch.zip"',PKG)
+        self.assertIn("-query QMAKE_XSPEC",PKG)
+        self.assertIn('0xAA64',PKG)
+    def test_processor_guards(self):
+        init=S.split('Function .onInit\n',1)[1].split('FunctionEnd',1)[0]
+        arm=init.split('!if "${APP_ARCH}" == "arm64"',1)[1].split('!else',1)[0]
+        self.assertIn('${IfNot} ${IsNativeARM64}',arm);self.assertIn('SetErrorLevel 2',arm);self.assertIn('Abort',arm)
+        x64=init.split('!else',1)[1].split('!endif',1)[0]
+        self.assertIn('/SD IDYES IDYES',x64)
+        self.assertIn('!include "x64.nsh"',S)
+        self.assertIn('WriteINIStr "$INSTDIR\\vellora-install.ini" "Vellora" "Arch" "${APP_ARCH}"',S)
+        guard=V.split('ReadINIStr $5 "$INSTDIR\\vellora-install.ini" "Vellora" "Arch"',1)[1]
+        self.assertIn('${If} $5 == ""\n      StrCpy $5 "x64"',guard)
+        self.assertIn('${If} $5 != "${APP_ARCH}"\n    ${AndIf} $UpdateMode != 1',guard)
+    def test_release_requires_and_builds_arm64(self):
+        self.assertIn('test -f "Vellora-Setup-$VERSION-arm64.exe"',self.REL)
+        self.assertIn('test -f "Vellora-$VERSION-portable-arm64.zip"',self.REL)
+        job=self.REL.split('\n  windows-arm64:\n',1)[1].split('\n  linux:\n',1)[0]
+        self.assertIn('runs-on: windows-11-arm',job)
+        self.assertIn('win64_msvc2022_arm64',job)
+        # The manual path only builds an artifact: no release writes, no token use.
+        self.assertNotIn('gh release',job);self.assertNotIn('contents: write',job)
+        draft=self.REL.split('\n  draft:\n',1)[1]
+        self.assertIn('needs: [version, windows, windows-arm64, ',draft)
+        self.assertIn("if: github.event_name == 'push'",draft)
+    def test_site_and_updater_pick_the_x64_setup_by_exact_name(self):
+        site=(R/'site/index.html').read_text(encoding='utf-8')
+        self.assertIn('data-asset="^Vellora-Setup-\\d+\\.\\d+\\.\\d+\\.exe$"',site)
+        upd=(R/'qt-app/src/app_update.cpp').read_text(encoding='utf-8')
+        self.assertIn('"Vellora-Setup-%1-arm64.exe"',upd)
+        self.assertIn('QSysInfo::buildCpuArchitecture()',upd)
 class InstallerLanguages(unittest.TestCase):
     """Chinese Windows display languages get the Chinese setup, all others English."""
     def test_english_default_and_chinese_by_display_language(self):
