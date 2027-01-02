@@ -45,7 +45,7 @@
 #include "wiki_index.h"
 
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "windows_path.h"
 
 #include <string>
 #endif
@@ -365,16 +365,8 @@ QString FileTreePanel::expandedPath(const QString& path) {
   QString prefix = normal;
   QString rest;
   while (prefix.contains(QLatin1Char('~'))) {
-    const std::wstring native = QDir::toNativeSeparators(prefix).toStdWString();
-    const DWORD size = GetLongPathNameW(native.c_str(), nullptr, 0);
-    if (size > 0) {
-      std::wstring buffer(size, L'\0');
-      const DWORD written = GetLongPathNameW(native.c_str(), buffer.data(), size);
-      if (written > 0 && written < size) {
-        buffer.resize(written);
-        return normalizedPath(QString::fromStdWString(buffer) + rest);
-      }
-    }
+    const QString expanded = windowsLongPath(prefix);
+    if (!expanded.isEmpty()) return normalizedPath(expanded + rest);
     const int slash = prefix.lastIndexOf(QLatin1Char('/'));
     if (slash <= 0) break;
     rest.prepend(prefix.mid(slash));

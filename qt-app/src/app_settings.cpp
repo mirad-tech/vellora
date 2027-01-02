@@ -7,10 +7,11 @@
 #include <QTemporaryFile>
 
 #include <algorithm>
-#include <string>
+#include <initializer_list>
+#include <utility>
 
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "windows_path.h"
 #endif
 
 namespace app_settings {
@@ -27,16 +28,8 @@ QString longPath(const QString& path) {
   // A short name always contains '~'. Skipping the rest also keeps a share
   // path from touching the network.
   if (!clean.contains(QLatin1Char('~'))) return clean;
-  const std::wstring native = QDir::toNativeSeparators(clean).toStdWString();
-  const DWORD size = GetLongPathNameW(native.c_str(), nullptr, 0);
-  if (size > 0) {
-    std::wstring buffer(size, L'\0');
-    const DWORD written = GetLongPathNameW(native.c_str(), buffer.data(), size);
-    if (written > 0 && written < size) {
-      buffer.resize(written);
-      return QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdWString(buffer)));
-    }
-  }
+  const QString expanded = windowsLongPath(clean);
+  if (!expanded.isEmpty()) return QDir::cleanPath(QDir::fromNativeSeparators(expanded));
 #endif
   return clean;
 }
@@ -117,38 +110,63 @@ QString storageLocation() {
 
 namespace {
 
-const QString kThemeKey = QStringLiteral("appearance/theme");
-const QString kAutoHideKey = QStringLiteral("toolbar/autoHide");
-const QString kLanguageKey = QStringLiteral("ui/language");
-const QString kUpdateKey = QStringLiteral("updates/checkAtStartup");
 const QString kLastUpdateCheckKey = QStringLiteral("updates/lastCheckedAt");
 const QString kLastUpdateCheckVersionKey = QStringLiteral("updates/lastCheckedVersion");
-const QString kTextSizeKey = QStringLiteral("appearance/textSize");
-const QString kReadingWidthKey = QStringLiteral("appearance/readingWidth");
-const QString kRestoreLastFileKey = QStringLiteral("session/restoreLastFile");
-const QString kRememberReadingPositionKey = QStringLiteral("reading/rememberPosition");
 const QString kReadingPositionsGroup = QStringLiteral("readingPositions");
 const QString kLastFileKey = QStringLiteral("session/lastFile");
-const QString kNetworkImagesKey = QStringLiteral("appearance/networkImages");
-const QString kAutoSaveKey = QStringLiteral("editing/autoSave");
 const QString kAutoSaveDelayKey = QStringLiteral("editing/autoSaveDelay");
-const QString kExternalChangeKey = QStringLiteral("editing/externalChange");
-const QString kKeepHistoryKey = QStringLiteral("editing/keepHistory");
-const QString kDefaultViewKey = QStringLiteral("editing/defaultView");
-const QString kMoveToTrashKey = QStringLiteral("editing/moveToTrash");
-const QString kConfirmMoveKey = QStringLiteral("editing/confirmMove");
-const QString kOpenTargetKey = QStringLiteral("editing/openTarget");
 const QString kLastViewKey = QStringLiteral("session/lastView");
 const QString kShortcutsGroup = QStringLiteral("shortcuts");
-const QString kExportPaperKey = QStringLiteral("export/paper");
-const QString kExportMarginKey = QStringLiteral("export/margin");
-const QString kExportEmbedImagesKey = QStringLiteral("export/embedImages");
-const QString kExportPrintLightKey = QStringLiteral("export/printLight");
-const QString kLineSpacingKey = QStringLiteral("appearance/lineSpacing");
-const QString kChineseIndentKey = QStringLiteral("appearance/chineseIndent");
 const QString kSourceTabWidthKey = QStringLiteral("editing/sourceTabWidth");
-const QString kSourceWrapKey = QStringLiteral("editing/sourceWrap");
 const QString kPngScaleKey = QStringLiteral("export/pngScale");
+
+struct Toggle {
+  QString key;
+  bool Preferences::*field;
+};
+const Toggle kToggles[] = {
+    {QStringLiteral("toolbar/autoHide"), &Preferences::autoHideToolbar},
+    {QStringLiteral("updates/checkAtStartup"), &Preferences::checkUpdatesAtStartup},
+    {QStringLiteral("session/restoreLastFile"), &Preferences::restoreLastFile},
+    {QStringLiteral("reading/rememberPosition"), &Preferences::rememberReadingPosition},
+    {QStringLiteral("appearance/networkImages"), &Preferences::showNetworkImages},
+    {QStringLiteral("editing/keepHistory"), &Preferences::keepHistory},
+    {QStringLiteral("editing/moveToTrash"), &Preferences::moveToTrash},
+    {QStringLiteral("editing/confirmMove"), &Preferences::confirmMove},
+    {QStringLiteral("export/embedImages"), &Preferences::exportEmbedImages},
+    {QStringLiteral("export/printLight"), &Preferences::exportPrintLight},
+    {QStringLiteral("appearance/chineseIndent"), &Preferences::chineseIndent},
+    {QStringLiteral("editing/sourceWrap"), &Preferences::sourceWrap},
+};
+
+// Persist stable names independently of enum order. Missing and unknown
+// names leave the field at its Preferences default.
+template <typename T>
+using Names = std::initializer_list<std::pair<T, const char*>>;
+
+template <typename Visit>
+void visitChoices(Visit visit) {
+  visit(QStringLiteral("appearance/theme"), &Preferences::theme,
+        Names<ThemeChoice>{{ThemeChoice::Light, "light"}, {ThemeChoice::Dark, "dark"}});
+  visit(QStringLiteral("ui/language"), &Preferences::language,
+        Names<LanguageChoice>{{LanguageChoice::Chinese, "zh"}, {LanguageChoice::English, "en"}});
+  visit(QStringLiteral("appearance/textSize"), &Preferences::textSize,
+        Names<TextSize>{{TextSize::Small, "small"}, {TextSize::Large, "large"}, {TextSize::Larger, "larger"}});
+  visit(QStringLiteral("appearance/readingWidth"), &Preferences::readingWidth,
+        Names<ReadingWidth>{{ReadingWidth::Narrow, "narrow"}, {ReadingWidth::Wide, "wide"}});
+  visit(QStringLiteral("editing/autoSave"), &Preferences::autoSave,
+        Names<AutoSave>{{AutoSave::Off, "off"}, {AutoSave::OnLeave, "leave"}, {AutoSave::AfterPause, "pause"}});
+  visit(QStringLiteral("editing/externalChange"), &Preferences::externalChange,
+        Names<ExternalChange>{{ExternalChange::Reload, "reload"}});
+  visit(QStringLiteral("editing/defaultView"), &Preferences::defaultView,
+        Names<DefaultView>{{DefaultView::Source, "source"}, {DefaultView::Remember, "last"}});
+  visit(QStringLiteral("editing/openTarget"), &Preferences::openTarget, Names<OpenTarget>{{OpenTarget::NewTab, "newTab"}});
+  visit(QStringLiteral("export/paper"), &Preferences::exportPaper, Names<ExportPaper>{{ExportPaper::Letter, "letter"}});
+  visit(QStringLiteral("export/margin"), &Preferences::exportMargin,
+        Names<ExportMargin>{{ExportMargin::Narrow, "narrow"}, {ExportMargin::Wide, "wide"}});
+  visit(QStringLiteral("appearance/lineSpacing"), &Preferences::lineSpacing,
+        Names<LineSpacing>{{LineSpacing::Compact, "compact"}, {LineSpacing::Relaxed, "relaxed"}});
+}
 
 }  // namespace
 
@@ -202,50 +220,16 @@ qreal pngScaleFactor(PngScale scale) {
 
 Preferences loadPreferences(const QSettings& settings) {
   Preferences preferences;
-  const QString theme = settings.value(kThemeKey).toString();
-  if (theme == QStringLiteral("light")) preferences.theme = ThemeChoice::Light;
-  else if (theme == QStringLiteral("dark")) preferences.theme = ThemeChoice::Dark;
-  const QString language = settings.value(kLanguageKey).toString();
-  if (language == QStringLiteral("zh")) preferences.language = LanguageChoice::Chinese;
-  else if (language == QStringLiteral("en")) preferences.language = LanguageChoice::English;
-  preferences.autoHideToolbar = settings.value(kAutoHideKey, false).toBool();
-  preferences.checkUpdatesAtStartup = settings.value(kUpdateKey, false).toBool();
-  const QString size = settings.value(kTextSizeKey).toString();
-  if (size == QStringLiteral("small")) preferences.textSize = TextSize::Small;
-  else if (size == QStringLiteral("large")) preferences.textSize = TextSize::Large;
-  else if (size == QStringLiteral("larger")) preferences.textSize = TextSize::Larger;
-  const QString width = settings.value(kReadingWidthKey).toString();
-  if (width == QStringLiteral("narrow")) preferences.readingWidth = ReadingWidth::Narrow;
-  else if (width == QStringLiteral("wide")) preferences.readingWidth = ReadingWidth::Wide;
-  preferences.restoreLastFile = settings.value(kRestoreLastFileKey, false).toBool();
-  preferences.rememberReadingPosition = settings.value(kRememberReadingPositionKey, true).toBool();
-  preferences.showNetworkImages = settings.value(kNetworkImagesKey, false).toBool();
-  const QString autoSave = settings.value(kAutoSaveKey).toString();
-  if (autoSave == QStringLiteral("off")) preferences.autoSave = AutoSave::Off;
-  else if (autoSave == QStringLiteral("leave")) preferences.autoSave = AutoSave::OnLeave;
-  const int delay = settings.value(kAutoSaveDelayKey, 3).toInt();
-  preferences.autoSaveDelaySeconds = (delay == 1 || delay == 10) ? delay : 3;
-  if (settings.value(kExternalChangeKey).toString() == QStringLiteral("reload"))
-    preferences.externalChange = ExternalChange::Reload;
-  preferences.keepHistory = settings.value(kKeepHistoryKey, true).toBool();
-  const QString view = settings.value(kDefaultViewKey).toString();
-  if (view == QStringLiteral("source")) preferences.defaultView = DefaultView::Source;
-  else if (view == QStringLiteral("last")) preferences.defaultView = DefaultView::Remember;
-  if (settings.value(kOpenTargetKey).toString() == QStringLiteral("newTab")) preferences.openTarget = OpenTarget::NewTab;
-  preferences.moveToTrash = settings.value(kMoveToTrashKey, true).toBool();
-  preferences.confirmMove = settings.value(kConfirmMoveKey, true).toBool();
-  if (settings.value(kExportPaperKey).toString() == QStringLiteral("letter")) preferences.exportPaper = ExportPaper::Letter;
-  const QString margin = settings.value(kExportMarginKey).toString();
-  if (margin == QStringLiteral("narrow")) preferences.exportMargin = ExportMargin::Narrow;
-  else if (margin == QStringLiteral("wide")) preferences.exportMargin = ExportMargin::Wide;
-  preferences.exportEmbedImages = settings.value(kExportEmbedImagesKey, true).toBool();
-  preferences.exportPrintLight = settings.value(kExportPrintLightKey, true).toBool();
-  const QString spacing = settings.value(kLineSpacingKey).toString();
-  if (spacing == QStringLiteral("compact")) preferences.lineSpacing = LineSpacing::Compact;
-  else if (spacing == QStringLiteral("relaxed")) preferences.lineSpacing = LineSpacing::Relaxed;
-  preferences.chineseIndent = settings.value(kChineseIndentKey, true).toBool();
+  for (const auto& [key, field] : kToggles)
+    preferences.*field = settings.value(key, preferences.*field).toBool();
+  visitChoices([&](const QString& key, auto field, auto names) {
+    const QString stored = settings.value(key).toString();
+    for (const auto& [value, name] : names)
+      if (stored == QLatin1String(name)) preferences.*field = value;
+  });
+  const int delay = settings.value(kAutoSaveDelayKey).toInt();
+  if (kAutoSaveDelays.contains(delay)) preferences.autoSaveDelaySeconds = delay;
   if (settings.value(kSourceTabWidthKey).toInt() == 4) preferences.sourceTabWidth = SourceTabWidth::Four;
-  preferences.sourceWrap = settings.value(kSourceWrapKey, true).toBool();
   const int png = settings.value(kPngScaleKey, 2).toInt();
   if (png == 1) preferences.pngScale = PngScale::One;
   else if (png == 3) preferences.pngScale = PngScale::Three;
@@ -263,45 +247,21 @@ void savePreferences(QSettings& settings, const Preferences& preferences) {
     if (isDefault) settings.remove(key);
     else settings.setValue(key, value);
   };
-  store(kThemeKey, preferences.theme == defaults.theme,
-        preferences.theme == ThemeChoice::Light ? QStringLiteral("light") : QStringLiteral("dark"));
-  store(kAutoHideKey, preferences.autoHideToolbar == defaults.autoHideToolbar, true);
-  store(kLanguageKey, preferences.language == defaults.language,
-        preferences.language == LanguageChoice::Chinese ? QStringLiteral("zh") : QStringLiteral("en"));
-  store(kUpdateKey, preferences.checkUpdatesAtStartup == defaults.checkUpdatesAtStartup, true);
-  store(kTextSizeKey, preferences.textSize == defaults.textSize,
-        preferences.textSize == TextSize::Small   ? QStringLiteral("small")
-        : preferences.textSize == TextSize::Large ? QStringLiteral("large")
-                                                  : QStringLiteral("larger"));
-  store(kReadingWidthKey, preferences.readingWidth == defaults.readingWidth,
-        preferences.readingWidth == ReadingWidth::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
-  store(kRestoreLastFileKey, preferences.restoreLastFile == defaults.restoreLastFile, true);
-  store(kRememberReadingPositionKey,
-        preferences.rememberReadingPosition == defaults.rememberReadingPosition, false);
-  store(kNetworkImagesKey, preferences.showNetworkImages == defaults.showNetworkImages, true);
-  store(kAutoSaveKey, preferences.autoSave == defaults.autoSave,
-        preferences.autoSave == AutoSave::Off ? QStringLiteral("off")
-        : preferences.autoSave == AutoSave::OnLeave ? QStringLiteral("leave")
-                                                    : QStringLiteral("pause"));
+  for (const auto& [key, field] : kToggles)
+    store(key, preferences.*field == defaults.*field, preferences.*field);
+  visitChoices([&](const QString& key, auto field, auto names) {
+    if (preferences.*field == defaults.*field) return settings.remove(key);
+    // Keep the historical last alternative for an out-of-range enum.
+    const char* selected = nullptr;
+    for (const auto& [value, name] : names) {
+      selected = name;
+      if (preferences.*field == value) break;
+    }
+    settings.setValue(key, QString::fromLatin1(selected));
+  });
   store(kAutoSaveDelayKey, preferences.autoSaveDelaySeconds == defaults.autoSaveDelaySeconds,
         preferences.autoSaveDelaySeconds);
-  store(kExternalChangeKey, preferences.externalChange == defaults.externalChange, QStringLiteral("reload"));
-  store(kKeepHistoryKey, preferences.keepHistory == defaults.keepHistory, false);
-  store(kDefaultViewKey, preferences.defaultView == defaults.defaultView,
-        preferences.defaultView == DefaultView::Source ? QStringLiteral("source") : QStringLiteral("last"));
-  store(kOpenTargetKey, preferences.openTarget == defaults.openTarget, QStringLiteral("newTab"));
-  store(kMoveToTrashKey, preferences.moveToTrash == defaults.moveToTrash, false);
-  store(kConfirmMoveKey, preferences.confirmMove == defaults.confirmMove, false);
-  store(kExportPaperKey, preferences.exportPaper == defaults.exportPaper, QStringLiteral("letter"));
-  store(kExportMarginKey, preferences.exportMargin == defaults.exportMargin,
-        preferences.exportMargin == ExportMargin::Narrow ? QStringLiteral("narrow") : QStringLiteral("wide"));
-  store(kExportEmbedImagesKey, preferences.exportEmbedImages == defaults.exportEmbedImages, false);
-  store(kExportPrintLightKey, preferences.exportPrintLight == defaults.exportPrintLight, false);
-  store(kLineSpacingKey, preferences.lineSpacing == defaults.lineSpacing,
-        preferences.lineSpacing == LineSpacing::Compact ? QStringLiteral("compact") : QStringLiteral("relaxed"));
-  store(kChineseIndentKey, preferences.chineseIndent == defaults.chineseIndent, false);
   store(kSourceTabWidthKey, preferences.sourceTabWidth == defaults.sourceTabWidth, 4);
-  store(kSourceWrapKey, preferences.sourceWrap == defaults.sourceWrap, false);
   store(kPngScaleKey, preferences.pngScale == defaults.pngScale,
         preferences.pngScale == PngScale::One ? 1 : 3);
   settings.remove(kShortcutsGroup);

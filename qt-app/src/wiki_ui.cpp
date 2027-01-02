@@ -3,9 +3,7 @@
 #include <algorithm>
 
 #include <QApplication>
-#include <QDateTime>
 #include <QEnterEvent>
-#include <QGraphicsDropShadowEffect>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -14,31 +12,22 @@
 #include <QPainterPath>
 #include <QRegion>
 #include <QResizeEvent>
-#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTimer>
 #include <QVBoxLayout>
-#include <QVariantAnimation>
 #include <QWheelEvent>
 #include <QtMath>
 
 #include "chrome.h"
 #include "document_view.h"
 #include "hairline.h"
-#include "motion.h"
 #include "shortcuts.h"
 #include "source_view.h"
 #include "theme.h"
 #include "ui_text.h"
-
-#if defined(Q_OS_LINUX) && __has_include(<qpa/qplatformnativeinterface.h>)
-#include <QGuiApplication>
-#include <qpa/qplatformnativeinterface.h>
-#define VELLORA_ASK_COMPOSITOR 1
-#endif
 
 namespace {
 constexpr int kRowHeight = 32;
@@ -557,31 +546,6 @@ constexpr int kCardWidth = 340;
 constexpr int kCardMaxHeight = 420;
 constexpr int kCardPadX = theme::kSpaceLg;   // text inset; rows reach 8 px further out
 constexpr int kCardPadY = theme::kSpaceSm;
-constexpr int kCardBorder = 1;
-// The scroll bar runs along the card's right edge like every other scroll bar
-// in the app, kept clear of the rounded corners at both ends.
-int scrollBarInset() { return theme::radiusCard() - kCardBorder; }
-
-// Whether translucent windows blend with what is behind them. On X11 without
-// a compositor their transparent pixels show black, so a popup's rounded card
-// is cut out with a mask there instead (and its soft shadow is lost).
-bool windowsComposite(const QWidget* widget) {
-#ifdef VELLORA_ASK_COMPOSITOR
-  if (QGuiApplication::platformName() != QLatin1String("xcb")) return true;
-  QPlatformNativeInterface* native = QGuiApplication::platformNativeInterface();
-  QScreen* screen = widget->screen();
-  if (native == nullptr || screen == nullptr) return true;
-  return native->nativeResourceForScreen(QByteArrayLiteral("compositingenabled"), screen) != nullptr;
-#else
-  Q_UNUSED(widget);
-  return true;
-#endif
-}
-// Room around the card for its shadow (blur 32, 8 px down).
-constexpr int kShadowX = 24;
-constexpr int kShadowTop = 16;
-constexpr int kShadowBottom = 32;
-constexpr int kWindowEdge = theme::kSpaceSm;  // the card keeps this far inside the window
 
 // The interface family at pixel sizes, so the card measures the same at any
 // screen DPI; row heights follow from the fonts' own metrics.
@@ -596,8 +560,6 @@ QTextOption contextOption() {
   option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
   return option;
 }
-
-QColor cardShadow() { return theme::popoverShadowColor(); }
 }  // namespace
 
 BacklinkButton::BacklinkButton(const WikiBacklink& backlink, QWidget* parent)
@@ -747,37 +709,8 @@ void BacklinkButton::paintEvent(QPaintEvent*) {
 }
 
 BacklinksPopup::BacklinksPopup(QWidget* parent)
-    : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
-  setObjectName(QStringLiteral("backlinksPopup"));
-  setAttribute(Qt::WA_TranslucentBackground, true);
-  setAttribute(Qt::WA_NoSystemBackground, true);
-  setFocusPolicy(Qt::StrongFocus);
+    : AnchoredPopup(parent, QStringLiteral("backlinks"), kCardWidth, kCardPadX - kRowPadX) {
   setAccessibleName(ui::tr("反向链接"));
-  auto* outer = new QVBoxLayout(this);
-  outer->setContentsMargins(kShadowX, kShadowTop, kShadowX, kShadowBottom);
-  outer->setSpacing(0);
-  card_ = new QFrame(this);
-  card_->setObjectName(QStringLiteral("backlinksCard"));
-  card_->setAttribute(Qt::WA_StyledBackground, true);
-  auto* shadow = new QGraphicsDropShadowEffect(card_);
-  shadow->setBlurRadius(32);
-  shadow->setOffset(0, 8);
-  card_->setGraphicsEffect(shadow);
-  outer->addWidget(card_);
-
-  auto* layout = new QVBoxLayout(card_);
-  // Only the left inset sits outside the scroll area: its right side (and so
-  // its scroll bar) reaches the card's edge, and the vertical padding scrolls
-  // with the rows.
-  layout->setContentsMargins(kCardPadX - kRowPadX, 0, 0, 0);
-  layout->setSpacing(0);
-  scroll_ = new QScrollArea(card_);
-  scroll_->setObjectName(QStringLiteral("backlinksScroll"));
-  scroll_->setWidgetResizable(true);
-  scroll_->setFrameShape(QFrame::NoFrame);
-  scroll_->setFocusPolicy(Qt::NoFocus);
-  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll_->viewport()->setAutoFillBackground(false);
   auto* contents = new QWidget(scroll_);
   contents->setObjectName(QStringLiteral("backlinksList"));
   contents->setAutoFillBackground(false);
@@ -787,53 +720,20 @@ BacklinksPopup::BacklinksPopup(QWidget* parent)
   list_->setSpacing(0);
   list_->addStretch(1);
   scroll_->setWidget(contents);
-  layout->addWidget(scroll_, 1);
   note_ = new QLabel(card_);
   note_->setObjectName(QStringLiteral("backlinksNote"));
   note_->setFont(contextFont());
   note_->setWordWrap(true);
   note_->setContentsMargins(kRowPadX, 0, kCardPadX, kCardPadY);
   note_->hide();
-  layout->addWidget(note_);
-
-  // In: a fade while settling 4 px down from just above its place.
-  entrance_ = new motion::SpringAnimation(this, motion::kMorph);
-  // The whole window moves, not the card inside it: a card moved inside the
-  // translucent window (under its shadow effect) left a stale strip of the
-  // first row's highlight along its top edge.
-  connect(entrance_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-    const qreal t = value.toReal();
-    setWindowOpacity(qBound<qreal>(0, t, 1));
-    entranceLift_ = qRound(4 * (1 - t));
-    move(placed_.x(), placed_.y() - entranceLift_);
-  });
-  connect(entrance_, &QVariantAnimation::finished, this, [this] {
-    setWindowOpacity(1.0);
-    entranceLift_ = 0;
-    move(placed_);
-    update();
-  });
+  card_->layout()->addWidget(note_);
   applyTheme();
   theme::onColorSchemeChanged(this, &BacklinksPopup::applyTheme);
 }
 
-QRect BacklinksPopup::cardGeometry() const { return QRect(mapToGlobal(card_->pos()), card_->size()); }
-
 void BacklinksPopup::applyTheme() {
-  // The popover surface, radius and hairline every other card uses.
-  card_->setStyleSheet(
-      QStringLiteral("#backlinksCard { background: %1; border: 1px solid transparent; border-radius: %2px; }"
-                     "QLabel#backlinksNote { color: %3; background: transparent; border: 0; }"
-                     "QScrollArea#backlinksScroll, QWidget#backlinksList { background: transparent; border: 0; }"
-                     "QScrollArea#backlinksScroll > QWidget { background: transparent; }"
-                     "QScrollArea::corner { background: transparent; border: 0; }")
-          .arg(theme::popover().name())
-          .arg(theme::radiusCard())
-          .arg(theme::muted().name()) +
-      theme::verticalScrollBarCss(true) +
-      QStringLiteral("QScrollArea#backlinksScroll QScrollBar:vertical { margin: %1px 0 %1px 0; }").arg(scrollBarInset()));
-  hairline::set(card_, theme::HairlineAll, theme::radiusCard());
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(card_->graphicsEffect())) shadow->setColor(cardShadow());
+  applyCardTheme(QStringLiteral("QLabel#backlinksNote { color: %1; background: transparent; border: 0; }")
+                     .arg(theme::muted().name()));
   for (BacklinkButton* row : std::as_const(rows_)) row->update();
   update();
 }
@@ -923,37 +823,14 @@ void BacklinksPopup::updateHoverAt(const QPoint& globalPos) {
 }
 
 void BacklinksPopup::open(QWidget* anchor, bool selectFirst) {
-  anchor_ = anchor;
-  anchorPressAt_ = -1;
   syncHoverOnWheel_ = false;
   lastMouseGlobal_ = QCursor::pos();
   hasLastMouse_ = true;
   setCurrentRow(selectFirst && !rows_.isEmpty() ? 0 : -1, true, false);
-  reposition();
-  const bool motion = surfaceMotionEnabled();
-  setWindowOpacity(motion ? 0.0 : 1.0);
-  show();
-  raise();
-  activateWindow();
-  setFocus(Qt::PopupFocusReason);
-  if (motion) {
-    entranceLift_ = 4;
-    move(placed_.x(), placed_.y() - entranceLift_);
-    entrance_->animate(0.0, 1.0);
-  }
+  showAt(anchor);
 }
 
-void BacklinksPopup::reposition() {
-  if (!anchor_) return;
-  QWidget* host = anchor_->window();
-  QRect bounds(host->mapToGlobal(QPoint(0, 0)), host->size());
-  // Never off the screen either, where the window reaches past its edge.
-  if (QScreen* screen = host->screen()) {
-    const QRect visible = bounds.intersected(screen->availableGeometry());
-    if (!visible.isEmpty()) bounds = visible;
-  }
-  const QPoint below = anchor_->mapToGlobal(QPoint(0, anchor_->height()));
-  const int width = qMin(kCardWidth, qMax(180, bounds.width() - 2 * kWindowEdge));
+int BacklinksPopup::cardHeight(int width, int room) {
   // Without a scroll bar the rows get the card's whole inner width; when the
   // list is taller than the card can be, it scrolls anyway.
   const int rowWidth = width - 2 * (kCardPadX - kRowPadX) - 2 * kCardBorder;
@@ -962,26 +839,12 @@ void BacklinksPopup::reposition() {
   int wanted = 2 * kCardPadY + rowsHeight + 2 * kCardBorder;
   // The note's own margins hold its insets and the card's bottom padding.
   if (!note_->isHidden()) wanted += note_->heightForWidth(width - 2 * kCardBorder - (kCardPadX - kRowPadX));
-  const int top = below.y() + 6;
   // Never past the window's bottom: the list scrolls instead.
-  const int room = qMax(2 * kCardPadY + 60, bounds.bottom() - kWindowEdge - top);
-  const int height = std::min({wanted, kCardMaxHeight, room});
-  // Left-aligned with the count, kept inside the window.
-  const int left = qBound(bounds.left() + kWindowEdge, below.x(),
-                          qMax(bounds.left() + kWindowEdge, bounds.right() - kWindowEdge - width));
-  placed_ = QPoint(left - kShadowX, top - kShadowTop);
-  setGeometry(placed_.x(), placed_.y() - entranceLift_, width + 2 * kShadowX, height + kShadowTop + kShadowBottom);
+  return std::min({wanted, kCardMaxHeight, qMax(2 * kCardPadY + 60, room)});
+}
+
+void BacklinksPopup::afterPositioned() {
   if (BacklinkButton* row = rows_.value(current_)) scroll_->ensureWidgetVisible(row, 0, kCardPadY);
-}
-
-void BacklinksPopup::dismiss() {
-  if (isVisible()) close();
-}
-
-bool BacklinksPopup::takeClosedByAnchorPress() {
-  const bool recent = anchorPressAt_ >= 0 && QDateTime::currentMSecsSinceEpoch() - anchorPressAt_ < 400;
-  anchorPressAt_ = -1;
-  return recent;
 }
 
 void BacklinksPopup::activate(int index, bool newTab) {
@@ -1041,105 +904,22 @@ void BacklinksPopup::keyPressEvent(QKeyEvent* event) {
   QWidget::keyPressEvent(event);
 }
 
-void BacklinksPopup::mousePressEvent(QMouseEvent* event) {
-  const QPoint global = event->globalPosition().toPoint();
-  if (!cardGeometry().contains(global)) {
-    // Outside the card (the shadow's room included): it closes, as menus do.
-    // On the count itself, the same click must not open it again.
-    if (anchor_ && QRect(anchor_->mapToGlobal(QPoint(0, 0)), anchor_->size()).contains(global))
-      anchorPressAt_ = QDateTime::currentMSecsSinceEpoch();
-    dismiss();
-    return;
-  }
-  QWidget::mousePressEvent(event);
-}
-
-// While open: the anchor and the widgets holding it. The card follows them
-// when they move and closes when the top bar goes away.
-void BacklinksPopup::watch(bool on) {
-  watched_.clear();
-  qApp->removeEventFilter(this);
-  if (!on) return;
-  for (QWidget* widget = anchor_; widget; widget = widget->parentWidget()) {
-    watched_.append(widget);
-    if (widget->isWindow()) break;
-  }
-  qApp->installEventFilter(this);
-}
-
 bool BacklinksPopup::eventFilter(QObject* watched, QEvent* event) {
-  switch (event->type()) {
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonDblClick: {
-      // Presses Qt hands straight to a widget elsewhere (not through the
-      // pop-up) close it too.
-      auto* widget = qobject_cast<QWidget*>(watched);
-      if (!widget || !isVisible() || widget->window() == this) break;
-      if (anchor_ && (widget == anchor_ || anchor_->isAncestorOf(widget)))
-        anchorPressAt_ = QDateTime::currentMSecsSinceEpoch();
-      dismiss();
-      break;
-    }
-    case QEvent::Wheel:
-      if (isVisible() && watched == scroll_->viewport()) {
-        wheelHoverGlobal_ = static_cast<QWheelEvent*>(event)->globalPosition().toPoint();
-        syncHoverOnWheel_ = true;
-        QTimer::singleShot(0, this, [this] {
-          if (!syncHoverOnWheel_ || !isVisible()) return;
-          syncHoverOnWheel_ = false;
-          updateHoverAt(wheelHoverGlobal_);
-        });
-      }
-      break;
-    case QEvent::Move:
-    case QEvent::Resize:
-      if (isVisible() && watched_.contains(qobject_cast<QWidget*>(watched)))
-        QTimer::singleShot(0, this, [this] { if (isVisible()) reposition(); });
-      break;
-    case QEvent::Hide:
-      if (watched_.contains(qobject_cast<QWidget*>(watched))) QTimer::singleShot(0, this, [this] { dismiss(); });
-      break;
-    default:
-      break;
+  if (event->type() == QEvent::Wheel && isVisible() && watched == scroll_->viewport()) {
+    wheelHoverGlobal_ = static_cast<QWheelEvent*>(event)->globalPosition().toPoint();
+    syncHoverOnWheel_ = true;
+    QTimer::singleShot(0, this, [this] {
+      if (!syncHoverOnWheel_ || !isVisible()) return;
+      syncHoverOnWheel_ = false;
+      updateHoverAt(wheelHoverGlobal_);
+    });
   }
-  return QWidget::eventFilter(watched, event);
-}
-
-void BacklinksPopup::updateMask() {
-  const bool composite = windowsComposite(this);
-  // Without a compositor the mask cuts the card out and the shadow around it
-  // could only leave dark pixels at its rounded corners: no shadow there.
-  if (QGraphicsEffect* shadow = card_->graphicsEffect()) shadow->setEnabled(composite);
-  if (composite) {
-    clearMask();
-    return;
-  }
-  QPainterPath card;
-  card.addRoundedRect(QRectF(rect().adjusted(kShadowX, kShadowTop, -kShadowX, -kShadowBottom)), theme::radiusCard(),
-                     theme::radiusCard());
-  setMask(QRegion(card.toFillPolygon().toPolygon()));
-}
-
-void BacklinksPopup::resizeEvent(QResizeEvent* event) {
-  QWidget::resizeEvent(event);
-  updateMask();
-}
-
-void BacklinksPopup::showEvent(QShowEvent* event) {
-  QWidget::showEvent(event);
-  updateMask();
-  watch(true);
-  emit visibilityChanged(true);
+  return AnchoredPopup::eventFilter(watched, event);
 }
 
 void BacklinksPopup::hideEvent(QHideEvent* event) {
-  QWidget::hideEvent(event);
-  entrance_->stop();
-  entranceLift_ = 0;
   syncHoverOnWheel_ = false;
   hovered_ = false;
   hasLastMouse_ = false;
-  setWindowOpacity(1.0);
-  watch(false);
-  emit visibilityChanged(false);
+  AnchoredPopup::hideEvent(event);
 }

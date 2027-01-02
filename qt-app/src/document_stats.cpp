@@ -1,37 +1,19 @@
 #include "document_stats.h"
 
-#include <QApplication>
-#include <QDateTime>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QMouseEvent>
-#include <QPainterPath>
-#include <QRegion>
-#include <QResizeEvent>
-#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QTimer>
 #include <QVBoxLayout>
-#include <QVariantAnimation>
 #include <algorithm>
 #include <cmath>
 
 #include "bridge.h"
-#include "hairline.h"
-#include "motion.h"
 #include "theme.h"
 #include "ui_text.h"
-
-#if defined(Q_OS_LINUX) && __has_include(<qpa/qplatformnativeinterface.h>)
-#include <QGuiApplication>
-#include <qpa/qplatformnativeinterface.h>
-#define VELLORA_STATS_ASK_COMPOSITOR 1
-#endif
 
 namespace doc_stats {
 namespace {
@@ -273,66 +255,11 @@ constexpr int kCardWidth = 296;
 constexpr int kCardMaxHeight = 520;
 constexpr int kCardPadX = theme::kSpaceLg;
 constexpr int kCardPadY = theme::kSpaceLg;
-constexpr int kCardBorder = 1;
-constexpr int kShadowX = 24;
-constexpr int kShadowTop = 16;
-constexpr int kShadowBottom = 32;
-constexpr int kWindowEdge = theme::kSpaceSm;
-
-bool windowsComposite(const QWidget* widget) {
-#ifdef VELLORA_STATS_ASK_COMPOSITOR
-  if (QGuiApplication::platformName() != QLatin1String("xcb")) return true;
-  QPlatformNativeInterface* native = QGuiApplication::platformNativeInterface();
-  QScreen* screen = widget->screen();
-  if (native == nullptr || screen == nullptr) return true;
-  return native->nativeResourceForScreen(QByteArrayLiteral("compositingenabled"), screen) != nullptr;
-#else
-  Q_UNUSED(widget);
-  return true;
-#endif
-}
-
-QColor popupShadowColor() {
-  return theme::popoverShadowColor();
-}
-
-int scrollBarInset() {
-  return theme::radiusCard() - kCardBorder;
-}
 }  // namespace
 
 DocumentStatsPopup::DocumentStatsPopup(QWidget* parent)
-    : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
-  setObjectName(QStringLiteral("documentStatsPopup"));
-  setAttribute(Qt::WA_TranslucentBackground, true);
-  setAttribute(Qt::WA_NoSystemBackground, true);
-  setFocusPolicy(Qt::StrongFocus);
+    : AnchoredPopup(parent, QStringLiteral("documentStats"), kCardWidth) {
   setAccessibleName(ui::tr("文档统计"));
-
-  auto* outer = new QVBoxLayout(this);
-  outer->setContentsMargins(kShadowX, kShadowTop, kShadowX, kShadowBottom);
-  outer->setSpacing(0);
-
-  card_ = new QFrame(this);
-  card_->setObjectName(QStringLiteral("documentStatsCard"));
-  card_->setAttribute(Qt::WA_StyledBackground, true);
-  auto* shadow = new QGraphicsDropShadowEffect(card_);
-  shadow->setBlurRadius(32);
-  shadow->setOffset(0, 8);
-  card_->setGraphicsEffect(shadow);
-  outer->addWidget(card_);
-
-  auto* cardLayout = new QVBoxLayout(card_);
-  cardLayout->setContentsMargins(0, 0, 0, 0);
-  cardLayout->setSpacing(0);
-
-  scroll_ = new QScrollArea(card_);
-  scroll_->setObjectName(QStringLiteral("documentStatsScroll"));
-  scroll_->setWidgetResizable(true);
-  scroll_->setFrameShape(QFrame::NoFrame);
-  scroll_->setFocusPolicy(Qt::NoFocus);
-  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll_->viewport()->setAutoFillBackground(false);
 
   content_ = new QWidget(scroll_);
   content_->setObjectName(QStringLiteral("documentStatsContent"));
@@ -392,47 +319,15 @@ DocumentStatsPopup::DocumentStatsPopup(QWidget* parent)
   selectionSection_->hide();
 
   scroll_->setWidget(content_);
-  cardLayout->addWidget(scroll_, 1);
-
-  entrance_ = new motion::SpringAnimation(this, motion::kMorph);
-  connect(entrance_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-    const qreal t = value.toReal();
-    setWindowOpacity(qBound<qreal>(0.0, t, 1.0));
-    entranceLift_ = qRound(4 * (1.0 - t));
-    move(placed_.x(), placed_.y() - entranceLift_);
-  });
-  connect(entrance_, &QVariantAnimation::finished, this, [this] {
-    setWindowOpacity(1.0);
-    entranceLift_ = 0;
-    move(placed_);
-    update();
-  });
-
   applyTheme();
   theme::onColorSchemeChanged(this, &DocumentStatsPopup::applyTheme);
 }
 
 void DocumentStatsPopup::applyTheme() {
-  card_->setStyleSheet(
-      QStringLiteral(
-          "#documentStatsCard { background: %1; border: 1px solid transparent; border-radius: %2px; }"
-          "QScrollArea#documentStatsScroll, QWidget#documentStatsContent { background: transparent; border: 0; }"
-          "QScrollArea#documentStatsScroll > QWidget { background: transparent; }"
-          "QScrollArea::corner { background: transparent; border: 0; }")
-          .arg(theme::popover().name())
-          .arg(theme::radiusCard()) +
-      theme::verticalScrollBarCss(true) +
-      QStringLiteral("QScrollArea#documentStatsScroll QScrollBar:vertical { margin: %1px 0 %1px 0; }")
-          .arg(scrollBarInset()));
-  hairline::set(card_, theme::HairlineAll, theme::radiusCard());
-  if (auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(card_->graphicsEffect())) {
-    shadow->setColor(popupShadowColor());
-  }
-
-  titleLabel_->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(theme::text().name()));
-
+  applyCardTheme();
   const QString labelCss = QStringLiteral("color: %1; background: transparent;").arg(theme::muted().name());
   const QString valueCss = QStringLiteral("color: %1; background: transparent;").arg(theme::text().name());
+  titleLabel_->setStyleSheet(valueCss);
   for (QLabel* label : std::as_const(rowLabels_)) label->setStyleSheet(labelCss);
   for (QLabel* value : std::as_const(valueLabels_)) value->setStyleSheet(valueCss);
 
@@ -465,41 +360,14 @@ void DocumentStatsPopup::setStats(const doc_stats::DocumentStats& stats) {
   if (isVisible()) reposition();
 }
 
-QRect DocumentStatsPopup::cardGeometry() const {
-  return QRect(mapToGlobal(card_->pos()), card_->size());
-}
-
 void DocumentStatsPopup::open(QWidget* anchor, QWidget* returnFocus) {
-  anchor_ = anchor;
   returnFocus_ = returnFocus;
-  anchorPressAt_ = -1;
   closedByEscape_ = false;
   scroll_->verticalScrollBar()->setValue(0);
-  reposition();
-  const bool motion = surfaceMotionEnabled();
-  setWindowOpacity(motion ? 0.0 : 1.0);
-  show();
-  raise();
-  activateWindow();
-  setFocus(Qt::PopupFocusReason);
-  if (motion) {
-    entranceLift_ = 4;
-    move(placed_.x(), placed_.y() - entranceLift_);
-    entrance_->animate(0.0, 1.0);
-  }
+  showAt(anchor);
 }
 
-void DocumentStatsPopup::reposition() {
-  if (!anchor_) return;
-  QWidget* host = anchor_->window();
-  if (!host) return;
-  QRect bounds(host->mapToGlobal(QPoint(0, 0)), host->size());
-  if (QScreen* screen = host->screen()) {
-    const QRect visible = bounds.intersected(screen->availableGeometry());
-    if (!visible.isEmpty()) bounds = visible;
-  }
-
-  const int cardWidth = qMin(kCardWidth, qMax(180, bounds.width() - 2 * kWindowEdge));
+int DocumentStatsPopup::cardHeight(int cardWidth, int room) {
   const int innerWidth = qMax(120, cardWidth - 2 * kCardBorder);
   auto measureHeight = [this](int width) {
     content_->setFixedWidth(width);
@@ -512,10 +380,7 @@ void DocumentStatsPopup::reposition() {
   int contentHeight = measureHeight(innerWidth);
   int wanted = contentHeight + 2 * kCardBorder;
 
-  const QPoint below = anchor_->mapToGlobal(QPoint(0, anchor_->height()));
-  const int top = below.y() + 6;
-  const int room = qMax(80, bounds.bottom() - kWindowEdge - top);
-  const int maxCardHeight = qMin(kCardMaxHeight, room);
+  const int maxCardHeight = qBound(80, room, kCardMaxHeight);
   const bool needsScroll = wanted > maxCardHeight;
   if (needsScroll) {
     auto* bar = scroll_->verticalScrollBar();
@@ -526,26 +391,11 @@ void DocumentStatsPopup::reposition() {
   }
   scroll_->setVerticalScrollBarPolicy(needsScroll ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
   content_->setMinimumHeight(contentHeight);
-  const int cardHeight = qMin(wanted, maxCardHeight);
-
-  const int maxLeft = qMax(bounds.left() + kWindowEdge, bounds.right() - kWindowEdge - cardWidth);
-  const int left = qBound(bounds.left() + kWindowEdge, below.x(), maxLeft);
-  placed_ = QPoint(left - kShadowX, top - kShadowTop);
-  setGeometry(placed_.x(), placed_.y() - entranceLift_,
-              cardWidth + 2 * kShadowX, cardHeight + kShadowTop + kShadowBottom);
+  return qMin(wanted, maxCardHeight);
 }
 
-void DocumentStatsPopup::dismiss() {
-  if (isVisible()) close();
-}
-
-bool DocumentStatsPopup::takeClosedByAnchorPress() {
-  const bool recent = anchorPressAt_ >= 0 && QDateTime::currentMSecsSinceEpoch() - anchorPressAt_ < 400;
-  anchorPressAt_ = -1;
-  return recent;
-}
-
-void DocumentStatsPopup::restoreFocusIfRequested() {
+void DocumentStatsPopup::hideEvent(QHideEvent* event) {
+  AnchoredPopup::hideEvent(event);
   if (!closedByEscape_) return;
   closedByEscape_ = false;
   if (returnFocus_ && returnFocus_->isVisible()) {
@@ -560,91 +410,4 @@ void DocumentStatsPopup::keyPressEvent(QKeyEvent* event) {
     return;
   }
   QWidget::keyPressEvent(event);
-}
-
-void DocumentStatsPopup::mousePressEvent(QMouseEvent* event) {
-  const QPoint global = event->globalPosition().toPoint();
-  if (!cardGeometry().contains(global)) {
-    if (anchor_ && QRect(anchor_->mapToGlobal(QPoint(0, 0)), anchor_->size()).contains(global)) {
-      anchorPressAt_ = QDateTime::currentMSecsSinceEpoch();
-    }
-    dismiss();
-    return;
-  }
-  QWidget::mousePressEvent(event);
-}
-
-void DocumentStatsPopup::watch(bool on) {
-  watched_.clear();
-  qApp->removeEventFilter(this);
-  if (!on) return;
-  for (QWidget* widget = anchor_; widget; widget = widget->parentWidget()) {
-    watched_.append(widget);
-    if (widget->isWindow()) break;
-  }
-  qApp->installEventFilter(this);
-}
-
-bool DocumentStatsPopup::eventFilter(QObject* watched, QEvent* event) {
-  switch (event->type()) {
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonDblClick: {
-      auto* widget = qobject_cast<QWidget*>(watched);
-      if (!widget || !isVisible() || widget->window() == this) break;
-      if (anchor_ && (widget == anchor_ || anchor_->isAncestorOf(widget))) {
-        anchorPressAt_ = QDateTime::currentMSecsSinceEpoch();
-      }
-      dismiss();
-      break;
-    }
-    case QEvent::Move:
-    case QEvent::Resize:
-      if (isVisible() && watched_.contains(qobject_cast<QWidget*>(watched))) {
-        QTimer::singleShot(0, this, [this] { if (isVisible()) reposition(); });
-      }
-      break;
-    case QEvent::Hide:
-      if (watched_.contains(qobject_cast<QWidget*>(watched))) {
-        QTimer::singleShot(0, this, [this] { dismiss(); });
-      }
-      break;
-    default:
-      break;
-  }
-  return QWidget::eventFilter(watched, event);
-}
-
-void DocumentStatsPopup::updateMask() {
-  const bool composite = windowsComposite(this);
-  if (QGraphicsEffect* shadow = card_->graphicsEffect()) shadow->setEnabled(composite);
-  if (composite) {
-    clearMask();
-    return;
-  }
-  QPainterPath cardPath;
-  cardPath.addRoundedRect(QRectF(rect().adjusted(kShadowX, kShadowTop, -kShadowX, -kShadowBottom)),
-                          theme::radiusCard(), theme::radiusCard());
-  setMask(QRegion(cardPath.toFillPolygon().toPolygon()));
-}
-
-void DocumentStatsPopup::resizeEvent(QResizeEvent* event) {
-  QWidget::resizeEvent(event);
-  updateMask();
-}
-
-void DocumentStatsPopup::showEvent(QShowEvent* event) {
-  QWidget::showEvent(event);
-  updateMask();
-  watch(true);
-  emit visibilityChanged(true);
-}
-
-void DocumentStatsPopup::hideEvent(QHideEvent* event) {
-  QWidget::hideEvent(event);
-  entrance_->stop();
-  entranceLift_ = 0;
-  setWindowOpacity(1.0);
-  watch(false);
-  emit visibilityChanged(false);
-  restoreFocusIfRequested();
 }

@@ -122,27 +122,14 @@ pub fn normalize_ref_label(label: &str) -> String {
 /// readable (preserving Unicode filenames) and round-tripping through
 /// `vellora_core::path_policy::resolve_document_relative_path`.
 pub fn encode_relative_path(path: &str) -> String {
-  encode_relative_path_utf8(path)
-}
-
-fn encode_relative_path_utf8(path: &str) -> String {
   const HEX: &[u8; 16] = b"0123456789ABCDEF";
   let mut out = String::with_capacity(path.len());
   for ch in path.chars() {
     let ch = if ch == '\\' { '/' } else { ch };
-    if ch.is_ascii() {
-      let b = ch as u8;
-      let needs_escape = b <= 0x20
-        || b == 0x7F
-        || matches!(b, b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'"' | b'\'' | b'#' | b'?' | b'%' | b'|');
-      if needs_escape {
-        out.push('%');
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0F) as usize] as char);
-      } else {
-        out.push(ch);
-      }
-    } else if ch.is_control() || ch.is_whitespace() {
+    if ch.is_control()
+      || ch.is_whitespace()
+      || matches!(ch, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '#' | '?' | '%' | '|')
+    {
       let mut buf = [0u8; 4];
       for &b in ch.encode_utf8(&mut buf).as_bytes() {
         out.push('%');
@@ -173,11 +160,7 @@ pub fn format_html_attr_value(value: &str, quote: Option<char>) -> String {
     && (escaped.is_empty()
       || escaped.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')))
   {
-    let mut quoted = String::with_capacity(escaped.len() + 2);
-    quoted.push('"');
-    quoted.push_str(&escaped);
-    quoted.push('"');
-    quoted
+    format!("\"{escaped}\"")
   } else {
     escaped
   }
@@ -488,7 +471,7 @@ fn build_markdown_image(map: &SourceMap, img: ActiveImage, id: usize) -> Option<
     if key.is_empty() {
       return None;
     }
-    let alt_source = bracket_inner_slice(body_slice).map(|(inner, _)| inner.to_string());
+    let alt_source = crate::parse::bracket_text(body_slice).map(|(inner, _)| inner.to_string());
     return Some(ImageOccurrence {
       id,
       syntax: ImageSyntax::Reference,
@@ -507,63 +490,10 @@ fn build_markdown_image(map: &SourceMap, img: ActiveImage, id: usize) -> Option<
   None
 }
 
-/// Parses `![...]` or `[...]` from the start of `source`, returning the inner
-/// slice and the byte index immediately following the closing `]`.
-fn bracket_inner_slice(source: &str) -> Option<(&str, usize)> {
-  let bytes = source.as_bytes();
-  let open = usize::from(bytes.first() == Some(&b'!'));
-  if bytes.get(open) != Some(&b'[') {
-    return None;
-  }
-  let mut depth = 1usize;
-  let mut i = open + 1;
-  while i < bytes.len() {
-    match bytes[i] {
-      b'\\' => {
-        i += 2;
-        continue;
-      }
-      b'`' => {
-        let start = i;
-        while bytes.get(i) == Some(&b'`') {
-          i += 1;
-        }
-        let ticks = i - start;
-        let mut j = i;
-        while j < bytes.len() {
-          if bytes[j] != b'`' {
-            j += 1;
-            continue;
-          }
-          let end_start = j;
-          while bytes.get(j) == Some(&b'`') {
-            j += 1;
-          }
-          if j - end_start == ticks {
-            i = j;
-            break;
-          }
-        }
-        continue;
-      }
-      b'[' => depth += 1,
-      b']' => {
-        depth -= 1;
-        if depth == 0 {
-          return Some((&source[open + 1..i], i + 1));
-        }
-      }
-      _ => {}
-    }
-    i += 1;
-  }
-  None
-}
-
 /// Finds the exact destination byte range (in `body` coordinates) inside an
 /// inline Markdown image `![alt](dest "title")`.
 fn find_inline_dest_range(slice: &str, base_offset: usize) -> Option<Range<usize>> {
-  let (_, after_bracket) = bracket_inner_slice(slice)?;
+  let (_, after_bracket) = crate::parse::bracket_text(slice)?;
   let bytes = slice.as_bytes();
   if bytes.get(after_bracket) != Some(&b'(') {
     return None;
@@ -572,52 +502,40 @@ fn find_inline_dest_range(slice: &str, base_offset: usize) -> Option<Range<usize
   while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
     i += 1;
   }
-  if i >= bytes.len() {
-    return None;
-  }
-  if bytes[i] == b'<' {
-    let start = i;
+  let end = destination_end(bytes, i, false)?;
+  Some((base_offset + i)..(base_offset + end))
+}
+
+// Inline destinations already have a parser-provided boundary. Reference
+// definitions additionally require balanced parentheses before we edit them.
+fn destination_end(bytes: &[u8], start: usize, require_balanced: bool) -> Option<usize> {
+  let mut i = start;
+  if *bytes.get(i)? == b'<' {
     i += 1;
     while i < bytes.len() {
       match bytes[i] {
         b'\\' => i += 2,
         b'\n' | b'\r' | b'<' => return None,
-        b'>' => {
-          return Some((base_offset + start)..(base_offset + i + 1));
-        }
+        b'>' => return Some(i + 1),
         _ => i += 1,
       }
     }
     return None;
   }
 
-  let start = i;
   let mut parens = 0usize;
   while i < bytes.len() {
     match bytes[i] {
-      b'\\' => {
-        if i + 1 < bytes.len() {
-          i += 2;
-        } else {
-          i += 1;
-        }
-      }
-      b'(' => {
-        parens += 1;
-        i += 1;
-      }
-      b')' => {
-        if parens == 0 {
-          break;
-        }
-        parens -= 1;
-        i += 1;
-      }
+      b'\\' if i + 1 < bytes.len() => i += 1,
+      b'(' => parens += 1,
+      b')' if parens == 0 => break,
+      b')' => parens -= 1,
       b if b <= 0x20 || b == 0x7F => break,
-      _ => i += 1,
+      _ => {}
     }
+    i += 1;
   }
-  (i > start).then_some((base_offset + start)..(base_offset + i))
+  (i > start && (!require_balanced || parens == 0)).then_some(i)
 }
 
 fn scan_html_imgs(
@@ -815,13 +733,22 @@ fn parse_img_attributes(
 }
 
 fn decode_html_entities(input: &str) -> String {
-  if !input.contains('&') {
+  decode_entities(input, false)
+}
+
+fn decode_entities(input: &str, markdown_escapes: bool) -> String {
+  if !markdown_escapes && !input.contains('&') {
     return input.to_string();
   }
   let mut out = String::with_capacity(input.len());
   let bytes = input.as_bytes();
   let mut i = 0;
   while i < bytes.len() {
+    if markdown_escapes && bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+      out.push(bytes[i + 1] as char);
+      i += 2;
+      continue;
+    }
     if bytes[i] == b'&' {
       if let Some(semi_rel) = input[i + 1..].find(';') {
         if semi_rel <= 12 {
@@ -857,35 +784,6 @@ fn decode_single_entity(entity: &str) -> Option<char> {
   }
 }
 
-fn unescape_markdown_dest(raw: &str) -> String {
-  let mut out = String::with_capacity(raw.len());
-  let bytes = raw.as_bytes();
-  let mut i = 0usize;
-  while i < bytes.len() {
-    if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_punctuation() {
-      out.push(bytes[i + 1] as char);
-      i += 2;
-      continue;
-    }
-    if bytes[i] == b'&' {
-      if let Some(semi_rel) = raw[i + 1..].find(';') {
-        if semi_rel <= 12 {
-          let entity = &raw[i + 1..i + 1 + semi_rel];
-          if let Some(decoded) = decode_single_entity(entity) {
-            out.push(decoded);
-            i = i + 2 + semi_rel;
-            continue;
-          }
-        }
-      }
-    }
-    let ch = raw[i..].chars().next().unwrap();
-    out.push(ch);
-    i += ch.len_utf8();
-  }
-  out
-}
-
 /// Locates the exact destination byte range (in `body` coordinates) inside the
 /// `pulldown-cmark` reference definition `span`, returning `None` if parsing
 /// fails or the parsed destination disagrees with `expected_dest`.
@@ -901,31 +799,19 @@ fn parse_reference_def_dest<'a>(
   }
 
   // Parse CommonMark link label `[...]` (may span lines; no unescaped `[`).
-  let label_start = 1usize;
-  let mut i = label_start;
-  let mut label_end = None;
-  while i < bytes.len() {
-    match bytes[i] {
-      b'\\' => {
-        if i + 1 < bytes.len() {
-          i += 2;
-        } else {
-          return None;
-        }
-      }
+  let mut label_end = 1;
+  loop {
+    match *bytes.get(label_end)? {
+      b'\\' => label_end += 2,
       b'[' => return None,
-      b']' => {
-        label_end = Some(i);
-        break;
-      }
-      _ => i += 1,
+      b']' => break,
+      _ => label_end += 1,
     }
   }
-  let label_end = label_end?;
   if bytes.get(label_end + 1) != Some(&b':') {
     return None;
   }
-  let raw_label = &slice[label_start..label_end];
+  let raw_label = &slice[1..label_end];
 
   // Skip spaces/tabs and at most one newline (+ optional blockquote prefixes).
   let mut k = label_end + 2;
@@ -953,65 +839,14 @@ fn parse_reference_def_dest<'a>(
       k += 1;
     }
   }
-  if k >= bytes.len() {
+  let end = destination_end(bytes, k, true)?;
+  let raw_dest = if bytes[k] == b'<' { &slice[k + 1..end - 1] } else { &slice[k..end] };
+
+  if raw_dest != expected_dest && decode_entities(raw_dest, true) != expected_dest {
     return None;
   }
 
-  let (dest_rel_range, raw_dest) = if bytes[k] == b'<' {
-    let start = k;
-    k += 1;
-    let mut end = None;
-    while k < bytes.len() {
-      match bytes[k] {
-        b'\\' => {
-          if k + 1 < bytes.len() {
-            k += 2;
-          } else {
-            return None;
-          }
-        }
-        b'\n' | b'\r' | b'<' => return None,
-        b'>' => {
-          end = Some(k);
-          break;
-        }
-        _ => k += 1,
-      }
-    }
-    let end = end?;
-    (start..(end + 1), &slice[(start + 1)..end])
-  } else {
-    let start = k;
-    let mut parens = 0usize;
-    while k < bytes.len() {
-      match bytes[k] {
-        b'\\' if k + 1 < bytes.len() => k += 2,
-        b'(' => {
-          parens += 1;
-          k += 1;
-        }
-        b')' => {
-          if parens == 0 {
-            break;
-          }
-          parens -= 1;
-          k += 1;
-        }
-        b if b <= 0x20 || b == 0x7F => break,
-        _ => k += 1,
-      }
-    }
-    if k == start || parens != 0 {
-      return None;
-    }
-    (start..k, &slice[start..k])
-  };
-
-  if raw_dest != expected_dest && unescape_markdown_dest(raw_dest) != expected_dest {
-    return None;
-  }
-
-  Some((raw_label, (span.start + dest_rel_range.start)..(span.start + dest_rel_range.end)))
+  Some((raw_label, (span.start + k)..(span.start + end)))
 }
 
 /// Applies targeted replacements `(occurrence_id, new_dest)` to `source`,

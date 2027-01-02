@@ -51,6 +51,8 @@ struct DiffResult {
   bool lineEndingOnly = false;
 };
 
+int countLinesFast(const QString& text);
+
 // How the snapshot's content itself reached disk. Pass `AutoSave` only for a
 // version that an auto-save wrote (and an auto-save is now replacing): only
 // those may be coalesced by the throttle. A version written by a manual save,

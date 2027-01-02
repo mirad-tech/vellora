@@ -264,7 +264,7 @@ class MainWindow : public QMainWindow {
   bool restoreDocumentReadingPosition();
   void cancelPendingReadingRestore();
   void setMode(int mode);
-  void setModeWithPlan(int mode, const QJsonObject* precomputedPlan);
+  void switchMode(int mode, bool justOpened);
   void refreshIdentity();
   void refreshOutline(const QJsonObject& plan);
   void refreshOutlineForDraft(bool force = false);
@@ -317,6 +317,7 @@ class MainWindow : public QMainWindow {
   // Settings > Editing. All of them act only once restoreWorkspace() enabled
   // the store (the real application), never in an isolated test window.
   void scheduleAutoSave();
+  bool hasAutoSaveDraft() const;
   void autoSaveNow();
   // Auto-save is on and the edits were saved: the caller need not ask.
   bool autoSaveBeforeLeaving();
@@ -649,6 +650,7 @@ class MainWindow : public QMainWindow {
   bool newTabPending_ = false;
   // Set while a tab replaces its document from history (no new history entry).
   bool navigating_ = false;
+  void createViews(DocumentView*& document, SourceView*& source, bool applyPreferences);
   void setupViews(DocumentView* document, SourceView* source);
   DocumentTab* makeTab();
   void stashTab(DocumentTab& tab);

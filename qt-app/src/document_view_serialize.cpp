@@ -30,16 +30,23 @@ constexpr QChar kPendingDollar(0xE0FF);
 
 QString escapedText(const QString& text, bool pendingDollars = false) {
   QString out;
-  for (QChar c : text) {
-    if (c == QLatin1Char('$') && pendingDollars) { out += kPendingDollar; continue; }
-    if (c == '&') out += QStringLiteral("&amp;");
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < text.size(); ++i) {
+    const QChar c = text.at(i);
+    if (c.unicode() > 127 || !QStringLiteral("&<>\\`*_[]~$").contains(c)) continue;
+    out += QStringView(text).sliced(start, i - start);
+    start = i + 1;
+    if (c == '$' && pendingDollars) out += kPendingDollar;
+    else if (c == '&') out += QStringLiteral("&amp;");
     else if (c == '<') out += QStringLiteral("&lt;");
     else if (c == '>') out += QStringLiteral("&gt;");
     else {
-      if (QStringLiteral("\\`*_[]~$").contains(c)) out += QLatin1Char('\\');
+      out += QLatin1Char('\\');
       out += c;
     }
   }
+  if (!start) return text;
+  out += QStringView(text).sliced(start);
   return out;
 }
 
@@ -54,30 +61,39 @@ QString displayMathMarkdown(const QTextFormat& format) {
 // Mirrors pulldown-cmark: `$` opens math before a non-space character and
 // closes it after one. Next to a formula every such `$` is escaped.
 QString resolveDollars(QString text, bool besideMath, bool mathBefore = false, bool mathAfter = false) {
-  QVector<int> pending;
-  for (int i = 0; i < text.size(); ++i) if (text.at(i) == kPendingDollar) pending.append(i);
-  if (pending.isEmpty()) return text;
-  const auto opener = [&](int i) {
+  const auto first = text.indexOf(kPendingDollar);
+  if (first < 0) return text;
+  const auto opener = [&](qsizetype i) {
     return (i + 1 < text.size() && !text.at(i + 1).isSpace()) || (mathAfter && i + 1 == text.size());
   };
-  const auto closer = [&](int i) {
+  const auto closer = [&](qsizetype i) {
     return (i > 0 && !text.at(i - 1).isSpace()) || (mathBefore && i == 0);
   };
-  QVector<bool> escape(pending.size(), false);
-  for (int k = 0; k < pending.size(); ++k) {
-    const int at = pending.at(k);
-    bool pairs = besideMath && (opener(at) || closer(at));
-    for (int j = k + 1; !pairs && j < pending.size(); ++j) pairs = opener(at) && closer(pending.at(j));
-    for (int j = 0; !pairs && j < k; ++j) pairs = closer(at) && opener(pending.at(j));
-    escape[k] = pairs;
+  // Each opener needs any later closer; each closer needs any earlier opener.
+  auto lastClose = text.lastIndexOf(kPendingDollar);
+  while (lastClose > first && !closer(lastClose))
+    lastClose = text.lastIndexOf(kPendingDollar, lastClose - 1);
+  bool seenOpen = false;
+  QString out;
+  out.reserve(text.size());
+  qsizetype start = 0;
+  for (auto i = first; i >= 0; i = text.indexOf(kPendingDollar, start)) {
+    out += QStringView(text).sliced(start, i - start);
+    const bool opens = opener(i);
+    if ((opens && (besideMath || i < lastClose)) || (closer(i) && (besideMath || seenOpen)))
+      out += QLatin1Char('\\');
+    out += QLatin1Char('$');
+    seenOpen |= opens;
+    start = i + 1;
   }
-  for (int k = pending.size() - 1; k >= 0; --k)
-    text.replace(pending.at(k), 1, escape.at(k) ? QStringLiteral("\\$") : QStringLiteral("$"));
-  return text;
+  out += QStringView(text).sliced(start);
+  return out;
 }
 
 QString paragraphMarkdown(QString text) {
   if (text.isEmpty()) return QStringLiteral("&nbsp;");
+  if (!text.contains(QLatin1Char('\n')) && !text.at(0).isDigit() &&
+      !QStringLiteral(" \t#>+=|:-").contains(text.at(0))) return text;
   // Match the baseline SafeParagraph exporter: inline marks have already been
   // escaped, but every physical line must also be protected from block syntax.
   // Encoding indentation preserves the actual spaces/tabs without turning an

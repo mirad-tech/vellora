@@ -1,9 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
 #include <QScopeGuard>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
+#include "directory_link.h"
 #include "app_settings.h"
 #include "bridge.h"
 #include "chrome.h"
@@ -24,51 +22,8 @@
 #include <unistd.h>
 #endif
 
-namespace {
-// A directory link the document session must not follow: an NTFS junction on
-// Windows (no privilege needed), a symbolic link elsewhere. Returns an error.
-QString makeDirLink(const QString& link, const QString& target) {
-#ifdef Q_OS_WIN
-  auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
-  const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
-      + literal(QDir::toNativeSeparators(link)) + " -Target " + literal(QDir::toNativeSeparators(target)) + " | Out-Null";
-  const QByteArray encoded(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
-  QProcess process;
-  process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-    args->flags |= CREATE_NO_WINDOW;
-  });
-  const QString powershell = QDir(qEnvironmentVariable("SystemRoot"))
-      .filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
-  process.start(powershell, {"-NoProfile", "-NonInteractive", "-EncodedCommand", QString::fromLatin1(encoded.toBase64())});
-  if (!process.waitForStarted(5000)) return process.errorString();
-  if (!process.waitForFinished(10000)) {
-    process.kill(); process.waitForFinished(5000); return "Junction creation timed out";
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return "Junction creation failed: " + QString::fromLocal8Bit(process.readAllStandardError());
-  const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
-  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-    return "Fixture directory is not a reparse point";
-  return {};
-#else
-  if (!QFile::link(target, link)) return "Cannot create the fixture symlink";
-  if (!QFileInfo(link).isSymLink()) return "Fixture directory is not a symlink";
-  return {};
-#endif
-}
-
-bool removeDirLink(const QString& link) {
-#ifdef Q_OS_WIN
-  if (RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()))) return true;
-  qWarning() << "Cannot remove test junction" << link << GetLastError();
-  return false;
-#else
-  if (QFile::remove(link)) return true;
-  qWarning() << "Cannot remove test symlink" << link;
-  return false;
-#endif
-}
-}  // namespace
+using test_helpers::makeDirLink;
+using test_helpers::removeDirLink;
 
 class ConflictRegressions : public QObject {
   Q_OBJECT

@@ -128,6 +128,7 @@ class Job : public QObject {
 
  private:
   struct Html;
+  struct RenderPlan;
   struct Pdf;
   struct Png;
   void schedule();

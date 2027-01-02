@@ -33,32 +33,12 @@ QT += svg network
 include($$PWD/../bridge.pri)
 include($$PWD/../math.pri)
 RESOURCES += $$PWD/../resources.qrc
-isEmpty(VELLORA_TEST_LIB):isEmpty(VELLORA_SKIP_DOCVIEW_SOURCES) {
-    SOURCES += \
-        $$PWD/../src/bridge.cpp \
-        $$PWD/../src/code_highlight.cpp \
-        $$PWD/../src/document_view.cpp \
-        $$PWD/../src/document_view_build.cpp \
-        $$PWD/../src/document_view_edit.cpp \
-        $$PWD/../src/document_view_export.cpp \
-        $$PWD/../src/document_view_math.cpp \
-        $$PWD/../src/document_view_serialize.cpp \
-        $$PWD/../src/document_view_wiki.cpp \
-        $$PWD/../src/document_accessibility.cpp \
-        $$PWD/../src/image_transfer.cpp \
-        $$PWD/../src/share_card.cpp \
-        $$PWD/../src/remote_images.cpp
-    HEADERS += \
-        $$PWD/../src/bridge.h \
-        $$PWD/../src/code_highlight.h \
-        $$PWD/../src/document_view.h \
-        $$PWD/../src/document_view_internal.h \
-        $$PWD/../src/document_accessibility.h \
-        $$PWD/../src/image_decode.h \
-        $$PWD/../src/image_transfer.h \
-        $$PWD/../src/share_card.h \
-        $$PWD/../src/remote_images.h \
-        $$PWD/../src/theme.h
+isEmpty(VELLORA_TEST_LIB) {
+    include($$PWD/../sources.pri)
+    isEmpty(VELLORA_SKIP_DOCVIEW_SOURCES) {
+        SOURCES += $$DOCVIEW_SOURCES
+        HEADERS += $$DOCVIEW_HEADERS
+    }
 }
 win32-msvc* {
     QMAKE_LFLAGS += /MANIFESTINPUT:$$shell_quote($$shell_path($$PWD/../windows.manifest))

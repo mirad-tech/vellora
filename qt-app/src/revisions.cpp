@@ -100,13 +100,7 @@ constexpr int kMaxDialogCacheEntries = 16;
 constexpr qsizetype kMaxDialogCacheChars = 16 * 1024 * 1024;
 constexpr qsizetype kSyncDiffFastPathChars = 32 * 1024;
 
-// Hard budgets for bounded line diff and UI rendering to keep latency and peak memory small.
-constexpr qsizetype kMaxDiffInputChars = 2 * 1024 * 1024;
-constexpr int kMaxSplitLines = 20000;
-constexpr int kMaxDiffSpan = 8000;
-constexpr int kMaxMyersDistance = 600;
-constexpr int kMaxOutputLines = 4000;
-constexpr int kFoldContextLines = 3;
+// Hard budgets for UI rendering.
 constexpr qsizetype kMaxDisplayLineChars = 2048;
 constexpr qsizetype kMaxPreviewChars = 512 * 1024;
 constexpr qsizetype kMaxPreviewLineChars = 8192;
@@ -263,25 +257,15 @@ QString canonicalizeLongestExistingPrefix(const QString& normal) {
   while (true) {
     const qsizetype slash = prefix.lastIndexOf(QLatin1Char('/'));
     if (slash <= 0) break;
-    if (slash == 2 && prefix.size() >= 3 && prefix.at(1) == QLatin1Char(':')) {
-      rest.prepend(prefix.mid(slash));
-      prefix = prefix.left(3);
-      const QString resolved = FileTreePanel::canonicalExisting(prefix);
-      if (!resolved.isEmpty()) {
-        QString base = resolved;
-        if (base.endsWith(QLatin1Char('/')) && rest.startsWith(QLatin1Char('/'))) base.chop(1);
-        return FileTreePanel::normalizedPath(base + rest);
-      }
-      break;
-    }
+    const bool driveRoot = slash == 2 && prefix.at(1) == QLatin1Char(':');
     rest.prepend(prefix.mid(slash));
-    prefix = prefix.left(slash);
-    const QString resolved = FileTreePanel::canonicalExisting(prefix);
-    if (!resolved.isEmpty()) {
-      QString base = resolved;
-      if (base.endsWith(QLatin1Char('/')) && rest.startsWith(QLatin1Char('/'))) base.chop(1);
+    prefix.truncate(driveRoot ? 3 : slash);
+    QString base = FileTreePanel::canonicalExisting(prefix);
+    if (!base.isEmpty()) {
+      if (base.endsWith(QLatin1Char('/'))) base.chop(1);
       return FileTreePanel::normalizedPath(base + rest);
     }
+    if (driveRoot) break;
   }
   return FileTreePanel::expandedPath(normal);
 }
@@ -385,6 +369,14 @@ bool isLowerHex(QStringView view) {
 
 bool isValidBucketName(const QString& bucket) {
   return bucket.size() == kBucketHashLen && isLowerHex(bucket);
+}
+
+QFileInfoList bucketEntries(const QString& rootDir) {
+  return QDir(rootDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+}
+
+bool isBucketDir(const QFileInfo& entry) {
+  return isValidBucketName(entry.fileName()) && !entry.isSymLink() && !entry.isJunction();
 }
 
 bool safeRoot(const QString& root) {
@@ -686,6 +678,32 @@ bool bucketHasValidRevision(const QString& bucketDir) {
   return false;
 }
 
+// A moved directory is walked at its new location, but its relative names
+// still identify the old buckets. Return false from visitFile to stop early.
+template <typename Descend, typename VisitFile>
+void walkBucketFiles(const QFileInfo& dirInfo, const QString& dirKey, Descend descend, VisitFile visitFile) {
+  QVector<WalkDir> pending;
+  pending.push_back({dirInfo.absoluteFilePath(), QString()});
+  while (!pending.isEmpty()) {
+    const WalkDir cur = pending.takeLast();
+    const QFileInfoList children = QDir(cur.absPath).entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::NoSort);
+    for (const QFileInfo& child : children) {
+      if (child.isSymLink() || child.isJunction()) continue;
+      QString name = child.fileName();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+      name = name.toCaseFolded();
+#endif
+      const QString rel = cur.relPrefix.isEmpty() ? name : (cur.relPrefix + QLatin1Char('/') + name);
+      if (child.isDir()) {
+        if (descend(rel)) pending.push_back({child.absoluteFilePath(), rel});
+      } else if (!visitFile(bucketHashForNormalizedKey(joinNormalizedKey(dirKey, rel)), rel)) {
+        return;
+      }
+    }
+  }
+}
+
 void removeMetaAndEmptyBucketDir(const QString& rootDir, const QString& bucket) {
   if (!safeBucket(rootDir, bucket)) return;
   const QString bucketDir = QDir(rootDir).filePath(bucket);
@@ -710,14 +728,12 @@ QSet<QString> pruneGlobalOffThread(const QString& rootDir, const Limits& limits,
                                           const std::function<bool()>& isCancelled) {
   QSet<QString> touchedBuckets;
   if (!safeRoot(rootDir) || isCancelled()) return touchedBuckets;
-  QDir root(rootDir);
   QVector<GlobalItem> items;
   qint64 grandTotal = 0;
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
+  for (const QFileInfo& sub : bucketEntries(rootDir)) {
     if (isCancelled()) return touchedBuckets;
+    if (!isBucketDir(sub)) continue;
     const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const QDir dir(sub.absoluteFilePath());
     const auto bucketItems = scanBucketDir(sub.absoluteFilePath(), isCancelled);
     for (int i = 0; i < static_cast<int>(bucketItems.size()); ++i) {
@@ -1046,6 +1062,13 @@ void waitPendingWritesLocked(StoreState& s) {
   }
 }
 
+QString rootAfterPendingWrites() {
+  StoreState& s = state();
+  QMutexLocker lock(&s.mutex);
+  waitPendingWritesLocked(s);
+  return effectiveRootLocked(s);
+}
+
 void waitBackgroundTasksLocked(StoreState& s) {
   while (!s.writeQueue.isEmpty() || s.activeWrite || s.bgPruneRunning || s.bgPrunePending) {
     ensureBackgroundWorkerLocked(s);
@@ -1204,268 +1227,6 @@ bool isSameTargetFile(const QString& a, const QString& b) {
   const QString ca = FileTreePanel::canonicalExisting(FileTreePanel::normalizedPath(a));
   const QString cb = FileTreePanel::canonicalExisting(FileTreePanel::normalizedPath(b));
   return !ca.isEmpty() && !cb.isEmpty() && FileTreePanel::samePath(ca, cb);
-}
-
-// ---------------------------------------------------------------- Bounded line diff
-
-struct SplitLinesResult {
-  QVector<QString> lines;
-  bool capped = false;
-};
-
-SplitLinesResult splitLinesBounded(const QString& text, int maxLines) {
-  SplitLinesResult out;
-  if (text.isEmpty() || maxLines <= 0) return out;
-  const qsizetype len = text.size();
-  qsizetype start = 0;
-  for (qsizetype i = 0; i < len; ++i) {
-    const QChar c = text.at(i);
-    if (c == QLatin1Char('\n') || c == QLatin1Char('\r')) {
-      if (static_cast<int>(out.lines.size()) >= maxLines) {
-        out.capped = true;
-        return out;
-      }
-      out.lines.push_back(text.mid(start, i - start));
-      if (c == QLatin1Char('\r') && i + 1 < len && text.at(i + 1) == QLatin1Char('\n')) ++i;
-      start = i + 1;
-    }
-  }
-  if (start < len) {
-    if (static_cast<int>(out.lines.size()) >= maxLines) {
-      out.capped = true;
-    } else {
-      out.lines.push_back(text.mid(start));
-    }
-  }
-  return out;
-}
-
-int countLinesFast(const QString& text) {
-  if (text.isEmpty()) return 0;
-  int count = 0;
-  const qsizetype len = text.size();
-  qsizetype start = 0;
-  for (qsizetype i = 0; i < len; ++i) {
-    const QChar c = text.at(i);
-    if (c == QLatin1Char('\n') || c == QLatin1Char('\r')) {
-      ++count;
-      if (c == QLatin1Char('\r') && i + 1 < len && text.at(i + 1) == QLatin1Char('\n')) ++i;
-      start = i + 1;
-    }
-  }
-  if (start < len) ++count;
-  return count;
-}
-
-// Runs Myers shortest edit script bounded by `maxD`. Returns false when the
-// edit distance exceeds `maxD` so the caller can degrade cleanly.
-bool myersBounded(const QVector<QString>& a, int aStart, int n,
-                  const QVector<QString>& b, int bStart, int m,
-                  int maxD, QVector<DiffLine>& middleOut) {
-  if (n == 0) {
-    middleOut.reserve(m);
-    for (int j = 0; j < m; ++j) {
-      middleOut.push_back({DiffLine::Kind::Added, 0, bStart + j + 1, b.at(bStart + j)});
-    }
-    return true;
-  }
-  if (m == 0) {
-    middleOut.reserve(n);
-    for (int i = 0; i < n; ++i) {
-      middleOut.push_back({DiffLine::Kind::Removed, aStart + i + 1, 0, a.at(aStart + i)});
-    }
-    return true;
-  }
-
-  const int limitD = qMin(maxD, n + m);
-  const int offset = limitD;
-  std::vector<int> v(static_cast<size_t>(2 * limitD + 1), -1);
-  std::vector<std::vector<int>> trace;
-  trace.reserve(static_cast<size_t>(limitD + 1));
-
-  // d = 0
-  int x0 = 0;
-  while (x0 < n && x0 < m && a.at(aStart + x0) == b.at(bStart + x0)) ++x0;
-  v[static_cast<size_t>(offset)] = x0;
-  trace.push_back({x0});
-
-  int foundD = (x0 == n && x0 == m) ? 0 : -1;
-  for (int d = 1; d <= limitD && foundD < 0; ++d) {
-    std::vector<int> snap(static_cast<size_t>(d + 1), -1);
-    for (int k = -d; k <= d; k += 2) {
-      const int downVal = (k < d) ? v[static_cast<size_t>(k + 1 + offset)] : -1;
-      const int rightVal = (k > -d) ? v[static_cast<size_t>(k - 1 + offset)] : -1;
-      const bool canDown = (downVal >= 0) && (downVal - k <= m);
-      const bool canRight = (rightVal >= 0) && (rightVal + 1 <= n);
-      if (!canDown && !canRight) {
-        v[static_cast<size_t>(k + offset)] = -1;
-        continue;
-      }
-      const bool down = canDown && (!canRight || rightVal < downVal);
-      int x = down ? downVal : (rightVal + 1);
-      int y = x - k;
-      while (x < n && y < m && a.at(aStart + x) == b.at(bStart + y)) {
-        ++x;
-        ++y;
-      }
-      v[static_cast<size_t>(k + offset)] = x;
-      snap[static_cast<size_t>((k + d) / 2)] = x;
-      if (x == n && y == m) {
-        foundD = d;
-        break;
-      }
-    }
-    trace.push_back(std::move(snap));
-  }
-
-  if (foundD < 0) return false;
-
-  // Backtrack from (n, m) to (0, 0).
-  QVector<DiffLine> reversed;
-  reversed.reserve(n + m);
-  int x = n;
-  int y = m;
-  for (int d = foundD; d >= 1; --d) {
-    const int k = x - y;
-    const auto& prev = trace[static_cast<size_t>(d - 1)];
-    auto getPrev = [&](int diag) -> int {
-      const int idx = (diag + (d - 1)) / 2;
-      if (idx < 0 || idx >= static_cast<int>(prev.size())) return -1;
-      return prev[static_cast<size_t>(idx)];
-    };
-    const int downVal = (k < d) ? getPrev(k + 1) : -1;
-    const int rightVal = (k > -d) ? getPrev(k - 1) : -1;
-    const bool canDown = (downVal >= 0) && (downVal - k <= m);
-    const bool canRight = (rightVal >= 0) && (rightVal + 1 <= n);
-    if (!canDown && !canRight) return false;
-    const bool down = canDown && (!canRight || rightVal < downVal);
-    const int prevX = down ? downVal : rightVal;
-    const int prevY = down ? (downVal - (k + 1)) : (rightVal - (k - 1));
-    const int midX = down ? prevX : (prevX + 1);
-    const int midY = down ? (prevY + 1) : prevY;
-
-    while (x > midX && y > midY) {
-      --x;
-      --y;
-      reversed.push_back({DiffLine::Kind::Context, aStart + x + 1, bStart + y + 1, a.at(aStart + x)});
-    }
-    if (down) {
-      --y;
-      reversed.push_back({DiffLine::Kind::Added, 0, bStart + y + 1, b.at(bStart + y)});
-    } else {
-      --x;
-      reversed.push_back({DiffLine::Kind::Removed, aStart + x + 1, 0, a.at(aStart + x)});
-    }
-  }
-  while (x > 0 && y > 0) {
-    --x;
-    --y;
-    reversed.push_back({DiffLine::Kind::Context, aStart + x + 1, bStart + y + 1, a.at(aStart + x)});
-  }
-  if (x != 0 || y != 0) return false;
-
-  std::reverse(reversed.begin(), reversed.end());
-  middleOut = std::move(reversed);
-  return true;
-}
-
-// Collapses long unchanged spans when an exact diff has more lines than
-// `kMaxOutputLines`, and hard-caps the remaining lines if still oversized.
-void capOrFoldDiffLines(DiffResult& result) {
-  if (static_cast<int>(result.lines.size()) <= kMaxOutputLines) return;
-
-  const int total = static_cast<int>(result.lines.size());
-  std::vector<bool> keep(static_cast<size_t>(total), false);
-  bool anyChange = false;
-  for (int i = 0; i < total; ++i) {
-    if (result.lines.at(i).kind != DiffLine::Kind::Context) {
-      anyChange = true;
-      const int lo = qMax(0, i - kFoldContextLines);
-      const int hi = qMin(total - 1, i + kFoldContextLines);
-      for (int k = lo; k <= hi; ++k) keep[static_cast<size_t>(k)] = true;
-    }
-  }
-
-  QVector<DiffLine> compact;
-  compact.reserve(qMin(total, kMaxOutputLines + 1));
-  if (!anyChange) {
-    const int limit = qMin(total, kMaxOutputLines);
-    for (int i = 0; i < limit; ++i) compact.push_back(result.lines.at(i));
-    if (total > kMaxOutputLines) {
-      compact.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-      result.truncated = true;
-    }
-    result.lines = std::move(compact);
-    return;
-  }
-
-  bool inGap = false;
-  for (int i = 0; i < total; ++i) {
-    if (keep[static_cast<size_t>(i)]) {
-      inGap = false;
-      if (static_cast<int>(compact.size()) >= kMaxOutputLines) {
-        result.truncated = true;
-        break;
-      }
-      compact.push_back(result.lines.at(i));
-    } else if (!inGap) {
-      inGap = true;
-      if (static_cast<int>(compact.size()) < kMaxOutputLines) {
-        compact.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-      }
-    }
-  }
-  result.lines = std::move(compact);
-}
-
-void buildDegradedRange(const QVector<QString>& a, int prefix, int aMidLen,
-                        const QVector<QString>& b, int bMidLen, int suffix,
-                        DiffResult& result) {
-  result.truncated = true;
-  result.removed = aMidLen;
-  result.added = bMidLen;
-
-  const int preShow = qMin(prefix, kFoldContextLines);
-  const int preStart = prefix - preShow;
-  if (preStart > 0) {
-    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-  }
-  for (int i = preStart; i < prefix; ++i) {
-    result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
-  }
-
-  const int budget = qMax(2, kMaxOutputLines - static_cast<int>(result.lines.size()) - kFoldContextLines - 2);
-  const int halfBudget = budget / 2;
-  int remShow = qMin(aMidLen, halfBudget);
-  int addShow = qMin(bMidLen, budget - remShow);
-  if (remShow < aMidLen && addShow == bMidLen) {
-    remShow = qMin(aMidLen, budget - addShow);
-  } else if (addShow < bMidLen && remShow == aMidLen) {
-    addShow = qMin(bMidLen, budget - remShow);
-  }
-
-  for (int i = 0; i < remShow; ++i) {
-    result.lines.push_back({DiffLine::Kind::Removed, prefix + i + 1, 0, a.at(prefix + i)});
-  }
-  if (remShow < aMidLen) {
-    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-  }
-  for (int j = 0; j < addShow; ++j) {
-    result.lines.push_back({DiffLine::Kind::Added, 0, prefix + j + 1, b.at(prefix + j)});
-  }
-  if (addShow < bMidLen) {
-    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-  }
-
-  const int sufShow = qMin(suffix, kFoldContextLines);
-  const int aSufStart = static_cast<int>(a.size()) - suffix;
-  const int bSufStart = static_cast<int>(b.size()) - suffix;
-  for (int i = 0; i < sufShow; ++i) {
-    result.lines.push_back({DiffLine::Kind::Context, aSufStart + i + 1, bSufStart + i + 1, a.at(aSufStart + i)});
-  }
-  if (sufShow < suffix) {
-    result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-  }
 }
 
 // ---------------------------------------------------------------- UI helpers
@@ -2771,21 +2532,10 @@ bool clear(const QString& path) {
 }
 
 bool hasAny() {
-  QString rootDir;
-  {
-    QMutexLocker lock(&state().mutex);
-    StoreState& s = state();
-    waitPendingWritesLocked(s);
-    rootDir = effectiveRootLocked(s);
-  }
+  const QString rootDir = rootAfterPendingWrites();
   if (!safeRoot(rootDir)) return false;
-  QDir root(rootDir);
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
-    const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
-    if (bucketHasValidRevision(sub.absoluteFilePath())) return true;
-  }
+  for (const QFileInfo& sub : bucketEntries(rootDir))
+    if (isBucketDir(sub) && bucketHasValidRevision(sub.absoluteFilePath())) return true;
   return false;
 }
 
@@ -2816,21 +2566,12 @@ bool hasHistory(const QString& path, bool directory) {
 
   const QString dirKey = normalizedDirKey(path);
   if (dirKey.isEmpty()) return false;
-  QString rootDir;
-  {
-    QMutexLocker lock(&state().mutex);
-    StoreState& s = state();
-    waitPendingWritesLocked(s);
-    rootDir = effectiveRootLocked(s);
-  }
+  const QString rootDir = rootAfterPendingWrites();
   if (!safeRoot(rootDir)) return false;
 
   const QByteArray dirTag = bucketHashForNormalizedKey(dirKey).toLatin1();
-  QDir root(rootDir);
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
-    const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
+  for (const QFileInfo& sub : bucketEntries(rootDir)) {
+    if (!isBucketDir(sub)) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
     if (meta.exists && meta.ancestors.contains(dirTag) && bucketHasValidRevision(sub.absoluteFilePath())) return true;
   }
@@ -2853,13 +2594,8 @@ bool clearAll() {
     if (rootInfo.isSymLink() || rootInfo.isJunction()) {
       ok = false;
     } else if (rootInfo.exists() && rootInfo.isDir()) {
-      QDir root(rootDir);
-      const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-      for (const QFileInfo& sub : subdirs) {
-        const QString bucket = sub.fileName();
-        if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
-        if (!clearBucketDir(rootDir, bucket)) ok = false;
-      }
+      for (const QFileInfo& sub : bucketEntries(rootDir))
+        if (isBucketDir(sub) && !clearBucketDir(rootDir, sub.fileName())) ok = false;
     }
   }
   deliverTaskCallbacks(cancelled, RecordStatus::Failed);
@@ -2927,11 +2663,9 @@ int clearForDirectory(const QString& dirPath) {
   }
 
   const QByteArray tag = bucketHashForNormalizedKey(dirKey).toLatin1();
-  QDir root(rootDir);
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
+  for (const QFileInfo& sub : bucketEntries(rootDir)) {
+    if (!isBucketDir(sub)) continue;
     const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
     if (meta.exists && meta.ancestors.contains(tag) && bucketHasValidRevision(sub.absoluteFilePath()))
       toClear.insert(bucket);
@@ -2973,23 +2707,15 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
   const QString newDirKey = normalizedDirKey(newDir);
   if (oldDirKey.isEmpty() || newDirKey.isEmpty() || oldDirKey == newDirKey) return 0;
 
-  QString rootDir;
-  {
-    QMutexLocker lock(&state().mutex);
-    StoreState& s = state();
-    waitPendingWritesLocked(s);
-    rootDir = effectiveRootLocked(s);
-  }
+  const QString rootDir = rootAfterPendingWrites();
   if (!safeRoot(rootDir)) return 0;
 
   const QByteArray tag = bucketHashForNormalizedKey(oldDirKey).toLatin1();
   QSet<QByteArray> branches;
   QSet<QString> matches;
-  QDir root(rootDir);
-  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-  for (const QFileInfo& sub : subdirs) {
+  for (const QFileInfo& sub : bucketEntries(rootDir)) {
+    if (!isBucketDir(sub)) continue;
     const QString bucket = sub.fileName();
-    if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
     if (!meta.exists || !meta.ancestors.contains(tag) || !bucketHasValidRevision(sub.absoluteFilePath())) continue;
     matches.insert(bucket);
@@ -3003,29 +2729,16 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
     QString newKey;
   };
   QVector<PendingRekey> toMove;
-  QVector<WalkDir> pending;
-  pending.push_back({newDirInfo.absoluteFilePath(), QString()});
-  while (!pending.isEmpty() && !matches.isEmpty()) {
-    const WalkDir cur = pending.takeLast();
-    const QFileInfoList children = QDir(cur.absPath).entryInfoList(
-        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::NoSort);
-    for (const QFileInfo& child : children) {
-      if (child.isSymLink() || child.isJunction()) continue;
-      QString name = child.fileName();
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-      name = name.toCaseFolded();
-#endif
-      const QString rel = cur.relPrefix.isEmpty() ? name : (cur.relPrefix + QLatin1Char('/') + name);
-      const QString oldBucket = bucketHashForNormalizedKey(joinNormalizedKey(oldDirKey, rel));
-      if (child.isDir()) {
-        if (branches.contains(oldBucket.toLatin1())) pending.push_back({child.absoluteFilePath(), rel});
-      } else if (matches.remove(oldBucket)) {
-        const QString key = joinNormalizedKey(newDirKey, rel);
-        toMove.push_back({oldBucket, bucketHashForNormalizedKey(key), key});
-        if (matches.isEmpty()) break;
-      }
+  const auto descend = [&](const QString& rel) {
+    return branches.contains(bucketHashForNormalizedKey(joinNormalizedKey(oldDirKey, rel)).toLatin1());
+  };
+  walkBucketFiles(newDirInfo, oldDirKey, descend, [&](const QString& oldBucket, const QString& rel) {
+    if (matches.remove(oldBucket)) {
+      const QString key = joinNormalizedKey(newDirKey, rel);
+      toMove.push_back({oldBucket, bucketHashForNormalizedKey(key), key});
     }
-  }
+    return !matches.isEmpty();
+  });
   if (toMove.isEmpty()) return 0;
 
   QMutexLocker lock(&state().mutex);
@@ -3043,109 +2756,6 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
   return moved;
 }
 
-DiffResult computeDiff(const QString& before, const QString& after) {
-  DiffResult result;
-  if (before == after) {
-    result.identical = true;
-    const bool oversized = before.size() > kMaxDiffInputChars;
-    const QString view = oversized ? before.left(kMaxDiffInputChars / 4) : before;
-    const SplitLinesResult split = splitLinesBounded(view, kMaxOutputLines);
-    result.lines.reserve(split.lines.size() + (oversized || split.capped ? 1 : 0));
-    for (int i = 0; i < static_cast<int>(split.lines.size()); ++i) {
-      result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, split.lines.at(i)});
-    }
-    if (oversized || split.capped) {
-      result.truncated = true;
-      result.lines.push_back({DiffLine::Kind::Context, 0, 0, QStringLiteral("...")});
-    }
-    return result;
-  }
-
-  // Oversized input hard guard: avoid splitting multi-megabyte payloads in full.
-  if (before.size() > kMaxDiffInputChars || after.size() > kMaxDiffInputChars) {
-    const SplitLinesResult aSample = splitLinesBounded(before.left(kMaxDiffInputChars / 4), kMaxOutputLines);
-    const SplitLinesResult bSample = splitLinesBounded(after.left(kMaxDiffInputChars / 4), kMaxOutputLines);
-    int prefix = 0;
-    const int minSample = static_cast<int>(qMin(aSample.lines.size(), bSample.lines.size()));
-    const int safePrefixLimit = qMax(0, minSample - 1);
-    while (prefix < safePrefixLimit && aSample.lines.at(prefix) == bSample.lines.at(prefix)) ++prefix;
-    const int totalA = countLinesFast(before);
-    const int totalB = countLinesFast(after);
-    buildDegradedRange(aSample.lines, prefix, qMax(0, static_cast<int>(aSample.lines.size()) - prefix), bSample.lines,
-                       qMax(0, static_cast<int>(bSample.lines.size()) - prefix), 0, result);
-    result.removed = qMax(0, totalA - prefix);
-    result.added = qMax(0, totalB - prefix);
-    return result;
-  }
-
-  const SplitLinesResult aSplit = splitLinesBounded(before, kMaxSplitLines);
-  const SplitLinesResult bSplit = splitLinesBounded(after, kMaxSplitLines);
-
-  // Guard against newline-dense texts (e.g. hundreds of thousands of short/empty lines).
-  if (aSplit.capped || bSplit.capped) {
-    int prefix = 0;
-    const int minSample = static_cast<int>(qMin(aSplit.lines.size(), bSplit.lines.size()));
-    const int safePrefixLimit = qMax(0, minSample - 1);
-    while (prefix < safePrefixLimit && aSplit.lines.at(prefix) == bSplit.lines.at(prefix)) ++prefix;
-    const int totalA = countLinesFast(before);
-    const int totalB = countLinesFast(after);
-    buildDegradedRange(aSplit.lines, prefix, qMax(0, static_cast<int>(aSplit.lines.size()) - prefix), bSplit.lines,
-                       qMax(0, static_cast<int>(bSplit.lines.size()) - prefix), 0, result);
-    result.removed = qMax(0, totalA - prefix);
-    result.added = qMax(0, totalB - prefix);
-    return result;
-  }
-
-  const QVector<QString>& a = aSplit.lines;
-  const QVector<QString>& b = bSplit.lines;
-
-  int prefix = 0;
-  const int minLen = static_cast<int>(qMin(a.size(), b.size()));
-  while (prefix < minLen && a.at(prefix) == b.at(prefix)) ++prefix;
-
-  int suffix = 0;
-  const int maxSuffix = minLen - prefix;
-  while (suffix < maxSuffix && a.at(a.size() - 1 - suffix) == b.at(b.size() - 1 - suffix)) ++suffix;
-
-  const int aMidLen = static_cast<int>(a.size()) - prefix - suffix;
-  const int bMidLen = static_cast<int>(b.size()) - prefix - suffix;
-
-  if (aMidLen == 0 && bMidLen == 0) {
-    result.lineEndingOnly = true;
-    result.lines.reserve(a.size());
-    for (int i = 0; i < static_cast<int>(a.size()); ++i) {
-      result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
-    }
-    capOrFoldDiffLines(result);
-    return result;
-  }
-
-  QVector<DiffLine> middle;
-  const bool withinSpan = (aMidLen + bMidLen) <= kMaxDiffSpan;
-  if (!withinSpan || !myersBounded(a, prefix, aMidLen, b, prefix, bMidLen, kMaxMyersDistance, middle)) {
-    buildDegradedRange(a, prefix, aMidLen, b, bMidLen, suffix, result);
-    return result;
-  }
-
-  result.lines.reserve(prefix + static_cast<int>(middle.size()) + suffix);
-  for (int i = 0; i < prefix; ++i) {
-    result.lines.push_back({DiffLine::Kind::Context, i + 1, i + 1, a.at(i)});
-  }
-  for (DiffLine& line : middle) {
-    if (line.kind == DiffLine::Kind::Added) ++result.added;
-    else if (line.kind == DiffLine::Kind::Removed) ++result.removed;
-    result.lines.push_back(std::move(line));
-  }
-  const int aSufStart = static_cast<int>(a.size()) - suffix;
-  const int bSufStart = static_cast<int>(b.size()) - suffix;
-  for (int i = 0; i < suffix; ++i) {
-    result.lines.push_back({DiffLine::Kind::Context, aSufStart + i + 1, bSufStart + i + 1, a.at(aSufStart + i)});
-  }
-
-  capOrFoldDiffLines(result);
-  return result;
-}
-
 std::optional<QString> browse(QWidget* parent, const QString& path, const QString& current,
                               std::optional<QString> lastSaved) {
   HistoryDialog dialog(parent, path, current, std::move(lastSaved));
@@ -3158,14 +2768,15 @@ void showDiff(QWidget* parent, const QString& before, const QString& after) {
   dialog.exec();
 }
 
-void setRootOverrideForTesting(const QString& directory) {
+template <typename T>
+static void setStoreOverride(T StoreState::*field, const T& value) {
   QMutexLocker mutation(&state().mutationMutex);
   QList<std::shared_ptr<WriteTask>> cancelled;
   {
     QMutexLocker lock(&state().mutex);
     StoreState& s = state();
     cancelAllQueuedAndWaitLocked(s, cancelled);
-    s.rootOverride = directory;
+    s.*field = value;
     s.buckets.clear();
     s.writesSinceGlobalPrune = 0;
     s.bytesSinceGlobalPrune = 0;
@@ -3173,19 +2784,12 @@ void setRootOverrideForTesting(const QString& directory) {
   deliverTaskCallbacks(cancelled, RecordStatus::Failed);
 }
 
+void setRootOverrideForTesting(const QString& directory) {
+  setStoreOverride(&StoreState::rootOverride, directory);
+}
+
 void setLimitsForTesting(std::optional<Limits> limits) {
-  QMutexLocker mutation(&state().mutationMutex);
-  QList<std::shared_ptr<WriteTask>> cancelled;
-  {
-    QMutexLocker lock(&state().mutex);
-    StoreState& s = state();
-    cancelAllQueuedAndWaitLocked(s, cancelled);
-    s.limitsOverride = limits;
-    s.buckets.clear();
-    s.writesSinceGlobalPrune = 0;
-    s.bytesSinceGlobalPrune = 0;
-  }
-  deliverTaskCallbacks(cancelled, RecordStatus::Failed);
+  setStoreOverride(&StoreState::limitsOverride, limits);
 }
 
 void setSaveTargetPickerForTesting(std::function<QString(QWidget* parent, const QString& suggestedPath)> picker) {

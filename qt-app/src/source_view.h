@@ -17,6 +17,9 @@ class SourceView : public QPlainTextEdit {
   explicit SourceView(QWidget* parent = nullptr);
 
   void setMarkdown(const QString& text);
+  // Keep a shared string until the hidden editor is first used.
+  void deferMarkdown(const QString& text);
+  bool hasDeferredMarkdown() const { return !deferredMarkdown_.isEmpty(); }
   void replaceAllUndoable(const QString& text);
   void cut();
   bool prepareForInsertion();
@@ -29,11 +32,7 @@ class SourceView : public QPlainTextEdit {
   void restoreTopInset(int inset);
   // The text exactly as typed. toPlainText() turns NBSP into a space and
   // U+2028 into a line break; only the block separators become \n here.
-  QString markdown() const {
-    QString text = document()->toRawText();
-    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    return text;
-  }
+  QString markdown();
   QString selectedText() const;
   // For a selection within one code block, return only its literal content.
   bool insideCodeBlock(QString* selectedCode = nullptr) const;
@@ -81,6 +80,7 @@ class SourceView : public QPlainTextEdit {
   void insertFromMimeData(const QMimeData* source) override;
 
  private:
+  QString deferredMarkdown_;
   void rebuildMargins();
   void updateSelectionPalette();
   class Base64FoldHighlighter;
@@ -109,8 +109,13 @@ class SourceView : public QPlainTextEdit {
   bool trySelectFoldedSpanForDeletion(const QTextCursor& cursor, bool backward, bool byWord);
   QRectF chipRectForSpan(const QTextBlock& block, int spanIndex) const;
   ChipRef chipAtViewportPos(const QPoint& viewportPos, QTextBlock* blockOut = nullptr) const;
-  bool findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
-                        QTextBlock* blockOut, quint64* keyOut, bool* foldedOut) const;
+  struct Base64Target {
+    QTextBlock block;
+    quint64 key = 0;
+    bool folded = false;
+  };
+  Base64Target base64TargetAt(int position) const;
+  Base64Target findBase64Target(const QPoint& viewportPos, bool fromKeyboard) const;
   void setSpanFolded(const QTextBlock& block, quint64 key, bool folded);
 
   Base64FoldHighlighter* base64Highlighter_ = nullptr;

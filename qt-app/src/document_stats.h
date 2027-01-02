@@ -1,19 +1,10 @@
 // On-demand document statistics calculation and floating summary card.
 #pragma once
 
-#include <QFrame>
-#include <QPointer>
-#include <QString>
-#include <QVector>
-#include <QWidget>
-
-namespace motion {
-class SpringAnimation;
-}
+#include "anchored_popup.h"
 
 class QJsonObject;
 class QLabel;
-class QScrollArea;
 
 namespace doc_stats {
 
@@ -62,7 +53,7 @@ QString formatReadingTime(double minutes, qint64 cjkChars, qint64 englishWords);
 
 // Lightweight frameless popup card anchored under the toolbar filename.
 // Esc, clicking outside, or clicking the anchor again dismisses it.
-class DocumentStatsPopup : public QWidget {
+class DocumentStatsPopup : public AnchoredPopup {
   Q_OBJECT
  public:
   explicit DocumentStatsPopup(QWidget* parent = nullptr);
@@ -73,37 +64,17 @@ class DocumentStatsPopup : public QWidget {
   // Opens under `anchor`, keeping the card inside the window and screen.
   // `returnFocus` receives focus back when dismissed via Escape.
   void open(QWidget* anchor, QWidget* returnFocus = nullptr);
-  void dismiss();
-  void reposition();
-  QWidget* card() const { return card_; }
-  QRect cardGeometry() const;
-  // True when a press on the anchor just closed this popup, preventing the
-  // subsequent release from immediately reopening it.
-  bool takeClosedByAnchorPress();
   void applyTheme();
 
- signals:
-  void visibilityChanged(bool visible);
-
  protected:
-  bool eventFilter(QObject* watched, QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
-  void mousePressEvent(QMouseEvent* event) override;
-  void resizeEvent(QResizeEvent* event) override;
-  void showEvent(QShowEvent* event) override;
   void hideEvent(QHideEvent* event) override;
 
  private:
-  void updateMask();
-  void watch(bool on);
-  void restoreFocusIfRequested();
+  int cardHeight(int width, int room) override;
 
   doc_stats::DocumentStats stats_;
-  QPointer<QWidget> anchor_;
   QPointer<QWidget> returnFocus_;
-  QVector<QPointer<QWidget>> watched_;
-  QFrame* card_ = nullptr;
-  QScrollArea* scroll_ = nullptr;
   QWidget* content_ = nullptr;
   QLabel* titleLabel_ = nullptr;
   QWidget* documentSection_ = nullptr;
@@ -120,9 +91,5 @@ class DocumentStatsPopup : public QWidget {
   QLabel* selectionCharsValue_ = nullptr;
   QVector<QLabel*> rowLabels_;
   QVector<QLabel*> valueLabels_;
-  qint64 anchorPressAt_ = -1;
   bool closedByEscape_ = false;
-  motion::SpringAnimation* entrance_ = nullptr;
-  QPoint placed_;
-  int entranceLift_ = 0;
 };

@@ -310,8 +310,6 @@ class SpringAnimation : public QVariantAnimation {
     setEndValue(0.0);
   }
 
-  const Spring& spring() const { return spring_; }
-
   // Where it is now and how fast it moves (units per second).
   double value() const { return lane_.value(elapsed()); }
   double velocity() const { return lane_.velocity(elapsed()); }
@@ -325,7 +323,7 @@ class SpringAnimation : public QVariantAnimation {
   }
 
   // Heads for `target` with `spring` (the animation's own when none).
-  void animateTo(double target, const Spring* spring = nullptr) { run(target, spring ? *spring : spring_, true); }
+  void animateTo(double target) { run(target, spring_, true); }
   void animateTo(double target, const Spring& spring) { run(target, spring, true); }
   // From `from` to `to`: a fresh motion from rest.
   void animate(double from, double to) {

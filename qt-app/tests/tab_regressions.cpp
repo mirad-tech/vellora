@@ -17,6 +17,43 @@
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
+namespace {
+struct RevisionRoot {
+  QTemporaryDir dir;
+  bool resetPicker;
+
+  explicit RevisionRoot(bool picker = false) : resetPicker(picker) {
+    if (dir.isValid()) revisions::setRootOverrideForTesting(dir.path());
+  }
+  ~RevisionRoot() {
+    if (!dir.isValid()) return;
+    revisions::flushBackgroundTasks();
+    revisions::setLimitsForTesting(std::nullopt);
+    revisions::setRootOverrideForTesting(QString());
+    if (resetPicker) revisions::setSaveTargetPickerForTesting({});
+  }
+  QString path() const { return dir.path(); }
+  QString findRevFile(const QString& id) const {
+    QDirIterator it(path(), {id + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
+    return it.hasNext() ? it.next() : QString();
+  }
+  QString ageSnapshot(const revisions::Entry& entry, qint64 deltaMs) const {
+    revisions::flushBackgroundTasks();
+    const QString file = findRevFile(entry.id);
+    if (file.isEmpty()) return {};
+    const qint64 aged = qMax<qint64>(1, entry.savedAtMs - deltaMs);
+    const QString tsHex = QString::number(static_cast<quint64>(aged), 16).rightJustified(16, QLatin1Char('0'));
+    const QString newId = tsHex + entry.id.mid(16);
+    return QFile::rename(file, QFileInfo(file).dir().filePath(newId + QStringLiteral(".rev"))) ? newId : QString();
+  }
+};
+
+bool exportPreviewReady(QDialog* dlg) {
+  auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
+  return meta && !meta->text().isEmpty();
+}
+}  // namespace
+
 // Document tabs: an open replaces the shown document unless it has unsaved
 // changes or is pinned; every tab keeps its own draft and its own place in the
 // core, so saving one never writes another, and a file changed on disk while
@@ -1168,16 +1205,7 @@ class TabRegressions : public QObject {
     w.openPathInNewTab(b);
     waitIdle(w);
 
-    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
-      const auto anims = root->findChildren<QVariantAnimation*>(name);
-      for (const auto* item : anims) {
-        if (item && item->state() != QAbstractAnimation::Stopped) return false;
-      }
-      return true;
-    };
-    auto waitToolbarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
-    };
+    auto waitToolbarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("toolbarMotion")); };
     auto pointAtDocument = [&] {
       DocumentView* v = view(w);
       QVERIFY(v);
@@ -1364,15 +1392,8 @@ class TabRegressions : public QObject {
     QVERIFY2(defaultTestRoot.startsWith(tempPrefix, Qt::CaseInsensitive),
              qPrintable(defaultTestRoot + QStringLiteral(" vs ") + tempPrefix));
 
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-      revisions::setSaveTargetPickerForTesting({});
-    });
+    RevisionRoot revRoot(true);
+    QVERIFY(revRoot.dir.isValid());
 
     const QString dir = folder();
     const QString doc = write(dir + QStringLiteral("/secret_note_name.md"), "# init\n");
@@ -1480,28 +1501,8 @@ class TabRegressions : public QObject {
   }
 
   void revisionsGlobalCleanupPrefersLatestAndPreservesMeta() {
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
-
-    auto findRevFile = [&](const QString& id) -> QString {
-      QDirIterator it(revRoot.path(), {id + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
-      return it.hasNext() ? it.next() : QString();
-    };
-    auto ageSnapshot = [&](const revisions::Entry& entry, qint64 deltaMs) -> bool {
-      revisions::flushBackgroundTasks();
-      const QString file = findRevFile(entry.id);
-      if (file.isEmpty()) return false;
-      const qint64 aged = qMax<qint64>(1, entry.savedAtMs - deltaMs);
-      const QString tsHex = QString::number(static_cast<quint64>(aged), 16).rightJustified(16, QLatin1Char('0'));
-      const QString newId = tsHex + entry.id.mid(16);
-      return QFile::rename(file, QFileInfo(file).dir().filePath(newId + QStringLiteral(".rev")));
-    };
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
 
     const QString dir = folder();
     const QString oldDoc = write(dir + QStringLiteral("/old.md"), "old");
@@ -1520,9 +1521,9 @@ class TabRegressions : public QObject {
     QVERIFY(revisions::record(oldDoc, oldPayload));
     const auto oldEntries = revisions::list(oldDoc);
     QCOMPARE(oldEntries.size(), 1);
-    const QString oldBucketDir = QFileInfo(findRevFile(oldEntries.first().id)).absolutePath();
+    const QString oldBucketDir = QFileInfo(revRoot.findRevFile(oldEntries.first().id)).absolutePath();
     QVERIFY(QFileInfo::exists(QDir(oldBucketDir).filePath(QStringLiteral(".meta"))));
-    QVERIFY(ageSnapshot(oldEntries.first(), 7200LL * 1000));
+    QVERIFY(!revRoot.ageSnapshot(oldEntries.first(), 7200LL * 1000).isEmpty());
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
 
@@ -1539,7 +1540,7 @@ class TabRegressions : public QObject {
     QVERIFY(!keptBusy.isEmpty());
     QCOMPARE(revisions::read(busyDoc, keptBusy.first().id).value_or(QString()),
              QStringLiteral("busy-2-") + QString(23, QLatin1Char('c')));
-    const QString busyBucketDir = QFileInfo(findRevFile(keptBusy.first().id)).absolutePath();
+    const QString busyBucketDir = QFileInfo(revRoot.findRevFile(keptBusy.first().id)).absolutePath();
     QVERIFY(QFileInfo::exists(QDir(busyBucketDir).filePath(QStringLiteral(".meta"))));
     qint64 phase1Bytes = 0;
     for (const auto& e : keptOld) phase1Bytes += e.byteSize;
@@ -1565,14 +1566,14 @@ class TabRegressions : public QObject {
     QVERIFY(revisions::record(docA, payload40A));
     const auto aEntries = revisions::list(docA);
     QCOMPARE(aEntries.size(), 1);
-    const QString bucketDirA = QFileInfo(findRevFile(aEntries.first().id)).absolutePath();
-    QVERIFY(ageSnapshot(aEntries.first(), 7200LL * 1000));
+    const QString bucketDirA = QFileInfo(revRoot.findRevFile(aEntries.first().id)).absolutePath();
+    QVERIFY(!revRoot.ageSnapshot(aEntries.first(), 7200LL * 1000).isEmpty());
 
     QVERIFY(revisions::record(docB, payload40B));
     const auto bEntries = revisions::list(docB);
     QCOMPARE(bEntries.size(), 1);
-    const QString bucketDirB = QFileInfo(findRevFile(bEntries.first().id)).absolutePath();
-    QVERIFY(ageSnapshot(bEntries.first(), 3600LL * 1000));
+    const QString bucketDirB = QFileInfo(revRoot.findRevFile(bEntries.first().id)).absolutePath();
+    QVERIFY(!revRoot.ageSnapshot(bEntries.first(), 3600LL * 1000).isEmpty());
 
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
@@ -1607,8 +1608,8 @@ class TabRegressions : public QObject {
     QVERIFY(revisions::record(smallDoc, QStringLiteral("small-v2-123456")));
     const auto smallEntries = revisions::list(smallDoc);
     QCOMPARE(smallEntries.size(), 2);
-    QVERIFY(ageSnapshot(smallEntries.last(), 7200LL * 1000));
-    QVERIFY(ageSnapshot(smallEntries.first(), 3600LL * 1000));
+    QVERIFY(!revRoot.ageSnapshot(smallEntries.last(), 7200LL * 1000).isEmpty());
+    QVERIFY(!revRoot.ageSnapshot(smallEntries.first(), 3600LL * 1000).isEmpty());
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
 
@@ -1625,14 +1626,8 @@ class TabRegressions : public QObject {
   }
 
   void revisionsAsyncOrderedQueueLifecycleAndSafety() {
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
 
     const QString dir = folder();
     const QString doc = write(dir + QStringLiteral("/ordered.md"), "# init\n");
@@ -1720,28 +1715,8 @@ class TabRegressions : public QObject {
   }
 
   void revisionsLargeSnapshotDistributionAndCadence() {
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
-
-    auto findRevFile = [&](const QString& id) -> QString {
-      QDirIterator it(revRoot.path(), {id + QStringLiteral(".rev")}, QDir::Files, QDirIterator::Subdirectories);
-      return it.hasNext() ? it.next() : QString();
-    };
-    auto ageSnapshot = [&](const revisions::Entry& entry, qint64 deltaMs) -> QString {
-      revisions::flushBackgroundTasks();
-      const QString file = findRevFile(entry.id);
-      if (file.isEmpty()) return {};
-      const qint64 aged = qMax<qint64>(1, entry.savedAtMs - deltaMs);
-      const QString tsHex = QString::number(static_cast<quint64>(aged), 16).rightJustified(16, QLatin1Char('0'));
-      const QString newId = tsHex + entry.id.mid(16);
-      return QFile::rename(file, QFileInfo(file).dir().filePath(newId + QStringLiteral(".rev"))) ? newId : QString();
-    };
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
 
     const QString dir = folder();
     const QString largeDoc = write(dir + QStringLiteral("/large_cadence.md"), "# large\n");
@@ -1767,7 +1742,7 @@ class TabRegressions : public QObject {
     QCOMPARE(revisions::recordWithStatus(largeDoc, big1, revisions::SaveKind::AutoSave),
              revisions::RecordStatus::Recorded);
     // Age 2 minutes: past 1-minute normal window, still inside 5-minute large window.
-    QVERIFY(!ageSnapshot(revisions::list(largeDoc).first(), 2LL * 60LL * 1000).isEmpty());
+    QVERIFY(!revRoot.ageSnapshot(revisions::list(largeDoc).first(), 2LL * 60LL * 1000).isEmpty());
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
     QCOMPARE(revisions::recordWithStatus(largeDoc, big2, revisions::SaveKind::AutoSave),
@@ -1779,7 +1754,7 @@ class TabRegressions : public QObject {
     const auto largeNow = revisions::list(largeDoc);
     QCOMPARE(largeNow.size(), 2);
     for (const auto& entry : largeNow)
-      QVERIFY(!ageSnapshot(entry, 6LL * 60LL * 1000).isEmpty());
+      QVERIFY(!revRoot.ageSnapshot(entry, 6LL * 60LL * 1000).isEmpty());
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
     QCOMPARE(revisions::recordWithStatus(largeDoc, big3, revisions::SaveKind::AutoSave),
@@ -1789,7 +1764,7 @@ class TabRegressions : public QObject {
     // Control check: small snapshot (< largeSnapshotBytes) aged 2 minutes records normally.
     QCOMPARE(revisions::recordWithStatus(smallDoc, QStringLiteral("small-1"), revisions::SaveKind::AutoSave),
              revisions::RecordStatus::Recorded);
-    QVERIFY(!ageSnapshot(revisions::list(smallDoc).first(), 2LL * 60LL * 1000).isEmpty());
+    QVERIFY(!revRoot.ageSnapshot(revisions::list(smallDoc).first(), 2LL * 60LL * 1000).isEmpty());
     revisions::setRootOverrideForTesting(revRoot.path());
     revisions::setLimitsForTesting(limits);
     QCOMPARE(revisions::recordWithStatus(smallDoc, QStringLiteral("small-2"), revisions::SaveKind::AutoSave),
@@ -1824,7 +1799,7 @@ class TabRegressions : public QObject {
     for (Seed& seed : seeds) {
       QVERIFY(revisions::record(distDoc, make100(seed.ch)));
       const auto cur = revisions::list(distDoc);
-      seed.id = ageSnapshot(cur.first(), seed.ageMs);
+      seed.id = revRoot.ageSnapshot(cur.first(), seed.ageMs);
       QVERIFY(!seed.id.isEmpty());
       revisions::setRootOverrideForTesting(revRoot.path());
       revisions::setLimitsForTesting(limits);
@@ -1888,18 +1863,12 @@ class TabRegressions : public QObject {
   void revisionsOversizedSaveFeedbackDistinguishesSuccessAndSkip() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
     revisions::Limits limits;
     limits.maxSnapshotBytes = 32;
     limits.maxBytesPerFile = 128;
     revisions::setLimitsForTesting(limits);
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
 
     const QString dir = folder();
     const QString initial = QStringLiteral("# Oversized History Test\n") + QString(40, QLatin1Char('x')) + QLatin1Char('\n');
@@ -1953,17 +1922,11 @@ class TabRegressions : public QObject {
   void revisionsLargeAutoSaveKeepsManuallySavedVersion() {
     test_helpers::ScopedIsolatedSettings isolated;
     QVERIFY(isolated.isValid());
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
     revisions::Limits limits;
     limits.largeSnapshotBytes = 16;  // Every snapshot here counts as large.
     revisions::setLimitsForTesting(limits);
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
 
     const QString dir = folder();
     const QString path = write(dir + QStringLiteral("/large-cadence.md"),
@@ -2045,14 +2008,8 @@ class TabRegressions : public QObject {
   }
 
   void revisionsDirectoryMigrationCleanupAndSymlinkSafety() {
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-    });
+    RevisionRoot revRoot;
+    QVERIFY(revRoot.dir.isValid());
 
     auto bucketDirOf = [&](const QString& docPath) -> QString {
       const auto entries = revisions::list(docPath);
@@ -2323,15 +2280,8 @@ class TabRegressions : public QObject {
   }
 
   void revisionsBrowseAndShowDiffUi() {
-    QTemporaryDir revRoot;
-    QVERIFY(revRoot.isValid());
-    revisions::setRootOverrideForTesting(revRoot.path());
-    const auto cleanup = qScopeGuard([] {
-      revisions::flushBackgroundTasks();
-      revisions::setLimitsForTesting(std::nullopt);
-      revisions::setRootOverrideForTesting(QString());
-      revisions::setSaveTargetPickerForTesting({});
-    });
+    RevisionRoot revRoot(true);
+    QVERIFY(revRoot.dir.isValid());
 
     QWidget host;
     host.resize(1000, 680);
@@ -2645,10 +2595,7 @@ class TabRegressions : public QObject {
     bool customControlsOnly = false;
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
-        [](QDialog* dlg) {
-          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-          return meta && !meta->text().isEmpty();
-        },
+        exportPreviewReady,
         [&](QDialog* dlg) {
           dialogSize = dlg->size();
           dialogFrameRect = dlg->frameGeometry();
@@ -2875,10 +2822,7 @@ class TabRegressions : public QObject {
 
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
-        [](QDialog* dlg) {
-          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-          return meta && !meta->text().isEmpty();
-        },
+        exportPreviewReady,
         [&](QDialog* dlg) {
           auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
           auto* pngScale = dlg->findChild<SelectBox*>(QStringLiteral("exportPngScaleCombo"));
@@ -2936,10 +2880,7 @@ class TabRegressions : public QObject {
     // 1. Direct relative path resolves relative to the document's directory, not process CWD.
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
-        [](QDialog* dlg) {
-          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-          return meta && !meta->text().isEmpty();
-        },
+        exportPreviewReady,
         [](QDialog* dlg) {
           auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
           auto* confirm = dlg->findChild<QPushButton*>(QStringLiteral("exportConfirmButton"));
@@ -2962,10 +2903,7 @@ class TabRegressions : public QObject {
     // 2. Switching format after typing a relative path keeps it anchored to the document directory.
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
-        [](QDialog* dlg) {
-          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-          return meta && !meta->text().isEmpty();
-        },
+        exportPreviewReady,
         [](QDialog* dlg) {
           auto* targetEdit = dlg->findChild<QLineEdit*>(QStringLiteral("exportTargetEdit"));
           auto* pdfBtn = dlg->findChild<QPushButton*>(QStringLiteral("exportFormatPdf"));
@@ -3015,10 +2953,7 @@ class TabRegressions : public QObject {
 
     runWhenDialogReady(
         QStringLiteral("exportDialog"),
-        [](QDialog* dlg) {
-          auto* meta = dlg->findChild<QLabel*>(QStringLiteral("exportPreviewMeta"));
-          return meta && !meta->text().isEmpty();
-        },
+        exportPreviewReady,
         [&](QDialog* dlg) {
           dlg->setMinimumSize(shortGeom.minimumSize);
           dlg->resize(shortGeom.size);

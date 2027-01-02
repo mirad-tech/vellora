@@ -140,19 +140,7 @@ QJsonObject takeResult(QFutureWatcher<QJsonObject>* watcher) {
   return future.isValid() && future.resultCount() > 0 ? future.takeResult() : QJsonObject();
 }
 
-// What sourceOffsetForReadingAnchor() reads from a plan: each top-level block's
-// segment and retained source. Kept instead of the whole plan when only the
-// source-mode switch after an open still needs it.
-QJsonObject anchorPlan(const QJsonObject& plan) {
-  QJsonArray blocks;
-  for (const auto& value : plan.value("blocks").toArray()) {
-    const QJsonObject block = value.toObject();
-    blocks.append(QJsonObject{{"segment", block.value("segment")}, {"source", block.value("source")}});
-  }
-  return QJsonObject{{"blocks", blocks}};
-}
-
-int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& plan) {
+int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonArray& blocks) {
   const QString current = normalizedLines(anchor.value("source").toString()).trimmed();
 
   if (current.isEmpty()) return -1;
@@ -161,16 +149,15 @@ int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& p
   int sourceStart = 0;
   int bestDistance = std::numeric_limits<int>::max();
   int bestOffset = -1;
-  const auto blocks = plan.value("blocks").toArray();
   for (int index = 0; index < blocks.size(); ++index) {
     const auto block = blocks.at(index).toObject();
     const QString source = normalizedLines(block.value("source").toString());
-    const QString key = source.trimmed();
-    if (key == current) {
+    if (QStringView(source).trimmed() == current) {
       const int distance = qAbs(block.value("segment").toInt(index) - ordinal);
       if (distance < bestDistance) {
         bestDistance = distance;
         bestOffset = sourceStart + qRound(ratio * qMax(0, source.size() - 1));
+        if (!distance) return bestOffset;
       }
     }
     sourceStart += source.size();
@@ -431,13 +418,8 @@ void MainWindow::buildUi() {
   columnLayout->addWidget(content_, 1);
   stack_ = new QStackedLayout(content_);
   stack_->setContentsMargins(0, 0, 0, 0);
-  documentView_ = new DocumentView(content_);
-  documentView_->setObjectName(QStringLiteral("documentView"));
-  documentView_->setEmptyState();
-  sourceView_ = new SourceView(content_);
-  sourceView_->setObjectName(QStringLiteral("sourceView"));
-  stack_->addWidget(documentView_);
-  stack_->addWidget(sourceView_);
+  // The initial window has not restored its preferences yet.
+  createViews(documentView_, sourceView_, false);
   bodyLayout->addWidget(column, 1);
   outer->addWidget(body, 1);
   setCentralWidget(central);
@@ -820,8 +802,6 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
   }
   runWorker(opening_, std::move(openDocument), [this, sourceMode](QJsonObject payload) {
     if (payload.value("ok").toBool()) {
-      const QJsonObject openedPlan =
-          sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
       openingNewTab_ = false;
       // Back/Forward moves the history only once its document is shown.
       commitHistoryStep();
@@ -829,7 +809,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
       opening_ = false;
       heap_trim::releaseSoon(this);
       if (sourceMode) {
-        setModeWithPlan(kModeSource, &openedPlan);
+        switchMode(kModeSource, true);
         return;
       }
     } else {
@@ -926,7 +906,7 @@ void MainWindow::applyDocument(QJsonObject payload, bool restoreReadingPosition)
   // and move the plan itself into the view so it is freed before layout.
   const QJsonObject outlinePlan{{"outline", payload.value("plan").toObject().value("outline")}};
   applyDocumentPlan(payload, draftMarkdown_);
-  sourceView_->setMarkdown(savedMarkdown_);
+  sourceView_->deferMarkdown(savedMarkdown_);
   // The sidebar stays open: its file panel is how documents are switched.
   refreshOutline(outlinePlan);
   if (!wikiReveal_.path.isEmpty() && FileTreePanel::samePath(wikiReveal_.path, documentPath_))
@@ -1033,17 +1013,15 @@ int findReadingHeading(const QJsonArray& headings, const QString& hash) {
 
 void MainWindow::setMode(int mode) {
   if (isAsyncBusy()) return;
-  setModeWithPlan(mode, nullptr);
+  switchMode(mode, false);
 }
 
-void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
+void MainWindow::switchMode(int mode, bool justOpened) {
   if (documentPath_.isEmpty() || isOperationBusy()) return;
   const bool toSource = mode == kModeSource;
   if (toSource == !documentMode_) { toolbar_->setMode(mode); return; }
   toolbar_->setMode(documentMode_ ? kModeDocument : kModeSource);
-  const bool hasPrecomputed = precomputedPlan != nullptr;
-  const QJsonObject immediatePlan = hasPrecomputed ? *precomputedPlan : QJsonObject();
-  afterComposition([this, toSource, hasPrecomputed, immediatePlan] {
+  afterComposition([this, toSource, justOpened] {
     if (toSource == !documentMode_ || !collectDraft()) return;
     auto finishSwitch = [this](bool nowSource) {
       toolbar_->setMode(nowSource ? kModeSource : kModeDocument);
@@ -1076,7 +1054,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       documentScroll_ = documentView_->scrollValue();
       const qreal ratio = qreal(documentScroll_) / qMax(1, documentView_->verticalScrollBar()->maximum());
       auto applySourceSwitch = [this, ratio, restoreSavedSource, savedSourceOffset, savedSourceRatio, finishSwitch](int initialOffset) {
-        if (sourceMarkdown() != draftMarkdown_) {
+        if (sourceView_->hasDeferredMarkdown() || sourceMarkdown() != draftMarkdown_) {
           sourceBaselineMarkdown_ = draftMarkdown_;
           sourceView_->setMarkdown(draftMarkdown_);
         }
@@ -1124,12 +1102,13 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         applySourceSwitch(-1);
         return;
       }
-      if (hasPrecomputed) {
-        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, immediatePlan));
+      if (justOpened) {
+        // The built model retains each segment's source; avoid a second plan.
+        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, documentView_->readingAnchorBlocks()));
         return;
       }
       runAsyncPlan(draftMarkdown_, [this, anchor, applySourceSwitch](QJsonObject parsed) {
-        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject()));
+        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject().value("blocks").toArray()));
         heap_trim::releaseSoon(this);
       });
     } else {
@@ -1330,6 +1309,7 @@ void MainWindow::applyReload(QJsonObject payload) {
   // Reloading the same open tab keeps its position even when storing reading
   // positions across sessions has been disabled.
   if (source) {
+    sourceView_->setMarkdown(savedMarkdown_);
     const int moved = findReadingHeading(headings_, headingHash);
     if (moved >= 0) {
       const int start = sourceHeadingPositions_[moved];
@@ -1773,7 +1753,7 @@ void MainWindow::replaceDraft(const QString& markdown, bool restored, bool undoi
       applyDocumentPlan(result, markdown);
       if (documentMode_) {
         documentView_->setReplacementHistory(before, undoing);
-        sourceView_->setMarkdown(markdown);
+        sourceView_->deferMarkdown(markdown);
       } else {
         sourceView_->replaceAllUndoable(normalizedLines(markdown));
       }

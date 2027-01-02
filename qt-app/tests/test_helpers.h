@@ -25,6 +25,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
+#include <QVariantAnimation>
 #include <QWidget>
 
 #include <functional>
@@ -53,6 +54,15 @@
   } while (0)
 
 namespace test_helpers {
+
+inline void waitForMotion(const QObject& root, const QString& name) {
+  const auto stopped = [&] {
+    for (const auto* item : root.findChildren<QVariantAnimation*>(name))
+      if (item && item->state() != QAbstractAnimation::Stopped) return false;
+    return true;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(stopped(), 2500);
+}
 
 inline bool writeBytes(const QString& path, const QByteArray& data) {
   QDir().mkpath(QFileInfo(path).absolutePath());

@@ -47,10 +47,13 @@ void MainWindow::scheduleAutoSave() {
   autoSaveTimer_.start(preferences_.autoSaveDelaySeconds * 1000);
 }
 
+bool MainWindow::hasAutoSaveDraft() const {
+  return settingsEnabled_ && preferences_.autoSave != app_settings::AutoSave::Off &&
+         !documentPath_.isEmpty() && dirty_ && failure_.isEmpty() && !declinedDiskContent_ && !restoredDraft_;
+}
+
 void MainWindow::autoSaveNow() {
-  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off || closingWindow_) return;
-  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || externalPromptOpen_ ||
-      declinedDiskContent_ || restoredDraft_) return;
+  if (!hasAutoSaveDraft() || closingWindow_ || externalPromptOpen_) return;
   // Busy, a prompt, an IME composition or an open formula editor: try again once it is over.
   if (isBusy() || QApplication::activeModalWidget() || (documentMode_ && documentView_->mathEditorOpen())) {
     if (preferences_.autoSave == app_settings::AutoSave::AfterPause) autoSaveTimer_.start(1000);
@@ -75,8 +78,7 @@ bool MainWindow::autoSavePaused() const {
 }
 
 bool MainWindow::autoSaveBeforeLeaving() {
-  if (!settingsEnabled_ || preferences_.autoSave == app_settings::AutoSave::Off) return false;
-  if (documentPath_.isEmpty() || !dirty_ || !failure_.isEmpty() || restoredDraft_ || declinedDiskContent_) return false;
+  if (!hasAutoSaveDraft()) return false;
   autoSaveTimer_.stop();
   return save({}, true);
 }

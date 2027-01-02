@@ -94,14 +94,7 @@ CardStyle styleFor(Template tmpl) {
       s.mutedColor = QColor(QStringLiteral("#7a7872"));
       s.dividerColor = QColor(11, 11, 11, 20);
       s.accentColor = QColor(QStringLiteral("#141413"));
-      s.cardRadius = 14.0;
-      s.padTop = 36.0;
       s.padBottom = 34.0;
-      s.padLeft = 36.0;
-      s.padRight = 36.0;
-      s.bodyFontSize = 17;
-      s.lineHeight = 30.0;
-      s.paragraphGap = 12.0;
       break;
 
     case Template::WarmPaper:
@@ -116,10 +109,8 @@ CardStyle styleFor(Template tmpl) {
       s.accentColor = QColor(QStringLiteral("#be8954"));
       s.cardRadius = 10.0;
       s.padTop = 44.0;
-      s.padBottom = 36.0;
       s.padLeft = 38.0;
       s.padRight = 38.0;
-      s.bodyFontSize = 17;
       s.lineHeight = 31.0;
       s.paragraphGap = 13.0;
       s.showTopBookmarkRule = true;
@@ -135,14 +126,7 @@ CardStyle styleFor(Template tmpl) {
       s.mutedColor = QColor(QStringLiteral("#94928b"));
       s.dividerColor = QColor(255, 255, 255, 24);
       s.accentColor = QColor(QStringLiteral("#c7c5bc"));
-      s.cardRadius = 14.0;
-      s.padTop = 36.0;
       s.padBottom = 34.0;
-      s.padLeft = 36.0;
-      s.padRight = 36.0;
-      s.bodyFontSize = 17;
-      s.lineHeight = 30.0;
-      s.paragraphGap = 12.0;
       s.darkSurface = true;
       break;
 
@@ -183,8 +167,6 @@ CardStyle styleFor(Template tmpl) {
       s.dividerColor = QColor(QStringLiteral("#e5dfd4"));
       s.accentColor = QColor(QStringLiteral("#9e6d4b"));
       s.cardRadius = 12.0;
-      s.padTop = 36.0;
-      s.padBottom = 36.0;
       s.padLeft = 42.0;
       s.padRight = 38.0;
       s.bodyFontSize = 18;

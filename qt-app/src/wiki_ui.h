@@ -8,21 +8,16 @@
 #include <QVector>
 #include <functional>
 
+#include "anchored_popup.h"
 #include "wiki_index.h"
-
-namespace motion {
-class SpringAnimation;
-}
 
 class DocumentView;
 class SourceView;
 class QEnterEvent;
 class QKeyEvent;
 class QLabel;
-class QScrollArea;
 class QTextLayout;
 class QVBoxLayout;
-class QVariantAnimation;
 
 // A card under the caret listing notes (or one note's headings). It never
 // takes the focus: the editor keeps typing and hands it the navigation keys.
@@ -159,7 +154,7 @@ class BacklinkButton : public QPushButton {
 // A frameless pop-up window with its own rounded card and shadow; it holds the
 // keyboard while open, so Up, Down and Return choose a row. Esc, a click
 // anywhere else or the shortcut again close it.
-class BacklinksPopup : public QWidget {
+class BacklinksPopup : public AnchoredPopup {
   Q_OBJECT
  public:
   explicit BacklinksPopup(QWidget* parent);
@@ -168,44 +163,27 @@ class BacklinksPopup : public QWidget {
   // window `anchor` belongs to. Preselects the first row only when opened from
   // the keyboard (`selectFirst`).
   void open(QWidget* anchor, bool selectFirst = false);
-  void dismiss();
-  // Follows the anchor after the window or the top bar moved.
-  void reposition();
   int rowCount() const { return int(rows_.size()); }
   BacklinkButton* row(int index) const { return rows_.value(index); }
   int current() const { return current_; }
   void setCurrent(int index);
-  // The card itself, inside the room kept around it for its shadow.
-  QWidget* card() const { return card_; }
-  QRect cardGeometry() const;
-  // A press on the anchor just closed the card: that click must not open it
-  // again. Reading it clears it.
-  bool takeClosedByAnchorPress();
   void applyTheme();
 
  signals:
   void backlinkActivated(const WikiBacklink& backlink, bool newTab);
-  void visibilityChanged(bool visible);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
-  void mousePressEvent(QMouseEvent* event) override;
-  void resizeEvent(QResizeEvent* event) override;
-  void showEvent(QShowEvent* event) override;
   void hideEvent(QHideEvent* event) override;
 
  private:
   void setCurrentRow(int index, bool ensureVisible, bool fromMouse);
   void updateHoverAt(const QPoint& globalPos);
-  void updateMask();
+  int cardHeight(int width, int room) override;
+  void afterPositioned() override;
   void activate(int index, bool newTab = false);
-  void watch(bool on);
-  QPointer<QWidget> anchor_;
-  QVector<QPointer<QWidget>> watched_;
-  QFrame* card_ = nullptr;
   QLabel* note_ = nullptr;
-  QScrollArea* scroll_ = nullptr;
   QVBoxLayout* list_ = nullptr;
   QVector<BacklinkButton*> rows_;
   int current_ = -1;
@@ -214,10 +192,4 @@ class BacklinksPopup : public QWidget {
   QPoint lastMouseGlobal_;
   bool syncHoverOnWheel_ = false;
   QPoint wheelHoverGlobal_;
-  qint64 anchorPressAt_ = -1;
-  motion::SpringAnimation* entrance_ = nullptr;
-  // Where reposition() put the window, and how far above it the entrance
-  // animation holds it for now.
-  QPoint placed_;
-  int entranceLift_ = 0;
 };

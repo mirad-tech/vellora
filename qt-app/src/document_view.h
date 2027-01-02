@@ -167,6 +167,7 @@ class DocumentView : public QAbstractScrollArea {
   bool revealHeading(int index);
   int currentHeadingIndex() const;
   QJsonObject readingAnchor() const;
+  const QJsonArray& readingAnchorBlocks() const { return modelTree_; }
   bool restoreReadingAnchor(const QJsonObject& anchor);
   // Compact, body-text-free reading position anchor for cross-session memory.
   struct ReadingPositionAnchor {
@@ -377,16 +378,13 @@ class DocumentView : public QAbstractScrollArea {
   struct InlineBox {
     QRectF rect;
   };
-  struct TableRef {
-    QTextTable* table = nullptr;
-  };
 
   struct BuildContext;
   struct MathLayout;
   void resetDocumentState();
   std::optional<QString> replacementHistory_;
   bool replacementIsRedo_ = false;
-  void buildDocument(const QJsonObject& plan);
+  void buildDocument(QJsonObject plan);
   void relayout();
   bool refreshParagraphIndents(const QTextBlock& only = QTextBlock());
   void rebuildDecorations();
@@ -396,6 +394,7 @@ class DocumentView : public QAbstractScrollArea {
   int bottomPadding() const { return previewMode_ ? 0 : width() < 760 ? 64 : 80; }
   struct RawSurface {
     int node = -1;
+    int segment = -1;
     QPointer<DocumentView> preview;
     bool source = false;
     QJsonObject plan;
@@ -466,7 +465,7 @@ class DocumentView : public QAbstractScrollArea {
   QRectF cachedBlockRect(const QTextBlock& block) const;
   QString rawBlockSource(int node) const;
   void shiftDecorationsBelow(const QRectF& oldRect, qreal delta, int afterBlockNumber, int skipTableIndex = -1);
-  void appendInlineCodeBoxes(const QTextBlock& block, const QRectF& blockRect, qreal scrollOffset = 0);
+  void appendInlineCodeBoxes(const QTextBlock& block, const QRectF* updatedRect = nullptr);
   void clipHorizontalRegion(QPainter& painter, const HorizontalRegion& region) const;
   QString linkAtCursor(const QTextCursor& cursor) const;
   void finishComposition();
@@ -476,7 +475,7 @@ class DocumentView : public QAbstractScrollArea {
   void clearSearchHighlight();
   void stopHeadingScroll();
   void scrollToHeadingPosition(int position);
-  bool headingTargetPosition(int index, int* outPosition) const;
+  bool headingTargetPosition(int index, int& outPosition) const;
   void retargetActiveHeadingScroll(bool reflowed);
   struct ActiveHeadingTarget {
     int index = -1;
@@ -511,6 +510,10 @@ class DocumentView : public QAbstractScrollArea {
   void paintCaret(QPainter& painter);
 
   int segmentOf(const QTextBlock& block) const;
+  int readingSegment(const QTextBlock& block) const;
+  QMap<int, QPair<qreal, qreal>> segmentBounds(int target = -1) const;
+  QPair<int, qreal> topSegment(qreal top) const;
+  bool scrollToSegment(int segment, qreal fraction);
   bool blockEditable(const QTextBlock& block) const;
   QString serializeSegment(int segment) const;
   QString frontMatterMarkdown(int segment) const;
@@ -518,7 +521,7 @@ class DocumentView : public QAbstractScrollArea {
   QString serializeNode(const QJsonObject& node) const;
   QString serializeFlatSegment(int segment) const;
   void changeListLevel(int delta, bool exitList = false);
-  void snapshotBlocks();
+  void snapshotBlocks(bool captureReferences = false);
   void replaceRange(QTextCursor& range, const QString& text);
   void refreshAfterEdit();
   void refreshBlockGeometry(const QTextBlock& block);
@@ -601,6 +604,7 @@ class DocumentView : public QAbstractScrollArea {
   QVector<ImageBox> imageBoxes_;
   QVector<TableBox> tableBoxes_;
   QVector<InlineBox> inlineBoxes_;
+  struct TableRef { QTextTable* table = nullptr; };
   QVector<TableRef> tableRefs_;
   qreal dragStartX_ = 0;
   qreal dragStartScroll_ = 0;
@@ -621,7 +625,8 @@ class DocumentView : public QAbstractScrollArea {
   mutable bool nbspEntities_ = false;
   struct BlockSnapshot { int start; int end; int segment; int node; int role; };
   QVector<BlockSnapshot> blockSnapshot_;
-  QHash<int,QRectF> blockRectCache_;
+  // Block numbers are dense. Hidden raw blocks have no layout rectangle.
+  QVector<std::optional<QRectF>> blockRectCache_;
   qreal cachedDocumentHeight_ = -1;
   QTextBlock pendingGeometryBlock_;
   bool fullGeometryPending_ = false;

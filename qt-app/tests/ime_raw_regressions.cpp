@@ -93,6 +93,16 @@ class ImeRawRegressions : public QObject {
     }
     return false;
   }
+  struct Fixture {
+    SourceView view;
+    explicit Fixture(const QString& text) {
+      view.resize(900, 500);
+      view.setMarkdown(text);
+      view.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&view));
+      QApplication::processEvents();
+    }
+  };
   struct DropResult {
     bool located = false;
     bool moveAccepted = false;
@@ -1481,16 +1491,6 @@ class ImeRawRegressions : public QObject {
   void foldedInternalDragMoveOnTheImagesLine() {
     const QString payload = QStringLiteral("iVBORw0KGgo") + QString(4096, QLatin1Char('B')) + QStringLiteral("==");
     const QString uri = QStringLiteral("data:image/png;base64,") + payload;
-    struct Fixture {
-      SourceView view;
-      explicit Fixture(const QString& text) {
-        view.resize(900, 500);
-        view.setMarkdown(text);
-        view.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&view));
-        QApplication::processEvents();
-      }
-    };
 
     const QString inlineDoc = QStringLiteral("word ![a](") + uri + QStringLiteral(") tail\nother line\n");
     const int ps = inlineDoc.indexOf(payload);
@@ -1617,16 +1617,6 @@ class ImeRawRegressions : public QObject {
   void foldedDragDropConsistencyAndGuards() {
     const QString payload = QStringLiteral("iVBORw0KGgo") + QString(4096, QLatin1Char('B')) + QStringLiteral("==");
     const QString uri = QStringLiteral("data:image/png;base64,") + payload;
-    struct Fixture {
-      SourceView view;
-      explicit Fixture(const QString& text) {
-        view.resize(900, 500);
-        view.setMarkdown(text);
-        view.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&view));
-        QApplication::processEvents();
-      }
-    };
 
     const QString inlineDoc = QStringLiteral("word ![a](") + uri + QStringLiteral(") tail\nother line\n");
     const int inlineUriStart = inlineDoc.indexOf(uri);
@@ -1699,40 +1689,14 @@ class ImeRawRegressions : public QObject {
     // 5. Empty / null / text-less MIME protection on internal MoveAction (folded and plain).
     for (const QString& doc : {inlineDoc, QStringLiteral("hello world\nother line\n")}) {
       const int moveTarget = doc.indexOf(QStringLiteral("other"));
-      {
+      QMimeData emptyMime, emptyTextMime;
+      emptyTextMime.setText(QString());
+      const QMimeData* cases[] = {nullptr, &emptyMime, &emptyTextMime};
+      for (const auto* mime : cases) {
         Fixture f(doc);
         selectSource(f.view, 0, 5);
-        const auto res = dispatchDropAt(f.view, moveTarget, nullptr, true, Qt::MoveAction);
-        QVERIFY2(res.located, "failed to locate move target for null MIME");
-        QVERIFY(!res.moveAccepted);
-        QVERIFY(!res.dropAccepted);
-        QCOMPARE(f.view.markdown(), doc);
-        QCOMPARE(f.view.textCursor().selectionStart(), 0);
-        QCOMPARE(f.view.textCursor().selectionEnd(), 5);
-        QVERIFY(!f.view.document()->isUndoAvailable());
-        QVERIFY(!f.view.document()->isModified());
-      }
-      {
-        Fixture f(doc);
-        selectSource(f.view, 0, 5);
-        QMimeData emptyMime;
-        const auto res = dispatchDropAt(f.view, moveTarget, &emptyMime, true, Qt::MoveAction);
-        QVERIFY2(res.located, "failed to locate move target for empty MIME");
-        QVERIFY(!res.moveAccepted);
-        QVERIFY(!res.dropAccepted);
-        QCOMPARE(f.view.markdown(), doc);
-        QCOMPARE(f.view.textCursor().selectionStart(), 0);
-        QCOMPARE(f.view.textCursor().selectionEnd(), 5);
-        QVERIFY(!f.view.document()->isUndoAvailable());
-        QVERIFY(!f.view.document()->isModified());
-      }
-      {
-        Fixture f(doc);
-        selectSource(f.view, 0, 5);
-        QMimeData emptyTextMime;
-        emptyTextMime.setText(QString());
-        const auto res = dispatchDropAt(f.view, moveTarget, &emptyTextMime, true, Qt::MoveAction);
-        QVERIFY2(res.located, "failed to locate move target for empty-text MIME");
+        const auto res = dispatchDropAt(f.view, moveTarget, mime, true, Qt::MoveAction);
+        QVERIFY2(res.located, !mime ? "null MIME" : mime == &emptyMime ? "empty MIME" : "empty-text MIME");
         QVERIFY(!res.moveAccepted);
         QVERIFY(!res.dropAccepted);
         QCOMPARE(f.view.markdown(), doc);

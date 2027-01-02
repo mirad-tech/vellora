@@ -2,10 +2,7 @@
 #include <QtTest>
 #include <QFileInfo>
 #include <QScopeGuard>
-#ifdef Q_OS_WIN
-#include <QProcess>
-#include <qt_windows.h>
-#endif
+#include "directory_link.h"
 
 #include "bridge.h"
 #include "chrome.h"
@@ -18,54 +15,9 @@
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
+using test_helpers::makeDirLink;
+using test_helpers::removeDirLink;
 using test_helpers::waitIdle;
-
-namespace {
-// A directory link: an NTFS junction on Windows (no privilege needed), a
-// symbolic link elsewhere. Returns an error message on failure.
-QString makeDirLink(const QString& link, const QString& target) {
-#ifdef Q_OS_WIN
-  auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
-  const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
-      + literal(QDir::toNativeSeparators(link)) + " -Target " + literal(QDir::toNativeSeparators(target))
-      + " | Out-Null";
-  const QByteArray encoded(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
-  QProcess process;
-  process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-    args->flags |= CREATE_NO_WINDOW;
-  });
-  const QString powershell = QDir(qEnvironmentVariable("SystemRoot"))
-      .filePath(QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
-  process.start(powershell,
-                {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-EncodedCommand"),
-                 QString::fromLatin1(encoded.toBase64())});
-  if (!process.waitForStarted(5000)) return process.errorString();
-  if (!process.waitForFinished(10000)) {
-    process.kill();
-    process.waitForFinished(5000);
-    return QStringLiteral("Junction creation timed out");
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return QStringLiteral("Junction creation failed: ") + QString::fromLocal8Bit(process.readAllStandardError());
-  const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
-  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-    return QStringLiteral("Fixture directory is not a reparse point");
-  return {};
-#else
-  if (!QFile::link(target, link)) return QStringLiteral("Cannot create the fixture symlink");
-  if (!QFileInfo(link).isSymLink()) return QStringLiteral("Fixture directory is not a symlink");
-  return {};
-#endif
-}
-
-bool removeDirLink(const QString& link) {
-#ifdef Q_OS_WIN
-  return RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16())) != 0;
-#else
-  return QFile::remove(link);
-#endif
-}
-}  // namespace
 
 // Wiki links ([[note]], [[note|alias]], [[note#heading]]): parsing in the
 // reading view, saving without rewriting, resolving names in the open folder,

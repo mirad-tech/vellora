@@ -1582,20 +1582,17 @@ void SettingsPage::buildEditing() {
              {ui::tr("关闭"), ui::tr("输入停顿后"), ui::tr("离开时")},
              "autoSaveChoice", &app_settings::Preferences::autoSave,
              [this] { refreshEditingDescriptions(); }, &autoSaveHint_);
-  static constexpr int kDelays[] = {1, 3, 10};
-  auto* delay = addSelectRow(card, ui::tr("停顿时长"), QString(),
-                             {ui::tr("%1 秒").arg(kDelays[0]), ui::tr("%1 秒").arg(kDelays[1]),
-                              ui::tr("%1 秒").arg(kDelays[2])},
-                             "autoSaveDelayChoice",
-                             [this](int i) {
-                               preferences_.autoSaveDelaySeconds = kDelays[i >= 0 && i < 3 ? i : 1];
-                             },
-                             nullptr, true);
+  using app_settings::kAutoSaveDelays;
+  using app_settings::kDefaultDelaySeconds;
+  QStringList delays;
+  for (int seconds : kAutoSaveDelays) delays << ui::tr("%1 秒").arg(seconds);
+  auto* delay = addSelectRow(card, ui::tr("停顿时长"), QString(), delays, "autoSaveDelayChoice",
+                           [this](int i) {
+                             preferences_.autoSaveDelaySeconds = kAutoSaveDelays.value(i, kDefaultDelaySeconds);
+                           }, nullptr, true);
   syncers_.append([delay](const app_settings::Preferences& p) {
-    int index = 1;
-    for (int i = 0; i < 3; ++i)
-      if (kDelays[i] == p.autoSaveDelaySeconds) { index = i; break; }
-    delay->setCurrent(index, false);
+    const auto index = kAutoSaveDelays.indexOf(p.autoSaveDelaySeconds);
+    delay->setCurrent(int(index < 0 ? kAutoSaveDelays.indexOf(kDefaultDelaySeconds) : index), false);
   });
   delayRow_ = delay->parentWidget();
   addEnumRow(card, ui::tr("文件被外部修改时"),

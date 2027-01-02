@@ -114,7 +114,24 @@ class NativeRegressions : public QObject {
   }
   void unchangedSavePreservesBytes() {
     QFETCH(QByteArray, bytes); const auto path = fixture(bytes); MainWindow w; show(w, path);
+    QVERIFY(source(w)->hasDeferredMarkdown());
+    QVERIFY(source(w)->document()->isEmpty());
     mode(w, 1); mode(w, 0); save(w); QCOMPARE(read(path), bytes);
+  }
+  void deferredSourceTracksOnlyTheCurrentFile() {
+    MainWindow w;
+    show(w, fixture("# First\n"));
+    mode(w, 1);
+    QCOMPARE(source(w)->markdown(), QStringLiteral("# First\n"));
+    mode(w, 0);
+    w.openPath(fixture("# Second\r\n\r\nBody\r\n"));
+    waitIdle(w);
+    QVERIFY(source(w)->document()->isEmpty());
+    QVERIFY(documentAppend(w, "Body", "EDIT"));
+    mode(w, 1);
+    QVERIFY(!source(w)->hasDeferredMarkdown());
+    QCOMPARE(source(w)->markdown(), QStringLiteral("# Second\n\nBodyEDIT\n"));
+    QVERIFY(!source(w)->document()->isUndoAvailable());
   }
   void sourceDocumentSaveAndRoundtrip() {
     const auto path = fixture("# Heading\n\nBody\n"); MainWindow w; show(w, path);

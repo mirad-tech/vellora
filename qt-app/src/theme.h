@@ -701,10 +701,8 @@ inline QFont uiFont(int pixelSize = 14, int weight = QFont::Normal) {
   return proportionalFont(pixelSize, weight, false);
 }
 
-// Refined 5-step UI type scale (sizes, weights, line-heights):
-//   PageTitle : 20px / DemiBold / 28px LH
+// UI type scale (sizes, weights, line-heights):
 //   Title     : 16px / DemiBold / 24px LH
-//   Body      : 14px / Normal or Medium / 20px LH
 //   Control   : 13px / Normal or Medium / 20px LH
 //   Caption   : 12px / Normal or Medium / 16px LH
 inline QFont fontTitle() { return uiFont(16, QFont::DemiBold); }

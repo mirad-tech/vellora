@@ -1170,9 +1170,9 @@ fn extract_images_response(
     edits.push((occ.id, encoded_rel));
   }
 
-  if edits.is_empty() {
+  let unchanged = || {
     rollback_extracted(&written_paths, &created_dirs);
-    return Ok((
+    Ok((
       json!({
         "ok": true,
         "changed": false,
@@ -1187,7 +1187,10 @@ fn extract_images_response(
         "errors": errors,
       }),
       None,
-    ));
+    ))
+  };
+  if edits.is_empty() {
+    return unchanged();
   }
 
   let updated = match md_img::apply_replacements(content, &scanned, &edits) {
@@ -1197,25 +1200,8 @@ fn extract_images_response(
       return Err(error_json("INTERNAL_ERROR", msg));
     }
   };
-  let changed = updated != content;
-  if !changed {
-    rollback_extracted(&written_paths, &created_dirs);
-    return Ok((
-      json!({
-        "ok": true,
-        "changed": false,
-        "converted": 0,
-        "writtenFiles": 0,
-        "reusedFiles": 0,
-        "skipped": errors.len(),
-        "beforeUtf8Bytes": content.len(),
-        "afterUtf8Bytes": content.len(),
-        "createdDir": "",
-        "files": [],
-        "errors": errors,
-      }),
-      None,
-    ));
+  if updated == content {
+    return unchanged();
   }
 
   let after_bytes = updated.len();
