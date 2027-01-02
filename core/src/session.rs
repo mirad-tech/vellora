@@ -1792,9 +1792,9 @@ mod tests {
     let dir = tempdir().unwrap();
     let note = dir.path().join("note.md");
     fs::write(&note, "# T\n\nbody\n").unwrap();
-    let path = note.to_str().unwrap();
     let state = SessionState::default();
-    open_document_session(&state, path).into_result().unwrap();
+    let opened = open_document_session(&state, note.to_str().unwrap()).into_result().unwrap();
+    let path = opened.document.path.as_str();
 
     // Line-ending / BOM only change: baseline is updated and subsequent save succeeds.
     fs::write(&note, "\u{feff}# T\r\n\r\nbody\r\n").unwrap();
