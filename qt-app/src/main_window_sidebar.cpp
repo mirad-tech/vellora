@@ -592,8 +592,6 @@ void MainWindow::deleteEntry(const QString& path) {
 QJsonObject MainWindow::removeEntry(const QString& path, bool permanent, bool clearHistory) {
   QJsonObject result;
   const bool folder = QFileInfo(path).isDir();
-  const auto legacy = permanent && clearHistory && folder
-                          ? revisions::legacyBucketsForDirectory(path) : QStringList{};
   {
     // The shell may dispatch window messages while it works. Nothing may save,
     // open or prompt meanwhile: the core holds the session lock.
@@ -607,7 +605,7 @@ QJsonObject MainWindow::removeEntry(const QString& path, bool permanent, bool cl
   const QString removed = result.value("path").toString();
   if (permanent && clearHistory && settingsEnabled_) {
     const QString key = removed.isEmpty() ? path : removed;
-    if (folder) revisions::clearForDirectory(key, legacy);
+    if (folder) revisions::clearForDirectory(key);
     else revisions::clear(key);
   }
   WikiIndex* index = wikiIndexFor(path);

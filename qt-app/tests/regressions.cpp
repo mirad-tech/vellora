@@ -22,6 +22,7 @@
 #include "export.h"
 #include "main_window.h"
 #include "shortcuts.h"
+#include "single_instance.h"
 #include "source_view.h"
 #include "theme.h"
 #include "motion.h"
@@ -113,7 +114,24 @@ class NativeRegressions : public QObject {
   }
   void unchangedSavePreservesBytes() {
     QFETCH(QByteArray, bytes); const auto path = fixture(bytes); MainWindow w; show(w, path);
+    QVERIFY(source(w)->hasDeferredMarkdown());
+    QVERIFY(source(w)->document()->isEmpty());
     mode(w, 1); mode(w, 0); save(w); QCOMPARE(read(path), bytes);
+  }
+  void deferredSourceTracksOnlyTheCurrentFile() {
+    MainWindow w;
+    show(w, fixture("# First\n"));
+    mode(w, 1);
+    QCOMPARE(source(w)->markdown(), QStringLiteral("# First\n"));
+    mode(w, 0);
+    w.openPath(fixture("# Second\r\n\r\nBody\r\n"));
+    waitIdle(w);
+    QVERIFY(source(w)->document()->isEmpty());
+    QVERIFY(documentAppend(w, "Body", "EDIT"));
+    mode(w, 1);
+    QVERIFY(!source(w)->hasDeferredMarkdown());
+    QCOMPARE(source(w)->markdown(), QStringLiteral("# Second\n\nBodyEDIT\n"));
+    QVERIFY(!source(w)->document()->isUndoAvailable());
   }
   void sourceDocumentSaveAndRoundtrip() {
     const auto path = fixture("# Heading\n\nBody\n"); MainWindow w; show(w, path);
@@ -1333,7 +1351,9 @@ class NativeRegressions : public QObject {
     env.remove("VELLORA_DIALOG"); env.remove("VELLORA_SEARCH"); env.remove("VELLORA_DEBUG_TREE");
     QProcess primary; primary.setProcessEnvironment(env); primary.start(executable, {a}); QVERIFY(primary.waitForStarted(5000));
     // Probe only this test's random endpoint. Never contact the user's instance.
-    const QString serverName = "vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+    // The app puts its socket in a private per-user directory; resolve it the same way.
+    const QString serverName = single_instance::endpointName("vellora.qt.preview." + QString::fromLatin1(QCryptographicHash::hash((QDir::homePath() + token).toUtf8(), QCryptographicHash::Sha256).toHex().left(24)));
+    QVERIFY(!serverName.isEmpty());
     // Readiness covers the primary's cold start (DLL load, first window) and is not a
     // latency assertion: on Windows CI the first launch of a fresh build can exceed
     // 1.8 s before its event loop accepts the probe. The secondary launch is a cold
@@ -1768,10 +1788,13 @@ class NativeRegressions : public QObject {
     const auto reset = qScopeGuard([&] {
       remote_images::setEnabled(before);
       remote_images::Store::instance().reset();
+      remote_images::Store::instance().setAllowedLocalAddressesForTest({});
       QNetworkProxy::setApplicationProxy(proxy);
     });
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     remote_images::setEnabled(true);
+    // This test's own server; documents may not reach local addresses.
+    remote_images::Store::instance().setAllowedLocalAddressesForTest({QHostAddress(QHostAddress::LocalHost)});
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost));
     QImage image(80, 80, QImage::Format_RGB32);
@@ -1810,6 +1833,130 @@ class NativeRegressions : public QObject {
       }
     }
     QCOMPARE(replies, 2);
+  }
+
+  // Turning the option off drops what was downloaded.
+  void networkImagesOffForgetsDownloads() {
+    const bool before = remote_images::enabled();
+    const auto reset = qScopeGuard([before] { remote_images::setEnabled(before); remote_images::Store::instance().reset(); });
+    auto& store = remote_images::Store::instance();
+    const QString url = "https://example.invalid/off.png";
+    remote_images::setEnabled(true);
+    store.setBytesForTest(url, QByteArray("bytes"));
+    QCOMPARE(store.bytes(url), QByteArray("bytes"));
+    remote_images::setEnabled(false);
+    QVERIFY(store.bytes(url).isEmpty());
+    QVERIFY(!store.cachedForTest(url));
+  }
+
+  // A full cache drops the images used longest ago; a new image is never
+  // refused (and marked failed for the rest of the run) because of it.
+  void networkImageCacheEvictsLeastRecentlyUsed() {
+    const bool before = remote_images::enabled();
+    const auto proxy = QNetworkProxy::applicationProxy();
+    auto& store = remote_images::Store::instance();
+    const auto reset = qScopeGuard([&] {
+      remote_images::setEnabled(before);
+      store.reset();
+      store.setCacheLimitForTest(0);
+      store.setAllowedLocalAddressesForTest({});
+      QNetworkProxy::setApplicationProxy(proxy);
+    });
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    remote_images::setEnabled(true);
+    store.setAllowedLocalAddressesForTest({QHostAddress(QHostAddress::LocalHost)});
+    const QByteArray body(1000, 'x');
+    store.setCacheLimitForTest(2 * body.size() + 100);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      auto* socket = server.nextPendingConnection();
+      connect(socket, &QTcpSocket::readyRead, socket, [socket, body] {
+        socket->readAll();
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: " +
+                      QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        socket->disconnectFromHost();
+      });
+    });
+    auto url = [&](int n) { return QString("http://127.0.0.1:%1/%2.png").arg(server.serverPort()).arg(n); };
+    auto fetch = [&](int n) {
+      QSignalSpy settled(&store, &remote_images::Store::settled);
+      if (!store.bytes(url(n)).isEmpty()) return true;
+      return settled.wait(5000) && !store.bytes(url(n)).isEmpty();
+    };
+    QVERIFY(fetch(1));
+    QVERIFY(fetch(2));
+    QVERIFY(!store.bytes(url(1)).isEmpty());  // 1 used again: 2 is now the oldest
+    QVERIFY(fetch(3));
+    QVERIFY(store.cachedForTest(url(1)));
+    QVERIFY(!store.cachedForTest(url(2)));
+    QVERIFY(store.cachedForTest(url(3)));
+    for (int n = 1; n <= 3; ++n) QVERIFY(!store.failedForTest(url(n)));
+    // Dropped, not failed: asked for again, it downloads again.
+    QVERIFY(fetch(2));
+  }
+
+  // Documents cannot make Vellora request this machine or the local network,
+  // directly or through a redirect.
+  void networkImagesRefuseLocalAddresses() {
+    using remote_images::isLocalAddress;
+    for (const char* local : {"127.0.0.1", "127.8.9.10", "::1", "0.0.0.0", "::", "10.1.2.3", "172.16.0.1",
+                              "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "192.0.0.1",
+                              "198.18.0.1", "240.0.0.1", "fe80::1", "fc00::1", "fd12:3456::1",
+                              "::ffff:127.0.0.1", "::ffff:192.168.0.1", "::127.0.0.1", "::ffff:0:127.0.0.1",
+                              "64:ff9b::127.0.0.1", "64:ff9b:1::1", "2001::1", "2002:7f00:1::1",
+                              "224.0.0.1", "255.255.255.255"})
+      QVERIFY2(isLocalAddress(QHostAddress(QString::fromLatin1(local))), local);
+    for (const char* global : {"8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2001:4860:4860::8888",
+                               "2606:4700::1111", "::ffff:8.8.8.8"})
+      QVERIFY2(!isLocalAddress(QHostAddress(QString::fromLatin1(global))), global);
+
+    const bool before = remote_images::enabled();
+    const auto proxy = QNetworkProxy::applicationProxy();
+    auto& store = remote_images::Store::instance();
+    const auto reset = qScopeGuard([&] {
+      remote_images::setEnabled(before);
+      store.reset();
+      store.setAllowedLocalAddressesForTest({});
+      QNetworkProxy::setApplicationProxy(proxy);
+    });
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    remote_images::setEnabled(true);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::AnyIPv4));
+    int connections = 0;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      auto* socket = server.nextPendingConnection();
+      ++connections;
+      connect(socket, &QTcpSocket::readyRead, socket, [socket, &server] {
+        socket->readAll();
+        // Every request is sent on to another loopback address.
+        socket->write("HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\nLocation: http://127.0.0.2:" +
+                      QByteArray::number(server.serverPort()) + "/next.png\r\n\r\n");
+        socket->disconnectFromHost();
+      });
+    });
+    const QString port = QString::number(server.serverPort());
+    for (const QString& url : QStringList{"http://127.0.0.1:" + port + "/a.png", "http://localhost:" + port + "/a.png",
+                               "http://LOCALHOST.:" + port + "/a.png", "http://x.localhost:" + port + "/a.png",
+                               "http://[::1]:" + port + "/a.png", "http://[::ffff:127.0.0.1]:" + port + "/a.png",
+                               "http://192.168.0.1/a.png", "http://169.254.169.254/latest"}) {
+      QVERIFY(store.bytes(url).isEmpty());
+      QVERIFY2(!store.pending(url), qPrintable(url));
+    }
+    QTest::qWait(300);
+    QCOMPARE(connections, 0);
+
+    // Allowed first hop, refused redirect target.
+    store.setAllowedLocalAddressesForTest({QHostAddress(QHostAddress::LocalHost)});
+    const QString first = "http://127.0.0.1:" + port + "/b.png";
+    QSignalSpy settled(&store, &remote_images::Store::settled);
+    QVERIFY(store.bytes(first).isEmpty());
+    QVERIFY(settled.wait(5000));
+    QVERIFY(store.bytes(first).isEmpty());
+    QVERIFY(store.failedForTest(first));
+    QTest::qWait(200);
+    QCOMPARE(connections, 1);
   }
 
   void exportCountsUnloadedNetworkImages() {

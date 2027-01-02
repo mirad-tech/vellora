@@ -37,9 +37,18 @@ std::optional<update_check::Asset> pickAsset(const QVector<update_check::Asset>&
 // The machine's AppImage architecture name, or empty.
 QString appImageArch();
 
-// Where a downloaded file waits until it is installed: the temporary folder
-// for Setup, the AppImage's own folder (so it can replace it in one step).
+// Where a downloaded file waits until it is installed: a new, uniquely named
+// file in the temporary folder for Setup, the AppImage's own folder (so it
+// can replace it in one step).
 QString downloadPath(Kind kind, const update_check::Asset& asset);
+
+// Removes what earlier updates left behind: Setup files already run or never
+// run, and unfinished or uninstalled AppImage downloads. Called by the one
+// running instance at startup, before it starts any download of its own.
+void removeLeftovers(Kind kind);
+
+// True when `path` is a file whose SHA-256 is `sha256` (lowercase hex).
+bool fileMatches(const QString& path, const QByteArray& sha256);
 
 class Downloader : public QObject {
   Q_OBJECT
@@ -68,9 +77,11 @@ class Downloader : public QObject {
   qint64 written_ = 0;
 };
 
-// Installs `downloaded` for `kind`. Called as Vellora closes: Setup is started
-// to wait for it; an AppImage is put in place and started again. Returns the
-// reason it could not (UI language), or an empty string.
-QString install(Kind kind, const QString& downloaded);
+// Installs `downloaded` for `kind`. Called as Vellora closes, after everything
+// else is saved: the file is checked against `sha256` once more right before it
+// runs (and deleted when it no longer matches); Setup is started to wait for
+// Vellora; an AppImage is put in place and started again. Returns the reason
+// it could not (UI language), or an empty string.
+QString install(Kind kind, const QString& downloaded, const QByteArray& sha256);
 
 }  // namespace app_update

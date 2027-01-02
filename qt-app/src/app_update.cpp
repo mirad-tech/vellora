@@ -10,6 +10,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QUuid>
 
 #include <cstdio>
 
@@ -62,7 +63,36 @@ QString downloadPath(Kind kind, const update_check::Asset& asset) {
     const QFileInfo image(qEnvironmentVariable("APPIMAGE"));
     return image.absoluteDir().filePath(QStringLiteral(".") + asset.name + QStringLiteral(".download"));
   }
-  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(asset.name);
+  // A fresh name each time: no other file that happens to be at a fixed path
+  // is ever reused or run.
+  const QString unique = QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex().left(12));
+  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+      .filePath(QStringLiteral("vellora-update-%1-%2").arg(unique, asset.name));
+}
+
+void removeLeftovers(Kind kind) {
+  auto removeMatching = [](const QString& dir, const QString& pattern) {
+    if (dir.isEmpty()) return;
+    const QDir directory(dir);
+    for (const QString& name : directory.entryList({pattern}, QDir::Files | QDir::Hidden | QDir::NoSymLinks))
+      QFile::remove(directory.filePath(name));
+  };
+  // A Setup that already ran (or never did) and its unfinished download.
+  removeMatching(QStandardPaths::writableLocation(QStandardPaths::TempLocation), QStringLiteral("vellora-update-*"));
+  if (kind == Kind::AppImage) {
+    const QFileInfo image(qEnvironmentVariable("APPIMAGE"));
+    removeMatching(image.absolutePath(), QStringLiteral(".Vellora-*.AppImage.download"));
+    removeMatching(image.absolutePath(), QStringLiteral(".Vellora-*.AppImage.download.part"));
+  }
+}
+
+bool fileMatches(const QString& path, const QByteArray& sha256) {
+  if (sha256.size() != 64) return false;
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) return false;
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  if (!hash.addData(&file)) return false;
+  return hash.result().toHex() == sha256.toLower();
 }
 
 Downloader::Downloader(QObject* parent) : QObject(parent) {}
@@ -145,8 +175,14 @@ void Downloader::start(const update_check::Asset& asset, const QString& target) 
   });
 }
 
-QString install(Kind kind, const QString& downloaded) {
+QString install(Kind kind, const QString& downloaded, const QByteArray& sha256) {
   if (!QFileInfo(downloaded).isFile()) return ui::tr("找不到已下载的更新文件。");
+  if (sha256.size() != 64) return ui::tr("这个版本没有可校验的安装文件。");
+  // Checked again now: hours may have passed since the download.
+  if (!fileMatches(downloaded, sha256)) {
+    QFile::remove(downloaded);
+    return ui::tr("下载的文件校验不一致，已删除。");
+  }
   if (kind == Kind::WindowsInstaller) {
     const QString lang = ui_language::tag(ui_language::applied());
     if (!QProcess::startDetached(downloaded, {QStringLiteral("/S"), QStringLiteral("/UPDATE"),

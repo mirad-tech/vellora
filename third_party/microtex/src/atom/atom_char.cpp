@@ -1,6 +1,5 @@
 #include "atom/atom_char.h"
 #include "core/core.h"
-#include "res/parser/formula_parser.h"
 
 using namespace tex;
 using namespace std;
@@ -54,11 +53,6 @@ sptr<Box> SymbolAtom::createBox(Environment& env) {
 //sptr<CharFont> SymbolAtom::getCharFont(TeXFont& tf) {
 //  return tf.getChar(_name, TexStyle::display).getCharFont();
 //}
-
-void SymbolAtom::addSymbolAtom(const string& file) {
-  TeXSymbolParser parser(file);
-  parser.readSymbols(_symbols);
-}
 
 void SymbolAtom::addSymbolAtom(const sptr<SymbolAtom>& sym) {
   _symbols[sym->_name] = sym;

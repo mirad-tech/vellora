@@ -5,7 +5,9 @@
 
 Reads the current version from Cargo.toml and rewrites every release label
 (Cargo, qmake, main.cpp, the Windows packaging script, the NSIS installer,
-the release-policy test, the build READMEs and site/index.html). site/docs.html
+the release-policy test, the build READMEs and site/index.html, and empties
+site/downloads.js's offline fallback until tools/update_site_fallback.py
+writes the published release). site/docs.html
 is intentionally left for manual review so historical feature demos keep their
 original version tags. The version being replaced is added to the installer's
 upgrade allowlist, so 0.2.13 users can upgrade to 0.2.14 in place.
@@ -109,11 +111,22 @@ def main():
         sys.exit(f'site/index.html: no {old} found')
     write('site/index.html', site)
 
+    # The download page's offline fallback describes the old release, whose
+    # files the links no longer name; the new one has no checksums until it
+    # is published (tools/update_site_fallback.py writes it then).
+    js = read('site/downloads.js')
+    js, n = re.subn(r'(// BEGIN release fallback[^\n]*\n).*?(  // END release fallback)',
+                    lambda m: m.group(1) + '  const fallback=null;\n' + m.group(2), js, count=1, flags=re.S)
+    if n != 1:
+        sys.exit('site/downloads.js: release fallback markers not found')
+    write('site/downloads.js', js)
+
     print(f'{old} -> {new}.')
     print(f'Review site/docs.html for {new} and update its <meta name="vellora-version"> and "适用版本" label (keep historical demo tags).')
     print(f'Prepend release {new} with its publication date and tag URL in installer/linux/io.github.mirad_tech.Vellora.metainfo.xml.')
     print(f'For an in-app update card, add qt-app/whats-new/{new}.json and register it in qt-app/resources.qrc.')
     print('Then run: python3 installer/tests/test_release_policy.py')
+    print(f'Once v{new} is published, run python3 tools/update_site_fallback.py v{new} for the download page\'s offline fallback.')
 
 
 if __name__ == '__main__':

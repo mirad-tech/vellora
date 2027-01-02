@@ -1,5 +1,6 @@
 #include "code_highlight.h"
 
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 
@@ -191,12 +192,47 @@ bool tryScanMarkdownLineStart(const QString& text, qsizetype& i, bool& atLineSta
   return false;
 }
 
+// text.indexOf(needle, from) for a scan that only moves forward: an earlier
+// answer still holds for a later `from` it does not pass, so no stretch of
+// text is searched twice and a line full of unmatched delimiters stays linear.
+template <typename Needle>
+class ForwardFind {
+ public:
+  ForwardFind(const QString& text, Needle needle) : text_(&text), needle_(std::move(needle)) {}
+  qsizetype from(qsizetype at) {
+    if (searchedFrom_ < 0 || at < searchedFrom_ || (found_ >= 0 && found_ < at)) {
+      searchedFrom_ = at;
+      found_ = text_->indexOf(needle_, at);
+    }
+    return found_;
+  }
+
+ private:
+  const QString* text_;
+  Needle needle_;
+  qsizetype searchedFrom_ = -1;
+  qsizetype found_ = -1;
+};
+
 QList<QTextLayout::FormatRange> markdownRanges(const QString& text) {
   QList<QTextLayout::FormatRange> result;
   const LexerFormats fmt;
   const qsizetype size = text.size();
   qsizetype i = 0;
   bool atLineStart = true;
+  // The end of the line holding `at`, remembered for the rest of that line.
+  qsizetype lineFrom = -1, lineTo = -1;
+  auto lineEndAt = [&](qsizetype at) {
+    if (lineFrom < 0 || at < lineFrom || at > lineTo) {
+      lineFrom = at;
+      lineTo = scanEndOfLine(text, at);
+    }
+    return lineTo;
+  };
+  ForwardFind<QString> findStar(text, QStringLiteral("*")), findStars(text, QStringLiteral("**"));
+  ForwardFind<QString> findUnderscore(text, QStringLiteral("_")), findUnderscores(text, QStringLiteral("__"));
+  ForwardFind<QChar> findLabelEnd(text, QLatin1Char(']')), findTargetEnd(text, QLatin1Char(')'));
+  QHash<qsizetype, ForwardFind<QString>> findFence;
 
   while (i < size) {
     const qsizetype begin = i;
@@ -229,27 +265,30 @@ QList<QTextLayout::FormatRange> markdownRanges(const QString& text) {
       qsizetype end = i;
       while (end < size && text.at(end) == ch) ++end;
       const QString fence = text.mid(i, end - i);
-      const qsizetype close = text.indexOf(fence, end);
+      auto finder = findFence.find(fence.size());
+      if (finder == findFence.end()) finder = findFence.insert(fence.size(), ForwardFind<QString>(text, fence));
+      const qsizetype close = finder->from(end);
       i = close < 0 ? end : close + fence.size();
       appendRange(result, begin, i, fmt.muted);
       continue;
     }
     if (ch == QLatin1Char('*') || ch == QLatin1Char('_')) {
       const bool bold = i + 1 < size && text.at(i + 1) == ch;
-      const QString delimiter(bold ? 2 : 1, ch);
-      const qsizetype close = text.indexOf(delimiter, i + delimiter.size());
-      if (close >= 0 && close < scanEndOfLine(text, i)) {
-        i = close + delimiter.size();
+      const qsizetype width = bold ? 2 : 1;
+      auto& finder = ch == QLatin1Char('*') ? (bold ? findStars : findStar) : (bold ? findUnderscores : findUnderscore);
+      const qsizetype close = finder.from(i + width);
+      if (close >= 0 && close < lineEndAt(i)) {
+        i = close + width;
         appendRange(result, begin, i, bold ? fmt.strong : fmt.emphasis);
         continue;
       }
     }
     if (ch == QLatin1Char('[') || startsAt(text, i, "![")) {
-      const qsizetype lineEnd = scanEndOfLine(text, i);
-      const qsizetype label = text.indexOf(QLatin1Char(']'), i + 1);
+      const qsizetype lineEnd = lineEndAt(i);
+      const qsizetype label = findLabelEnd.from(i + 1);
       if (label >= 0 && label < lineEnd && label + 1 < size &&
           text.at(label + 1) == QLatin1Char('(')) {
-        const qsizetype close = text.indexOf(QLatin1Char(')'), label + 2);
+        const qsizetype close = findTargetEnd.from(label + 2);
         if (close >= 0 && close < lineEnd) {
           i = close + 1;
           appendRange(result, begin, i, fmt.muted);

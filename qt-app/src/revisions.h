@@ -51,6 +51,8 @@ struct DiffResult {
   bool lineEndingOnly = false;
 };
 
+int countLinesFast(const QString& text);
+
 // How the snapshot's content itself reached disk. Pass `AutoSave` only for a
 // version that an auto-save wrote (and an auto-save is now replacing): only
 // those may be coalesced by the throttle. A version written by a manual save,
@@ -91,9 +93,6 @@ bool record(const QString& path, const QString& markdown, SaveKind kind = SaveKi
 void recordAsync(const QString& path, const QString& markdown, SaveKind kind = SaveKind::Manual,
                  QObject* context = nullptr, std::function<void(RecordStatus)> onFinished = {});
 
-// Returns the currently effective limits (including test overrides).
-Limits currentLimits();
-
 // Lists snapshot metadata for `path`, newest first, without reading bodies.
 QVector<Entry> list(const QString& path);
 
@@ -107,15 +106,9 @@ bool clear(const QString& path);
 // Returns true if any valid local snapshot exists under storageRoot().
 bool hasAny();
 
-// Returns true if `path` (or, when `directory` is true, any file inside it,
-// including legacy pre-`.meta` buckets) has at least one valid local snapshot.
-// Does not follow symlinks or junctions.
+// Returns true if `path` (or, when `directory` is true, any file inside it)
+// has at least one valid local snapshot. Does not follow symlinks or junctions.
 bool hasHistory(const QString& path, bool directory);
-
-// Collects legacy (pre-`.meta`) snapshot bucket hashes belonging to files
-// currently under `dirPath`, without following symlinks or junctions.
-// Returns immediately without scanning `dirPath` when no legacy buckets exist.
-QStringList legacyBucketsForDirectory(const QString& dirPath);
 
 // Removes all local snapshot buckets under storageRoot() and clears caches.
 bool clearAll();
@@ -124,15 +117,14 @@ bool clearAll();
 // rename or move, updating caches and bucket metadata.
 bool rekey(const QString& oldPath, const QString& newPath);
 
-// Removes snapshot buckets belonging to files under `dirPath`, plus any
-// pre-collected `legacyBuckets` (e.g. from `legacyBucketsForDirectory()` before
-// removing `dirPath` from disk). Returns the number of cleared file buckets.
-int clearForDirectory(const QString& dirPath, const QStringList& legacyBuckets = {});
+// Removes snapshot buckets belonging to files under `dirPath` (found by their
+// `.meta`, so `dirPath` may already be gone from disk). Returns the number of
+// cleared file buckets.
+int clearForDirectory(const QString& dirPath);
 
 // Migrates snapshot buckets belonging to files under `oldDir` to `newDir`,
-// including legacy pre-`.meta` buckets matched by old full-path hashes from the
-// moved children (without following symlinks or junctions).
-// Returns the number of migrated file buckets.
+// matched through their `.meta` and the moved children (without following
+// symlinks or junctions). Returns the number of migrated file buckets.
 int rekeyForDirectory(const QString& oldDir, const QString& newDir);
 
 // Waits for all queued/in-flight background snapshot writes to finish (and

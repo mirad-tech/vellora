@@ -77,7 +77,6 @@ struct Spring {
 inline constexpr Spring kInstant{0.1, 0.0};
 // Small controls answering a click: indicators, thumbs.
 inline constexpr Spring kSnap{0.25, 0.0};
-inline constexpr Spring kSnapExit{0.2, 0.0};
 // The default state change. Arrives and stops, no drama.
 inline constexpr Spring kSettle{0.3, 0.0};
 inline constexpr Spring kSettleExit{0.24, 0.0};
@@ -89,12 +88,9 @@ inline constexpr Spring kGlide{0.32, 0.0};
 inline constexpr Spring kGlideExit{0.26, 0.0};
 // One shape becoming another: a menu out of the point that opened it.
 inline constexpr Spring kMorph{0.3, 0.16};
-inline constexpr Spring kMorphExit{0.27, 0.08};
 // A release with a little life in it, for presses and confirmations.
 inline constexpr Spring kPop{0.25, 0.15};
 inline constexpr Spring kPopExit{0.2, 0.05};
-// Slow reveals the eye should follow, never utility UI.
-inline constexpr Spring kDrift{0.85, 0.0};
 
 // Below these the rest of a motion is invisible: a fraction (opacity, a 0..1
 // progress) and a pixel distance. The speed threshold is ten times either,
@@ -314,10 +310,6 @@ class SpringAnimation : public QVariantAnimation {
     setEndValue(0.0);
   }
 
-  void setSpring(const Spring& spring) { spring_ = spring; }
-  const Spring& spring() const { return spring_; }
-  void setEpsilon(double eps) { eps_ = eps; }
-
   // Where it is now and how fast it moves (units per second).
   double value() const { return lane_.value(elapsed()); }
   double velocity() const { return lane_.velocity(elapsed()); }
@@ -331,7 +323,7 @@ class SpringAnimation : public QVariantAnimation {
   }
 
   // Heads for `target` with `spring` (the animation's own when none).
-  void animateTo(double target, const Spring* spring = nullptr) { run(target, spring ? *spring : spring_, true); }
+  void animateTo(double target) { run(target, spring_, true); }
   void animateTo(double target, const Spring& spring) { run(target, spring, true); }
   // From `from` to `to`: a fresh motion from rest.
   void animate(double from, double to) {

@@ -8,6 +8,7 @@
 #include <QContextMenuEvent>
 #include <QFontMetricsF>
 #include <QInputMethodEvent>
+#include <QCryptographicHash>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -1229,15 +1230,32 @@ bool DocumentView::blockEditable(const QTextBlock& block) const {
 }
 
 
-void DocumentView::snapshotBlocks() {
+void DocumentView::snapshotBlocks(bool captureReferences) {
   blockSnapshot_.clear(); nodeBlocks_.clear(); segmentBlocks_.clear();
+  blockSnapshot_.reserve(document_->blockCount());
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    const int segment = segmentOf(block);
-    blockSnapshot_.append({block.position(), block.position() + block.length() - 1, segment,block.blockFormat().hasProperty(NodeProperty)?block.blockFormat().intProperty(NodeProperty):-1,block.blockFormat().intProperty(RoleProperty)});
-    if(segment>=0)segmentBlocks_[segment].append(block);
-    const auto format=block.blockFormat();
-    if(format.hasProperty(NodeProperty))nodeBlocks_[format.intProperty(NodeProperty)].append(block);
+    const auto format = block.blockFormat();
+    const int segment = format.hasProperty(SegmentProperty) ? format.intProperty(SegmentProperty) : -1;
+    const bool hasNode = format.hasProperty(NodeProperty);
+    const int node = format.intProperty(NodeProperty);
+    const int start = block.position();
+    blockSnapshot_.append({start, start + block.length() - 1, segment, hasNode ? node : -1, format.intProperty(RoleProperty)});
+    if (segment >= 0) segmentBlocks_[segment].append(block);
+    if (hasNode) nodeBlocks_[node].append(block);
+    if (!captureReferences) continue;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      if (!fragment.isValid()) continue;
+      const auto fmt = fragment.charFormat();
+      if (!fmt.isAnchor() || fmt.boolProperty(ListMarkerProperty)) continue;
+      const auto reference = QJsonObject::fromVariantMap(fmt.property(LinkReferenceProperty).toMap());
+      if (!reference.isEmpty())
+        originalReferenceFingerprints_[referenceKey(reference, node)] += referenceFingerprint(fragment.text(), fmt);
+    }
   }
+  if (captureReferences)
+    for (auto& fingerprint : originalReferenceFingerprints_)
+      fingerprint = QCryptographicHash::hash(fingerprint, QCryptographicHash::Sha256);
 }
 
 void DocumentView::refreshAfterEdit() {

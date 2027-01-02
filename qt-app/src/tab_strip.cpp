@@ -284,10 +284,6 @@ QRect TabStrip::tabRect(int index) const {
   return rects_.at(index).translated(-offset_, 0);
 }
 
-QRect TabStrip::closeRect(int index) const {
-  return closeRectForTab(tabRect(index));
-}
-
 TabStrip::HitTab TabStrip::hitTabAt(const QPoint& position) const {
   const QRect visible(0, 0, qMax(0, width() - kListWidth), height());
   if (!visible.contains(position)) return {};
@@ -437,7 +433,7 @@ void TabStrip::paintEvent(QPaintEvent*) {
     if (hintWidth > 0) {
       const int hx = x + metrics.horizontalAdvance(shown) + theme::kSpaceSm;
       painter.setFont(small);
-      painter.setPen(theme::faint());
+      painter.setPen(theme::faintText());
       painter.drawText(QRect(hx, r.top(), qMax(0, textRight - hx), r.height()), Qt::AlignVCenter | Qt::AlignLeft,
                        smallMetrics.elidedText(item.hint, Qt::ElideRight, qMax(0, textRight - hx)));
     }

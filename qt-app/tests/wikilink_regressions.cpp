@@ -2,10 +2,7 @@
 #include <QtTest>
 #include <QFileInfo>
 #include <QScopeGuard>
-#ifdef Q_OS_WIN
-#include <QProcess>
-#include <qt_windows.h>
-#endif
+#include "directory_link.h"
 
 #include "bridge.h"
 #include "chrome.h"
@@ -18,54 +15,9 @@
 #include "wiki_index.h"
 #include "wiki_ui.h"
 
+using test_helpers::makeDirLink;
+using test_helpers::removeDirLink;
 using test_helpers::waitIdle;
-
-namespace {
-// A directory link: an NTFS junction on Windows (no privilege needed), a
-// symbolic link elsewhere. Returns an error message on failure.
-QString makeDirLink(const QString& link, const QString& target) {
-#ifdef Q_OS_WIN
-  auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
-  const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
-      + literal(QDir::toNativeSeparators(link)) + " -Target " + literal(QDir::toNativeSeparators(target))
-      + " | Out-Null";
-  const QByteArray encoded(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
-  QProcess process;
-  process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-    args->flags |= CREATE_NO_WINDOW;
-  });
-  const QString powershell = QDir(qEnvironmentVariable("SystemRoot"))
-      .filePath(QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
-  process.start(powershell,
-                {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-EncodedCommand"),
-                 QString::fromLatin1(encoded.toBase64())});
-  if (!process.waitForStarted(5000)) return process.errorString();
-  if (!process.waitForFinished(10000)) {
-    process.kill();
-    process.waitForFinished(5000);
-    return QStringLiteral("Junction creation timed out");
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return QStringLiteral("Junction creation failed: ") + QString::fromLocal8Bit(process.readAllStandardError());
-  const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
-  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-    return QStringLiteral("Fixture directory is not a reparse point");
-  return {};
-#else
-  if (!QFile::link(target, link)) return QStringLiteral("Cannot create the fixture symlink");
-  if (!QFileInfo(link).isSymLink()) return QStringLiteral("Fixture directory is not a symlink");
-  return {};
-#endif
-}
-
-bool removeDirLink(const QString& link) {
-#ifdef Q_OS_WIN
-  return RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16())) != 0;
-#else
-  return QFile::remove(link);
-#endif
-}
-}  // namespace
 
 // Wiki links ([[note]], [[note|alias]], [[note#heading]]): parsing in the
 // reading view, saving without rewriting, resolving names in the open folder,
@@ -199,6 +151,88 @@ class WikilinkRegressions : public QObject {
   void initTestCase() {
     QVERIFY(files_.isValid());
     QApplication::setQuitOnLastWindowClosed(false);
+  }
+
+  // [[note#heading]], the export's PDF bookmarks and the heading picker slug a
+  // heading with WikiIndex::headingSlug; the outline, #id links and the HTML
+  // export take the id from the core (vellora_md::anchor::base_id). Both must
+  // name every heading alike.
+  void headingSlugAgreesWithTheCoreAnchorRule() {
+    const QStringList corpus = {
+        QStringLiteral("Hello World"),
+        QStringLiteral("  Leading and trailing  "),
+        QStringLiteral("Mixed CASE Title"),
+        QStringLiteral("中文标题"),
+        QStringLiteral("中文 与 English 混排"),
+        QStringLiteral("Ünïcödé Café"),
+        QStringLiteral("e\u0301tude decomposed"),
+        QStringLiteral("\uFB01 ligature \uFF26\uFF35\uFF2C\uFF2C \uFF11\uFF12\uFF13"),
+        QStringLiteral("x\u00B2\u00B3 \u00BD"),
+        QStringLiteral("snake_case_name"),
+        QStringLiteral("dash-separated--words"),
+        QStringLiteral("a - b \u2014 c \u2013 d"),
+        QStringLiteral("Punctuation!? (yes) {maybe}"),
+        QStringLiteral("C++ & Rust: 2027"),
+        QStringLiteral("emoji \U0001F389 party"),
+        QStringLiteral("Ελληνικά ΣΟΦΙΑΣ"),
+        QStringLiteral("Кириллица Заголовок"),
+        QStringLiteral("日本語のタイトル"),
+        QStringLiteral("한국어 제목"),
+        QStringLiteral("Straße"),
+        QStringLiteral("全角\u3000空格\u00A0不换行"),
+        QStringLiteral("__init__"),
+        QStringLiteral("--a--"),
+        QStringLiteral("1. 第一章"),
+        QStringLiteral("!!!"),
+        QStringLiteral("v0.6.7 更新"),
+    };
+    for (const QString& heading : corpus) {
+      const QJsonObject result = bridge::planFor(QStringLiteral("# ") + heading + QLatin1Char('\n'));
+      QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(heading));
+      const QJsonArray outline = result.value(QStringLiteral("plan")).toObject().value(QStringLiteral("outline")).toArray();
+      QCOMPARE(outline.size(), 1);
+      const QJsonObject item = outline.first().toObject();
+      const QString text = item.value(QStringLiteral("text")).toString();
+      QCOMPARE(QStringLiteral("heading-") + WikiIndex::headingSlug(text), item.value(QStringLiteral("id")).toString());
+    }
+  }
+
+  // The index matches a link's note name trimmed, with `\` read as `/`, and
+  // case-folded by QString::toCaseFolded; the core's rewrite checks an edit's
+  // note against the link with its own note_key. Both must call the same
+  // spellings one note.
+  void noteNameMatchingAgreesWithTheCore() {
+    const QList<QPair<QString, QString>> corpus = {
+        {QStringLiteral("Note"), QStringLiteral("note")},
+        {QStringLiteral("  Spaced Note "), QStringLiteral("spaced note")},
+        {QStringLiteral("dir\\Sub\\Note"), QStringLiteral("dir/sub/note")},
+        {QStringLiteral("ΟΔΟΣ"), QStringLiteral("οδος")},
+        {QStringLiteral("ΟΔΟΣ"), QStringLiteral("οδοσ")},
+        {QStringLiteral("Кириллица"), QStringLiteral("кириллица")},
+        {QStringLiteral("ÉCOLE"), QStringLiteral("école")},
+        {QStringLiteral("ＦＵＬＬ"), QStringLiteral("ｆｕｌｌ")},
+        {QStringLiteral("中文笔记"), QStringLiteral("中文笔记")},
+        {QStringLiteral("Straße"), QStringLiteral("STRASSE")},
+        {QStringLiteral("Note"), QStringLiteral("Notes")},
+        {QStringLiteral("a/b"), QStringLiteral("a-b")},
+    };
+    const auto foldedKey = [](const QString& note) {
+      QString key = note.trimmed();
+      key.replace(QLatin1Char('\\'), QLatin1Char('/'));
+      return key.toCaseFolded();
+    };
+    for (const auto& [written, edited] : corpus) {
+      const QString text = QStringLiteral("[[") + written + QStringLiteral("]]\n");
+      const auto links = WikiIndex::linksFrom(bridge::wikiScan(text));
+      QCOMPARE(links.size(), 1);
+      const QJsonArray edits{QJsonObject{{QStringLiteral("id"), links.first().id},
+                                         {QStringLiteral("note"), edited},
+                                         {QStringLiteral("target"), QStringLiteral("target")}}};
+      const QJsonObject result = bridge::wikiRewrite(text, edits);
+      QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(written));
+      const bool coreSame = result.value(QStringLiteral("changed")).toInt() == 1;
+      QVERIFY2(coreSame == (foldedKey(written) == foldedKey(edited)), qPrintable(written + QStringLiteral(" / ") + edited));
+    }
   }
 
   void linksRenderAsLinksAndUnchangedDocumentsSaveAsWritten() {

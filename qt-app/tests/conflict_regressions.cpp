@@ -1,9 +1,7 @@
 #include <QtWidgets>
 #include <QtTest>
 #include <QScopeGuard>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
+#include "directory_link.h"
 #include "app_settings.h"
 #include "bridge.h"
 #include "chrome.h"
@@ -16,6 +14,7 @@
 #include "single_instance.h"
 #include "source_view.h"
 #include "test_helpers.h"
+#include "wiki_index.h"
 #ifdef Q_OS_UNIX
 #include <cstring>
 #include <sys/socket.h>
@@ -23,51 +22,8 @@
 #include <unistd.h>
 #endif
 
-namespace {
-// A directory link the document session must not follow: an NTFS junction on
-// Windows (no privilege needed), a symbolic link elsewhere. Returns an error.
-QString makeDirLink(const QString& link, const QString& target) {
-#ifdef Q_OS_WIN
-  auto literal = [](QString value) { return "'" + value.replace("'", "''") + "'"; };
-  const QString command = "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path "
-      + literal(QDir::toNativeSeparators(link)) + " -Target " + literal(QDir::toNativeSeparators(target)) + " | Out-Null";
-  const QByteArray encoded(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
-  QProcess process;
-  process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-    args->flags |= CREATE_NO_WINDOW;
-  });
-  const QString powershell = QDir(qEnvironmentVariable("SystemRoot"))
-      .filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
-  process.start(powershell, {"-NoProfile", "-NonInteractive", "-EncodedCommand", QString::fromLatin1(encoded.toBase64())});
-  if (!process.waitForStarted(5000)) return process.errorString();
-  if (!process.waitForFinished(10000)) {
-    process.kill(); process.waitForFinished(5000); return "Junction creation timed out";
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return "Junction creation failed: " + QString::fromLocal8Bit(process.readAllStandardError());
-  const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
-  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-    return "Fixture directory is not a reparse point";
-  return {};
-#else
-  if (!QFile::link(target, link)) return "Cannot create the fixture symlink";
-  if (!QFileInfo(link).isSymLink()) return "Fixture directory is not a symlink";
-  return {};
-#endif
-}
-
-bool removeDirLink(const QString& link) {
-#ifdef Q_OS_WIN
-  if (RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()))) return true;
-  qWarning() << "Cannot remove test junction" << link << GetLastError();
-  return false;
-#else
-  if (QFile::remove(link)) return true;
-  qWarning() << "Cannot remove test symlink" << link;
-  return false;
-#endif
-}
-}  // namespace
+using test_helpers::makeDirLink;
+using test_helpers::removeDirLink;
 
 class ConflictRegressions : public QObject {
   Q_OBJECT
@@ -1162,6 +1118,187 @@ class ConflictRegressions : public QObject {
     QVERIFY(!view->toPlainText().contains("ELSEWHERE"));
   }
 
+  // The source view reads its text raw: a no-break space or a U+2028 in the
+  // file is neither turned into a space or a line break when saved, nor makes
+  // the untouched document look changed.
+  void sourceViewKeepsNoBreakSpacesAndLineSeparators_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::newRow("nbsp") << QByteArray("# T\n\nA\xC2\xA0" "B keep\n\nbody\n");
+    QTest::newRow("line separator") << QByteArray("para\xE2\x80\xA8same line\n\nbody\n");
+  }
+  void sourceViewKeepsNoBreakSpacesAndLineSeparators() {
+    QFETCH(QByteArray, bytes);
+    const QString path = fixture(bytes);
+    MainWindow w; w.show();
+    w.openPath(path, true); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    emit w.findChild<Toolbar*>()->modeChanged(0); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    emit w.findChild<Toolbar*>()->modeChanged(1); waitIdle(w);
+    QVERIFY(!w.tabDirty(0));
+    auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+    QTest::keyClicks(view, "X"); save(w); waitIdle(w);
+    QCOMPARE(readBytes(path), bytes + "X");
+  }
+
+  // Saving from the source view changes line ends only where the text changed:
+  // a mixed or CR-only file keeps its other line ends, and a new line takes
+  // the file's own (the first line break's) ending.
+  void sourceViewSaveKeepsEachLineEnding_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<QByteArray>("expected");
+    QTest::newRow("mixed") << QByteArray("first\nsecond\r\nthird\r\n\r\nbody\r\n")
+                           << QByteArray("first\nsecond\r\nthird\r\n\r\nbody\r\nX\nY");
+    QTest::newRow("cr only") << QByteArray("line1\rline2\r\rbody\r") << QByteArray("line1\rline2\r\rbody\rX\rY");
+    QTest::newRow("edit inside") << QByteArray("a\r\nb\nc\r\n") << QByteArray("a\r\nbX\r\nY\nc\r\n");
+  }
+  void sourceViewSaveKeepsEachLineEnding() {
+    QFETCH(QByteArray, bytes);
+    QFETCH(QByteArray, expected);
+    const QString path = fixture(bytes);
+    MainWindow w; w.show();
+    w.openPath(path, true); waitIdle(w);
+    auto* view = w.currentSourceView(); view->setFocus();
+    if (QTest::currentDataTag() == QByteArray("edit inside")) {
+      QTextCursor cursor(view->document());
+      cursor.setPosition(3);
+      view->setTextCursor(cursor);
+    } else {
+      view->moveCursor(QTextCursor::End);
+    }
+    QTest::keyClicks(view, "X"); QTest::keyClick(view, Qt::Key_Return); QTest::keyClicks(view, "Y");
+    save(w); waitIdle(w);
+    QCOMPARE(readBytes(path), expected);
+  }
+
+  // Another program changed only the line ends or added a byte order mark:
+  // nothing is asked, and typing and auto-saving afterwards raises no conflict.
+  // The line ends written elsewhere stay for the text that was not edited.
+  void lineEndingOnlyExternalChangeIsNoConflict_data() {
+    QTest::addColumn<bool>("source");
+    QTest::addColumn<QByteArray>("external");
+    QTest::newRow("crlf source") << true << QByteArray("# T\r\n\r\nbody\r\n");
+    QTest::newRow("crlf document") << false << QByteArray("# T\r\n\r\nbody\r\n");
+    QTest::newRow("bom source") << true << QByteArray("\xEF\xBB\xBF# T\n\nbody\n");
+    QTest::newRow("bom document") << false << QByteArray("\xEF\xBB\xBF# T\n\nbody\n");
+  }
+  void lineEndingOnlyExternalChangeIsNoConflict() {
+    QFETCH(bool, source);
+    QFETCH(QByteArray, external);
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString path = fixture("# T\n\nbody\n");
+    answerPrompts({});
+    MainWindow w; w.restoreWorkspace(); w.show(); w.activateWindow();
+    app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 1;
+    prefs.externalChange = app_settings::ExternalChange::Ask;
+    w.setPreferences(prefs);
+    w.openPath(path, source); waitIdle(w); QTest::qWait(500);
+    bool conflictShown = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&] {
+      auto* modal = conflict(w);
+      if (!modal || !modal->isVisible()) return;
+      conflictShown = true;
+      QTest::keyClick(modal, Qt::Key_Escape);
+    });
+    watch.start(20);
+    writeBytes(path, external);
+    QTest::qWait(1500);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(!w.tabDirty(0));
+    if (source) {
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "LOCAL");
+    } else {
+      auto* view = w.currentDocumentView(); view->setFocus(); QVERIFY(view->revealText("body"));
+      QTest::keyClick(view, Qt::Key_Right); QTest::keyClicks(view, "LOCAL");
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(readBytes(path).contains("LOCAL") || conflictShown, 6000);
+    QVERIFY(!conflictShown);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    const QByteArray saved = readBytes(path);
+    QCOMPARE(saved.startsWith("\xEF\xBB\xBF"), external.startsWith("\xEF\xBB\xBF"));
+    if (external.contains("\r\n")) QVERIFY2(saved.startsWith("# T\r\n\r\nbody"), saved.constData());
+    QTRY_VERIFY(!w.tabDirty(0));
+  }
+
+  // Saving an unedited source-view document right after another program added a
+  // BOM (before the file watcher runs) adopts and reloads without raising a
+  // false conflict dialog.
+  void savingUneditedSourceViewAfterExternalBomRaisesNoConflict() {
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString path = fixture("# T\n\nbody\n");
+    answerPrompts({});
+    MainWindow w; w.show(); w.activateWindow();
+    w.openPath(path, true); waitIdle(w);
+    bool conflictShown = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&] {
+      auto* modal = conflict(w);
+      if (!modal || !modal->isVisible()) return;
+      conflictShown = true;
+      QTest::keyClick(modal, Qt::Key_Escape);
+    });
+    watch.start(20);
+    writeBytes(path, QByteArray("\xEF\xBB\xBF# T\n\nbody\n"));
+    save(w);
+    waitIdle(w);
+    QTest::qWait(200);
+    QVERIFY(!conflictShown);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(!w.tabDirty(0));
+    QCOMPARE(readBytes(path), QByteArray("\xEF\xBB\xBF# T\n\nbody\n"));
+  }
+
+  // Log off or shutdown: with auto-save on, every edited tab is saved without
+  // a prompt. With it off, nothing is asked unless the session manager allows
+  // it, and the shutdown is asked to wait; an answer given then is not asked
+  // again when the window closes.
+  void sessionEndSavesOrAsksOnce() {
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString first = fixture("# One\n\nbody\n");
+    const QString second = fixture("# Two\n\nbody\n");
+    answerPrompts({});
+    {
+      MainWindow w; w.restoreWorkspace(); w.show();
+      app_settings::Preferences prefs; prefs.autoSaveDelaySeconds = 30; w.setPreferences(prefs);
+      w.openPath(first, true); waitIdle(w);
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "ONE");
+      w.openPathInNewTab(second); waitIdle(w);
+      w.showSourceMode(); waitIdle(w);
+      view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "TWO");
+      bool asked = false;
+      QVERIFY(w.commitSessionData([&] { asked = true; return false; }));
+      QVERIFY(!asked);
+      QVERIFY(readBytes(first).contains("ONE"));
+      QVERIFY(readBytes(second).contains("TWO"));
+      QVERIFY(!w.tabDirty(0) && !w.tabDirty(1));
+      QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    }
+    {
+      MainWindow w; w.restoreWorkspace(); w.show();
+      app_settings::Preferences prefs; prefs.autoSave = app_settings::AutoSave::Off; w.setPreferences(prefs);
+      w.openPath(first, true); waitIdle(w);
+      const QByteArray before = readBytes(first);
+      auto* view = w.currentSourceView(); view->setFocus(); view->moveCursor(QTextCursor::End);
+      QTest::keyClicks(view, "DRAFT");
+      QVERIFY(!w.commitSessionData([] { return false; }));
+      QVERIFY(promptsSeen_.isEmpty());
+      QVERIFY(w.tabDirty(0));
+      answerPrompts({QStringLiteral("不保存并退出")});
+      QVERIFY(w.commitSessionData([] { return true; }));
+      QCOMPARE(promptsSeen_.size(), 1);
+      QVERIFY(w.close());
+      QCOMPARE(promptsSeen_.size(), 1);
+      QCOMPARE(readBytes(first), before);
+    }
+  }
+
   // The open file deleted by another program: saving offers to recreate it where
   // it was or to save the draft as another file (0.2.6: only an error).
   void deletedFileCanBeRecreatedOrSavedAs_data() {
@@ -1419,6 +1556,87 @@ class ConflictRegressions : public QObject {
     QLocalServer server;
     QCOMPARE(single_instance::claim(server, name, refuse), single_instance::Claim::Listening);
 #endif
+  }
+
+  // The endpoint never sits in a directory another user can write to, and a
+  // launch only forwards its file to a socket owned by this user.
+  void singleInstanceEndpointIsPrivatePerUser() {
+    const QString endpoint = single_instance::endpointName(QStringLiteral("vellora.test.private"));
+#ifdef Q_OS_UNIX
+    QVERIFY(!endpoint.isEmpty());
+    // A bare name would be put in the shared temp directory by QLocalServer.
+    QVERIFY2(QDir::isAbsolutePath(endpoint), qPrintable(endpoint));
+    const QString dir = QFileInfo(endpoint).absolutePath();
+    QVERIFY2(dir != QFileInfo(QStringLiteral("/tmp")).canonicalFilePath(), qPrintable(endpoint));
+    QVERIFY2(single_instance::privateDirectory(dir), qPrintable(dir));
+
+    QTemporaryDir scratch;
+    QVERIFY(scratch.isValid());
+    // A world-writable preferred location (a shared /tmp) is not used: the
+    // endpoint goes into a 0700 per-user directory under the temp root instead.
+    const QString shared = QDir(scratch.path()).filePath(QStringLiteral("shared"));
+    QVERIFY(QDir().mkdir(shared));
+    QVERIFY(::chmod(QFile::encodeName(shared).constData(), 01777) == 0);
+    QVERIFY(!single_instance::privateDirectory(shared));
+    const QString chosen = single_instance::privateEndpointDirectory(shared, shared);
+    QCOMPARE(chosen, QDir(shared).filePath(QStringLiteral("vellora-%1").arg(::geteuid())));
+    QVERIFY(single_instance::privateDirectory(chosen));
+    // A squatted name there (a file or a symlink, not a directory of ours) is refused.
+    const QString other = QDir(scratch.path()).filePath(QStringLiteral("other"));
+    QVERIFY(QDir().mkdir(other));
+    QVERIFY(QFile::link(scratch.path(), QDir(other).filePath(QStringLiteral("vellora-%1").arg(::geteuid()))));
+    QVERIFY(::chmod(QFile::encodeName(other).constData(), 01777) == 0);
+    QCOMPARE(single_instance::privateEndpointDirectory(other, other), QString());
+
+    // Forwarding: never to a missing path, a plain file or a directory; to a
+    // socket of this user, yes.
+    QVERIFY(!single_instance::mayForwardTo(QDir(chosen).filePath(QStringLiteral("missing"))));
+    QFile plain(QDir(chosen).filePath(QStringLiteral("plain")));
+    QVERIFY(plain.open(QIODevice::WriteOnly));
+    plain.close();
+    QVERIFY(!single_instance::mayForwardTo(plain.fileName()));
+    QVERIFY(!single_instance::mayForwardTo(chosen));
+    // macOS caps socket paths at 104 bytes, so the live socket sits in a short
+    // directory rather than the deep scratch path.
+    QTemporaryDir shortDir(QStringLiteral("/tmp/vsi-XXXXXX"));
+    QVERIFY(shortDir.isValid());
+    QLocalServer live;
+    QVERIFY(live.listen(QDir(shortDir.path()).filePath(QStringLiteral("live"))));
+    QVERIFY(single_instance::mayForwardTo(live.fullServerName()));
+#else
+    QCOMPARE(endpoint, QStringLiteral("vellora.test.private"));
+#endif
+  }
+
+  // Files whose names start with '-' open from the command line and from a
+  // file association; "--" ends the options.
+  void launchArgumentsOpenDashNamedFiles() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString previous = QDir::currentPath();
+    const auto restore = qScopeGuard([previous] { QDir::setCurrent(previous); });
+    QVERIFY(QDir::setCurrent(dir.path()));
+    for (const QString& name : {QStringLiteral("-draft.md"), QStringLiteral("--notes.md")}) {
+      QFile file(name);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    const auto markdown = [](const QString& path) { return WikiIndex::isMarkdownPath(path); };
+    const auto absolute = [&](const QString& name) { return QDir(dir.path()).absoluteFilePath(name); };
+    using single_instance::parseLaunchArguments;
+    QCOMPARE(parseLaunchArguments({"vellora", "-draft.md"}, markdown).path, absolute("-draft.md"));
+    QCOMPARE(parseLaunchArguments({"vellora", "--notes.md"}, markdown).path, absolute("--notes.md"));
+    auto request = parseLaunchArguments({"vellora", "--source", "--", "-missing.md"}, markdown);
+    QCOMPARE(request.path, absolute("-missing.md"));
+    QVERIFY(request.source);
+    // Options stay options: an unknown one that is no file is skipped, and
+    // "--source" after "--" is a file name, not the option.
+    request = parseLaunchArguments({"vellora", "-missing.md", "plain.md"}, markdown);
+    QCOMPARE(request.path, absolute("plain.md"));
+    QVERIFY(!request.source);
+    request = parseLaunchArguments({"vellora", "--", "--source", "x.md"}, markdown);
+    QVERIFY(!request.source);
+    QCOMPARE(request.path, absolute("x.md"));
+    QVERIFY(parseLaunchArguments({"vellora", "--source-mode", "a.md"}, markdown).source);
   }
 };
 QTEST_MAIN(ConflictRegressions)

@@ -7,7 +7,6 @@
 #include <QIcon>
 #include <QBitmap>
 #include <QCursor>
-#include <QEasingCurve>
 #include <QGuiApplication>
 #include <QLibrary>
 #include <QMenu>
@@ -28,8 +27,6 @@
 // of them (motion::kGlide, a drawer or the top bar) takes to come to rest,
 // rounded up, for whatever has to wait until a surface is in its place.
 constexpr int kSurfaceMotionMs = 480;
-
-inline QEasingCurve surfaceEasing() { return theme::easeOut(); }
 
 // Whether a see-through pop-up window shows what is behind it. X11 with no
 // compositing manager (no owner of _NET_WM_CM_S<screen>) draws a translucent

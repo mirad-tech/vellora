@@ -67,6 +67,15 @@ class SettingsRegressions : public QObject {
     if (!test_helpers::writeBytes(path, bytes)) qFatal("fixture write");
   }
   static void waitIdle(MainWindow& w) { test_helpers::waitIdle(w, 50); }
+
+  static void openRestored(MainWindow& w, const QString& path, bool source = false,
+                           QSize size = QSize(900, 700)) {
+    w.restoreWorkspace();
+    w.resize(size);
+    w.show();
+    w.openPath(path, source);
+    waitIdle(w);
+  }
   static QToolButton* named(QWidget* parent, const QString& name) { return test_helpers::findByAccessibleName(parent, name); }
   static void clearStore() {
     QSettings settings;
@@ -302,6 +311,42 @@ class SettingsRegressions : public QObject {
     settings.setValue(QStringLiteral("appearance/theme"), QStringLiteral("purple"));
     settings.setValue(QStringLiteral("ui/language"), QStringLiteral("fr"));
     QCOMPARE(app_settings::loadPreferences(settings), Preferences());
+  }
+
+  void storedChoicesRoundTrip_data() {
+    QTest::addColumn<QString>("key");
+    QTest::addColumn<QString>("stored");
+    const auto choices = [](const char* key, const char* values) {
+      for (const QString& value : QString::fromLatin1(values).split(' '))
+        QTest::addRow("%s-%s", key, qPrintable(value)) << QString::fromLatin1(key) << value;
+    };
+    choices("appearance/theme", "light dark");
+    choices("ui/language", "zh en");
+    choices("appearance/textSize", "small large larger");
+    choices("appearance/readingWidth", "narrow wide");
+    choices("editing/autoSave", "off leave");
+    choices("editing/externalChange", "reload");
+    choices("editing/defaultView", "source last");
+    choices("editing/openTarget", "newTab");
+    choices("export/paper", "letter");
+    choices("export/margin", "narrow wide");
+    choices("appearance/lineSpacing", "compact relaxed");
+  }
+
+  void storedChoicesRoundTrip() {
+    QFETCH(QString, key);
+    QFETCH(QString, stored);
+    QSettings settings;
+    settings.setValue(key, stored);
+    const auto chosen = app_settings::loadPreferences(settings);
+    QVERIFY(chosen != Preferences());
+    settings.remove(key);
+    app_settings::savePreferences(settings, chosen);
+    QCOMPARE(settings.value(key).toString(), stored);
+    settings.setValue(key, QStringLiteral("unknown"));
+    QCOMPARE(app_settings::loadPreferences(settings), Preferences());
+    app_settings::savePreferences(settings, Preferences());
+    QVERIFY(!settings.contains(key));
   }
 
   // -------------------------------------------------------------- persistence
@@ -2895,6 +2940,117 @@ class SettingsRegressions : public QObject {
     QVERIFY(!shortcuts::recording());
   }
 
+  // Recording an action's first default key again restores all of its default
+  // keys (Strike has two), unless another action took one of them meanwhile.
+  void rerecordingPrimaryDefaultKeepsSecondDefault() {
+    const auto restore = qScopeGuard([] { shortcuts::setOverrides({}); });
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.setPreferences(Preferences{});
+    w.openSettings();
+    SettingsPage* page = w.settingsPage();
+    QVERIFY(page);
+    page->setCurrentCategory(SettingsPage::Shortcuts);
+    auto findKeyButton = [&](shortcuts::Action action) -> QAbstractButton* {
+      const QString name = ui::tr("%1 的快捷键").arg(shortcuts::name(action));
+      for (QAbstractButton* btn : page->findChildren<QAbstractButton*>())
+        if (btn->accessibleName() == name) return btn;
+      return nullptr;
+    };
+    const QString strike = shortcuts::id(shortcuts::Action::Strike);
+    QCOMPARE(shortcuts::defaults(shortcuts::Action::Strike).size(), 2);
+    QAbstractButton* strikeBtn = findKeyButton(shortcuts::Action::Strike);
+    QAbstractButton* boldBtn = findKeyButton(shortcuts::Action::Bold);
+    QVERIFY(strikeBtn && boldBtn);
+
+    // The default first key recorded as is: nothing is stored, both keys stay.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QVERIFY(!page->preferences().shortcuts.contains(strike));
+    QCOMPARE(shortcuts::bindings(shortcuts::Action::Strike, page->preferences().shortcuts),
+             shortcuts::defaults(shortcuts::Action::Strike));
+
+    // Changed, then back to the first default: the second default returns too.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::AltModifier);
+    QCOMPARE(page->preferences().shortcuts.value(strike), QStringLiteral("Ctrl+Alt+X"));
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QVERIFY(!page->preferences().shortcuts.contains(strike));
+    QVERIFY(strikeBtn->toolTip().contains(QStringLiteral("Ctrl+Shift+S")));
+
+    // Bold took the second default meanwhile: Strike keeps only its first key.
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::AltModifier);
+    boldBtn->click();
+    QTest::keyClick(boldBtn, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(page->preferences().shortcuts.value(shortcuts::id(shortcuts::Action::Bold)),
+             QStringLiteral("Ctrl+Shift+S"));
+    strikeBtn->click();
+    QTest::keyClick(strikeBtn, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(page->preferences().shortcuts.value(strike), QStringLiteral("Ctrl+Shift+X"));
+  }
+
+  // The downloaded update is checked again right before it runs, and a Setup
+  // waits under a fresh name that the next launch cleans up.
+  void updateFileIsVerifiedBeforeInstallAndCleanedUp() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    // The temp folder comes from TMPDIR on Unix and from TMP/TEMP on Windows.
+    const QList<QByteArray> tempVariables = {"TMPDIR", "TMP", "TEMP"};
+    QList<QPair<QByteArray, QByteArray>> oldTemp;
+    for (const QByteArray& name : tempVariables) oldTemp.append({name, qgetenv(name.constData())});
+    const auto restoreTmp = qScopeGuard([oldTemp] {
+      for (const auto& [name, value] : oldTemp) {
+        if (value.isEmpty()) qunsetenv(name.constData());
+        else qputenv(name.constData(), value);
+      }
+    });
+    for (const QByteArray& name : tempVariables) qputenv(name.constData(), QFile::encodeName(QDir::toNativeSeparators(temp.path())));
+    QCOMPARE(QFileInfo(QDir::tempPath()).canonicalFilePath(), QFileInfo(temp.path()).canonicalFilePath());
+    update_check::Asset asset;
+    asset.name = QStringLiteral("Vellora-Setup-9.0.0.exe");
+    const QString first = app_update::downloadPath(app_update::Kind::WindowsInstaller, asset);
+    const QString second = app_update::downloadPath(app_update::Kind::WindowsInstaller, asset);
+    QVERIFY(first != second);
+    QVERIFY(first.endsWith(asset.name));
+    QCOMPARE(QFileInfo(first).absolutePath(), QFileInfo(temp.path()).absoluteFilePath());
+
+    const QByteArray payload("setup bytes");
+    auto writeFile = [](const QString& path, const QByteArray& bytes) {
+      QFile file(path);
+      return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(writeFile(first, payload));
+    const QByteArray sha = QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
+    QVERIFY(app_update::fileMatches(first, sha));
+    QVERIFY(!app_update::fileMatches(first, QByteArray(64, 'a')));
+    // Matching: goes on to the install step (none for this kind).
+    QCOMPARE(app_update::install(app_update::Kind::None, first, sha), ui::tr("这个版本无法在应用内更新。"));
+    QVERIFY(QFileInfo::exists(first));
+    // Changed since the download: refused and deleted, never run.
+    QVERIFY(writeFile(first, QByteArray("tampered")));
+    QCOMPARE(app_update::install(app_update::Kind::WindowsInstaller, first, sha),
+             ui::tr("下载的文件校验不一致，已删除。"));
+    QVERIFY(!QFileInfo::exists(first));
+    QVERIFY(!app_update::install(app_update::Kind::WindowsInstaller, second, QByteArray()).isEmpty());
+    // Missing expected checksum: refused without deleting an intact file.
+    QVERIFY(writeFile(second, payload));
+    QCOMPARE(app_update::install(app_update::Kind::WindowsInstaller, second, QByteArray()),
+             ui::tr("这个版本没有可校验的安装文件。"));
+    QVERIFY(QFileInfo::exists(second));
+
+    // Leftovers of earlier updates go; unrelated files stay.
+    QVERIFY(writeFile(second + QStringLiteral(".part"), payload));
+    const QString unrelated = QDir(temp.path()).filePath(QStringLiteral("Vellora-Setup-9.0.0.exe"));
+    QVERIFY(writeFile(unrelated, payload));
+    app_update::removeLeftovers(app_update::Kind::None);
+    QVERIFY(!QFileInfo::exists(second));
+    QVERIFY(!QFileInfo::exists(second + QStringLiteral(".part")));
+    QVERIFY(QFileInfo::exists(unrelated));
+  }
+
   void outlineJumpWorksBothWaysWithAutoHideToolbar() {
     qApp->setProperty("velloraTestSurfaceMotion", true);
     const auto restoreMotion = qScopeGuard([] { qApp->setProperty("velloraTestSurfaceMotion", QVariant()); });
@@ -2918,19 +3074,8 @@ class SettingsRegressions : public QObject {
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
-    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
-      const auto anims = root->findChildren<QVariantAnimation*>(name);
-      for (const auto* item : anims) {
-        if (item && item->state() != QAbstractAnimation::Stopped) return false;
-      }
-      return true;
-    };
-    auto waitToolbarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
-    };
-    auto waitSidebarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("sidebarMotion")), 2500);
-    };
+    auto waitToolbarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("toolbarMotion")); };
+    auto waitSidebarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("sidebarMotion")); };
     // Warm up the outline buttons, then close and reopen so the jump fires
     // while sidebarMotion is actively running.
     if (side->isHidden()) w.toggleSidebar();
@@ -3083,19 +3228,8 @@ class SettingsRegressions : public QObject {
     Preferences prefs;
     prefs.autoHideToolbar = true;
     w.setPreferences(prefs);
-    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
-      const auto anims = root->findChildren<QVariantAnimation*>(name);
-      for (const auto* item : anims) {
-        if (item && item->state() != QAbstractAnimation::Stopped) return false;
-      }
-      return true;
-    };
-    auto waitSidebarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("sidebarMotion")), 2500);
-    };
-    auto waitToolbarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
-    };
+    auto waitToolbarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("toolbarMotion")); };
+    auto waitSidebarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("sidebarMotion")); };
     if (side->isHidden()) w.toggleSidebar();
     side->setCurrentTab(SidePanel::Outline);
     QTRY_VERIFY_WITH_TIMEOUT(side->outline()->findChildren<QPushButton*>().size() == 3, 5000);
@@ -3190,16 +3324,7 @@ class SettingsRegressions : public QObject {
     view->setFocus();
     pointAtDocument(w);
 
-    auto allAnimationsStopped = [](const QObject* root, const QString& name) {
-      const auto anims = root->findChildren<QVariantAnimation*>(name);
-      for (const auto* item : anims) {
-        if (item && item->state() != QAbstractAnimation::Stopped) return false;
-      }
-      return true;
-    };
-    auto waitToolbarMotion = [&] {
-      QTRY_VERIFY_WITH_TIMEOUT(allAnimationsStopped(&w, QStringLiteral("toolbarMotion")), 2500);
-    };
+    auto waitToolbarMotion = [&] { test_helpers::waitForMotion(w, QStringLiteral("toolbarMotion")); };
     auto topChromeBottom = [&]() -> int {
       int edge = 0;
       if (toolbar->isVisibleTo(&w))
@@ -3348,11 +3473,7 @@ class SettingsRegressions : public QObject {
     int savedHeading = -1;
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(docA);
-      waitIdle(w1);
+      openRestored(w1, docA);
       auto* view = w1.currentDocumentView();
       auto* bar = view->verticalScrollBar();
       QVERIFY(bar->maximum() > 200);
@@ -3389,11 +3510,7 @@ class SettingsRegressions : public QObject {
 
     // Cross-window restore (new MainWindow instance reading isolated settings).
     MainWindow w2;
-    w2.restoreWorkspace();
-    w2.resize(900, 700);
-    w2.show();
-    w2.openPath(docA);
-    waitIdle(w2);
+    openRestored(w2, docA);
     auto* view2 = w2.currentDocumentView();
     QVERIFY(view2->scrollValue() > 0);
     QVERIFY(!w2.tabDirty(0));
@@ -3411,11 +3528,7 @@ class SettingsRegressions : public QObject {
     int srcOffset = -1;
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(path);
-      waitIdle(w1);
+      openRestored(w1, path);
       auto* docView = w1.currentDocumentView();
       auto* docBar = docView->verticalScrollBar();
       QVERIFY(docBar->maximum() > 300);
@@ -3463,11 +3576,7 @@ class SettingsRegressions : public QObject {
 
     // A source-first open must not reset the independent document anchor.
     MainWindow w3;
-    w3.restoreWorkspace();
-    w3.resize(1120, 760);
-    w3.show();
-    w3.openPath(path, true);
-    waitIdle(w3);
+    openRestored(w3, path, true, QSize(1120, 760));
     QTRY_VERIFY(qAbs(w3.currentSourceView()->visibleTopOffset() - srcOffset) <= 160);
     w3.findChild<Toolbar*>()->modeSwitch()->setCurrent(0);
     waitIdle(w3);
@@ -3487,11 +3596,7 @@ class SettingsRegressions : public QObject {
     for (const QByteArray& extra : {QByteArray(), prefix, QByteArray(), QByteArray("New preface.\n\n")}) {
       write(path, extra + original);
       MainWindow w;
-      w.restoreWorkspace();
-      w.resize(900, 700);
-      w.show();
-      w.openPath(path);
-      waitIdle(w);
+      openRestored(w, path);
       auto* doc = w.currentDocumentView();
       const auto paragraph = doc->document()->find(docText);
       QVERIFY(!paragraph.isNull());
@@ -3520,11 +3625,7 @@ class SettingsRegressions : public QObject {
     const QString target = "Section 15 paragraph 2";
     {
       MainWindow w;
-      w.restoreWorkspace();
-      w.resize(900, 700);
-      w.show();
-      w.openPath(path, true);
-      waitIdle(w);
+      openRestored(w, path, true);
       auto* source = w.currentSourceView();
       source->moveCursor(QTextCursor::Start);
       source->insertPlainText("# Intro\n\nIntroduction.\n\n");
@@ -3557,11 +3658,7 @@ class SettingsRegressions : public QObject {
 
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(targetPath);
-      waitIdle(w1);
+      openRestored(w1, targetPath);
       auto* bar = w1.currentDocumentView()->verticalScrollBar();
       bar->setValue(qRound(bar->maximum() * 0.85));
       QCoreApplication::processEvents();
@@ -3599,11 +3696,7 @@ class SettingsRegressions : public QObject {
 
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(path);
-      waitIdle(w1);
+      openRestored(w1, path);
       auto* bar = w1.currentDocumentView()->verticalScrollBar();
       bar->setValue(bar->maximum() / 2);
       QCoreApplication::processEvents();
@@ -3656,11 +3749,7 @@ class SettingsRegressions : public QObject {
     }
 
     MainWindow w3;
-    w3.restoreWorkspace();
-    w3.resize(900, 700);
-    w3.show();
-    w3.openPath(path);
-    waitIdle(w3);
+    openRestored(w3, path);
     QCOMPARE(w3.currentDocumentView()->scrollValue(), 0);
     w3.close();
   }
@@ -3870,11 +3959,7 @@ class SettingsRegressions : public QObject {
     int initialOffset = -1;
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(path, true);
-      waitIdle(w1);
+      openRestored(w1, path, true);
       auto* src = w1.currentSourceView();
       auto* bar = src->verticalScrollBar();
       QVERIFY(bar->maximum() > 50);
@@ -3895,11 +3980,7 @@ class SettingsRegressions : public QObject {
 
     for (int cycle = 0; cycle < 4; ++cycle) {
       MainWindow w;
-      w.restoreWorkspace();
-      w.resize(900, 700);
-      w.show();
-      w.openPath(path, true);
-      waitIdle(w);
+      openRestored(w, path, true);
       auto* src = w.currentSourceView();
       QTRY_COMPARE_WITH_TIMEOUT(src->visibleTopOffset(), initialOffset, 3000);
       QVERIFY(!w.tabDirty(0));
@@ -3927,21 +4008,13 @@ class SettingsRegressions : public QObject {
     // Opening at top (document-only or source-only) must not write history.
     {
       MainWindow w;
-      w.restoreWorkspace();
-      w.resize(900, 700);
-      w.show();
-      w.openPath(docOnlyTop);
-      waitIdle(w);
+      openRestored(w, docOnlyTop);
       QCOMPARE(w.currentDocumentView()->scrollValue(), 0);
       w.close();
     }
     {
       MainWindow w;
-      w.restoreWorkspace();
-      w.resize(900, 700);
-      w.show();
-      w.openPath(srcOnlyTop, true);
-      waitIdle(w);
+      openRestored(w, srcOnlyTop, true);
       QCOMPARE(w.currentSourceView()->verticalScrollBar()->value(), 0);
       w.close();
     }
@@ -3953,11 +4026,7 @@ class SettingsRegressions : public QObject {
     // Never-visited source maps from the saved 60% document position.
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(unvisitedSrc);
-      waitIdle(w1);
+      openRestored(w1, unvisitedSrc);
       auto* docBar = w1.currentDocumentView()->verticalScrollBar();
       QVERIFY(docBar->maximum() > 200);
       docBar->setValue(qRound(docBar->maximum() * 0.60));
@@ -3973,11 +4042,7 @@ class SettingsRegressions : public QObject {
     }
     {
       MainWindow w2;
-      w2.restoreWorkspace();
-      w2.resize(900, 700);
-      w2.show();
-      w2.openPath(unvisitedSrc);
-      waitIdle(w2);
+      openRestored(w2, unvisitedSrc);
       QVERIFY(w2.currentDocumentView()->scrollValue() > 0);
       w2.showSourceMode();
       waitIdle(w2);
@@ -3989,11 +4054,7 @@ class SettingsRegressions : public QObject {
     int savedDocOffset = -1;
     {
       MainWindow w1;
-      w1.restoreWorkspace();
-      w1.resize(900, 700);
-      w1.show();
-      w1.openPath(explicitSrcTop);
-      waitIdle(w1);
+      openRestored(w1, explicitSrcTop);
       auto* docBar = w1.currentDocumentView()->verticalScrollBar();
       QVERIFY(docBar->maximum() > 200);
       docBar->setValue(qRound(docBar->maximum() * 0.60));
@@ -4026,11 +4087,7 @@ class SettingsRegressions : public QObject {
     }
     {
       MainWindow w2;
-      w2.restoreWorkspace();
-      w2.resize(900, 700);
-      w2.show();
-      w2.openPath(explicitSrcTop);
-      waitIdle(w2);
+      openRestored(w2, explicitSrcTop);
       QVERIFY(w2.currentDocumentView()->scrollValue() > 0);
       QVERIFY(qAbs(w2.currentDocumentView()->readingPositionAnchor().charOffset - savedDocOffset) <= 120);
 
@@ -4060,11 +4117,7 @@ class SettingsRegressions : public QObject {
     // Returning document mode to top clears the now-empty entry.
     {
       MainWindow w3;
-      w3.restoreWorkspace();
-      w3.resize(900, 700);
-      w3.show();
-      w3.openPath(explicitSrcTop);
-      waitIdle(w3);
+      openRestored(w3, explicitSrcTop);
       w3.currentDocumentView()->verticalScrollBar()->setValue(0);
       QCoreApplication::processEvents();
       w3.close();

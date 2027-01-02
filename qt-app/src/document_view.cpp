@@ -39,6 +39,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <tuple>
 #include <utility>
 
 #include "bridge.h"
@@ -822,12 +823,12 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
     // Track deleted ownership before advancing cached positions. Normal text
     // edits retain QTextBlock handles, so their indexes need no whole-doc rebuild.
     int changedIndex = -1, touched = 0;
-    for (int index=0;index<blockSnapshot_.size();++index) {
-      const auto& old=blockSnapshot_[index];
-      if(old.end>=position && old.start<=position+removed) {
-        if(old.segment>=0)dirtySegments_.insert(old.segment);
-        changedIndex=index;++touched;
-      }
+    auto it = std::lower_bound(blockSnapshot_.cbegin(), blockSnapshot_.cend(), position,
+                               [](const BlockSnapshot& old, int pos) { return old.end < pos; });
+    for (; it != blockSnapshot_.cend() && it->start <= position + removed; ++it) {
+      if (it->segment >= 0) dirtySegments_.insert(it->segment);
+      changedIndex = int(it - blockSnapshot_.cbegin());
+      ++touched;
     }
     const QTextBlock changed=document_->findBlock(position);
     const auto format=changed.blockFormat();
@@ -838,18 +839,18 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
       node==blockSnapshot_[changedIndex].node && role==blockSnapshot_[changedIndex].role &&
       removed<blockSnapshot_[changedIndex].end-blockSnapshot_[changedIndex].start+1;
     if(segmentOf(changed)>=0)dirtySegments_.insert(segmentOf(changed));
-    const bool fast=sameBlock && blockRectCache_.contains(changed.blockNumber()) &&
+    const bool fast=sameBlock && blockRectCache_.value(changed.blockNumber()).has_value() &&
       (role==RoleBody || role==RoleHeading || role==RoleListItem || role==RoleTable || (role==RoleCode && !format.boolProperty(RawProperty))) &&
       // A front matter key can change the width of its whole column.
       !(isFrontMatterCell(changed) && format.intProperty(TableColumnProperty)==0);
     if(!fast || (pendingGeometryBlock_.isValid() && pendingGeometryBlock_!=changed))fullGeometryPending_=true;
     else pendingGeometryBlock_=changed;
-    if(sameBlock) {
+    if(sameBlock && added != removed) {
       const int delta=added-removed;
       blockSnapshot_[changedIndex].end+=delta;
       for(int i=changedIndex+1;i<blockSnapshot_.size();++i){blockSnapshot_[i].start+=delta;blockSnapshot_[i].end+=delta;}
       for(auto& region:horizontalRegions_)if(region.blockPosition>position)region.blockPosition+=delta;
-    } else snapshotBlocks();
+    } else if (!sameBlock) snapshotBlocks();
     emit contentEdited();
     if (!layoutQueued_) {
       layoutQueued_ = true;
@@ -944,6 +945,7 @@ void DocumentView::releaseLayoutVectors() {
   release(tableRefs_);
   release(horizontalRegions_);
   release(blockSnapshot_);
+  release(blockRectCache_);
   release(matches_);
 }
 
@@ -979,7 +981,7 @@ void DocumentView::setEmptyState() {
   setAccessibleDescription(ui::tr("未打开文件。请选择 .md 或 .markdown 文件。"));
   clearRawSurfaces();
   releaseLayoutVectors();
-  modelTree_=QJsonArray(); nodeBlocks_.clear(); segmentBlocks_.clear(); blockRectCache_.clear();
+  modelTree_=QJsonArray(); nodeBlocks_.clear(); segmentBlocks_.clear();
   documentPath_.clear(); query_.clear(); matchCount_=0; activeMatch_=-1;
   draggingRegion_=-1; dragging_=false; cachedDocumentHeight_=0;
   document_->setUndoRedoEnabled(false); document_->clear(); document_->setUndoRedoEnabled(true); cursor_=QTextCursor(document_);
@@ -1138,15 +1140,21 @@ qreal DocumentView::horizontalScrollForNode(int node) const {
   return 0;
 }
 
-void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF& blockRect, qreal scrollOffset) {
+void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF* updatedRect) {
   QTextLayout* textLayout = block.layout();
   if (!textLayout) return;
-  const int blockPos = block.position();
+  QRectF blockRect;
+  int blockPos = -1;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
     if (!fragment.isValid()) continue;
     const auto format = fragment.charFormat();
     if (!format.boolProperty(InlineCodeProperty)) continue;
+    if (blockPos < 0) {
+      blockPos = block.position();
+      blockRect = updatedRect ? *updatedRect : cachedBlockRect(block);
+      if (!updatedRect) blockRect.translate(-horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty)), 0);
+    }
     const int from = fragment.position() - blockPos;
     const int to = from + fragment.length();
     const qreal height = QFontMetricsF(format.font()).height() + kInlineCodePadY * 2;
@@ -1155,8 +1163,8 @@ void DocumentView::appendInlineCodeBoxes(const QTextBlock& block, const QRectF& 
       const int start = qMax(from, line.textStart());
       const int end = qMin(to, line.textStart() + line.textLength());
       if (start >= end) continue;
-      const qreal x1 = blockRect.left() - scrollOffset + line.cursorToX(start);
-      const qreal x2 = blockRect.left() - scrollOffset + line.cursorToX(end);
+      const qreal x1 = blockRect.left() + line.cursorToX(start);
+      const qreal x2 = blockRect.left() + line.cursorToX(end);
       if (x2 <= x1) continue;
       const qreal y = blockRect.top() + line.y() + (line.height() - height) / 2.0;
       inlineBoxes_.append({QRectF(x1 - kInlineCodePadX, y, x2 - x1 + kInlineCodePadX * 2, height)});
@@ -1217,6 +1225,7 @@ void DocumentView::rebuildDecorations() {
   inlineBoxes_.clear();
   if (empty_ || document_ == nullptr) return;
 
+  blockRectCache_.reserve(document_->blockCount());
   QAbstractTextDocumentLayout* layout = document_->documentLayout();
   const qreal width = contentWidth();
   auto addHorizontalRegion = [&](int node, const QRectF& rect, qreal natural, const QRectF& track,
@@ -1240,11 +1249,14 @@ void DocumentView::rebuildDecorations() {
   int calloutKindHere = 0;
 
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    if (!block.isVisible()) continue;
+    if (!block.isVisible()) {
+      blockRectCache_.append(std::nullopt);
+      continue;
+    }
     const QTextBlockFormat format = block.blockFormat();
     const int role = format.intProperty(RoleProperty);
     const QRectF blockRect = layout->blockBoundingRect(block);
-    blockRectCache_.insert(block.blockNumber(),blockRect);
+    blockRectCache_.append(blockRect);
     const int quoteLevels = format.intProperty(QuoteDepthProperty);
     for (int level : activeQuoteBars.keys()) if (level > quoteLevels) activeQuoteBars.remove(level);
     if (quoteLevels == 0) {
@@ -1334,14 +1346,14 @@ void DocumentView::rebuildDecorations() {
     }
   }
 
-  for (const TableRef& ref : tableRefs_) {
-    if (ref.table == nullptr) continue;
-    QRectF rect = layout->frameBoundingRect(ref.table);
+  for (const auto& [table] : tableRefs_) {
+    if (!table) continue;
+    QRectF rect = layout->frameBoundingRect(table);
     rect.moveLeft(rect.left()-10);
     if (rect.isEmpty()) continue;
 
-    const int rows = ref.table->rows();
-    const int columns = ref.table->columns();
+    const int rows = table->rows();
+    const int columns = table->columns();
     if (rows == 0 || columns == 0) continue;
 
     QVector<qreal> rowY;
@@ -1351,8 +1363,8 @@ void DocumentView::rebuildDecorations() {
       qreal top = std::numeric_limits<qreal>::max();
       qreal rowBottom = 0;
       for (int column = 0; column < columns; ++column) {
-        const QTextCursor cell = ref.table->cellAt(row, column).lastCursorPosition();
-        const QRectF cellRect = layout->blockBoundingRect(cell.block());
+        const QTextCursor cell = table->cellAt(row, column).lastCursorPosition();
+        const QRectF cellRect = cachedBlockRect(cell.block());
         top = qMin(top, cellRect.top() - 7);
         rowBottom = qMax(rowBottom, cellRect.bottom() + 7);
       }
@@ -1366,7 +1378,7 @@ void DocumentView::rebuildDecorations() {
     QVector<qreal> colX;
     colX.reserve(columns + 1);
     qreal x = rect.left();
-    const QTextTableFormat tableFormat = ref.table->format();
+    const QTextTableFormat tableFormat = table->format();
     const QList<QTextLength> constraints = tableFormat.columnWidthConstraints();
     for (int column = 0; column < columns; ++column) {
       colX.append(x);
@@ -1386,15 +1398,14 @@ void DocumentView::rebuildDecorations() {
         QRectF(12, rect.bottom() - 5, qMax<qreal>(24, width - 24), 4));
     TableBox box; box.rect = rect; box.rows = rowY; box.columns = colX; box.scroll = scroll;
     box.header = !tableFormat.boolProperty(HeaderIsBodyProperty);
-    appendTableGridLines(ref.table, colX, rowY, box.grid);
+    appendTableGridLines(table, colX, rowY, box.grid);
     tableBoxes_.append(box);
   }
 
   // Inline code: the char format carries no background, so the pill is painted
   // from the layout's format ranges at the exact glyph positions.
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    appendInlineCodeBoxes(block, layout->blockBoundingRect(block),
-                          horizontalScrollForNode(block.blockFormat().intProperty(NodeProperty)));
+    appendInlineCodeBoxes(block);
   }
 }
 
@@ -2103,7 +2114,7 @@ void DocumentView::retargetActiveHeadingScroll(bool reflowed) {
   if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running || !activeHeadingTarget_) return;
   auto* scroll = verticalScrollBar();
   int desired = activeHeadingTarget_->position;
-  if (headingTargetPosition(activeHeadingTarget_->index, &desired)) {
+  if (headingTargetPosition(activeHeadingTarget_->index, desired)) {
     activeHeadingTarget_->position = desired;
   } else if (reflowed) {
     stopHeadingScroll();
@@ -2135,7 +2146,7 @@ void DocumentView::preserveHeadingScroll(const std::function<void()>& layoutChan
   auto* scroll = verticalScrollBar();
   const int current = scroll->value();
   int desired = qRound(target);
-  if (activeHeadingTarget_ && headingTargetPosition(activeHeadingTarget_->index, &desired))
+  if (activeHeadingTarget_ && headingTargetPosition(activeHeadingTarget_->index, desired))
     activeHeadingTarget_->position = desired;
   const int clampedTarget = qBound(0, desired, scroll->maximum());
   if (clampedTarget == current && qAbs(speed) < motion::kPixelEpsilon * 10.0) {
@@ -2199,9 +2210,8 @@ static int countDocumentHeadings(const QTextDocument* doc) {
 }
 
 QRectF DocumentView::cachedBlockRect(const QTextBlock& block) const {
-  return blockRectCache_.contains(block.blockNumber())
-      ? blockRectCache_.value(block.blockNumber())
-      : document_->documentLayout()->blockBoundingRect(block);
+  if (const auto rect = blockRectCache_.value(block.blockNumber())) return *rect;
+  return document_->documentLayout()->blockBoundingRect(block);
 }
 
 QString DocumentView::rawBlockSource(int node) const {
@@ -2236,20 +2246,14 @@ int DocumentView::forEachHeadingEntry(Fn&& visit) const {
   return total;
 }
 
-bool DocumentView::headingTargetPosition(int index, int* outPosition) const {
+bool DocumentView::headingTargetPosition(int index, int& outPosition) const {
   bool found = false;
-  forEachHeadingEntry([&](const QTextBlock&, const QRectF& rect, int rawNode,
+  forEachHeadingEntry([&](const QTextBlock&, const QRectF& rect, int,
                           DocumentView*, int first, int count) {
-    if (rawNode >= 0) {
-      if (index < first || index >= first + count) return true;
-      if (outPosition) *outPosition = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
-      found = true;
-      return false;
-    }
-    if (first != index) return true;
+    if (index < first || index >= first + count) return true;
     // Match .document-editor heading scroll-margin-block-start:24px plus any
     // floating top chrome currently overlapping the viewport.
-    if (outPosition) *outPosition = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
+    outPosition = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
     found = true;
     return false;
   });
@@ -2260,28 +2264,16 @@ bool DocumentView::revealHeading(int index) {
   bool found = false;
   forEachHeadingEntry([&](const QTextBlock& block, const QRectF& rect, int rawNode,
                           DocumentView* preview, int first, int count) {
-    if (rawNode >= 0) {
-      if (index < first || index >= first + count) return true;
-      setRawSourceVisible(rawNode, false);
-      const int target = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
-      activeHeadingTarget_ = ActiveHeadingTarget{index, target};
-      scrollToHeadingPosition(target);
-      if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running)
-        activeHeadingTarget_.reset();
-      preview->revealHeading(index - first);
-      found = true;
-      return false;
-    }
-    if (first != index) return true;
-    cursor_ = QTextCursor(block);
-    // Match .document-editor heading scroll-margin-block-start:24px plus any
-    // floating top chrome currently overlapping the viewport.
+    if (index < first || index >= first + count) return true;
+    if (rawNode >= 0) setRawSourceVisible(rawNode, false);
+    else cursor_ = QTextCursor(block);
     const int target = qRound(rect.top() + topPadding()) - headingTopInset_ - 24;
     activeHeadingTarget_ = ActiveHeadingTarget{index, target};
     scrollToHeadingPosition(target);
     if (!headingScroll_ || headingScroll_->state() != QAbstractAnimation::Running)
       activeHeadingTarget_.reset();
-    viewport()->update();
+    if (rawNode >= 0) preview->revealHeading(index - first);
+    else viewport()->update();
     found = true;
     return false;
   });
@@ -2387,13 +2379,15 @@ int DocumentView::replacementChangeCount(const QString& replacement) const {
 QImage DocumentView::decodedImage(const QString& path) {
   const QString key = normalizedImagePath(path);
   if (!authorizedImages_.contains(key)) return {};
+  const QString source = imageSources_.value(key);
+  // Network images come only from the in-memory download store, never from
+  // the file-based reader, and only while the user allows them (an image
+  // decoded before the option was turned off is not shown either).
+  const bool remote = remote_images::isRemote(source);
+  if (remote && !remote_images::enabled()) return {};
   paintedImages_.insert(key);
   if (const auto* animation = animationCache_.object(key)) return animation->movie.currentImage();
   if (const auto* cached = imageCache_.object(key)) return *cached;
-  const QString source = imageSources_.value(key);
-  // Network images come only from the in-memory download store, never from
-  // the file-based reader, and only while the user allows them.
-  const bool remote = remote_images::isRemote(source);
   QByteArray remoteBytes;
   bridge::ImageReadResult result;
   if (remote) {
@@ -2476,55 +2470,63 @@ void DocumentView::setPreviewContext(const QString& markdown) {
   }
 }
 
-namespace {
-QHash<int, int> rawPreviewSegmentOwners(const QJsonArray& model) {
-  QHash<int, int> owners;
-  std::function<void(const QJsonObject&, int)> collect = [&](const QJsonObject& node, int inherited) {
-    const int segment = node.value("segment").toInt(inherited);
-    owners.insert(node.value("nodeId").toInt(-1), segment);
-    forEachPlanChild(node, [&](const QJsonObject& child) { collect(child, segment); return true; });
-  };
-  for (const auto& value : model) collect(value.toObject(), -1);
-  return owners;
-}
-
-int blockSegmentId(const QTextBlock& block, const QHash<int, int>& owners) {
+int DocumentView::readingSegment(const QTextBlock& block) const {
   const auto format = block.blockFormat();
-  return format.hasProperty(SegmentProperty)
-             ? format.intProperty(SegmentProperty)
-             : (format.hasProperty(RawPreviewOwnerProperty)
-                    ? owners.value(format.intProperty(RawPreviewOwnerProperty), -1)
-                    : -1);
+  if (format.hasProperty(SegmentProperty)) return format.intProperty(SegmentProperty);
+  if (!format.hasProperty(RawPreviewOwnerProperty)) return -1;
+  const auto it = rawSurfaces_.constFind(format.intProperty(RawPreviewOwnerProperty));
+  return it == rawSurfaces_.cend() ? -1 : it->segment;
 }
 
-QMap<int,QPair<qreal,qreal>> segmentBounds(QTextDocument* document,const QJsonArray& model) {
-  const QHash<int, int> owners = rawPreviewSegmentOwners(model);
-  QMap<int,QPair<qreal,qreal>> bounds;
-  for(auto block=document->begin();block.isValid();block=block.next()) {
-    if(!block.isVisible())continue;
-    const int segment = blockSegmentId(block, owners);
-    if(segment<0)continue;
-    const auto rect=document->documentLayout()->blockBoundingRect(block);
-    if(!bounds.contains(segment))bounds.insert(segment,{rect.top(),rect.bottom()});
-    else{bounds[segment].first=qMin(bounds[segment].first,rect.top());bounds[segment].second=qMax(bounds[segment].second,rect.bottom());}
-  }return bounds;
+QMap<int, QPair<qreal, qreal>> DocumentView::segmentBounds(int target) const {
+  QMap<int, QPair<qreal, qreal>> bounds;
+  for (auto block = document_->begin(); block.isValid(); block = block.next()) {
+    if (!block.isVisible()) continue;
+    const int segment = readingSegment(block);
+    if (segment < 0 || (target >= 0 && segment != target)) continue;
+    const auto rect = document_->documentLayout()->blockBoundingRect(block);
+    auto it = bounds.find(segment);
+    if (it == bounds.end()) bounds.insert(segment, {rect.top(), rect.bottom()});
+    else {
+      it->first = qMin(it->first, rect.top());
+      it->second = qMax(it->second, rect.bottom());
+    }
+  }
+  return bounds;
 }
+
+QPair<int, qreal> DocumentView::topSegment(qreal top) const {
+  const auto bounds = segmentBounds();
+  for (auto it = bounds.cbegin(); it != bounds.cend(); ++it) {
+    const auto [start, end] = it.value();
+    if (end >= top || it.key() == bounds.lastKey())
+      return {it.key(), qBound<qreal>(0, (top - start) / qMax<qreal>(1, end - start), 1)};
+  }
+  return {-1, 0};
+}
+
+bool DocumentView::scrollToSegment(int segment, qreal fraction) {
+  if (segment < 0) return false;
+  const auto bounds = segmentBounds(segment);
+  const auto it = bounds.constFind(segment);
+  if (it == bounds.cend()) return false;
+  setScrollValue(qRound(it->first + qBound<qreal>(0, fraction, 1) * (it->second - it->first) + topPadding()));
+  return true;
+}
+
+namespace {
 QString normalizedAnchorSource(QString source) {
   return normalizeLineBreaks(std::move(source), QLatin1Char('\n')).trimmed();
 }
 }
 
 QJsonObject DocumentView::readingAnchor() const {
-  const auto bounds=segmentBounds(document_,modelTree_);
-  if(bounds.isEmpty())return {};
-  const qreal top=scrollValue()-topPadding();
-  int segment=bounds.lastKey();
-  for(auto it=bounds.cbegin();it!=bounds.cend();++it)if(it.value().second>=top){segment=it.key();break;}
+  const auto [segment, fraction] = topSegment(scrollValue() - topPadding());
+  if (segment < 0) return {};
   const QString original = segmentModels_.value(segment).value("source").toString();
   const QString serialized=serializeSegment(segment);
   const QString source=serialized==baselineSegments_.value(segment)?original:serialized;
-  const auto range=bounds.value(segment);
-  return QJsonObject{{"source",source},{"ordinal",segment},{"fraction",qBound<qreal>(0,(top-range.first)/qMax<qreal>(1,range.second-range.first),1)},
+  return QJsonObject{{"source",source},{"ordinal",segment},{"fraction",fraction},
     {"heading",currentHeadingIndex()},{"overallRatio",verticalScrollBar()->maximum()>0?double(scrollValue())/verticalScrollBar()->maximum():0}};
 }
 
@@ -2535,15 +2537,13 @@ bool DocumentView::restoreReadingAnchor(const QJsonObject& anchor) {
   int match=-1,distance=std::numeric_limits<int>::max();
   for(const auto& value:modelTree_) {
     const auto node=value.toObject();const int segment=node.value("segment").toInt(-1);if(segment<0)continue;
+    if (qAbs(segment - ordinal) >= distance) continue;
     if(normalizedAnchorSource(node.value("source").toString())!=source && normalizedAnchorSource(serializeSegment(segment))!=source)continue;
-    if(qAbs(segment-ordinal)<distance){match=segment;distance=qAbs(segment-ordinal);}
+    match = segment;
+    distance = qAbs(segment - ordinal);
+    if (!distance) break;
   }
-  const auto bounds=segmentBounds(document_,modelTree_);
-  if(match<0 || !bounds.contains(match))return false;
-  const auto range=bounds.value(match);
-  const qreal fraction=qBound<qreal>(0,anchor.value("fraction").toDouble(),1);
-  setScrollValue(qRound(range.first+fraction*(range.second-range.first)+topPadding()));
-  return true;
+  return scrollToSegment(match, anchor.value("fraction").toDouble());
 }
 
 DocumentView::ReadingPositionAnchor DocumentView::readingPositionAnchor() const {
@@ -2555,17 +2555,7 @@ DocumentView::ReadingPositionAnchor DocumentView::readingPositionAnchor() const 
   anchor.ratio = verticalScrollBar()->maximum() > 0
                      ? qBound<qreal>(0.0, double(scroll) / verticalScrollBar()->maximum(), 1.0)
                      : 0.0;
-  const auto bounds = segmentBounds(document_, modelTree_);
-  if (!bounds.isEmpty()) {
-    int segment = bounds.lastKey();
-    for (auto it = bounds.cbegin(); it != bounds.cend(); ++it) {
-      if (it.value().second >= top) { segment = it.key(); break; }
-    }
-    const auto range = bounds.value(segment);
-    anchor.segment = segment;
-    anchor.segmentFraction =
-        qBound<qreal>(0.0, (top - range.first) / qMax<qreal>(1.0, range.second - range.first), 1.0);
-  }
+  std::tie(anchor.segment, anchor.segmentFraction) = topSegment(top);
   // Visible top-line character offset adapts exactly to font size and window width changes.
   for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
     if (!block.isVisible()) continue;
@@ -2619,12 +2609,10 @@ bool DocumentView::restoreReadingPositionAnchor(const ReadingPositionAnchor& anc
       segment = -1;
     }
   }
-  const QHash<int, int> owners = rawPreviewSegmentOwners(modelTree_);
   if (offset >= 0 && offset < document_->characterCount()) {
     const QTextBlock block = document_->findBlock(offset);
     if (block.isValid() && block.isVisible()) {
-      const int blockSeg = blockSegmentId(block, owners);
-      if (segment < 0 || blockSeg == segment) {
+      if (segment < 0 || readingSegment(block) == segment) {
         const QRectF rect = document_->documentLayout()->blockBoundingRect(block);
         qreal lineY = 0.0;
         if (QTextLayout* layout = block.layout(); layout && layout->lineCount() > 0) {
@@ -2636,17 +2624,9 @@ bool DocumentView::restoreReadingPositionAnchor(const ReadingPositionAnchor& anc
       }
     }
   }
-  if (segment >= 0) {
-    const auto bounds = segmentBounds(document_, modelTree_);
-    if (bounds.contains(segment)) {
-      const auto range = bounds.value(segment);
-      const qreal fraction = qBound<qreal>(0.0, anchor.segmentFraction, 1.0);
-      setScrollValue(qRound(range.first + fraction * (range.second - range.first) + topPadding()));
-      return true;
-    }
-  }
+  if (scrollToSegment(segment, anchor.segmentFraction)) return true;
   int target = 0;
-  if (anchor.heading >= 0 && headingTargetPosition(anchor.heading, &target)) {
+  if (anchor.heading >= 0 && headingTargetPosition(anchor.heading, target)) {
     setScrollValue(qMax(0, target));
     return true;
   }
@@ -2670,8 +2650,8 @@ void DocumentView::shiftDecorationsBelow(const QRectF& old, qreal delta, int aft
   if (qAbs(delta) <= 0.01) return;
   auto shift = [&](QRectF& value) { if (value.top() >= old.bottom() - 0.1) value.translate(0, delta); };
   cachedDocumentHeight_ += delta;
-  for (auto it = blockRectCache_.begin(); it != blockRectCache_.end(); ++it)
-    if (it.key() > afterBlockNumber) it.value().translate(0, delta);
+  for (int i = afterBlockNumber + 1; i < blockRectCache_.size(); ++i)
+    if (auto& rect = blockRectCache_[i]) rect->translate(0, delta);
   for (auto& box : codeBoxes_) shift(box.rect);
   for (auto& box : quoteBars_) {
     if (box.rect.top() <= old.top() && box.rect.bottom() >= old.bottom()) box.rect.setBottom(box.rect.bottom() + delta);
@@ -2696,7 +2676,7 @@ void DocumentView::shiftDecorationsBelow(const QRectF& old, qreal delta, int aft
 
 void DocumentView::refreshTableGeometry(const QTextBlock& block) {
   QTextCursor cursor(block);auto* table=cursor.currentTable();if(!table){relayout();return;}
-  const QRectF oldCell=blockRectCache_.value(block.blockNumber());
+  const QRectF oldCell = cachedBlockRect(block);
   int index=-1;for(int i=0;i<tableBoxes_.size();++i)if(tableBoxes_[i].rect.contains(oldCell.center())){index=i;break;}
   if(index<0){relayout();return;}
   auto* layout=document_->documentLayout();const QRectF old=tableBoxes_[index].rect;
@@ -2711,21 +2691,22 @@ void DocumentView::refreshTableGeometry(const QTextBlock& block) {
   for(int i=inlineBoxes_.size()-1;i>=0;--i){if(old.contains(inlineBoxes_[i].rect.center()))inlineBoxes_.removeAt(i);else if(inlineBoxes_[i].rect.top()>=old.bottom()-0.1)inlineBoxes_[i].rect.translate(0,delta);}
   for(auto cellBlock=table->firstCursorPosition().block();cellBlock.isValid()&&cellBlock.blockNumber()<=last;cellBlock=cellBlock.next()){
     const QRectF cellRect=layout->blockBoundingRect(cellBlock);blockRectCache_[cellBlock.blockNumber()]=cellRect;
-    appendInlineCodeBoxes(cellBlock, cellRect);
+    appendInlineCodeBoxes(cellBlock, &cellRect);
   }
   updateScrollRange();layoutRawSurfaces();viewport()->update();
 }
 
 void DocumentView::refreshBlockGeometry(const QTextBlock& block) {
-  if(block.blockFormat().intProperty(RoleProperty)==RoleTable){refreshTableGeometry(block);return;}
-  const QRectF old=blockRectCache_.value(block.blockNumber());
+  if (blockRectCache_.size() != document_->blockCount() || !block.isValid()) return relayout();
+  if (block.blockFormat().intProperty(RoleProperty) == RoleTable) return refreshTableGeometry(block);
+  const QRectF old = cachedBlockRect(block);
   const QRectF rect=document_->documentLayout()->blockBoundingRect(block);
   const qreal delta=rect.height()-old.height();
   shiftDecorationsBelow(old, delta, block.blockNumber());
   blockRectCache_[block.blockNumber()]=rect;
   // Refresh just this paragraph's inline pills; later paragraphs translate.
   for(int i=inlineBoxes_.size()-1;i>=0;--i){auto& box=inlineBoxes_[i];if(box.rect.center().y()>=old.top() && box.rect.center().y()<=old.bottom())inlineBoxes_.removeAt(i);else if(box.rect.top()>=old.bottom()-0.1)box.rect.translate(0,delta);}
-  appendInlineCodeBoxes(block, rect);
+  appendInlineCodeBoxes(block, &rect);
   // A formula that starts or stops overflowing gains or loses its scroll region.
   const int node = block.blockFormat().intProperty(NodeProperty);
   const bool scrolling = std::any_of(horizontalRegions_.cbegin(), horizontalRegions_.cend(),

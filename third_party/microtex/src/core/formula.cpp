@@ -5,7 +5,6 @@
 #include "core/parser.h"
 #include "fonts/alphabet.h"
 #include "fonts/fonts.h"
-#include "res/parser/formula_parser.h"
 
 using namespace std;
 using namespace tex;
@@ -20,9 +19,6 @@ void Formula::_init_() {
 #ifdef HAVE_LOG
   __dbg("%s\n", "init formula");
 #endif  // HAVE_LOG
-  // Register external alphabet
-  DefaultTeXFont::registerAlphabet(new CyrillicRegistration());
-  DefaultTeXFont::registerAlphabet(new GreekRegistration());
 #ifdef HAVE_LOG
   __log << "elements in _symbolMappings:" << endl;
   for (auto i : _symbolMappings)
@@ -167,12 +163,6 @@ FontInfos* Formula::getExternalFont(const UnicodeBlock& block) {
     infos = it->second;
   }
   return infos;
-}
-
-void Formula::addSymbolMappings(const string& file) {
-  TeXFormulaSettingParser parser(file);
-  parser.parseSymbol(_symbolMappings, _symbolTextMappings);
-  parser.parseSymbol2Formula(_symbolFormulaMappings, _symbolTextMappings);
 }
 
 void Formula::_free_() {

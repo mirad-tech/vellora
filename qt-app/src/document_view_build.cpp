@@ -3,7 +3,6 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QColor>
-#include <QCryptographicHash>
 #include <QFontMetricsF>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -278,50 +277,15 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
     activeMatch_ = -1;
   }
   documentPath_ = documentPath;
-  {
-    const QJsonArray planBlocks = plan.value("blocks").toArray();
-    bool hasRawBlock = false;
-    for (const auto& block : planBlocks) {
-      if (block.toObject().value("type").toString() == QStringLiteral("raw")) {
-        hasRawBlock = true;
-        break;
-      }
-    }
-    if (hasRawBlock) {
-      for (const auto& block : planBlocks) previewContext_ += block.toObject().value("source").toString();
-    }
-  }
   cachedDocumentHeight_ = -1;
   empty_ = false;
   building_ = true;
   document_->setLayoutEnabled(false);
   document_->setUndoRedoEnabled(false);
-  buildDocument(plan);
-  // A printed page has no horizontal scroll: code wraps instead.
-  if (exportWidth_ > 0) {
-    for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-      QTextBlockFormat format = block.blockFormat();
-      if (format.intProperty(RoleProperty) != RoleCode || !format.nonBreakableLines()) continue;
-      format.setNonBreakableLines(false);
-      QTextCursor(block).setBlockFormat(format);
-    }
-  }
-  // Everything below reads the document and the slimmed modelTree_. Dropping
-  // this reference (the last one when the caller moved it in) frees the parsed
-  // plan before layout allocates, which lowers the peak for large files.
-  plan = QJsonObject();
-  for (QTextBlock block = document_->begin(); block.isValid(); block = block.next()) {
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const auto fragment = it.fragment(); if (!fragment.isValid()) continue;
-      const auto format = fragment.charFormat();
-      const auto reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
-      if (format.isAnchor() && !reference.isEmpty() && !format.boolProperty(ListMarkerProperty))
-        originalReferenceFingerprints_[referenceKey(reference, block.blockFormat().intProperty(NodeProperty))] += referenceFingerprint(fragment.text(), format);
-    }
-  }
-  for (auto& fingerprint : originalReferenceFingerprints_)
-    fingerprint = QCryptographicHash::hash(fingerprint, QCryptographicHash::Sha256);
-  snapshotBlocks();
+  buildDocument(std::move(plan));
+  snapshotBlocks(true);
+  segmentModels_.reserve(modelTree_.size());
+  baselineSegments_.reserve(modelTree_.size());
   for (const auto& value : modelTree_) {
     const auto node = value.toObject();
     const int segment = node.value("segment").toInt(-1);
@@ -351,6 +315,10 @@ void DocumentView::setPlan(QJsonObject plan, const QString& documentPath) {
 struct DocumentView::BuildContext {
   DocumentView& view;
   QTextCursor cursor;
+  // Shared only for this build: a later theme or text-size change gets fresh formats.
+  const QTextCharFormat bodyText = bodyFormat();
+  const QTextBlockFormat paragraph = bodyBlock();
+  QTextCharFormat headerText;
   int currentNode = -1;
   int quoteDepth = 0;
   // Inside a footnote definition (Export as PDF): no first-line indent.
@@ -364,7 +332,9 @@ struct DocumentView::BuildContext {
   int hiddenInsertionSegment = -1;
   qreal pendingInnerBottomPadding = 0;
 
-  explicit BuildContext(DocumentView& owner) : view(owner), cursor(owner.document_) {}
+  explicit BuildContext(DocumentView& owner) : view(owner), cursor(owner.document_) {
+    headerText.setFont(theme::bodyFont(kBody, QFont::Bold));
+  }
 
   static void insertSpacerBlock(QTextCursor& target, qreal height, Qt::Alignment align = {}) {
     QTextBlockFormat fmt;
@@ -445,13 +415,9 @@ struct DocumentView::BuildContext {
     format.setProperty(QuoteListInsetsProperty, quoteListInsets);
     if (quoteDepth > 0) format.setLeftMargin(format.leftMargin() + quoteDepth * 18);
     if (inCallout && format.rightMargin() < 14) format.setRightMargin(14);
-    cursor.insertBlock(format);
-    // The block's own character format is used when its last character is
-    // removed. Reset it explicitly: insertBlock(format) otherwise inherits the
-    // preceding heading/code/hidden spacer, even though inserted runs look right.
-    const auto base = bodyFormat();
-    cursor.setBlockCharFormat(base);
-    cursor.setCharFormat(base);
+    // Deleting the last character must restore body text, not the preceding
+    // heading/code/hidden spacer's format.
+    cursor.insertBlock(format, bodyText);
     firstContent = false;
   }
 
@@ -592,7 +558,7 @@ struct DocumentView::BuildContext {
     QString path;
     QSize imageSize;
     if (!loadLocalImage(src, path, imageSize)) return false;
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 16);
     if (currentAlignment) format.setAlignment(currentAlignment);
     format.setProperty(RoleProperty, RoleImage);
@@ -623,7 +589,7 @@ struct DocumentView::BuildContext {
       return;
     }
 
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 16);
     const bool displayMath = runs.size() == 1 &&
         runs.first().toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("math") &&
@@ -636,7 +602,7 @@ struct DocumentView::BuildContext {
       format.setTextIndent(chineseFirstLineIndent(runText(runs)));
     }
     openBlock(format, segment);
-    insertRuns(cursor, runs, bodyFormat());
+    insertRuns(cursor, runs, bodyText);
     // Only a top-level paragraph that is one display formula can scroll.
     if (displayMath && depth == 0 && quoteDepth == 0 && currentListDepth < 0) {
       QTextCursor math(cursor.block());
@@ -650,7 +616,7 @@ struct DocumentView::BuildContext {
   void insertHeadingBlock(const QJsonObject& block, int segment) {
     const int level = block.value(QStringLiteral("level")).toInt(1);
     const int size = headingFontSize(level);
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 32);
     format.setLineHeight(theme::scaled(size * 1.3), QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleHeading);
@@ -670,7 +636,7 @@ struct DocumentView::BuildContext {
   // It keeps the raw-source role so it still saves verbatim and Return, Tab and
   // paste stay inside it as plain lines.
   void insertFrontMatterBlock(const QJsonObject& block, int segment) {
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 16);
     format.setProperty(RoleProperty, RoleCode);
     format.setProperty(RawProperty, true);
@@ -678,7 +644,7 @@ struct DocumentView::BuildContext {
     openBlock(format, segment);
     QString text = block.value(QStringLiteral("text")).toString();
     text.replace(QLatin1Char('\n'), QChar::LineSeparator);
-    cursor.insertText(text, bodyFormat());
+    cursor.insertText(text, bodyText);
     pendingInnerBottomPadding = 0;
   }
 
@@ -736,14 +702,13 @@ struct DocumentView::BuildContext {
                                            QTextLength(QTextLength::VariableLength, 0)});
     tableFormat.setProperty(FrontMatterProperty, true);
 
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 16);
     format.setBottomMargin(32);
     // The table's anchor block owns no source: text typed there could not be
     // saved, so it is not editable (the caret starts in the first cell).
     openBlock(format, -1);
     QTextTable* table = cursor.insertTable(entries.size(), 2, tableFormat);
-    view.tableRefs_.append({table});
     for (int row = 0; row < entries.size(); ++row) {
       const auto& entry = entries.at(row);
       const QString texts[2] = {entry.key, entry.value};
@@ -778,7 +743,7 @@ struct DocumentView::BuildContext {
       if (!insertFrontMatterTable(block, segment)) insertFrontMatterBlock(block, segment);
       return;
     }
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     // 16px padding above/below plus the stylesheet's 16px margin.
     format.setTopMargin(firstContent ? 16 : 32);
     format.setBottomMargin(16);
@@ -789,7 +754,8 @@ struct DocumentView::BuildContext {
     format.setLineHeight(theme::scaled(raw ? 22.4 : 25.6),
                          raw ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleCode);
-    format.setNonBreakableLines(true);
+    // Printed pages have no horizontal scroll, so code wraps there.
+    format.setNonBreakableLines(view.exportWidth_ <= 0);
     format.setProperty(RawProperty, raw);
     if (!raw) format.setProperty(CodeLanguageProperty, block.value(QStringLiteral("language")).toString());
     openBlock(format, segment);
@@ -801,6 +767,7 @@ struct DocumentView::BuildContext {
         !block.value(QStringLiteral("preview")).toObject().value(QStringLiteral("blocks")).toArray().isEmpty()) {
       RawSurface surface;
       surface.node = currentNode;
+      surface.segment = segment;
       surface.preview = new DocumentView(view.viewport());
       surface.preview->previewMode_ = true;
       surface.preview->exportWidth_ = view.exportWidth_;
@@ -832,7 +799,7 @@ struct DocumentView::BuildContext {
 
     if (raw && view.rawSurfaces_.contains(currentNode)) {
       QTextBlock sourceBlock = cursor.block();
-      QTextBlockFormat placeholder = bodyBlock();
+      QTextBlockFormat placeholder = paragraph;
       // The inline preview object owns its measured height. A fixed body
       // line clips tall previews and lets their child widget cover the next block.
       placeholder.setLineHeight(1, QTextBlockFormat::MinimumHeight);
@@ -842,7 +809,7 @@ struct DocumentView::BuildContext {
       placeholder.setTopMargin(qMax<qreal>(0, sourceBlock.blockFormat().topMargin() - 16));
       placeholder.setBottomMargin(16);
       placeholder.setProperty(RawPreviewOwnerProperty, currentNode);
-      cursor.insertBlock(placeholder, bodyFormat());
+      cursor.insertBlock(placeholder, bodyText);
       QTextCharFormat object;
       object.setObjectType(RawPreviewObjectType);
       object.setProperty(RawPreviewOwnerProperty, currentNode);
@@ -927,12 +894,8 @@ struct DocumentView::BuildContext {
     cellBlock.setLineHeight(theme::bodyLineHeight(), QTextBlockFormat::FixedHeight);
     cellBlock.setTopMargin(0);
     cellBlock.setBottomMargin(0);
-    cellCursor.insertBlock(cellBlock);
-
-    QTextCharFormat base;
-    base.setFont(theme::bodyFont(kBody, headerCell ? QFont::Bold : QFont::Normal));
-    cellCursor.setBlockCharFormat(base);
-    cellCursor.setCharFormat(base);
+    const auto& base = headerCell ? headerText : bodyText;
+    cellCursor.insertBlock(cellBlock, base);
     const int authoredStart = cellCursor.position();
     insertRuns(cellCursor, runs, base);
     if (!headerRows.isEmpty()) {
@@ -951,10 +914,10 @@ struct DocumentView::BuildContext {
     const QJsonArray spanRows = block.value(QStringLiteral("spans")).toArray();
     const QJsonArray headerRows = block.value(QStringLiteral("cellHeaders")).toArray();
     if (tableSpansExceedLimits(spanRows, rows.size())) {
-      QTextBlockFormat mutedBlock = bodyBlock();
+      QTextBlockFormat mutedBlock = paragraph;
       mutedBlock.setProperty(DisplayMutedProperty, true);
       openBlock(mutedBlock, segment);
-      cursor.insertText(ui::tr("表格过大，请切换源码查看。"), bodyFormat());
+      cursor.insertText(ui::tr("表格过大，请切换源码查看。"), bodyText);
       return;
     }
 
@@ -979,7 +942,7 @@ struct DocumentView::BuildContext {
         if (run.value(QStringLiteral("kind")).toString() == QStringLiteral("math")) {
           const auto math = math_render::measure(run.value(QStringLiteral("tex")).toString(),
                                                  run.value(QStringLiteral("display")).toBool(),
-                                                 mathPixelSize(bodyFormat()));
+                                                 mathPixelSize(bodyText));
           advance += math.ok ? math_render::fullWidth(math)
                              : codeMetrics.horizontalAdvance(run.value(QStringLiteral("source")).toString()) + 12;
           continue;
@@ -1015,7 +978,7 @@ struct DocumentView::BuildContext {
     for (qreal width : natural) constraints.append(QTextLength(QTextLength::FixedLength, width));
     tableFormat.setColumnWidthConstraints(constraints);
 
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     // The legacy overflow-x:auto tableWrapper prevents the table's 16px
     // margin from collapsing through it with a preceding heading's 12px.
     // Ordinary paragraph siblings still use the collapsed-margin path.
@@ -1024,7 +987,6 @@ struct DocumentView::BuildContext {
     format.setBottomMargin(32);
     openBlock(format, segment);
     QTextTable* table = cursor.insertTable(rows.size() + 1, columns, tableFormat);
-    view.tableRefs_.append({table});
 
     // Column alignment from the delimiter row (:---, :---:, ---:). Cells
     // without one stay left aligned. Set while filling, so a large table
@@ -1058,7 +1020,7 @@ struct DocumentView::BuildContext {
   }
 
   void insertHorizontalRuleBlock(int segment) {
-    QTextBlockFormat format = bodyBlock();
+    QTextBlockFormat format = paragraph;
     format.setTopMargin(firstContent ? 0 : 24);
     format.setLineHeight(2, QTextBlockFormat::FixedHeight);
     format.setProperty(RoleProperty, RoleRule);
@@ -1160,18 +1122,28 @@ struct DocumentView::BuildContext {
   }
 };
 
-void DocumentView::buildDocument(const QJsonObject& plan) {
+void DocumentView::buildDocument(QJsonObject plan) {
   clearRawSurfaces();
   document_->clear();
   tableRefs_.clear();
 
-  int nextNode = 0;
-  modelTree_ = annotatePlanNodes(plan.value(QStringLiteral("blocks")).toArray(), nextNode);
+  modelTree_ = plan.value(QStringLiteral("blocks")).toArray();
+  plan = {};
 
   BuildContext ctx(*this);
   ctx.cursor.beginEditBlock();
   ctx.insertLeadingZeroHeightBlock();
-  ctx.insertBlocks(modelTree_, 0, -1);
+  // Keep the annotated rendering data for only one top-level subtree at a time.
+  int nextNode = 0;
+  bool hasRawBlock = false;
+  for (qsizetype i = 0; i < modelTree_.size(); ++i) {
+    const auto subtree = annotatePlanNodes({modelTree_.at(i)}, nextNode);
+    if (!hasRawBlock) hasRawBlock = subtree.first().toObject().value("type") == QStringLiteral("raw");
+    ctx.insertBlocks(subtree, 0, -1);
+    modelTree_.replace(i, slimBuiltModel(subtree).first());
+  }
+  if (hasRawBlock)
+    for (const auto& block : modelTree_) previewContext_ += block.toObject().value("source").toString();
   if (ctx.firstContent && ctx.hiddenInsertionSegment >= 0) {
     // Metadata-only documents still need a safe insertion point. Its serializer
     // appends body text after the hidden source instead of replacing that source.
@@ -1184,13 +1156,11 @@ void DocumentView::buildDocument(const QJsonObject& plan) {
     editableSegments_.insert(ctx.hiddenInsertionSegment);
   }
   ctx.cursor.endEditBlock();
-  modelTree_ = slimBuiltModel(modelTree_);
 }
 
 
 void DocumentView::fitFrontMatterKeyColumn() {
-  for (const TableRef& ref : tableRefs_) {
-    QTextTable* table = ref.table;
+  for (const auto& [table] : tableRefs_) {
     if (table == nullptr || !table->format().boolProperty(FrontMatterProperty) || table->columns() != 2) continue;
     QStringList keys;
     for (int row = 0; row < table->rows(); ++row) keys.append(table->cellAt(row, 0).lastCursorPosition().block().text());

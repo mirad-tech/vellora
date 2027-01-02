@@ -131,27 +131,30 @@ void MainWindow::setupViews(DocumentView* document, SourceView* source) {
   wikiCompleter_->attach(source);
 }
 
+void MainWindow::createViews(DocumentView*& document, SourceView*& source, bool applyPreferences) {
+  document = new DocumentView(content_);
+  document->setObjectName(QStringLiteral("documentView"));
+  document->setEmptyState();
+  source = new SourceView(content_);
+  source->setObjectName(QStringLiteral("sourceView"));
+  if (applyPreferences) {
+    source->applyTextSize();
+    source->setTabSpaces(app_settings::sourceTabSpaces(preferences_.sourceTabWidth));
+    source->setWrapLines(preferences_.sourceWrap);
+  }
+  stack_->addWidget(document);
+  stack_->addWidget(source);
+}
+
 MainWindow::DocumentTab* MainWindow::makeTab() {
   auto tab = std::make_unique<DocumentTab>();
-  tab->documentView = new DocumentView(content_);
-  tab->documentView->setObjectName(QStringLiteral("documentView"));
-  tab->documentView->setEmptyState();
-  tab->sourceView = new SourceView(content_);
-  tab->sourceView->setObjectName(QStringLiteral("sourceView"));
-  tab->sourceView->applyTextSize();
-  tab->sourceView->setTabSpaces(app_settings::sourceTabSpaces(preferences_.sourceTabWidth));
-  tab->sourceView->setWrapLines(preferences_.sourceWrap);
-  stack_->addWidget(tab->documentView);
-  stack_->addWidget(tab->sourceView);
+  createViews(tab->documentView, tab->sourceView, true);
   setupViews(tab->documentView, tab->sourceView);
   // The defaults a window starts with (see the members' initializers).
   tab->lineEnding = QStringLiteral("\n");
   tab->documentMode = true;
   tab->sourceTopInset = 32;
   tab->sourceSearchIndex = -1;
-  tab->textSizeStale = false;
-  tab->documentRestored = false;
-  tab->skipReadingRestore = false;
   DocumentTab* raw = tab.get();
   int at = activeTab_ + 1;
   previousTabId_ = tabs_[activeTab_]->id;
@@ -204,10 +207,9 @@ bool MainWindow::leaveTab(bool autoSave) {
     // leaving", for "after a pause" when that pause had not passed yet. Never
     // while the window is closing: the user already answered for this tab.
     const bool wanted = preferences_.autoSave == app_settings::AutoSave::OnLeave || autoSaveTimer_.isActive();
-    if (settingsEnabled_ && preferences_.autoSave != app_settings::AutoSave::Off && wanted && autoSave && !closingWindow_) {
+    if (wanted && autoSave && !closingWindow_ && hasAutoSaveDraft() && !externalPromptOpen_) {
       // Whether autoSaveNow will try to save at all (see its early returns).
-      const bool attempts = dirty_ && failure_.isEmpty() && !externalPromptOpen_ && !declinedDiskContent_ &&
-                            !restoredDraft_ && !isBusy() && !documentMissing();
+      const bool attempts = !isBusy() && !documentMissing();
       autoSaveNow();
       // Tried and still unsaved (a conflict kept, a failed write): the user
       // stays with this tab rather than having it parked behind their back.

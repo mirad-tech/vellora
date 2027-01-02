@@ -126,8 +126,6 @@ public:
     return tf.getChar(_name, TexStyle::display).getCharFont();
   }
 
-  static void addSymbolAtom(const std::string& file);
-
   static void addSymbolAtom(const sptr<SymbolAtom>& sym);
 
   /**

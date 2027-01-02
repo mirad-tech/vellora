@@ -35,6 +35,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QSessionManager>
 #include <QStringDecoder>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -77,6 +78,42 @@ QString normalizedLines(QString text) {
   return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace('\r', '\n');
 }
 
+// `text` (\n line ends) written with the line ends of `baseline`: the lines the
+// edit left alone at either end keep the break each had, and only breaks
+// between or beside changed lines take `eol`. A file with mixed or CR-only
+// endings is then changed only where it was edited, as in the document view.
+QString withBaselineLineEnds(const QString& text, const QString& baseline, const QString& eol) {
+  QStringList lines, breaks;
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < baseline.size(); ++i) {
+    const QChar c = baseline.at(i);
+    if (c != QLatin1Char('\r') && c != QLatin1Char('\n')) continue;
+    const qsizetype length = c == QLatin1Char('\r') && i + 1 < baseline.size() && baseline.at(i + 1) == QLatin1Char('\n') ? 2 : 1;
+    lines.append(baseline.mid(start, i - start));
+    breaks.append(baseline.mid(i, length));
+    i += length - 1;
+    start = i + 1;
+  }
+  lines.append(baseline.mid(start));
+  const QStringList edited = text.split(QLatin1Char('\n'));
+  const qsizetype m = edited.size() - 1, n = lines.size() - 1;
+  qsizetype prefix = 0;
+  while (prefix < m && prefix < n && edited.at(prefix) == lines.at(prefix)) ++prefix;
+  qsizetype suffix = 0;
+  while (suffix < qMin(m, n) + 1 - prefix && edited.at(m - suffix) == lines.at(n - suffix)) ++suffix;
+  QString out;
+  out.reserve(text.size() + text.size() / 16);
+  for (qsizetype j = 0; j <= m; ++j) {
+    out += edited.at(j);
+    if (j == m) break;
+    const qsizetype fromEnd = j - m + n;
+    if (j < prefix) out += breaks.at(j);
+    else if (j >= m - suffix && fromEnd >= 0) out += breaks.at(fromEnd);
+    else out += eol;
+  }
+  return out;
+}
+
 QString findDropTarget(const QMimeData* mime, bool* isDir) {
   for (const auto& url : mime->urls()) {
     if (!url.isLocalFile()) continue;
@@ -103,19 +140,7 @@ QJsonObject takeResult(QFutureWatcher<QJsonObject>* watcher) {
   return future.isValid() && future.resultCount() > 0 ? future.takeResult() : QJsonObject();
 }
 
-// What sourceOffsetForReadingAnchor() reads from a plan: each top-level block's
-// segment and retained source. Kept instead of the whole plan when only the
-// source-mode switch after an open still needs it.
-QJsonObject anchorPlan(const QJsonObject& plan) {
-  QJsonArray blocks;
-  for (const auto& value : plan.value("blocks").toArray()) {
-    const QJsonObject block = value.toObject();
-    blocks.append(QJsonObject{{"segment", block.value("segment")}, {"source", block.value("source")}});
-  }
-  return QJsonObject{{"blocks", blocks}};
-}
-
-int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& plan) {
+int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonArray& blocks) {
   const QString current = normalizedLines(anchor.value("source").toString()).trimmed();
 
   if (current.isEmpty()) return -1;
@@ -124,16 +149,15 @@ int sourceOffsetForReadingAnchor(const QJsonObject& anchor, const QJsonObject& p
   int sourceStart = 0;
   int bestDistance = std::numeric_limits<int>::max();
   int bestOffset = -1;
-  const auto blocks = plan.value("blocks").toArray();
   for (int index = 0; index < blocks.size(); ++index) {
     const auto block = blocks.at(index).toObject();
     const QString source = normalizedLines(block.value("source").toString());
-    const QString key = source.trimmed();
-    if (key == current) {
+    if (QStringView(source).trimmed() == current) {
       const int distance = qAbs(block.value("segment").toInt(index) - ordinal);
       if (distance < bestDistance) {
         bestDistance = distance;
         bestOffset = sourceStart + qRound(ratio * qMax(0, source.size() - 1));
+        if (!distance) return bestOffset;
       }
     }
     sourceStart += source.size();
@@ -285,7 +309,81 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       if (settingsEnabled_) refreshWikiIndexes();
     }
   });
+#ifndef QT_NO_SESSIONMANAGER
+  // Log off or shutdown. Qt asks for a direct connection: the session manager
+  // reads the answer when the signal returns.
+  connect(qApp, &QGuiApplication::commitDataRequest, this, [this](QSessionManager& manager) {
+    if (!commitSessionData([&manager] { return manager.allowsInteraction(); })) manager.cancel();
+    manager.release();
+  }, Qt::DirectConnection);
+  connect(qApp, &QGuiApplication::saveStateRequest, this, [this](QSessionManager&) {
+    saveWorkspace();
+    recordCurrentReadingPosition();
+    flushReadingPositions();
+  }, Qt::DirectConnection);
+#endif
   qApp->installEventFilter(this);
+}
+
+bool MainWindow::commitSessionData(const std::function<bool()>& mayInteract) {
+  sessionAnswer_.reset();
+  if (!compositionActive() && !documentPath_.isEmpty()) collectDraft(false);
+  if (settingsEnabled_ && preferences_.autoSave != app_settings::AutoSave::Off && !modalOpen_ && !isOperationBusy())
+    saveAllForSessionEnd();
+  bool unsaved = false;
+  for (int i = 0; i < tabCount(); ++i) unsaved |= tabDirty(i);
+  revisions::flushPendingWrites();
+  if (!unsaved) return true;
+  // The same question as closing the window, only where the session manager
+  // lets Vellora ask and no other question or operation is open. Otherwise
+  // the shutdown is asked to wait: the system then shows that Vellora has
+  // unsaved changes and lets the user decide, instead of a prompt nobody
+  // answers until the system ends the process.
+  if (modalOpen_ || busy_ || isAsyncBusy() || exportJob_ || compositionActive() || !mayInteract()) return false;
+  if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
+      !confirmCloseAllTabs())
+    return false;
+  sessionAnswer_ = unsavedFingerprint();
+  return true;
+}
+
+void MainWindow::saveAllForSessionEnd() {
+  QScopedValueRollback<bool> quiet(quietSave_, true);
+  autoSaveTimer_.stop();
+  const quint64 shown = activeTab_ >= 0 && activeTab_ < tabCount() ? tabs_[activeTab_]->id : 0;
+  // What auto-save itself would save (autoSaveBeforeLeaving's conditions).
+  const auto saveShown = [this] {
+    if (documentPath_.isEmpty() || compositionActive()) return;
+    if (documentView_->mathEditorOpen()) documentView_->commitMathEditor(true);
+    if (collectDraft(false) && dirty_ && failure_.isEmpty() && !restoredDraft_ && !declinedDiskContent_ &&
+        !documentMissing() && !isBusy())
+      save({}, true);
+  };
+  saveShown();
+  QVector<quint64> pending;
+  for (int i = 0; i < tabCount(); ++i)
+    if (i != activeTab_ && tabDirty(i)) pending << tabs_[i]->id;
+  for (quint64 id : std::as_const(pending)) {
+    const int i = indexForTabId(id);
+    if (i < 0 || !tabDirty(i)) continue;
+    activateTab(i);
+    if (activeTab_ != i) break;
+    saveShown();
+  }
+  const int back = indexForTabId(shown);
+  if (back >= 0 && back != activeTab_) activateTab(back);
+}
+
+QByteArray MainWindow::unsavedFingerprint() {
+  if (!compositionActive() && !documentPath_.isEmpty()) collectDraft(false);
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  for (int i = 0; i < tabCount(); ++i) {
+    if (!tabDirty(i)) continue;
+    const quint64 id = tabs_[i]->id;
+    hash.addData(QByteArrayView(reinterpret_cast<const char*>(&id), sizeof id));
+    hash.addData((i == activeTab_ ? draftMarkdown_ : tabs_[i]->draftMarkdown).toUtf8());
+  }
+  return hash.result();
 }
 
 MainWindow::~MainWindow() {
@@ -320,13 +418,8 @@ void MainWindow::buildUi() {
   columnLayout->addWidget(content_, 1);
   stack_ = new QStackedLayout(content_);
   stack_->setContentsMargins(0, 0, 0, 0);
-  documentView_ = new DocumentView(content_);
-  documentView_->setObjectName(QStringLiteral("documentView"));
-  documentView_->setEmptyState();
-  sourceView_ = new SourceView(content_);
-  sourceView_->setObjectName(QStringLiteral("sourceView"));
-  stack_->addWidget(documentView_);
-  stack_->addWidget(sourceView_);
+  // The initial window has not restored its preferences yet.
+  createViews(documentView_, sourceView_, false);
   bodyLayout->addWidget(column, 1);
   outer->addWidget(body, 1);
   setCentralWidget(central);
@@ -709,8 +802,6 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
   }
   runWorker(opening_, std::move(openDocument), [this, sourceMode](QJsonObject payload) {
     if (payload.value("ok").toBool()) {
-      const QJsonObject openedPlan =
-          sourceMode ? anchorPlan(payload.value("plan").toObject()) : QJsonObject();
       openingNewTab_ = false;
       // Back/Forward moves the history only once its document is shown.
       commitHistoryStep();
@@ -718,7 +809,7 @@ void MainWindow::startOpen(std::function<QJsonObject()> openDocument, bool sourc
       opening_ = false;
       heap_trim::releaseSoon(this);
       if (sourceMode) {
-        setModeWithPlan(kModeSource, &openedPlan);
+        switchMode(kModeSource, true);
         return;
       }
     } else {
@@ -815,7 +906,7 @@ void MainWindow::applyDocument(QJsonObject payload, bool restoreReadingPosition)
   // and move the plan itself into the view so it is freed before layout.
   const QJsonObject outlinePlan{{"outline", payload.value("plan").toObject().value("outline")}};
   applyDocumentPlan(payload, draftMarkdown_);
-  sourceView_->setMarkdown(savedMarkdown_);
+  sourceView_->deferMarkdown(savedMarkdown_);
   // The sidebar stays open: its file panel is how documents are switched.
   refreshOutline(outlinePlan);
   if (!wikiReveal_.path.isEmpty() && FileTreePanel::samePath(wikiReveal_.path, documentPath_))
@@ -855,9 +946,8 @@ void MainWindow::showSourceMode() { setMode(kModeSource); }
 QString MainWindow::sourceMarkdown() const {
   const QString text = sourceView_->markdown();
   if (text == normalizedLines(sourceBaselineMarkdown_)) return sourceBaselineMarkdown_;
-  QString content = normalizedLines(text);
-  if (lineEnding_ == QStringLiteral("\r\n")) content.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
-  return content;
+  return withBaselineLineEnds(normalizedLines(text), sourceBaselineMarkdown_,
+                              lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_);
 }
 
 QString MainWindow::currentMarkdown() const {
@@ -923,17 +1013,15 @@ int findReadingHeading(const QJsonArray& headings, const QString& hash) {
 
 void MainWindow::setMode(int mode) {
   if (isAsyncBusy()) return;
-  setModeWithPlan(mode, nullptr);
+  switchMode(mode, false);
 }
 
-void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
+void MainWindow::switchMode(int mode, bool justOpened) {
   if (documentPath_.isEmpty() || isOperationBusy()) return;
   const bool toSource = mode == kModeSource;
   if (toSource == !documentMode_) { toolbar_->setMode(mode); return; }
   toolbar_->setMode(documentMode_ ? kModeDocument : kModeSource);
-  const bool hasPrecomputed = precomputedPlan != nullptr;
-  const QJsonObject immediatePlan = hasPrecomputed ? *precomputedPlan : QJsonObject();
-  afterComposition([this, toSource, hasPrecomputed, immediatePlan] {
+  afterComposition([this, toSource, justOpened] {
     if (toSource == !documentMode_ || !collectDraft()) return;
     auto finishSwitch = [this](bool nowSource) {
       toolbar_->setMode(nowSource ? kModeSource : kModeDocument);
@@ -966,7 +1054,7 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
       documentScroll_ = documentView_->scrollValue();
       const qreal ratio = qreal(documentScroll_) / qMax(1, documentView_->verticalScrollBar()->maximum());
       auto applySourceSwitch = [this, ratio, restoreSavedSource, savedSourceOffset, savedSourceRatio, finishSwitch](int initialOffset) {
-        if (sourceMarkdown() != draftMarkdown_) {
+        if (sourceView_->hasDeferredMarkdown() || sourceMarkdown() != draftMarkdown_) {
           sourceBaselineMarkdown_ = draftMarkdown_;
           sourceView_->setMarkdown(draftMarkdown_);
         }
@@ -1014,12 +1102,13 @@ void MainWindow::setModeWithPlan(int mode, const QJsonObject* precomputedPlan) {
         applySourceSwitch(-1);
         return;
       }
-      if (hasPrecomputed) {
-        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, immediatePlan));
+      if (justOpened) {
+        // The built model retains each segment's source; avoid a second plan.
+        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, documentView_->readingAnchorBlocks()));
         return;
       }
       runAsyncPlan(draftMarkdown_, [this, anchor, applySourceSwitch](QJsonObject parsed) {
-        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject()));
+        applySourceSwitch(sourceOffsetForReadingAnchor(anchor, parsed.value("plan").toObject().value("blocks").toArray()));
         heap_trim::releaseSoon(this);
       });
     } else {
@@ -1220,6 +1309,7 @@ void MainWindow::applyReload(QJsonObject payload) {
   // Reloading the same open tab keeps its position even when storing reading
   // positions across sessions has been disabled.
   if (source) {
+    sourceView_->setMarkdown(savedMarkdown_);
     const int moved = findReadingHeading(headings_, headingHash);
     if (moved >= 0) {
       const int start = sourceHeadingPositions_[moved];
@@ -1336,9 +1426,20 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
     refreshIdentity();
     return result;
   };
-  const QJsonObject result = attempt(false, conflictToken);
+  QJsonObject result = attempt(false, conflictToken);
+  if (!current()) return false;
+  // Changed elsewhere only in its line ends or byte order mark: the same text,
+  // so the disk version becomes the baseline and the save goes ahead.
+  if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
+    const LineEndingAdopt adopted = adoptLineEndingChange();
+    if (!current()) return false;
+    if (adopted == LineEndingAdopt::Reloading) return !dirty_;
+    if (adopted == LineEndingAdopt::Adopted) result = attempt(false, {});
+  }
   if (!current()) return false;
   if (result.value("ok").toBool()) return !dirty_;
+  // Nobody is asked while the session ends: the document stays unsaved.
+  if (quietSave_) return false;
   if (result.value("code").toString() == QStringLiteral("FILE_CHANGED") &&
       !result.value("conflictToken").toString().isEmpty()) {
     int answer;
@@ -1578,7 +1679,7 @@ void MainWindow::runDocumentTool(DocumentTool tool) {
       }
       const QString eol = lineEnding_.isEmpty() ? QStringLiteral("\n") : lineEnding_;
       QString updated = before;
-      if (!updated.isEmpty() && !updated.endsWith(QLatin1Char('\n'))) updated += eol;
+      if (!updated.isEmpty() && !updated.endsWith(QLatin1Char('\n')) && !updated.endsWith(QLatin1Char('\r'))) updated += eol;
       if (!updated.isEmpty()) updated += eol;
       updated += image_transfer::formatEmbeddedMarkdown(picked, eol) + eol;
       replaceDraft(updated, false);
@@ -1652,7 +1753,7 @@ void MainWindow::replaceDraft(const QString& markdown, bool restored, bool undoi
       applyDocumentPlan(result, markdown);
       if (documentMode_) {
         documentView_->setReplacementHistory(before, undoing);
-        sourceView_->setMarkdown(markdown);
+        sourceView_->deferMarkdown(markdown);
       } else {
         sourceView_->replaceAllUndoable(normalizedLines(markdown));
       }
@@ -2544,25 +2645,32 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if(!deferredClose_){deferredClose_=true;afterComposition([this]{deferredClose_=false;close();});}
     return;
   }
-  if (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
-      !confirmCloseAllTabs()) {
+  // Already answered for these very drafts when the session began to end.
+  const bool answered = sessionAnswer_ && *sessionAnswer_ == unsavedFingerprint();
+  sessionAnswer_.reset();
+  if (!answered && (!confirmSaveOrDiscard(ui::tr("当前文档有未保存更改。"), ui::tr("保存并退出"), ui::tr("不保存并退出")) ||
+      !confirmCloseAllTabs())) {
     event->ignore();
     return;
-  }
-  if(installOnClose_) {
-    installOnClose_=false;
-    const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_);
-    if(!error.isEmpty()) {
-      downloadedUpdate_.clear(); updateFailure_=error;
-      ask(ui::tr("无法完成更新"),error,ui::tr("知道了"),QString());
-      event->ignore(); return;
-    }
   }
   saveWorkspace();
   recordCurrentReadingPosition();
   flushReadingPositions();
-  discardFreshFiles(false);
   revisions::flushPendingWrites();
+  // Only once everything above is on disk: Setup and the relaunched AppImage
+  // wait a limited time for this process to exit. Keep fresh files until the
+  // install succeeds so a failed install does not delete an open new document.
+  if(installOnClose_) {
+    installOnClose_=false;
+    const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_,
+                                            downloadedUpdateSha256_);
+    if(!error.isEmpty()) {
+      downloadedUpdate_.clear(); downloadedUpdateSha256_.clear(); updateFailure_=error;
+      ask(ui::tr("无法完成更新"),error,ui::tr("知道了"),QString());
+      event->ignore(); return;
+    }
+  }
+  discardFreshFiles(false);
   event->accept();
 }
 

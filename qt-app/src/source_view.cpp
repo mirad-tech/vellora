@@ -694,7 +694,21 @@ void SourceView::resizeEvent(QResizeEvent* event) {
   }
 }
 
+void SourceView::deferMarkdown(const QString& text) {
+  // Drop the previous file's text, undo stack and folding state immediately.
+  setMarkdown({});
+  deferredMarkdown_ = text;
+}
+
+QString SourceView::markdown() {
+  if (hasDeferredMarkdown()) setMarkdown(std::exchange(deferredMarkdown_, QString()));
+  QString text = document()->toRawText();
+  text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  return text;
+}
+
 void SourceView::setMarkdown(const QString& text) {
+  deferredMarkdown_.clear();
   const QSignalBlocker blocker(this);
   restoreTopInset(32);
   hoveredChip_ = {};
@@ -714,7 +728,7 @@ void SourceView::setMarkdown(const QString& text) {
 }
 
 void SourceView::replaceAllUndoable(const QString& text) {
-  if (text == toPlainText()) return;
+  if (text == markdown()) return;
   const int prevScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
   const int prevPos = textCursor().position();
   const int prevAnchor = textCursor().anchor();
@@ -1231,46 +1245,35 @@ SourceView::ChipRef SourceView::chipAtViewportPos(const QPoint& viewportPos, QTe
   return {};
 }
 
-bool SourceView::findBase64Target(const QPoint& viewportPos, bool fromKeyboard,
-                                  QTextBlock* blockOut, quint64* keyOut, bool* foldedOut) const {
-  if (!base64Highlighter_) return false;
+SourceView::Base64Target SourceView::findBase64Target(const QPoint& viewportPos, bool fromKeyboard) const {
+  if (!base64Highlighter_) return {};
   if (!fromKeyboard) {
     QTextBlock chipBlock;
     const ChipRef chip = chipAtViewportPos(viewportPos, &chipBlock);
-    if (chip.isValid() && chipBlock.isValid()) {
-      if (blockOut) *blockOut = chipBlock;
-      if (keyOut) *keyOut = chip.key;
-      if (foldedOut) *foldedOut = true;
-      return true;
-    }
+    if (chip.isValid() && chipBlock.isValid()) return {chipBlock, chip.key, true};
   }
 
   const QTextCursor probe = fromKeyboard ? textCursor() : cursorForPosition(viewportPos);
-  const QTextBlock block = probe.block();
-  if (!block.isValid()) return false;
+  return probe.isNull() ? Base64Target{} : base64TargetAt(probe.position());
+}
+
+SourceView::Base64Target SourceView::base64TargetAt(int position) const {
+  if (!base64Highlighter_) return {};
+  const int pos = qBound(0, position, qMax(0, document()->characterCount() - 1));
+  const QTextBlock block = document()->findBlock(pos);
+  if (!block.isValid()) return {};
   if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
     base64Highlighter_->rehighlightBlock(block);
   }
   const auto* data = static_cast<const Base64FoldData*>(block.userData());
-  if (!data || data->spans.isEmpty()) return false;
-
-  const int rel = probe.positionInBlock();
+  if (!data) return {};
+  const int rel = pos - block.position();
   for (const Base64Span& span : data->spans) {
-    if (rel >= span.uriStart && rel <= span.payloadEnd) {
-      if (blockOut) *blockOut = block;
-      if (keyOut) *keyOut = span.key;
-      if (foldedOut) *foldedOut = base64Highlighter_->isSpanFolded(data, span.key);
-      return true;
+    if (data->spans.size() == 1 || (rel >= span.uriStart && rel <= span.payloadEnd)) {
+      return {block, span.key, base64Highlighter_->isSpanFolded(data, span.key)};
     }
   }
-  if (data->spans.size() == 1) {
-    const Base64Span& only = data->spans.first();
-    if (blockOut) *blockOut = block;
-    if (keyOut) *keyOut = only.key;
-    if (foldedOut) *foldedOut = base64Highlighter_->isSpanFolded(data, only.key);
-    return true;
-  }
-  return false;
+  return {};
 }
 
 void SourceView::setSpanFolded(const QTextBlock& block, quint64 key, bool folded) {
@@ -1335,50 +1338,14 @@ int SourceView::collapsedBase64ImageCount() const {
 }
 
 bool SourceView::isBase64ImageFoldedAt(int position) const {
-  if (!base64Highlighter_) return false;
-  const int pos = qBound(0, position, qMax(0, document()->characterCount() - 1));
-  const QTextBlock block = document()->findBlock(pos);
-  if (!block.isValid()) return false;
-  if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
-    base64Highlighter_->rehighlightBlock(block);
-  }
-  const auto* data = static_cast<const Base64FoldData*>(block.userData());
-  if (!data || data->spans.isEmpty()) return false;
-  const int rel = pos - block.position();
-  for (const Base64Span& span : data->spans) {
-    if (rel >= span.uriStart && rel <= span.payloadEnd) {
-      return base64Highlighter_->isSpanFolded(data, span.key);
-    }
-  }
-  if (data->spans.size() == 1) {
-    return base64Highlighter_->isSpanFolded(data, data->spans.first().key);
-  }
-  return false;
+  return base64TargetAt(position).folded;
 }
 
 bool SourceView::toggleBase64ImageAtPosition(int position) {
-  if (!base64Highlighter_) return false;
-  const int pos = qBound(0, position, qMax(0, document()->characterCount() - 1));
-  const QTextBlock block = document()->findBlock(pos);
-  if (!block.isValid()) return false;
-  if (!block.userData() && block.text().contains(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
-    base64Highlighter_->rehighlightBlock(block);
-  }
-  const auto* data = static_cast<const Base64FoldData*>(block.userData());
-  if (!data || data->spans.isEmpty()) return false;
-  const int rel = pos - block.position();
-  for (const Base64Span& span : data->spans) {
-    if (rel >= span.uriStart && rel <= span.payloadEnd) {
-      setSpanFolded(block, span.key, !base64Highlighter_->isSpanFolded(data, span.key));
-      return true;
-    }
-  }
-  if (data->spans.size() == 1) {
-    const Base64Span& only = data->spans.first();
-    setSpanFolded(block, only.key, !base64Highlighter_->isSpanFolded(data, only.key));
-    return true;
-  }
-  return false;
+  const auto target = base64TargetAt(position);
+  if (!target.block.isValid()) return false;
+  setSpanFolded(target.block, target.key, !target.folded);
+  return true;
 }
 
 void SourceView::setAllBase64ImagesFolded(bool folded) {
@@ -1801,21 +1768,17 @@ void SourceView::contextMenuEvent(QContextMenuEvent* event) {
     menu.addSeparator();
   }
 
-  QTextBlock targetBlock;
-  quint64 targetKey = 0;
-  bool targetFolded = false;
-  const bool hasTarget = findBase64Target(event->pos(), event->reason() == QContextMenuEvent::Keyboard,
-                                          &targetBlock, &targetKey, &targetFolded);
+  const auto target = findBase64Target(event->pos(), event->reason() == QContextMenuEvent::Keyboard);
+  const bool hasTarget = target.block.isValid();
   const int totalImages = base64ImageCount();
   const int collapsedImages = totalImages > 0 ? collapsedBase64ImageCount() : 0;
   const int expandedImages = totalImages - collapsedImages;
   if (hasTarget || totalImages > 0) {
     if (hasTarget) {
-      const QString label = targetFolded ? ui::tr("展开 Base64 图片") : ui::tr("折叠 Base64 图片");
-      connect(menu.addAction(label), &QAction::triggered, this,
-              [this, targetBlock, targetKey, nextFolded = !targetFolded] {
-                setSpanFolded(targetBlock, targetKey, nextFolded);
-              });
+      const QString label = target.folded ? ui::tr("展开 Base64 图片") : ui::tr("折叠 Base64 图片");
+      connect(menu.addAction(label), &QAction::triggered, this, [this, target] {
+        setSpanFolded(target.block, target.key, !target.folded);
+      });
     }
     if (collapsedImages > 0 && (!hasTarget || totalImages > 1)) {
       connect(menu.addAction(ui::tr("展开全部 Base64 图片")), &QAction::triggered, this,

@@ -29,6 +29,23 @@ class ReleasePolicy(unittest.TestCase):
         docs=(R/'site/docs.html').read_text(encoding='utf-8')
         self.assertEqual(re.findall(r'<meta name="vellora-version" content="([^"]*)"',docs),[v])
         self.assertEqual(re.findall(r'<span class="upd"><span [^>]*>适用版本</span>\s*(\d+\.\d+\.\d+)\b',docs),[v])
+    def test_download_page_fallback(self):
+        # Offline, the download page shows checksums and the date only from a
+        # fallback naming the release its links point to (or none at all,
+        # between tools/bump_version.py and tools/update_site_fallback.py).
+        v=tomllib.loads((R/'Cargo.toml').read_text())['workspace']['package']['version']
+        js=(R/'site/downloads.js').read_text(encoding='utf-8')
+        block=re.search(r'// BEGIN release fallback\n(.*?)  // END release fallback\n',js,re.S)
+        self.assertIsNotNone(block)
+        if block.group(1).strip()=='const fallback=null;':
+            return
+        self.assertEqual(re.findall(r"tag_name:'([^']*)'",block.group(1)),['v'+v])
+        dates=re.findall(r"published_at:'([^']*)'",block.group(1))
+        self.assertEqual(len(dates),1)
+        self.assertRegex(dates[0],r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+        names=re.findall(r"\['([^']+)',\d+,'[0-9a-f]{64}'\]",block.group(1))
+        self.assertTrue(names)
+        self.assertTrue(all(v in n for n in names))
     def test_all_release_labels_agree(self):
         for f, needle in [('qt-app/vellora.pro','VERSION = 0.6.7'),('qt-app/src/main.cpp','setApplicationVersion(QStringLiteral("0.6.7"))'),('installer/package-qt.ps1',"$Version = '0.6.7'")]:
             self.assertIn(needle,(R/f).read_text(encoding='utf-8'))

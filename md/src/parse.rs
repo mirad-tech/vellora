@@ -1218,7 +1218,7 @@ fn reference_metadata(
 }
 
 /// Return the authored first label, respecting escaped brackets and code spans.
-fn bracket_text(source: &str) -> Option<(&str, usize)> {
+pub(crate) fn bracket_text(source: &str) -> Option<(&str, usize)> {
   let bytes = source.as_bytes();
   let open = usize::from(bytes.first() == Some(&b'!'));
   if bytes.get(open) != Some(&b'[') {

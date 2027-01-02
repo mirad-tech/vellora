@@ -3,7 +3,6 @@
 #pragma once
 
 #include <QColor>
-#include <QEasingCurve>
 #include <QList>
 #include <QMargins>
 #include <QPaintDevice>
@@ -124,6 +123,9 @@ inline QColor popover() { return pick(QColor("#ffffff"), QColor("#2c2c2a")); }
 inline QColor text() { return pick(QColor("#0b0b0b"), QColor("#ededeb")); }
 inline QColor muted() { return pick(QColor("#52514e"), QColor("#c3c2b7")); }
 inline QColor faint() { return pick(QColor("#898781"), QColor("#898781")); }
+// faint() when it is text (hints, placeholders, captions): at least 4.5:1
+// against every surface it sits on, hover fills and dark popovers included.
+inline QColor faintText() { return pick(QColor("#6b6964"), QColor("#9a9892")); }
 inline QColor disabled() { return pick(QColor("#b6b5b2"), QColor("#5c5b57")); }
 
 // ---------------------------------------------------------------- Accent roles
@@ -240,7 +242,6 @@ constexpr int controlHeight() { return 32; }  // --cds-h-control
 constexpr int compactControlHeight() { return 24; }
 constexpr int rowHeight() { return 32; }
 constexpr int iconSize() { return 16; }
-constexpr int iconGrid() { return 20; }
 
 // A hairline (--cds-ring-hairline, Claude 2.0's 0.5 px border-0.5): exactly
 // one device pixel, so 1 px at 100 %, 0.5 px at 200 %, 0.8 px at 125 %.
@@ -395,19 +396,6 @@ inline void paintCardShadow(QPainter& painter, const QRectF& card, qreal radius)
 // other surface (menus, select lists, the settings page) gets none.
 enum class Elevation { None, Card };
 
-// ---------------------------------------------------------------- Motion
-// --cds-dur-*: snap 120 / base 200 / slow 450 ms.
-constexpr int kDurSnap = 120;
-constexpr int kDurBase = 200;
-constexpr int kDurSlow = 450;
-inline QEasingCurve bezier(qreal x1, qreal y1, qreal x2, qreal y2) {
-  QEasingCurve curve(QEasingCurve::BezierSpline);
-  curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1));
-  return curve;
-}
-inline QEasingCurve easeOut() { return bezier(.165, .84, .44, 1); }      // --cds-ease-out
-inline QEasingCurve easeSnap() { return bezier(.32, .72, 0, 1); }        // --cds-ease-snap
-
 // Every pop-up menu in the app (document, source, file tree, export, and
 // Qt's own text field menus) on a see-through window. Only the geometry comes
 // from here: the card, its menuRadius() corners and hairline, and the items
@@ -485,12 +473,12 @@ inline QString dialogControlsCss() {
           "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 12px;"
           "  selection-background-color: %5; selection-color: %2; }"
           "QLineEdit:hover:enabled { border-color: %6; }"
-          "QLineEdit:focus { border-color: %6; outline: 0; }"
+          "QLineEdit:focus { outline: 0; }"
           "QLineEdit:disabled { color: %7; background: %8; }"
           "QComboBox { background: %8; color: %2; border: 1px solid %3; border-radius: %4px; padding: 0 8px 0 12px; }"
           "QComboBox::drop-down { border: 0; width: 24px; }"
           "QComboBox:hover:enabled { border-color: %6; }"
-          "QComboBox:focus { border-color: %6; outline: 0; }"
+          "QComboBox:focus { outline: 0; }"
           "QComboBox QAbstractItemView { background: %9; color: %2; selection-background-color: %10;"
           "  selection-color: %2; border: 1px solid %3; border-radius: %4px; padding: 4px; outline: 0; }"
           "QComboBox QAbstractItemView::item { padding: 4px 8px; border-radius: 4px; }"
@@ -554,7 +542,7 @@ inline QPalette appPalette(QPalette palette = QPalette()) {
       {QPalette::Button, base},
       {QPalette::ButtonText, fg},
       {QPalette::BrightText, searchCurrentText()},
-      {QPalette::PlaceholderText, faint()},
+      {QPalette::PlaceholderText, faintText()},
       {QPalette::ToolTipBase, popover()},
       {QPalette::ToolTipText, fg},
       {QPalette::Link, accent()},
@@ -713,15 +701,11 @@ inline QFont uiFont(int pixelSize = 14, int weight = QFont::Normal) {
   return proportionalFont(pixelSize, weight, false);
 }
 
-// Refined 5-step UI type scale (sizes, weights, line-heights):
-//   PageTitle : 20px / DemiBold / 28px LH
+// UI type scale (sizes, weights, line-heights):
 //   Title     : 16px / DemiBold / 24px LH
-//   Body      : 14px / Normal or Medium / 20px LH
 //   Control   : 13px / Normal or Medium / 20px LH
 //   Caption   : 12px / Normal or Medium / 16px LH
-inline QFont fontPageTitle() { return uiFont(20, QFont::DemiBold); }
 inline QFont fontTitle() { return uiFont(16, QFont::DemiBold); }
-inline QFont fontBody(int weight = QFont::Normal) { return uiFont(14, weight); }
 inline QFont fontControl(int weight = QFont::Normal) { return uiFont(13, weight); }
 inline QFont fontCaption(int weight = QFont::Normal) { return uiFont(12, weight); }
 

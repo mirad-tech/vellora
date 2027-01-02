@@ -74,18 +74,25 @@
     label(date,'发布于 '+day,'Released '+day);
     document.querySelector('#download .sub').after(date);
   }
-  // GitHub release 500876413. Use only with exactly matching static URLs.
-  render({
-    tag_name:'v0.6.2',published_at:'2026-12-28T12:58:58Z',
+  // Offline fallback: the published release the static links name, written by
+  // tools/update_site_fallback.py (null until that release is out). Used only
+  // with exactly matching static URLs.
+  // BEGIN release fallback
+  // GitHub release 506252519.
+  const fallback={
+    tag_name:'v0.6.7',published_at:'2027-01-01T07:58:48Z',
     assets:[
-      ['Vellora-Setup-0.6.2.exe',17627582,'c765538720a247333d0437781ed4e2ee95309ca0aa4d5851ec8ace01ba5e7338'],
-      ['Vellora-0.6.2-portable-x64.zip',25591071,'9ab1d9cdb89aed5db02b0cec1d0de901708ab7be0acf1a763595c2a186c25d58'],
-      ['Vellora-0.6.2-macos.dmg',36427751,'b0dd3ef10f9a60285f138b6f7385a12124e17480eda213fc590f2d9340eceed7'],
-      ['Vellora-0.6.2-x86_64.AppImage',37657080,'88419b3312bd629a66c1494e447aaadede4177bc5d54dadb3403164a78cae679'],
-      ['Vellora-0.6.2-aarch64.AppImage',36485640,'33a42319049501649900597c56c55872ff1ddbb4f3caf311ce98206cc205d5ff'],
-      ['Vellora-0.6.2-x86_64.flatpak',3048088,'dbc538db1aae9c33e0b12c5f28ff7e9a5d17ee8e8d8c81e27403c37e20487a88']
-    ].map(([name,size,hash])=>({name,size,digest:'sha256:'+hash,browser_download_url:prefix+'v0.6.2/'+name}))
-  },true);
+      ['Vellora-0.6.7-aarch64.AppImage',36837896,'09777b2dbed739713c9e0a543761888455ab7b77cc3d4cff78caf0686f4e8f65'],
+      ['Vellora-0.6.7-macos.dmg',37209811,'3d3e6d51955e104bbcdf214b463dc37c1f812ecc3576d1931fb4885ac45f0b56'],
+      ['Vellora-0.6.7-portable-x64.zip',25927822,'047b942b8b094ca418a73fa546525ac5f3726286685c098bd3bd96c6f9d312f6'],
+      ['Vellora-0.6.7-x86_64.AppImage',38017528,'444824aaa603771d9386e284810fb5dfaaa2e036b2691e2610b4b8b254873931'],
+      ['Vellora-0.6.7-x86_64.flatpak',3349320,'1873a1b4a90c2eaba3f30b5c90dd9123a47d2301ce333b41c620173cdbcd6463'],
+      ['Vellora-Setup-0.6.7.exe',17860593,'0532faf1ff86b5269471acd9e9e92e96b776c4baad423c58eb56d53aa7b74a0e']
+    ]
+  };
+  // END release fallback
+  if(fallback) render({...fallback,assets:fallback.assets.map(([name,size,hash])=>
+    ({name,size,digest:'sha256:'+hash,browser_download_url:prefix+fallback.tag_name+'/'+name}))},true);
   fetch('https://api.github.com/repos/mirad-tech/vellora/releases/latest',{headers:{Accept:'application/vnd.github+json'}})
     .then(r=>r.ok?r.json():null)
     .then(rel=>render(rel)).catch(()=>{ /* Offline or rate limited. */ });

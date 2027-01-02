@@ -27,9 +27,11 @@ pub use model::{
 pub use parse::parse;
 
 /// The first line break decides, so a file with mixed endings keeps them as they were.
+/// A file whose only breaks are CR (classic Mac) keeps CR.
 pub fn document_line_ending(source: &str) -> &'static str {
   match source.find('\n') {
     Some(index) if index > 0 && source.as_bytes()[index - 1] == b'\r' => "\r\n",
+    None if source.contains('\r') => "\r",
     _ => "\n",
   }
 }

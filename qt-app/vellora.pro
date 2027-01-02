@@ -1,5 +1,5 @@
 QT += core gui widgets svg network concurrent
-# Linux: asks the xcb platform whether a compositor runs (wiki_ui.cpp), so
+# Linux: asks the xcb platform whether a compositor runs (anchored_popup.cpp), so
 # popups with rounded corners are masked instead of drawn on black.
 linux: qtHaveModule(gui-private): QT += gui-private
 CONFIG += c++17
@@ -22,7 +22,7 @@ HEADERS += \
 
 # When VELLORA_APP_COMMON_LIB=1 is set (multi-target --test builds), link the
 # shared production static library built once by vellora_common.pro instead of
-# compiling the other 29 .cpp files twice for app and test-app.
+# compiling the common sources twice for app and test-app.
 !isEmpty(VELLORA_APP_COMMON_LIB) {
     VELLORA_APP_COMMON_DIR = $$clean_path($$OUT_PWD/../app-common)
     win32 {
@@ -34,75 +34,9 @@ HEADERS += \
     PRE_TARGETDEPS += $$quote($$VELLORA_APP_COMMON_FILE)
     VELLORA_MATH_LINK_ONLY = 1
 } else {
-    SOURCES += \
-        src/app_settings.cpp \
-        src/bridge.cpp \
-        src/chrome.cpp \
-        src/code_highlight.cpp \
-        src/display_animation_driver.cpp \
-        src/document_accessibility.cpp \
-        src/document_stats.cpp \
-        src/document_view.cpp \
-        src/document_view_build.cpp \
-        src/document_view_edit.cpp \
-        src/document_view_export.cpp \
-        src/document_view_math.cpp \
-        src/document_view_serialize.cpp \
-        src/document_view_wiki.cpp \
-        src/export.cpp \
-        src/file_tree_panel.cpp \
-        src/image_transfer.cpp \
-        src/revisions.cpp \
-        src/share_card.cpp \
-        src/main_window.cpp \
-        src/main_window_sidebar.cpp \
-        src/main_window_tabs.cpp \
-        src/main_window_wiki.cpp \
-        src/remote_images.cpp \
-        src/settings_page.cpp \
-        src/source_view.cpp \
-        src/tab_strip.cpp \
-        src/ui_language.cpp \
-        src/update_check.cpp \
-        src/whats_new.cpp \
-        src/wiki_index.cpp \
-        src/wiki_ui.cpp
-
-    HEADERS += \
-        src/app_settings.h \
-        src/app_style.h \
-        src/bridge.h \
-        src/chrome.h \
-        src/code_highlight.h \
-        src/display_animation_driver.h \
-        src/document_accessibility.h \
-        src/document_stats.h \
-        src/document_view.h \
-        src/document_view_internal.h \
-        src/export.h \
-        src/file_tree_panel.h \
-        src/hairline.h \
-        src/heap_trim.h \
-        src/image_decode.h \
-        src/image_transfer.h \
-        src/revisions.h \
-        src/share_card.h \
-        src/main_window.h \
-        src/motion.h \
-        src/remote_images.h \
-        src/settings_page.h \
-        src/shortcuts.h \
-        src/single_instance.h \
-        src/source_view.h \
-        src/spring.h \
-        src/tab_strip.h \
-        src/theme.h \
-        src/ui_language.h \
-        src/ui_text.h \
-        src/update_check.h \
-        src/whats_new.h \
-        src/wiki_index.h \
-        src/wiki_ui.h
+    include($$PWD/sources.pri)
+    SOURCES += $$COMMON_SOURCES
+    HEADERS += $$COMMON_HEADERS
 }
 
 # Rust core + markdown engine, linked as a static library.

@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QPair>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QStringList>
 #include <QTextBlock>
@@ -29,16 +30,23 @@ constexpr QChar kPendingDollar(0xE0FF);
 
 QString escapedText(const QString& text, bool pendingDollars = false) {
   QString out;
-  for (QChar c : text) {
-    if (c == QLatin1Char('$') && pendingDollars) { out += kPendingDollar; continue; }
-    if (c == '&') out += QStringLiteral("&amp;");
+  qsizetype start = 0;
+  for (qsizetype i = 0; i < text.size(); ++i) {
+    const QChar c = text.at(i);
+    if (c.unicode() > 127 || !QStringLiteral("&<>\\`*_[]~$").contains(c)) continue;
+    out += QStringView(text).sliced(start, i - start);
+    start = i + 1;
+    if (c == '$' && pendingDollars) out += kPendingDollar;
+    else if (c == '&') out += QStringLiteral("&amp;");
     else if (c == '<') out += QStringLiteral("&lt;");
     else if (c == '>') out += QStringLiteral("&gt;");
     else {
-      if (QStringLiteral("\\`*_[]~$").contains(c)) out += QLatin1Char('\\');
+      out += QLatin1Char('\\');
       out += c;
     }
   }
+  if (!start) return text;
+  out += QStringView(text).sliced(start);
   return out;
 }
 
@@ -53,30 +61,39 @@ QString displayMathMarkdown(const QTextFormat& format) {
 // Mirrors pulldown-cmark: `$` opens math before a non-space character and
 // closes it after one. Next to a formula every such `$` is escaped.
 QString resolveDollars(QString text, bool besideMath, bool mathBefore = false, bool mathAfter = false) {
-  QVector<int> pending;
-  for (int i = 0; i < text.size(); ++i) if (text.at(i) == kPendingDollar) pending.append(i);
-  if (pending.isEmpty()) return text;
-  const auto opener = [&](int i) {
+  const auto first = text.indexOf(kPendingDollar);
+  if (first < 0) return text;
+  const auto opener = [&](qsizetype i) {
     return (i + 1 < text.size() && !text.at(i + 1).isSpace()) || (mathAfter && i + 1 == text.size());
   };
-  const auto closer = [&](int i) {
+  const auto closer = [&](qsizetype i) {
     return (i > 0 && !text.at(i - 1).isSpace()) || (mathBefore && i == 0);
   };
-  QVector<bool> escape(pending.size(), false);
-  for (int k = 0; k < pending.size(); ++k) {
-    const int at = pending.at(k);
-    bool pairs = besideMath && (opener(at) || closer(at));
-    for (int j = k + 1; !pairs && j < pending.size(); ++j) pairs = opener(at) && closer(pending.at(j));
-    for (int j = 0; !pairs && j < k; ++j) pairs = closer(at) && opener(pending.at(j));
-    escape[k] = pairs;
+  // Each opener needs any later closer; each closer needs any earlier opener.
+  auto lastClose = text.lastIndexOf(kPendingDollar);
+  while (lastClose > first && !closer(lastClose))
+    lastClose = text.lastIndexOf(kPendingDollar, lastClose - 1);
+  bool seenOpen = false;
+  QString out;
+  out.reserve(text.size());
+  qsizetype start = 0;
+  for (auto i = first; i >= 0; i = text.indexOf(kPendingDollar, start)) {
+    out += QStringView(text).sliced(start, i - start);
+    const bool opens = opener(i);
+    if ((opens && (besideMath || i < lastClose)) || (closer(i) && (besideMath || seenOpen)))
+      out += QLatin1Char('\\');
+    out += QLatin1Char('$');
+    seenOpen |= opens;
+    start = i + 1;
   }
-  for (int k = pending.size() - 1; k >= 0; --k)
-    text.replace(pending.at(k), 1, escape.at(k) ? QStringLiteral("\\$") : QStringLiteral("$"));
-  return text;
+  out += QStringView(text).sliced(start);
+  return out;
 }
 
 QString paragraphMarkdown(QString text) {
   if (text.isEmpty()) return QStringLiteral("&nbsp;");
+  if (!text.contains(QLatin1Char('\n')) && !text.at(0).isDigit() &&
+      !QStringLiteral(" \t#>+=|:-").contains(text.at(0))) return text;
   // Match the baseline SafeParagraph exporter: inline marks have already been
   // escaped, but every physical line must also be protected from block syntax.
   // Encoding indentation preserves the actual spaces/tabs without turning an
@@ -156,6 +173,33 @@ QString inlineLinkMarkdown(const QString& label, const QString& href, const QStr
          destination(href) + titleSuffix(title) + QLatin1Char(')');
 }
 
+// Whether a segment's source writes hard breaks as a trailing backslash and
+// never as trailing spaces. An edited block then keeps the backslash, which
+// editors and whitespace hooks that trim line ends cannot turn into a soft break.
+bool prefersBackslashBreaks(const QString& source) {
+  bool backslash = false;
+  QString normalized = source;
+  normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  const QStringList lines = normalized.split(QLatin1Char('\n'));
+  for (int i = 0; i + 1 < lines.size(); ++i) {
+    QStringView line(lines.at(i));
+    if (lines.at(i + 1).trimmed().isEmpty()) continue;
+    int run = 0;
+    while (run < line.size() && line.at(line.size() - 1 - run) == QLatin1Char('\\')) ++run;
+    if (run % 2) backslash = true;
+    else if (line.endsWith(QStringLiteral("  "))) return false;
+  }
+  return backslash;
+}
+
+// A plain text run as its segment spells it: hard breaks as `\` when the source
+// used those, and no-break spaces as `&nbsp;` when the source wrote the entity.
+QString respelledText(QString text, bool backslashBreaks, bool nbspEntities) {
+  if (nbspEntities) text.replace(QChar(QChar::Nbsp), QStringLiteral("&nbsp;"));
+  if (backslashBreaks) text.replace(QStringLiteral("  \n"), QStringLiteral("\\\n"));
+  return text;
+}
+
 template <typename Fn>
 bool anyPlanNode(const QJsonObject& node, Fn&& predicate) {
   if (predicate(node)) return true;
@@ -216,7 +260,8 @@ static bool hasBlockMath(const QTextBlock& block) {
 
 static QString serializeInline(const QTextBlock& block,
                                const QHash<QByteArray, QByteArray>& originalReferenceFingerprints,
-                               QVector<BlockMathPiece>* mathPieces = nullptr) {
+                               QVector<BlockMathPiece>* mathPieces = nullptr,
+                               bool backslashBreaks = false, bool nbspEntities = false) {
   QString out;
   bool besideMath = false;
   QVector<QPair<QString,QTextCharFormat>> runs;
@@ -327,6 +372,7 @@ static QString serializeInline(const QTextBlock& block,
       continue;
     }
     noteShown(run.first);
+    bool plain = false;
     const bool code = format.boolProperty(InlineCodeProperty);
     // Visual heading/table weight is not an inline Markdown mark.
     const bool bold = format.boolProperty(MarkBoldProperty);
@@ -370,10 +416,13 @@ static QString serializeInline(const QTextBlock& block,
       text.replace(QChar::LineSeparator, format.boolProperty(SoftBreakProperty) ?
                    QStringLiteral("\n") : QStringLiteral("  \n"));
       text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+      plain = true;
     }
     if (bold) text = wrapMark(text, QStringLiteral("**"));
     if (italic) text = wrapMark(text, QStringLiteral("*"));
     if (strike) text = wrapMark(text, QStringLiteral("~~"));
+    // After the marks, which keep trailing spaces outside the delimiters.
+    if (plain) text = respelledText(text, backslashBreaks, nbspEntities);
     const QJsonObject reference = QJsonObject::fromVariantMap(format.property(LinkReferenceProperty).toMap());
     if (format.isAnchor() && !reference.isEmpty()) {
       if (activeReference != reference || referenceHref != href) {
@@ -400,11 +449,18 @@ static QString serializeInline(const QTextBlock& block,
     }
     return {};
   }
+  // A break at the very end is no line break in Markdown; a `\` there would
+  // show as text, so it stays two spaces as before.
+  if (backslashBreaks && out.endsWith(QStringLiteral("\\\n"))) {
+    int run = 0;
+    while (run < out.size() - 1 && out.at(out.size() - 2 - run) == QLatin1Char('\\')) ++run;
+    if (run % 2) out.replace(out.size() - 2, 2, QStringLiteral("  \n"));
+  }
   return resolveDollars(out, besideMath);
 }
 
 QString DocumentView::inlineMarkdown(const QTextBlock& block) const {
-  return serializeInline(block, originalReferenceFingerprints_);
+  return serializeInline(block, originalReferenceFingerprints_, nullptr, backslashBreaks_, nbspEntities_);
 }
 
 QString DocumentView::serializeNode(const QJsonObject& node) const {
@@ -496,7 +552,8 @@ QString DocumentView::serializeNode(const QJsonObject& node) const {
         continue;
       }
       const int row = format.intProperty(TableRowProperty), column = format.intProperty(TableColumnProperty);
-      QString text = inlineMarkdown(block);
+      // A cell writes its breaks as <br>: from two spaces, never a backslash.
+      QString text = serializeInline(block, originalReferenceFingerprints_, nullptr, false, nbspEntities_);
       text.replace(QStringLiteral("  \n"), QStringLiteral("<br>"));
       text.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
       text.replace(QLatin1Char('|'), QStringLiteral("\\|"));
@@ -573,6 +630,12 @@ QString DocumentView::frontMatterMarkdown(int segment) const {
 }
 
 QString DocumentView::serializeSegment(int segment) const {
+  // The segment's own spelling of hard breaks and no-break spaces, read from
+  // its source, so an edited block does not rewrite them.
+  const QString source = segmentModels_.value(segment).value("source").toString();
+  QScopedValueRollback<bool> breaks(backslashBreaks_, prefersBackslashBreaks(source));
+  QScopedValueRollback<bool> nbsp(nbspEntities_, source.contains(QStringLiteral("&nbsp;")) &&
+                                                     !source.contains(QChar(QChar::Nbsp)));
   for (const QTextBlock& block : segmentBlocks_.value(segment))
     if (isFrontMatterCell(block)) return frontMatterMarkdown(segment);
   const QJsonObject model = segmentModels_.value(segment);

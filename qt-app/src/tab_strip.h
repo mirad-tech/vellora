@@ -40,7 +40,6 @@ class TabStrip : public QWidget {
   int count() const { return int(items_.size()); }
   // Where tab `index` is drawn (widget coordinates), for tests and menus.
   QRect tabRect(int index) const;
-  QRect closeRect(int index) const;
   // Where tab `index` is shown this frame, on its way to tabRect() while the
   // row moves (widget coordinates), for tests.
   QRect shownTabRect(int index) const;

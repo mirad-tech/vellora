@@ -94,6 +94,16 @@ impl<T> CommandResult<T> {
     )
   }
 
+  pub(crate) fn not_utf8() -> Self {
+    Self::failure(
+      "NOT_UTF8",
+      text(
+        "无法打开：文件不是 UTF-8 编码（可能是 GBK 或 UTF-16）。Vellora 只能打开 UTF-8 编码的 Markdown 文件，请先在其他编辑器中将它另存为 UTF-8。",
+        "Can't open the file: it isn't UTF-8 encoded (it may be GBK or UTF-16). Vellora opens only UTF-8 Markdown files. Save it as UTF-8 in another editor first.",
+      ),
+    )
+  }
+
   pub(crate) fn not_a_file() -> Self {
     Self::failure("NOT_A_FILE", text("选择的路径不是文件。", "The selected path isn't a file."))
   }

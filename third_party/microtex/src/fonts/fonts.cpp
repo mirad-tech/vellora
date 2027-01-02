@@ -6,7 +6,6 @@
 #include "fonts/symbol_reg.h"
 #include "graphic/graphic.h"
 #include "render.h"
-#include "res/parser/font_parser.h"
 
 using namespace std;
 using namespace tex;
@@ -18,7 +17,6 @@ map<string, vector<CharFont*>> DefaultTeXFont::_textStyleMappings;
 map<string, CharFont*> DefaultTeXFont::_symbolMappings;
 map<string, float> DefaultTeXFont::_generalSettings;
 vector<UnicodeBlock> DefaultTeXFont::_loadedAlphabets;
-map<UnicodeBlock, AlphabetRegistration*> DefaultTeXFont::_registeredAlphabets;
 
 /** no extension part for that kind (TOP, MID, REP or BOT) */
 const int DefaultTeXFont::NONE = -1;
@@ -56,53 +54,6 @@ void DefaultTeXFont::__push_symbols(const __symbol_component* symbols, const int
   for (int i = 0; i < len; i++) {
     const __symbol_component& c = symbols[i];
     _symbolMappings[c.name] = new CharFont(c.code, c.font);
-  }
-}
-
-void DefaultTeXFont::addTeXFontDescription(
-  const string& base, const string& file) {
-  DefaultTeXFontParser parser(base, file);
-  parser.parseFontDescriptions();
-  parser.parseExtraPath();
-  const auto x = parser.parseTextStyleMappings();
-  _textStyleMappings.insert(x.begin(), x.end());
-  parser.parseSymbolMappings(_symbolMappings);
-}
-
-void DefaultTeXFont::addAlphabet(
-  const string& base,
-  const vector<UnicodeBlock>& alphabet,
-  const string& lang) {
-  bool b = false;
-  for (size_t i = 0; !b && i < alphabet.size(); i++) {
-    b = (indexOf(_loadedAlphabets, alphabet[i]) != -1) || b;
-  }
-  if (!b) {
-    TeXParser::_isLoading = true;
-    string file = lang;
-    addTeXFontDescription(base, file);
-    for (size_t i = 0; i < alphabet.size(); i++) {
-      _loadedAlphabets.push_back(alphabet[i]);
-    }
-    TeXParser::_isLoading = false;
-  }
-}
-
-void DefaultTeXFont::addAlphabet(AlphabetRegistration* reg) {
-  try {
-    addAlphabet(reg->getPackage(), reg->getUnicodeBlock(), reg->getTeXFontFile());
-  } catch (ex_font_loaded& e) {
-  } catch (ex_alphabet_registration& e) {
-#ifdef HAVE_LOG
-    __dbg("%s", e.what());
-#endif  // HAVE_LOG
-  }
-}
-
-void DefaultTeXFont::registerAlphabet(AlphabetRegistration* reg) {
-  const vector<UnicodeBlock>& blocks = reg->getUnicodeBlock();
-  for (size_t i = 0; i < blocks.size(); i++) {
-    _registeredAlphabets[blocks[i]] = reg;
   }
 }
 
@@ -249,7 +200,7 @@ sptr<CharFont> DefaultTeXFont::getLigature(const CharFont& left, const CharFont&
 }
 
 int DefaultTeXFont::getMuFontId() {
-  return _generalSettings[DefaultTeXFontParser::MUFONTID_ATTR];
+  return _generalSettings["mufontid"];
 }
 
 Char DefaultTeXFont::getNextLarger(const Char& c, TexStyle style) {
@@ -260,7 +211,7 @@ Char DefaultTeXFont::getNextLarger(const Char& c, TexStyle style) {
 }
 
 float DefaultTeXFont::getSpace(TexStyle style) {
-  int spaceFontId = _generalSettings[DefaultTeXFontParser::SPACEFONTID_ATTR];
+  int spaceFontId = _generalSettings["spacefontid"];
   auto info = getInfo(spaceFontId);
   return info->getSpace(getSizeFactor(style) * Formula::PIXELS_PER_POINT);
 }
@@ -307,16 +258,6 @@ void DefaultTeXFont::_free_() {
   }
   for (auto f : _symbolMappings) delete f.second;
   FontInfo::__free();
-  // _registeredAlphabets :=> map<UnicodeBlock, AlphabetRegistration>
-  // multi => one
-  vector<AlphabetRegistration*> cleaned;
-  for (auto i : _registeredAlphabets) {
-    if (i.second != nullptr && indexOf(cleaned, i.second) < 0) {
-      delete i.second;
-      cleaned.push_back(i.second);
-    }
-    i.second = nullptr;
-  }
 }
 
 #ifdef HAVE_LOG

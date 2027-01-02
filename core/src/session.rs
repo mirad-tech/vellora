@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::file_access;
 use crate::i18n::{is_english, text, trash_name};
 use crate::path_policy;
-use crate::reliable_save::SaveBaseline;
+use crate::reliable_save::{content_digest, SaveBaseline};
 use crate::rename;
 use crate::types::{
   CommandResult, DeletePayload, DeleteTargetPayload, DocumentPayload, EmptyPayload, LinkInspectData,
@@ -141,6 +141,9 @@ pub fn open_document_session(state: &SessionState, path: &str) -> CommandResult<
   let _operation = lock_mutex(&state.document_operation);
   let result = file_access::read_markdown_file(path);
   remember_opened(state, &result);
+  if let CommandResult::Ok { data, .. } = &result {
+    crate::reliable_save::remove_stale_save_files(Path::new(&data.document.path));
+  }
   result
 }
 
@@ -218,6 +221,50 @@ pub fn open_link_session(
     ),
     CommandResult::Err { code, message, .. } => CommandResult::failure(code, message),
   }
+}
+
+fn comparable_text(text: &str) -> String {
+  let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+  body.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Adopts an external disk change that altered only line endings or a leading
+/// UTF-8 BOM, atomically under `document_operation`. Never updates
+/// `save_baseline` when the session baseline does not match `expected_saved`
+/// or when the file on disk has real content changes, so an external edit
+/// racing with adoption can never silently overwrite the baseline.
+pub fn adopt_line_ending_session(
+  state: &SessionState,
+  claimed_path: &str,
+  expected_saved: &str,
+) -> CommandResult<DocumentPayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let session = match require_session(state, claimed_path) {
+    Ok(p) => p,
+    Err(e) => return e,
+  };
+  let expected_digest = content_digest(expected_saved.as_bytes());
+  {
+    let baseline = lock_mutex(&state.save_baseline);
+    let Some(current) = baseline.as_ref() else {
+      return CommandResult::no_document();
+    };
+    if current.digest() != expected_digest {
+      return CommandResult::failure("BASELINE_CHANGED", "baseline changed");
+    }
+  }
+  let result = file_access::read_markdown_file(session.to_string_lossy().as_ref());
+  let CommandResult::Ok { data, .. } = result else {
+    return result;
+  };
+  if data.document.content == expected_saved {
+    return CommandResult::failure("UNCHANGED", "unchanged");
+  }
+  if comparable_text(&data.document.content) != comparable_text(expected_saved) {
+    return CommandResult::failure("CONTENT_CHANGED", "content changed");
+  }
+  *lock_mutex(&state.save_baseline) = Some(SaveBaseline::new(&data.document.content));
+  CommandResult::success(data)
 }
 
 pub fn save_document_session(
@@ -301,15 +348,26 @@ fn relocate(document: &Path, from: &Path, to: &Path) -> PathBuf {
 /// lock, relocating the active session path when it sits at or inside `source`.
 fn relocate_entry_session(
   state: &SessionState,
-  source: &Path,
-  target: &Path,
-  is_dir: bool,
-  is_link: bool,
-  fallback_name: String,
+  plan: Result<RelocationPlan, CommandResult<RenamePayload>>,
   on_error: fn(&io::Error) -> CommandResult<RenamePayload>,
 ) -> CommandResult<RenamePayload> {
+  let plan = match plan {
+    Ok(plan) => plan,
+    Err(failure) => return failure,
+  };
+  let ResolvedEntry { ref source, is_dir, is_link, .. } = plan.entry;
+  if plan.unchanged {
+    return CommandResult::success(RenamePayload {
+      path: source.to_string_lossy().into_owned(),
+      name: plan.name,
+      is_dir,
+      session_path: None,
+      parked: Vec::new(),
+    });
+  }
+  let target = &plan.target;
   let mut current = lock_mutex(&state.current_document);
-  let moves_session = !is_link && session_contains(&current, source, is_dir);
+  let moves_session = plan.entry.contains_session(&current);
   if let Err(error) = rename::rename_no_replace(source, target) {
     return on_error(&error);
   }
@@ -319,7 +377,7 @@ fn relocate_entry_session(
     *current = Some(moved.clone());
   }
   let parked = if is_link { Vec::new() } else { relocate_parked(state, source, target, is_dir) };
-  let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(fallback_name);
+  let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(plan.name);
   CommandResult::success(RenamePayload {
     path: target.to_string_lossy().into_owned(),
     name,
@@ -335,6 +393,12 @@ struct ResolvedEntry {
   file_name: OsString,
   is_dir: bool,
   is_link: bool,
+}
+
+impl ResolvedEntry {
+  fn contains_session(&self, current: &Option<PathBuf>) -> bool {
+    !self.is_link && session_contains(current, &self.source, self.is_dir)
+  }
 }
 
 fn resolve_tree_entry<T>(
@@ -373,17 +437,15 @@ fn resolve_tree_entry<T>(
   Ok(ResolvedEntry { parent: parent.to_path_buf(), file_name: file_name.to_owned(), source, is_dir, is_link })
 }
 
-struct RenamePlan {
-  source: PathBuf,
-  parent: PathBuf,
+struct RelocationPlan {
+  entry: ResolvedEntry,
+  name: String,
   target: PathBuf,
-  is_dir: bool,
-  is_link: bool,
   unchanged: bool,
 }
 
-fn rename_plan<T>(path: &str, new_name: &str) -> Result<RenamePlan, CommandResult<T>> {
-  let ResolvedEntry { source, parent, file_name, is_dir, is_link } = resolve_tree_entry(
+fn rename_plan<T>(path: &str, new_name: &str) -> Result<RelocationPlan, CommandResult<T>> {
+  let entry = resolve_tree_entry(
     path,
     false,
     true,
@@ -394,12 +456,12 @@ fn rename_plan<T>(path: &str, new_name: &str) -> Result<RenamePlan, CommandResul
     ),
     rename_failure,
   )?;
-  if let Err(message) = rename::validate_new_name(new_name, !is_dir) {
+  if let Err(message) = rename::validate_new_name(new_name, !entry.is_dir) {
     return Err(CommandResult::failure("INVALID_NAME", message));
   }
-  let unchanged = file_name == OsStr::new(new_name);
-  let target = parent.join(new_name);
-  Ok(RenamePlan { source, parent, target, is_dir, is_link, unchanged })
+  let unchanged = entry.file_name == OsStr::new(new_name);
+  let target = entry.parent.join(new_name);
+  Ok(RelocationPlan { entry, name: new_name.to_string(), target, unchanged })
 }
 
 /// Renames a Markdown file or a folder in place. When the entry is, or contains,
@@ -413,28 +475,7 @@ pub fn rename_entry_session(
   new_name: &str,
 ) -> CommandResult<RenamePayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let plan = match rename_plan(path, new_name) {
-    Ok(plan) => plan,
-    Err(failure) => return failure,
-  };
-  if plan.unchanged {
-    return CommandResult::success(RenamePayload {
-      path: plan.source.to_string_lossy().into_owned(),
-      name: new_name.to_string(),
-      is_dir: plan.is_dir,
-      session_path: None,
-      parked: Vec::new(),
-    });
-  }
-  relocate_entry_session(
-    state,
-    &plan.source,
-    &plan.target,
-    plan.is_dir,
-    plan.is_link,
-    new_name.to_string(),
-    rename_failure,
-  )
+  relocate_entry_session(state, rename_plan(path, new_name), rename_failure)
 }
 
 /// `a` and `b` name the same entry on disk (a case-only rename on a
@@ -511,19 +552,20 @@ pub fn inspect_rename_session(
     Ok(plan) => plan,
     Err(failure) => return failure,
   };
-  if !plan.unchanged && fs::symlink_metadata(&plan.target).is_ok() && !same_entry(&plan.source, &plan.target)
+  if !plan.unchanged
+    && fs::symlink_metadata(&plan.target).is_ok()
+    && !same_entry(&plan.entry.source, &plan.target)
   {
     return CommandResult::target_exists();
   }
   let current = lock_mutex(&state.current_document);
-  let contains_session = !plan.is_link && session_contains(&current, &plan.source, plan.is_dir);
   CommandResult::success(RenameTargetPayload {
-    path: plan.source.to_string_lossy().into_owned(),
-    name: new_name.to_string(),
-    is_dir: plan.is_dir,
+    contains_session: plan.entry.contains_session(&current),
+    path: plan.entry.source.to_string_lossy().into_owned(),
+    name: plan.name,
+    is_dir: plan.entry.is_dir,
     target: plan.target.to_string_lossy().into_owned(),
-    parent: plan.parent.to_string_lossy().into_owned(),
-    contains_session,
+    parent: plan.entry.parent.to_string_lossy().into_owned(),
   })
 }
 
@@ -597,18 +639,9 @@ fn same_volume(_: &Path, _: &Path) -> bool {
   true
 }
 
-struct MovePlan {
-  source: PathBuf,
-  name: String,
-  is_dir: bool,
-  is_link: bool,
-  target: PathBuf,
-  same_folder: bool,
-}
-
 /// Checks a move of `path` into `directory` without touching the disk.
-fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T>> {
-  let ResolvedEntry { source, parent, file_name, is_dir, is_link } = resolve_tree_entry(
+fn move_plan<T>(path: &str, directory: &str) -> Result<RelocationPlan, CommandResult<T>> {
+  let entry = resolve_tree_entry(
     path,
     true,
     true,
@@ -641,7 +674,7 @@ fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T
     ));
   }
   // A linked folder moves as the link, so only a real folder can contain the target.
-  if is_dir && !is_link && path_policy::is_path_inside_directory(&destination, &source) {
+  if entry.is_dir && !entry.is_link && path_policy::is_path_inside_directory(&destination, &entry.source) {
     return Err(CommandResult::failure(
       "INVALID_TARGET",
       text(
@@ -650,22 +683,16 @@ fn move_plan<T>(path: &str, directory: &str) -> Result<MovePlan, CommandResult<T
       ),
     ));
   }
-  if !same_volume(&source, &destination) {
+  if !same_volume(&entry.source, &destination) {
     return Err(CommandResult::failure("OTHER_DRIVE", other_drive()));
   }
-  let target = destination.join(&file_name);
-  let same_folder = path_policy::paths_equal(&parent, &destination);
-  if !same_folder && fs::symlink_metadata(&target).is_ok() {
+  let target = destination.join(&entry.file_name);
+  let unchanged = path_policy::paths_equal(&entry.parent, &destination);
+  if !unchanged && fs::symlink_metadata(&target).is_ok() {
     return Err(target_taken());
   }
-  Ok(MovePlan {
-    source,
-    name: file_name.to_string_lossy().into_owned(),
-    is_dir,
-    is_link,
-    target,
-    same_folder,
-  })
+  let name = entry.file_name.to_string_lossy().into_owned();
+  Ok(RelocationPlan { entry, name, target, unchanged })
 }
 
 /// Describes a move for the warning before it. Never changes the disk or the session.
@@ -679,14 +706,13 @@ pub fn inspect_move_session(
     Err(failure) => return failure,
   };
   let current = lock_mutex(&state.current_document);
-  let contains_session = !plan.is_link && session_contains(&current, &plan.source, plan.is_dir);
   CommandResult::success(MoveTargetPayload {
-    path: plan.source.to_string_lossy().into_owned(),
+    contains_session: plan.entry.contains_session(&current),
+    path: plan.entry.source.to_string_lossy().into_owned(),
     name: plan.name,
-    is_dir: plan.is_dir,
+    is_dir: plan.entry.is_dir,
     target: plan.target.to_string_lossy().into_owned(),
-    same_folder: plan.same_folder,
-    contains_session,
+    same_folder: plan.unchanged,
   })
 }
 
@@ -697,28 +723,7 @@ pub fn inspect_move_session(
 /// path. Only a move on the same drive: nothing is ever copied.
 pub fn move_entry_session(state: &SessionState, path: &str, directory: &str) -> CommandResult<RenamePayload> {
   let _operation = lock_mutex(&state.document_operation);
-  let plan = match move_plan(path, directory) {
-    Ok(plan) => plan,
-    Err(failure) => return failure,
-  };
-  if plan.same_folder {
-    return CommandResult::success(RenamePayload {
-      path: plan.source.to_string_lossy().into_owned(),
-      name: plan.name,
-      is_dir: plan.is_dir,
-      session_path: None,
-      parked: Vec::new(),
-    });
-  }
-  relocate_entry_session(
-    state,
-    &plan.source,
-    &plan.target,
-    plan.is_dir,
-    plan.is_link,
-    plan.name,
-    move_failure,
-  )
+  relocate_entry_session(state, move_plan(path, directory), move_failure)
 }
 
 /// What the platform did with an entry handed to it for deletion.
@@ -1738,5 +1743,33 @@ mod tests {
     move_entry_session(&state, note.to_str().unwrap(), spaced.to_str().unwrap()).into_result().unwrap();
     assert!(spaced.join("note.md").exists());
     assert!(!plain.join("note.md").exists());
+  }
+
+  #[test]
+  fn adopt_line_ending_updates_baseline_only_when_text_is_equivalent() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("note.md");
+    fs::write(&note, "# T\n\nbody\n").unwrap();
+    let state = SessionState::default();
+    let opened = open_document_session(&state, note.to_str().unwrap()).into_result().unwrap();
+    let path = opened.document.path.as_str();
+
+    // Line-ending / BOM only change: baseline is updated and subsequent save succeeds.
+    fs::write(&note, "\u{feff}# T\r\n\r\nbody\r\n").unwrap();
+    let adopted = adopt_line_ending_session(&state, path, "# T\n\nbody\n").into_result().unwrap();
+    assert_eq!(adopted.document.content, "\u{feff}# T\r\n\r\nbody\r\n");
+
+    // Real content change racing with adoption: rejected and baseline stays untouched,
+    // so a subsequent save still catches FILE_CHANGED instead of overwriting disk.
+    fs::write(&note, "\u{feff}# T\r\n\r\nexternal edit\r\n").unwrap();
+    match adopt_line_ending_session(&state, path, &adopted.document.content) {
+      CommandResult::Err { code, .. } => assert_eq!(code, "CONTENT_CHANGED"),
+      _ => panic!("expected CONTENT_CHANGED"),
+    }
+    match save_document_session(&state, path, "\u{feff}# T\r\n\r\nlocal edit\r\n", None) {
+      CommandResult::Err { code, .. } => assert_eq!(code, "FILE_CHANGED"),
+      _ => panic!("expected FILE_CHANGED after rejected adoption"),
+    }
+    assert_eq!(fs::read_to_string(&note).unwrap(), "\u{feff}# T\r\n\r\nexternal edit\r\n");
   }
 }

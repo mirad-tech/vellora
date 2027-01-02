@@ -27,8 +27,8 @@
 namespace {
 // Replaces only the part of `editor` that differs from `text`, as one undo
 // step, so the caret and the rest of the undo history stay where they were.
-void replaceChangedText(QPlainTextEdit* editor, const QString& text) {
-  const QString old = editor->toPlainText();
+void replaceChangedText(SourceView* editor, const QString& text) {
+  const QString old = editor->markdown();
   if (old == text) return;
   int head = 0;
   const int shortest = qMin(old.size(), text.size());
@@ -423,7 +423,7 @@ int MainWindow::retargetOpenDocument(const WikiRename& plan) {
   const QString from = plan.document;
   // Validate against the complete Markdown, including surrounding syntax,
   // before changing any spans in either editor. Reject the file as a unit.
-  const QString text = documentMode_ ? draftMarkdown_ : sourceView_->toPlainText();
+  const QString text = documentMode_ ? draftMarkdown_ : sourceView_->markdown();
   const auto links = WikiIndex::linksFrom(bridge::wikiScan(text));
   const QJsonArray edits = buildLinkEdits(links, [&](const QString& note) { return plan.retarget(note, from); });
   if (edits.isEmpty()) return 0;

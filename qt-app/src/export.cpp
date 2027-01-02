@@ -43,6 +43,7 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <utility>
 
 #include "bridge.h"
 #include "code_highlight.h"
@@ -506,12 +507,52 @@ struct Job::Html {
   QHash<QString, QString> formulas;  // the same formula drawn once
 };
 
-struct Job::Pdf {
+struct Job::RenderPlan {
   QFutureWatcher<QJsonObject>* parse = nullptr;
   bool parsed = false;
   QJsonArray blocks;
   QVector<QPair<qsizetype, qsizetype>> chunks;  // [from, to) block indexes
   int nextChunk = 0;
+
+  bool load(Job& job, QJsonArray* outline = nullptr) {
+    if (!parse->isFinished()) return false;
+    const QJsonObject reply = parse->future().takeResult();
+    parse->deleteLater();
+    parse = nullptr;
+    parsed = true;
+    if (!reply.value(QStringLiteral("ok")).toBool()) {
+      job.fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
+      return false;
+    }
+    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
+    blocks = plan.value(QStringLiteral("blocks")).toArray();
+    // The YAML header is the plan's first segment.
+    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
+      while (!blocks.isEmpty() && blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
+        blocks.removeFirst();
+    }
+    chunks = slicePlanBlocks(blocks);
+    if (outline) *outline = plan.value(QStringLiteral("outline")).toArray();
+    return true;
+  }
+
+  bool prepareChunk(Job& job, DocumentView& view, qreal width) {
+    const auto [from, to] = chunks.at(nextChunk++);
+    QJsonArray slice;
+    for (qsizetype index = from; index < to; ++index) slice.append(blocks.at(index));
+    view.setAttribute(Qt::WA_DontShowOnScreen, true);
+    view.setExportWidth(width);
+    view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, job.documentPath_);
+    if (job.waitForImages(view.pendingRemoteImages())) {
+      --nextChunk;
+      return false;
+    }
+    job.skippedImages_ += view.unavailableRemoteImages();
+    return true;
+  }
+};
+
+struct Job::Pdf : RenderPlan {
   QBuffer buffer;
   std::unique_ptr<QPdfWriter> writer;
   std::unique_ptr<QPainter> painter;
@@ -529,17 +570,12 @@ struct Job::Pdf {
   QVector<Bookmark> bookmarks;
 };
 
-struct Job::Png {
+struct Job::Png : RenderPlan {
   struct Band {
     qreal y = 0;
     QImage image;
   };
-  QFutureWatcher<QJsonObject>* parse = nullptr;
-  bool parsed = false;
   bool dark = false;
-  QJsonArray blocks;
-  QVector<QPair<qsizetype, qsizetype>> chunks;
-  int nextChunk = 0;
   qreal pageWidth = 0;
   qreal padX = 0;
   qreal contentWidth = 0;
@@ -894,23 +930,9 @@ qreal pageEnd(const QVector<QPair<qreal, qreal>>& spans, qreal from, qreal limit
 bool Job::stepPdf() {
   Pdf& p = *pdf_;
   if (!p.parsed) {
-    if (!p.parse->isFinished()) return false;
-    const QJsonObject reply = p.parse->future().takeResult();
-    p.parse->deleteLater();
-    p.parse = nullptr;
-    p.parsed = true;
-    if (!reply.value(QStringLiteral("ok")).toBool()) {
-      fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
-      return false;
-    }
-    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
-    p.blocks = plan.value(QStringLiteral("blocks")).toArray();
-    // The YAML header is the plan's first segment.
-    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
-      while (!p.blocks.isEmpty() && p.blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
-        p.blocks.removeFirst();
-    }
-    for (const QJsonValue& value : plan.value(QStringLiteral("outline")).toArray()) {
+    QJsonArray outline;
+    if (!p.load(*this, &outline)) return false;
+    for (const QJsonValue& value : std::as_const(outline)) {
       const QJsonObject heading = value.toObject();
       const QString id = heading.value(QStringLiteral("id")).toString();
       const QString text = heading.value(QStringLiteral("text")).toString();
@@ -924,8 +946,6 @@ bool Job::stepPdf() {
         record(id.toCaseFolded());
       }
     }
-    p.chunks = slicePlanBlocks(p.blocks);
-
     p.layout = QPageLayout(QPageSize(options_.paper == Paper::Letter ? QPageSize::Letter : QPageSize::A4),
                            QPageLayout::Portrait,
                            QMarginsF(options_.marginMillimeters, options_.marginMillimeters,
@@ -952,20 +972,10 @@ bool Job::stepPdf() {
   QElapsedTimer clock;
   clock.start();
   while (p.nextChunk < p.chunks.size() && clock.elapsed() < kStepMilliseconds) {
-    const auto [from, to] = p.chunks.at(p.nextChunk++);
-    QJsonArray slice;
-    for (qsizetype index = from; index < to; ++index) slice.append(p.blocks.at(index));
     // Laid out and painted in the light theme, as on paper.
     theme::LightScope light;
     DocumentView view;
-    view.setAttribute(Qt::WA_DontShowOnScreen, true);
-    view.setExportWidth(p.width);
-    view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
-    if (waitForImages(view.pendingRemoteImages())) {
-      --p.nextChunk;
-      return false;
-    }
-    skippedImages_ += view.unavailableRemoteImages();
+    if (!p.prepareChunk(*this, view, p.width)) return false;
     const QVector<DocumentView::ExportHeading> headings =
         view.prepareExport(
             [&p](int segment) {
@@ -1054,22 +1064,7 @@ bool Job::stepPdf() {
 bool Job::stepPng() {
   Png& p = *png_;
   if (!p.parsed) {
-    if (!p.parse->isFinished()) return false;
-    const QJsonObject reply = p.parse->future().takeResult();
-    p.parse->deleteLater();
-    p.parse = nullptr;
-    p.parsed = true;
-    if (!reply.value(QStringLiteral("ok")).toBool()) {
-      fail(reply.value(QStringLiteral("message")).toString(ui::tr("导出失败。")));
-      return false;
-    }
-    const QJsonObject plan = reply.value(QStringLiteral("plan")).toObject();
-    p.blocks = plan.value(QStringLiteral("blocks")).toArray();
-    if (reply.value(QStringLiteral("frontMatter")).toBool()) {
-      while (!p.blocks.isEmpty() && p.blocks.first().toObject().value(QStringLiteral("segment")).toInt(-1) == 0)
-        p.blocks.removeFirst();
-    }
-    p.chunks = slicePlanBlocks(p.blocks);
+    if (!p.load(*this)) return false;
     p.padX = theme::documentPaddingInline();
     p.pageWidth = theme::documentMaxWidth();
     p.contentWidth = qMax<qreal>(160, p.pageWidth - p.padX * 2);
@@ -1084,18 +1079,8 @@ bool Job::stepPng() {
   QElapsedTimer clock;
   clock.start();
   while (p.nextChunk < p.chunks.size() && clock.elapsed() < kStepMilliseconds) {
-    const auto [from, to] = p.chunks.at(p.nextChunk++);
-    QJsonArray slice;
-    for (qsizetype index = from; index < to; ++index) slice.append(p.blocks.at(index));
     DocumentView view;
-    view.setAttribute(Qt::WA_DontShowOnScreen, true);
-    view.setExportWidth(p.contentWidth);
-    view.setPlan(QJsonObject{{QStringLiteral("blocks"), slice}}, documentPath_);
-    if (waitForImages(view.pendingRemoteImages())) {
-      --p.nextChunk;
-      return false;
-    }
-    skippedImages_ += view.unavailableRemoteImages();
+    if (!p.prepareChunk(*this, view, p.contentWidth)) return false;
     const qreal sliceHeight = view.exportHeight();
     if (sliceHeight <= 0.5) continue;
     const qreal gap = p.totalHeight > 0 ? 16.0 : 0.0;

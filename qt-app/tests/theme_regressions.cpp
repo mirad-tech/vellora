@@ -98,6 +98,43 @@ class ThemeRegressions : public QObject {
     QVERIFY(contrastRatio(theme::dangerText(), theme::dangerBg()) >= 4.5);
   }
 
+  // faint used as text (hints, placeholders, captions) meets WCAG AA on every
+  // surface it is drawn on, hover fills and dark popovers included.
+  void faintTextMeetsContrastInBothThemes() {
+    auto over = [](const QColor& top, const QColor& under) {
+      const qreal a = top.alphaF();
+      return QColor::fromRgbF(top.redF() * a + under.redF() * (1 - a), top.greenF() * a + under.greenF() * (1 - a),
+                              top.blueF() * a + under.blueF() * (1 - a));
+    };
+    for (const auto scheme : {Qt::ColorScheme::Light, Qt::ColorScheme::Dark}) {
+      setScheme(scheme);
+      for (const QColor& back : {theme::bg(), theme::surface(), theme::raised(), theme::popover(),
+                                 over(theme::hover(), theme::bg()), over(theme::hover(), theme::raised())})
+        QVERIFY2(contrastRatio(theme::faintText(), back) >= 4.5,
+                 qPrintable(theme::faintText().name() + " on " + back.name()));
+      QCOMPARE(theme::appPalette().color(QPalette::PlaceholderText), theme::faintText());
+    }
+  }
+
+  // Project rule: no focus rings or focus borders; focus may show only as
+  // the hover fill.
+  void dialogFieldsShowNoFocusBorder() {
+    for (const auto scheme : {Qt::ColorScheme::Light, Qt::ColorScheme::Dark}) {
+      setScheme(scheme);
+      const QString css = theme::dialogControlsCss();
+      static const QRegularExpression focusRule(QStringLiteral("(QLineEdit|QComboBox)[^{}]*:focus[^{}]*\\{([^}]*)\\}"));
+      auto rules = focusRule.globalMatch(css);
+      int count = 0;
+      while (rules.hasNext()) {
+        const auto rule = rules.next();
+        ++count;
+        QVERIFY2(!rule.captured(2).contains(QStringLiteral("border")), qPrintable(rule.captured(0)));
+        QVERIFY2(!rule.captured(2).contains(QStringLiteral("outline: 1")), qPrintable(rule.captured(0)));
+      }
+      QVERIFY(count > 0);
+    }
+  }
+
   void primaryFillGreysOutWhileTheWindowIsInactive() {
     // CDS window-inactive desaturation: primary fills go gray-450 / gray-400.
     setScheme(Qt::ColorScheme::Light);

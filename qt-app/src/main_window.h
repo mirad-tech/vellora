@@ -135,6 +135,12 @@ class MainWindow : public QMainWindow {
   SettingsPage* settingsPage() const;
   const app_settings::Preferences& preferences() const { return preferences_; }
   void setPreferences(const app_settings::Preferences& preferences);
+  // The desktop session is ending (QGuiApplication::commitDataRequest): with
+  // auto-save on, every edited document that can be saved is saved without a
+  // prompt. What stays unsaved is asked about, as closing the window asks,
+  // only when `mayInteract` (the session manager) allows it. False asks the
+  // session manager to cancel the shutdown.
+  bool commitSessionData(const std::function<bool()>& mayInteract);
   // Asks GitHub for the newest release. Silent checks (the startup check)
   // only ever show the small notice for a newer version.
   void checkForUpdates(bool silent);
@@ -258,7 +264,7 @@ class MainWindow : public QMainWindow {
   bool restoreDocumentReadingPosition();
   void cancelPendingReadingRestore();
   void setMode(int mode);
-  void setModeWithPlan(int mode, const QJsonObject* precomputedPlan);
+  void switchMode(int mode, bool justOpened);
   void refreshIdentity();
   void refreshOutline(const QJsonObject& plan);
   void refreshOutlineForDraft(bool force = false);
@@ -311,6 +317,7 @@ class MainWindow : public QMainWindow {
   // Settings > Editing. All of them act only once restoreWorkspace() enabled
   // the store (the real application), never in an isolated test window.
   void scheduleAutoSave();
+  bool hasAutoSaveDraft() const;
   void autoSaveNow();
   // Auto-save is on and the edits were saved: the caller need not ask.
   bool autoSaveBeforeLeaving();
@@ -322,6 +329,10 @@ class MainWindow : public QMainWindow {
   std::optional<QString> diskMarkdown() const;
   std::optional<QString> changedDiskText(bool* readFailed = nullptr) const;
   void checkExternalChange();
+  // The file on disk differs from the saved text only in its line ends or
+  // byte order mark: takes it as the save baseline without asking.
+  enum class LineEndingAdopt { None, Adopted, Reloading };
+  LineEndingAdopt adoptLineEndingChange();
   // Whether checkExternalChange would ask about the file on disk now.
   bool externalChangePromptPending() const;
   void reloadFromDisk();
@@ -472,6 +483,8 @@ class MainWindow : public QMainWindow {
   app_update::Downloader* updateDownloader_ = nullptr;
   int updateProgress_ = 0;
   QString downloadedUpdate_;
+  QByteArray downloadedUpdateSha256_;
+  QByteArray downloadingUpdateSha256_;
   QString updateFailure_;
   bool installOnClose_ = false;
   std::optional<update_check::Asset> installableUpdateAsset() const;
@@ -637,6 +650,7 @@ class MainWindow : public QMainWindow {
   bool newTabPending_ = false;
   // Set while a tab replaces its document from history (no new history entry).
   bool navigating_ = false;
+  void createViews(DocumentView*& document, SourceView*& source, bool applyPreferences);
   void setupViews(DocumentView* document, SourceView* source);
   DocumentTab* makeTab();
   void stashTab(DocumentTab& tab);
@@ -695,6 +709,14 @@ class MainWindow : public QMainWindow {
   // Set while closing the window asks about each tab: leaving a tab never
   // auto-saves then, and nothing else may save behind the prompts.
   bool closingWindow_ = false;
+  // Saves that must not open a prompt (the session is ending): a conflict or
+  // a failed write leaves the document unsaved instead.
+  bool quietSave_ = false;
+  void saveAllForSessionEnd();
+  // The unsaved tabs and their drafts, as answered when the session ended:
+  // closing the window then does not ask about the same drafts again.
+  QByteArray unsavedFingerprint();
+  std::optional<QByteArray> sessionAnswer_;
   // Inactive tabs whose document is at or inside `from` follow a rename/move;
   // `parked` is the core's report of each parked document's old and new path.
   // Tab histories and the closed tabs follow too.

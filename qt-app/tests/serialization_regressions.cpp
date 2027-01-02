@@ -14,12 +14,35 @@ class SerializationRegressions : public QObject {
   static QString save(const QString& original, const DocumentView& view) { return test_helpers::spliceDraft(view, original); }
   static void load(DocumentView& view, const QString& original) { test_helpers::loadDocument(view, original); }
   static void insert(DocumentView& view, const QString& text) { test_helpers::commitIme(&view, text, 0, 0, true); }
+  static QStringList mathSources(const QJsonObject& block) {
+    QStringList sources;
+    for (const auto& value : block.value("runs").toArray()) {
+      const auto run = value.toObject();
+      if (run.value("kind").toString() == "math") sources << run.value("source").toString();
+    }
+    return sources;
+  }
+
   static QString paragraphText(const QJsonObject& node) {
     QString text;
     for (const auto& run : node.value("runs").toArray()) text += run.toObject().value("text").toString();
     return text;
   }
  private slots:
+  // First in the suite, so this is the process's first Cyrillic formula:
+  // MicroTeX used to try loading a Cyrillic XML alphabet (never shipped) on
+  // the first Cyrillic letter it met, and that first formula came out ~4 px wide.
+  void firstCyrillicTextFormulaHasItsFullWidth() {
+    const auto first = math_render::measure(QStringLiteral("\\text{привет}"), false, 20);
+    QVERIFY2(first.ok, qPrintable(first.error));
+    const auto again = math_render::measure(QStringLiteral("\\text{привет} "), false, 20);
+    const auto bare = math_render::measure(QStringLiteral("привет"), false, 20);
+    const auto latin = math_render::measure(QStringLiteral("\\text{privet}"), false, 20);
+    QVERIFY2(first.width > latin.width / 2, qPrintable(QString::number(first.width)));
+    QCOMPARE(first.width, again.width);
+    QCOMPARE(first.width, bare.width);
+  }
+
   void paragraphPrefixes_data() {
     QTest::addColumn<QString>("text");
     QTest::newRow("four-spaces") << QString("    indented text");
@@ -71,6 +94,37 @@ class SerializationRegressions : public QObject {
     QVERIFY(saved.contains("\\| A | B |  \n\\:--- | ---:"));
     DocumentView reopened; load(reopened, saved);
     QVERIFY(reopened.document()->toPlainText().contains("| A | B |\n:--- | ---:"));
+  }
+  // Editing a block keeps how its source wrote hard breaks and no-break
+  // spaces: a `\` hard break does not become trailing spaces (which trimming
+  // tools remove), and `&nbsp;` does not become a literal character.
+  void editedBlockKeepsBreakAndNoBreakSpaceSpelling_data() {
+    QTest::addColumn<QString>("original");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("backslash") << QString("back\\\nnext line\n\nTail\n") << QString("back\\\nnext lineX\n\nTail\n");
+    QTest::newRow("spaces") << QString("back  \nnext line\n\nTail\n") << QString("back  \nnext lineX\n\nTail\n");
+    QTest::newRow("bold") << QString("**bold**\\\nnext line\n\nTail\n") << QString("**bold**\\\nnext lineX\n\nTail\n");
+    QTest::newRow("entity") << QString("A&nbsp;B next line\n\nTail\n") << QString("A&nbsp;B next lineX\n\nTail\n");
+    QTest::newRow("literal") << QString::fromUtf8("A\u00A0B next line\n\nTail\n")
+                             << QString::fromUtf8("A\u00A0B next lineX\n\nTail\n");
+  }
+  void editedBlockKeepsBreakAndNoBreakSpaceSpelling() {
+    QFETCH(QString, original);
+    QFETCH(QString, expected);
+    DocumentView view; load(view, original); QVERIFY(view.revealText("next line"));
+    QTest::keyClick(&view, Qt::Key_Right); insert(view, "X");
+    QCOMPARE(save(original, view), expected);
+  }
+  void newHardBreakFollowsTheBlocksBackslashes() {
+    const QString original = QStringLiteral("a\\\nb\n\nTail\n");
+    DocumentView view; load(view, original); QVERIFY(view.revealText("b"));
+    QTest::keyClick(&view, Qt::Key_Right); QTest::keyClick(&view, Qt::Key_Return, Qt::ControlModifier);
+    insert(view, "c");
+    QCOMPARE(save(original, view), QStringLiteral("a\\\nb\\\nc\n\nTail\n"));
+    // A break at the end of the block stays two spaces: a `\` there is text.
+    QTest::keyClick(&view, Qt::Key_Return, Qt::ControlModifier);
+    const QString ended = save(original, view);
+    QVERIFY2(!ended.contains("c\\"), qPrintable(ended));
   }
   void indentedOrderedItemStartsItsOwnListAtOne() {
     const QString original = QStringLiteral("1. a\n2. b\n3. c\n4. d\n");
@@ -500,12 +554,7 @@ class SerializationRegressions : public QObject {
       const QString saved = save(md, view);
       const auto blocks = test_helpers::planBlocks(saved);
       QCOMPARE(blocks.size(), 1);
-      QStringList sources;
-      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$a b$$"), QStringLiteral("$$\na\nb\n$$")}));
+      QCOMPARE(mathSources(blocks.first().toObject()), (QStringList{QStringLiteral("$$a b$$"), QStringLiteral("$$\na\nb\n$$")}));
       QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("wordZ  then "));
     }
     {
@@ -516,12 +565,7 @@ class SerializationRegressions : public QObject {
       QCOMPARE(saved, QStringLiteral("aZ $$\nx\ny\n$$ b $$\nx\ny\n$$ c\n"));
       const auto blocks = test_helpers::planBlocks(saved);
       QCOMPARE(blocks.size(), 1);
-      QStringList sources;
-      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$\nx\ny\n$$"), QStringLiteral("$$\nx\ny\n$$")}));
+      QCOMPARE(mathSources(blocks.first().toObject()), (QStringList{QStringLiteral("$$\nx\ny\n$$"), QStringLiteral("$$\nx\ny\n$$")}));
       QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("aZ  b  c"));
     }
     {
@@ -534,12 +578,7 @@ class SerializationRegressions : public QObject {
       QCOMPARE(saved, QStringLiteral("word \\$$$a\n+ b\n$$\n"));
       const auto blocks = test_helpers::planBlocks(saved);
       QCOMPARE(blocks.size(), 1);
-      QStringList sources;
-      for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(mathSources(blocks.first().toObject()), (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
       QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("word $"));
     }
   }
@@ -552,12 +591,7 @@ class SerializationRegressions : public QObject {
     const auto blocks = test_helpers::planBlocks(saved);
     QCOMPARE(blocks.size(), 1);
     QCOMPARE(blocks.first().toObject().value("type").toString(), QString("paragraph"));
-    QStringList sources;
-    for (const auto& value : blocks.first().toObject().value("runs").toArray()) {
-      const auto run = value.toObject();
-      if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-    }
-    QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$"), QStringLiteral("$$c\n+ d\n$$")}));
+    QCOMPARE(mathSources(blocks.first().toObject()), (QStringList{QStringLiteral("$$a\n+ b\n$$"), QStringLiteral("$$c\n+ d\n$$")}));
     QCOMPARE(paragraphText(blocks.first().toObject()), QStringLiteral("wordZ  and "));
   }
   void htmlCommentWithDollarsDoesNotBreakFollowingMath_data() {
@@ -583,10 +617,7 @@ class SerializationRegressions : public QObject {
       if (obj.value("type").toString() == "paragraph") {
         hasParagraph = true;
         QCOMPARE(paragraphText(obj), QStringLiteral("wordZ "));
-        for (const auto& value : obj.value("runs").toArray()) {
-          const auto run = value.toObject();
-          if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-        }
+        sources += mathSources(obj);
       }
     }
     QVERIFY2(hasParagraph, qPrintable(saved));
@@ -652,12 +683,7 @@ class SerializationRegressions : public QObject {
     QCOMPARE(blocks.size(), 1);
     const auto para = blocks.first().toObject();
     QCOMPARE(para.value("type").toString(), QString("paragraph"));
-    QStringList sources;
-    for (const auto& value : para.value("runs").toArray()) {
-      const auto run = value.toObject();
-      if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-    }
-    QCOMPARE(sources, (QStringList{expectedSource}));
+    QCOMPARE(mathSources(para), (QStringList{expectedSource}));
     QCOMPARE(paragraphText(para), expectedText);
   }
   void displayMathTrailingPunctuationInContainersAndStandalone() {
@@ -673,12 +699,7 @@ class SerializationRegressions : public QObject {
       const auto inner = blocks.first().toObject().value("blocks").toArray();
       QCOMPARE(inner.size(), 1);
       QCOMPARE(inner.first().toObject().value("type").toString(), QString("paragraph"));
-      QStringList sources;
-      for (const auto& value : inner.first().toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(mathSources(inner.first().toObject()), (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
       QCOMPARE(paragraphText(inner.first().toObject()), QStringLiteral("wordZ ."));
     }
     {
@@ -695,12 +716,7 @@ class SerializationRegressions : public QObject {
       const auto itemBlocks = items.first().toArray();
       QCOMPARE(itemBlocks.size(), 1);
       QCOMPARE(itemBlocks.first().toObject().value("type").toString(), QString("paragraph"));
-      QStringList sources;
-      for (const auto& value : itemBlocks.first().toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
+      QCOMPARE(mathSources(itemBlocks.first().toObject()), (QStringList{QStringLiteral("$$a\n+ b\n$$")}));
       QCOMPARE(paragraphText(itemBlocks.first().toObject()), QStringLiteral("wordZ ."));
     }
     {
@@ -713,12 +729,7 @@ class SerializationRegressions : public QObject {
       QCOMPARE(blocks.size(), 1);
       const auto para = blocks.first().toObject();
       QCOMPARE(para.value("type").toString(), QString("paragraph"));
-      QStringList sources;
-      for (const auto& value : para.value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na\n+ b\n$$")}));
+      QCOMPARE(mathSources(para), (QStringList{QStringLiteral("$$\na\n+ b\n$$")}));
       QCOMPARE(paragraphText(para), QStringLiteral(".!"));
     }
   }
@@ -799,12 +810,7 @@ class SerializationRegressions : public QObject {
       const auto blocks = test_helpers::planBlocks(saved);
       QCOMPARE(blocks.size(), 3);
       QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
-      QStringList sources;
-      for (const auto& value : blocks.at(1).toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+      QCOMPARE(mathSources(blocks.at(1).toObject()), (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
       QCOMPARE(paragraphText(blocks.at(2).toObject()), QStringLiteral("bold"));
     }
     {
@@ -820,12 +826,7 @@ class SerializationRegressions : public QObject {
       QCOMPARE(blocks.size(), 3);
       QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
       QCOMPARE(paragraphText(blocks.at(1).toObject()), QStringLiteral("lead"));
-      QStringList sources;
-      for (const auto& value : blocks.at(2).toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+      QCOMPARE(mathSources(blocks.at(2).toObject()), (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
     }
     {
       DocumentView view; load(view, md); QVERIFY(view.revealText("intro"));
@@ -838,12 +839,7 @@ class SerializationRegressions : public QObject {
       const auto blocks = test_helpers::planBlocks(saved);
       QCOMPARE(blocks.size(), 2);
       QCOMPARE(paragraphText(blocks.at(0).toObject()), QStringLiteral("intro"));
-      QStringList sources;
-      for (const auto& value : blocks.at(1).toObject().value("runs").toArray()) {
-        const auto run = value.toObject();
-        if (run.value("kind").toString() == "math") sources << run.value("source").toString();
-      }
-      QCOMPARE(sources, (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
+      QCOMPARE(mathSources(blocks.at(1).toObject()), (QStringList{QStringLiteral("$$\na % note\nb\n$$")}));
       QCOMPARE(paragraphText(blocks.at(1).toObject()), QStringLiteral("."));
     }
   }

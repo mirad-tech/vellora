@@ -45,7 +45,7 @@
 #include "wiki_index.h"
 
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "windows_path.h"
 
 #include <string>
 #endif
@@ -148,7 +148,7 @@ class FileTreeDelegate final : public QStyledItemDelegate {
       const QString base = name.left(split);
       painter->setPen(theme::text());
       painter->drawText(QPointF(text.left(), baseline), base);
-      painter->setPen(theme::faint());
+      painter->setPen(theme::faintText());
       painter->drawText(QPointF(text.left() + metrics.horizontalAdvance(base), baseline), name.mid(split));
     } else {
       painter->setPen(theme::text());
@@ -365,16 +365,8 @@ QString FileTreePanel::expandedPath(const QString& path) {
   QString prefix = normal;
   QString rest;
   while (prefix.contains(QLatin1Char('~'))) {
-    const std::wstring native = QDir::toNativeSeparators(prefix).toStdWString();
-    const DWORD size = GetLongPathNameW(native.c_str(), nullptr, 0);
-    if (size > 0) {
-      std::wstring buffer(size, L'\0');
-      const DWORD written = GetLongPathNameW(native.c_str(), buffer.data(), size);
-      if (written > 0 && written < size) {
-        buffer.resize(written);
-        return normalizedPath(QString::fromStdWString(buffer) + rest);
-      }
-    }
+    const QString expanded = windowsLongPath(prefix);
+    if (!expanded.isEmpty()) return normalizedPath(expanded + rest);
     const int slash = prefix.lastIndexOf(QLatin1Char('/'));
     if (slash <= 0) break;
     rest.prepend(prefix.mid(slash));
@@ -558,7 +550,7 @@ void FileTreePanel::applyTheme() {
           "QLineEdit#fileTreeRenameEditor { border: 1px solid transparent; border-radius: 6px; padding: 0 5px;"
           "  background: %2; color: %3; font-size: 13px; selection-background-color: %4; selection-color: %3; }")
           .arg(theme::muted().name(), theme::raised().name(), theme::text().name(),
-               theme::selectionBg().name(), theme::faint().name(),
+               theme::selectionBg().name(), theme::faintText().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())).arg(kSectionIndent) +
       chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
                              QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +
@@ -1412,7 +1404,7 @@ void RootsPanel::applyTheme() {
           "#rootsPanel QPushButton:hover { background: %5; }"
           "#rootsPanel QPushButton:focus { outline: 0; }"
           "QScrollArea#rootsScroll, QWidget#rootsList { background: transparent; border: 0; }")
-          .arg(theme::muted().name(), theme::faint().name(), theme::text().name(),
+          .arg(theme::muted().name(), theme::faintText().name(), theme::text().name(),
                theme::rgbaCss(theme::secondaryFill()), theme::rgbaCss(theme::secondaryFillHover())) +
       chromeGhostButtonStyle(QStringLiteral("QToolButton"), 6, QColor(),
                              QStringLiteral(" color: %1; font-size: 16px;").arg(theme::muted().name())) +

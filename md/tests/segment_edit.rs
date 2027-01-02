@@ -113,6 +113,14 @@ fn splice_keeps_a_tight_list_tight_when_no_blank_line_can_separate() {
 fn first_line_break_decides_the_line_ending() {
   assert_eq!(vellora_md::document_line_ending("a\nb\r\nc"), "\n");
   assert_eq!(vellora_md::document_line_ending("a\r\nb\nc"), "\r\n");
+  assert_eq!(vellora_md::document_line_ending("a\rb\rc"), "\r");
+  assert_eq!(vellora_md::document_line_ending("a"), "\n");
+}
+
+#[test]
+fn a_cr_only_file_keeps_cr_in_an_edited_block() {
+  let written = vellora_md::splice_markdown("a\r\rb\r", &[(0, "X\nY".to_string())]).unwrap();
+  assert_eq!(written, "X\rY\r\rb\r");
 }
 
 #[test]

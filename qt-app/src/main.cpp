@@ -17,6 +17,7 @@
 #include <QTimer>
 
 #include "app_settings.h"
+#include "app_update.h"
 #include "app_style.h"
 #include "chrome.h"
 #include "display_animation_driver.h"
@@ -117,26 +118,22 @@ int main(int argc, char** argv) {
 #else
   app.setWindowIcon(QIcon(QStringLiteral(":/vellora/icon.ico")));
 #endif
-  const QStringList args = app.arguments();
-  QString initialPath;
-  for (int i = 1; i < args.size(); ++i) {
-    const QString candidate = args.at(i);
-    if (candidate.startsWith('-')) continue;
-    if (WikiIndex::isMarkdownPath(candidate)) {
-      initialPath = QFileInfo(candidate).absoluteFilePath();
-      break;
-    }
-  }
-  const bool initialSource = args.contains(QStringLiteral("--source")) || args.contains(QStringLiteral("--source-mode"));
+  const single_instance::LaunchRequest launch =
+      single_instance::parseLaunchArguments(app.arguments(), &WikiIndex::isMarkdownPath);
+  const QString initialPath = launch.path;
+  const bool initialSource = launch.source;
   // Qt Preview has a per-user endpoint independent from the existing Tauri app.
   QString identity = QDir::homePath();
 #ifdef VELLORA_ENABLE_TEST_HOOKS
   identity += testInstance;
 #endif
-  const QString serverName = QStringLiteral("vellora.qt.preview.") +
-      QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+  // On Unix the socket lives in a private per-user directory, never the shared
+  // temp directory where another user could squat the name or listen on it.
+  const QString serverName = single_instance::endpointName(QStringLiteral("vellora.qt.preview.") +
+      QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex().left(24)));
   const QByteArray request = QJsonDocument(QJsonObject{{"path", initialPath}, {"source", initialSource}}).toJson(QJsonDocument::Compact) + '\n';
   auto forwardToExisting = [&]() {
+    if (!single_instance::mayForwardTo(serverName)) return false;
     QLocalSocket socket;
     socket.connectToServer(serverName);
     if (!socket.waitForConnected(250)) return false;
@@ -150,12 +147,18 @@ int main(int argc, char** argv) {
   server.setSocketOptions(QLocalServer::UserAccessOption);
   // A concurrent launch may win the race, and a crashed instance may leave its
   // socket behind; single_instance::claim() never removes a live endpoint.
-  switch (single_instance::claim(server, serverName, forwardToExisting)) {
-    case single_instance::Claim::Listening: break;
+  // Without an endpoint this launch still opens; it just cannot receive later
+  // launches' files.
+  switch (serverName.isEmpty() ? single_instance::Claim::Failed
+                               : single_instance::claim(server, serverName, forwardToExisting)) {
+    case single_instance::Claim::Listening:
+      // The only running copy: nothing else can be downloading an update now.
+      if (!isolated) app_update::removeLeftovers(app_update::currentKind());
+      break;
     case single_instance::Claim::Forwarded: return 0;
     case single_instance::Claim::Failed:
-      qCritical("Unable to create the Vellora single-instance endpoint.");
-      return 1;
+      qWarning("Unable to create the Vellora single-instance endpoint; continuing without it.");
+      break;
   }
 
   // "What's new" after an update: decided before anything writes the store,

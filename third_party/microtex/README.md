@@ -3,8 +3,7 @@
 LaTeX math renderer used for `$...$` and `$$...$$` in the document view.
 
 - Upstream: https://github.com/NanoMichael/MicroTeX, commit `0e3707f6dafebb121d98b53c64364d16fefe481d` (2024-08-06), MIT (`LICENSE`).
-- Only the library sources (`src/`, Qt backend), the TeX fonts (`res/fonts`) and their licenses (`licenses/`) are kept; samples, other backends, Greek/Cyrillic XML resources and build files are not.
-- `tinyxml2/`: TinyXML-2 10.0.0, zlib license, needed by MicroTeX's resource parsers.
+- Only the library sources (`src/`, Qt backend), the TeX fonts (`res/fonts`) and their licenses (`licenses/`) are kept; samples, other backends, Greek/Cyrillic XML resources, the XML resource parsers (`src/res/parser/`) with TinyXML-2, and build files are not.
 - `microtex.pro` builds it as a static library; `microtex.qrc` puts the fonts under `:/microtex` (linked by `qt-app/math.pri`).
 
 Local changes:
@@ -25,5 +24,6 @@ Local changes:
 14. `src/core/macro_impl.{h,cpp}`: `\above` and `\abovewithdelims` without a thickness are an error instead of recursing until the stack runs out.
 15. `src/atom/atom_basic.h`: an under/over construction with no base (`\b\hdotsfor{}\]`) no longer crashes.
 16. `src/atom/atom_impl.{h,cpp}`, `src/core/macro_{def.cpp,impl.h}`: new `\oiint` and `\oiiint` (`\iint`/`\iiint` with an oval drawn over them, as the fonts have no such glyph) and `\dashrightarrow`, `\dasharrow`, `\dashleftarrow` (drawn dashes and head, the size of `\rightarrow`).
+17. No XML resources: `src/res/parser/` and TinyXML-2 are removed, with the Cyrillic and Greek alphabet registrations (`src/fonts/alphabet.{h,cpp}`, `src/core/formula.cpp`) and the loaders that read XML (`DefaultTeXFont::addTeXFontDescription`, `addAlphabet`, `registerAlphabet` in `src/fonts/fonts.{h,cpp}` and their lookup in `src/core/parser.cpp`, `Formula::addSymbolMappings`, `SymbolAtom::addSymbolAtom(const std::string&)`); the two setting names and the accent error text they lent `src/fonts/fonts.cpp` and `src/atom/atom_basic.cpp` are written out there. Everything MicroTeX draws comes from the built-in tables (`src/res/builtin`, `src/res/font`, `src/res/sym`). Upstream tried to load a Cyrillic XML that is not shipped on the first Cyrillic letter in a formula, which failed and left that first `\text{привет}` almost empty.
 
 `\ce{...}` and `\pu{...}` (mhchem), `\color{...}` used as a switch, and `\tag`, `\tag*`, `\notag`, `\nonumber` are handled before MicroTeX sees the formula, in `qt-app/src/math_render.cpp`. The same file rewrites commands MicroTeX lacks to ones it has (`\bm`, `\coloneqq`, `\xRightarrow` and the other extensible arrows, `align*` and the other starred environments, `dcases`, `rcases`, `\cancelto`, `\braket`, `\mkern`, `\verb`, `\unicode` and more), and turns away formulas with unclosed braces or environments, which MicroTeX could crash on.

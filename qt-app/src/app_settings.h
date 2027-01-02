@@ -58,6 +58,8 @@ enum class ReadingWidth { Narrow, Standard, Wide };
 // autoSaveDelaySeconds; OnLeave saves when Vellora loses focus or another
 // document is opened.
 enum class AutoSave { Off, AfterPause, OnLeave };
+inline constexpr int kDefaultDelaySeconds = 3;
+inline const QVector<int> kAutoSaveDelays{1, kDefaultDelaySeconds, 10};
 // When the open file is changed by another program. With unsaved edits
 // Vellora always asks, whatever the choice.
 enum class ExternalChange { Ask, Reload };
@@ -101,8 +103,7 @@ struct Preferences {
   // Download http(s) images a document names. Off: nothing is requested.
   bool showNetworkImages = false;
   AutoSave autoSave = AutoSave::AfterPause;
-  // 1, 3 or 10.
-  int autoSaveDelaySeconds = 3;
+  int autoSaveDelaySeconds = kDefaultDelaySeconds;
   ExternalChange externalChange = ExternalChange::Ask;
   bool keepHistory = true;
   DefaultView defaultView = DefaultView::Document;
@@ -201,7 +202,6 @@ struct ReadingPosition {
 
 QVector<ReadingPosition> loadReadingPositions(QSettings& settings);
 void saveReadingPositions(QSettings& settings, QVector<ReadingPosition> positions);
-void clearReadingPositions(QSettings& settings);
 
 // The last completed update check that confirmed `currentVersion` is up to
 // date. Stored as UTC ISO-8601 under updates/lastCheckedAt along with
