@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::file_access;
 use crate::i18n::{is_english, text, trash_name};
 use crate::path_policy;
-use crate::reliable_save::SaveBaseline;
+use crate::reliable_save::{content_digest, SaveBaseline};
 use crate::rename;
 use crate::types::{
   CommandResult, DeletePayload, DeleteTargetPayload, DocumentPayload, EmptyPayload, LinkInspectData,
@@ -221,6 +221,50 @@ pub fn open_link_session(
     ),
     CommandResult::Err { code, message, .. } => CommandResult::failure(code, message),
   }
+}
+
+fn comparable_text(text: &str) -> String {
+  let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+  body.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Adopts an external disk change that altered only line endings or a leading
+/// UTF-8 BOM, atomically under `document_operation`. Never updates
+/// `save_baseline` when the session baseline does not match `expected_saved`
+/// or when the file on disk has real content changes, so an external edit
+/// racing with adoption can never silently overwrite the baseline.
+pub fn adopt_line_ending_session(
+  state: &SessionState,
+  claimed_path: &str,
+  expected_saved: &str,
+) -> CommandResult<DocumentPayload> {
+  let _operation = lock_mutex(&state.document_operation);
+  let session = match require_session(state, claimed_path) {
+    Ok(p) => p,
+    Err(e) => return e,
+  };
+  let expected_digest = content_digest(expected_saved.as_bytes());
+  {
+    let baseline = lock_mutex(&state.save_baseline);
+    let Some(current) = baseline.as_ref() else {
+      return CommandResult::no_document();
+    };
+    if current.digest() != expected_digest {
+      return CommandResult::failure("BASELINE_CHANGED", "baseline changed");
+    }
+  }
+  let result = file_access::read_markdown_file(session.to_string_lossy().as_ref());
+  let CommandResult::Ok { data, .. } = result else {
+    return result;
+  };
+  if data.document.content == expected_saved {
+    return CommandResult::failure("UNCHANGED", "unchanged");
+  }
+  if comparable_text(&data.document.content) != comparable_text(expected_saved) {
+    return CommandResult::failure("CONTENT_CHANGED", "content changed");
+  }
+  *lock_mutex(&state.save_baseline) = Some(SaveBaseline::new(&data.document.content));
+  CommandResult::success(data)
 }
 
 pub fn save_document_session(
@@ -1741,5 +1785,33 @@ mod tests {
     move_entry_session(&state, note.to_str().unwrap(), spaced.to_str().unwrap()).into_result().unwrap();
     assert!(spaced.join("note.md").exists());
     assert!(!plain.join("note.md").exists());
+  }
+
+  #[test]
+  fn adopt_line_ending_updates_baseline_only_when_text_is_equivalent() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("note.md");
+    fs::write(&note, "# T\n\nbody\n").unwrap();
+    let path = note.to_str().unwrap();
+    let state = SessionState::default();
+    open_document_session(&state, path).into_result().unwrap();
+
+    // Line-ending / BOM only change: baseline is updated and subsequent save succeeds.
+    fs::write(&note, "\u{feff}# T\r\n\r\nbody\r\n").unwrap();
+    let adopted = adopt_line_ending_session(&state, path, "# T\n\nbody\n").into_result().unwrap();
+    assert_eq!(adopted.document.content, "\u{feff}# T\r\n\r\nbody\r\n");
+
+    // Real content change racing with adoption: rejected and baseline stays untouched,
+    // so a subsequent save still catches FILE_CHANGED instead of overwriting disk.
+    fs::write(&note, "\u{feff}# T\r\n\r\nexternal edit\r\n").unwrap();
+    match adopt_line_ending_session(&state, path, &adopted.document.content) {
+      CommandResult::Err { code, .. } => assert_eq!(code, "CONTENT_CHANGED"),
+      _ => panic!("expected CONTENT_CHANGED"),
+    }
+    match save_document_session(&state, path, "\u{feff}# T\r\n\r\nlocal edit\r\n", None) {
+      CommandResult::Err { code, .. } => assert_eq!(code, "FILE_CHANGED"),
+      _ => panic!("expected FILE_CHANGED after rejected adoption"),
+    }
+    assert_eq!(fs::read_to_string(&note).unwrap(), "\u{feff}# T\r\n\r\nexternal edit\r\n");
   }
 }

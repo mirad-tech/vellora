@@ -22,7 +22,7 @@ import urllib.request
 R = Path(__file__).resolve().parents[1]
 JS = 'site/downloads.js'
 API = 'https://api.github.com/repos/mirad-tech/vellora/releases/'
-BLOCK = re.compile(r'(  // BEGIN release fallback[^\n]*\n)(.*?)(  // END release fallback\n)', re.S)
+BLOCK = re.compile(r'(  // BEGIN release fallback[^\r\n]*\r?\n)(.*?)(  // END release fallback\r?\n)', re.S)
 ISO = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 
 
@@ -30,10 +30,10 @@ def read(rel):
     return (R / rel).read_bytes().decode('utf-8')
 
 
-def block(release):
+def block(release, eol='\n'):
     """The fallback's JavaScript for `release` (a GitHub release object), or null."""
     if release is None:
-        return '  const fallback=null;\n'
+        return f'  const fallback=null;{eol}'
     tag = release['tag_name']
     if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
         sys.exit(f'unexpected tag {tag!r}')
@@ -51,10 +51,10 @@ def block(release):
         rows.append(f"      ['{name}',{int(asset['size'])},'{digest[7:]}']")
     if not rows:
         sys.exit(f'{tag}: no assets')
-    return (f"  // GitHub release {int(release['id'])}.\n"
-            f"  const fallback={{\n"
-            f"    tag_name:'{tag}',published_at:'{published}',\n"
-            f"    assets:[\n" + ',\n'.join(rows) + "\n    ]\n  };\n")
+    return (f"  // GitHub release {int(release['id'])}.{eol}"
+            f"  const fallback={{{eol}"
+            f"    tag_name:'{tag}',published_at:'{published}',{eol}"
+            f"    assets:[{eol}" + f',{eol}'.join(rows) + f"{eol}    ]{eol}  }};{eol}")
 
 
 def rewrite(release):
@@ -66,7 +66,8 @@ def rewrite(release):
     found = BLOCK.search(text)
     if not found:
         sys.exit(f'{JS}: release fallback markers not found')
-    text = text[:found.start(2)] + block(release) + text[found.end(2):]
+    eol = '\r\n' if '\r\n' in found.group(1) else '\n'
+    text = text[:found.start(2)] + block(release, eol) + text[found.end(2):]
     (R / JS).write_bytes(text.encode('utf-8'))
 
 

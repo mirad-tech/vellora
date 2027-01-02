@@ -25,6 +25,7 @@
 
 extern "C" {
 char* vellora_open(const char* path);
+char* vellora_adopt_line_ending_n(const char* path, const uint8_t* expected, size_t expectedLen);
 char* vellora_plan_n(const uint8_t* content, size_t contentLen);
 char* vellora_export_html_n(const uint8_t* content, size_t contentLen);
 char* vellora_export_plan_n(const uint8_t* content, size_t contentLen);
@@ -258,6 +259,10 @@ ImageReadResult::~ImageReadResult() {
 }
 
 QJsonObject openDocument(const QString& path) { return call(vellora_open, path); }
+QJsonObject adoptLineEnding(const QString& path, const QString& expectedSaved) {
+  const QByteArray text = utf8(expectedSaved);
+  return consume(vellora_adopt_line_ending_n(utf8(path).constData(), bytes(text), length(text)));
+}
 QJsonObject planFor(const QString& markdown) { return callBytes(vellora_plan_n, markdown); }
 
 QJsonObject exportHtml(const QString& markdown) {

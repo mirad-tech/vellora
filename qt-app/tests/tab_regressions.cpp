@@ -2234,6 +2234,12 @@ class TabRegressions : public QObject {
     QVERIFY(QFileInfo(meta).isFile());
     QCOMPARE(revisions::list(doc).size(), 2);
     QVERIFY(revisions::hasHistory(QFileInfo(doc).absolutePath(), true));
+
+    // Even with a warm cache, removing `.meta` externally heals on the next
+    // record (including deduplicated writes).
+    QVERIFY(QFile::remove(meta));
+    QCOMPARE(revisions::recordWithStatus(doc, QStringLiteral("v2")), revisions::RecordStatus::Deduplicated);
+    QVERIFY(QFileInfo(meta).isFile());
   }
 
   void revisionsBoundedDiffAndDegradation() {

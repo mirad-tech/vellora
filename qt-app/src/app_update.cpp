@@ -177,6 +177,7 @@ void Downloader::start(const update_check::Asset& asset, const QString& target) 
 
 QString install(Kind kind, const QString& downloaded, const QByteArray& sha256) {
   if (!QFileInfo(downloaded).isFile()) return ui::tr("找不到已下载的更新文件。");
+  if (sha256.size() != 64) return ui::tr("这个版本没有可校验的安装文件。");
   // Checked again now: hours may have passed since the download.
   if (!fileMatches(downloaded, sha256)) {
     QFile::remove(downloaded);

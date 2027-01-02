@@ -48,6 +48,10 @@ impl SaveBaseline {
     Self { digest: content_digest(content.as_bytes()), pending: None }
   }
 
+  pub(crate) fn digest(&self) -> ContentDigest {
+    self.digest
+  }
+
   fn conflict(&mut self, digest: ContentDigest) -> CommandResult<DocumentPayload> {
     // Tokens are process-unique and only accepted from this exact open session.
     // They grant no path access: session validation always runs before saving.

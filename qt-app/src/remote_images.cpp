@@ -46,8 +46,28 @@ bool isLocalAddress(const QHostAddress& original) {
     const quint32 ip = address.toIPv4Address();
     if ((ip >> 24) == 0) return true;                       // 0.0.0.0/8 ("this network")
     if ((ip & 0xFFC00000u) == 0x64400000u) return true;     // 100.64.0.0/10 (shared/CGNAT)
+    if ((ip & 0xFFFFFF00u) == 0xC0000000u) return true;     // 192.0.0.0/24 (IETF protocol)
+    if ((ip & 0xFFFE0000u) == 0xC6120000u) return true;     // 198.18.0.0/15 (benchmarking)
+    if ((ip & 0xF0000000u) == 0xF0000000u) return true;     // 240.0.0.0/4 (reserved)
   } else if (address.protocol() == QAbstractSocket::IPv6Protocol) {
     if (address == QHostAddress(QHostAddress::AnyIPv6)) return true;
+    const Q_IPV6ADDR b = address.toIPv6Address();
+    // IPv4-compatible (::/96), IPv4-translated (::ffff:0:0:0/96), NAT64
+    // (64:ff9b::/96, 64:ff9b:1::/48), Teredo (2001::/32), 6to4 (2002::/16).
+    bool zeroPrefix96 = true;
+    for (int i = 0; i < 12; ++i) zeroPrefix96 = zeroPrefix96 && (b[i] == 0);
+    if (zeroPrefix96) return true;
+    bool v4Translated = b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0;
+    for (int i = 0; i < 8; ++i) v4Translated = v4Translated && (b[i] == 0);
+    if (v4Translated) return true;
+    if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B) {
+      if (b[4] == 0 && b[5] == 1) return true;  // 64:ff9b:1::/48 (local-use NAT64)
+      bool nat64WellKnown = true;
+      for (int i = 4; i < 12; ++i) nat64WellKnown = nat64WellKnown && (b[i] == 0);
+      if (nat64WellKnown) return true;          // 64:ff9b::/96 (well-known NAT64)
+    }
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return true;  // Teredo
+    if (b[0] == 0x20 && b[1] == 0x02) return true;                                  // 6to4
   }
   return false;
 }
@@ -201,8 +221,8 @@ void Store::start(const QString& url, const QUrl& address) {
       return;
     }
     checkHost(target, [reply](bool allowed) {
-      if (!reply) return;
-      if (allowed) emit reply->redirectAllowed();
+      if (!reply || reply->isFinished()) return;
+      if (allowed && g_enabled) emit reply->redirectAllowed();
       else reply->abort();
     });
   });

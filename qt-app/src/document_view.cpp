@@ -2387,13 +2387,13 @@ int DocumentView::replacementChangeCount(const QString& replacement) const {
 QImage DocumentView::decodedImage(const QString& path) {
   const QString key = normalizedImagePath(path);
   if (!authorizedImages_.contains(key)) return {};
-  paintedImages_.insert(key);
   const QString source = imageSources_.value(key);
   // Network images come only from the in-memory download store, never from
   // the file-based reader, and only while the user allows them (an image
   // decoded before the option was turned off is not shown either).
   const bool remote = remote_images::isRemote(source);
   if (remote && !remote_images::enabled()) return {};
+  paintedImages_.insert(key);
   if (const auto* animation = animationCache_.object(key)) return animation->movie.currentImage();
   if (const auto* cached = imageCache_.object(key)) return *cached;
   QByteArray remoteBytes;

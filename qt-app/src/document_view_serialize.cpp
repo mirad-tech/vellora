@@ -162,10 +162,11 @@ QString inlineLinkMarkdown(const QString& label, const QString& href, const QStr
 // editors and whitespace hooks that trim line ends cannot turn into a soft break.
 bool prefersBackslashBreaks(const QString& source) {
   bool backslash = false;
-  const QStringList lines = source.split(QLatin1Char('\n'));
+  QString normalized = source;
+  normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  const QStringList lines = normalized.split(QLatin1Char('\n'));
   for (int i = 0; i + 1 < lines.size(); ++i) {
     QStringView line(lines.at(i));
-    if (line.endsWith(QLatin1Char('\r'))) line.chop(1);
     if (lines.at(i + 1).trimmed().isEmpty()) continue;
     int run = 0;
     while (run < line.size() && line.at(line.size() - 1 - run) == QLatin1Char('\\')) ++run;

@@ -280,6 +280,33 @@ pub unsafe extern "C" fn vellora_export_plan_n(content: *const u8, content_len: 
   })
 }
 
+/// Adopts an external line-ending or BOM-only change as the session's save
+/// baseline without parsing a plan or disturbing the baseline when disk text
+/// actually differs.
+///
+/// # Safety
+///
+/// `path` must either be null or point to a valid NUL-terminated C string.
+/// `expected` must point to `expected_len` readable bytes, or be null when
+/// `expected_len` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn vellora_adopt_line_ending_n(
+  path: *const c_char,
+  expected: *const u8,
+  expected_len: usize,
+) -> *mut c_char {
+  guarded(|| {
+    let expected = unsafe { from_c_len(expected, expected_len) }?;
+    let path = unsafe { from_c(path) }?;
+    let data = ok_or_error(session::adopt_line_ending_session(state(), &path, &expected))?;
+    Ok(json!({
+      "ok": true,
+      "document": data.document,
+      "lineEnding": document_line_ending(&data.document.content),
+    }))
+  })
+}
+
 /// Saves through the session; `token` may be empty for a first attempt.
 /// Every byte of `content` is written, including U+0000; invalid UTF-8 is rejected
 /// with `INVALID_ARGUMENT` instead of being replaced.

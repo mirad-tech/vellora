@@ -329,9 +329,9 @@ class MainWindow : public QMainWindow {
   std::optional<QString> changedDiskText(bool* readFailed = nullptr) const;
   void checkExternalChange();
   // The file on disk differs from the saved text only in its line ends or
-  // byte order mark: takes it as the save baseline without asking. True when
-  // the baseline changed.
-  bool adoptLineEndingChange();
+  // byte order mark: takes it as the save baseline without asking.
+  enum class LineEndingAdopt { None, Adopted, Reloading };
+  LineEndingAdopt adoptLineEndingChange();
   // Whether checkExternalChange would ask about the file on disk now.
   bool externalChangePromptPending() const;
   void reloadFromDisk();
@@ -482,6 +482,8 @@ class MainWindow : public QMainWindow {
   app_update::Downloader* updateDownloader_ = nullptr;
   int updateProgress_ = 0;
   QString downloadedUpdate_;
+  QByteArray downloadedUpdateSha256_;
+  QByteArray downloadingUpdateSha256_;
   QString updateFailure_;
   bool installOnClose_ = false;
   std::optional<update_check::Asset> installableUpdateAsset() const;

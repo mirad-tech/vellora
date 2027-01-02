@@ -1450,8 +1450,12 @@ bool MainWindow::save(QString conflictToken, bool automatic) {
   if (!current()) return false;
   // Changed elsewhere only in its line ends or byte order mark: the same text,
   // so the disk version becomes the baseline and the save goes ahead.
-  if (result.value("code").toString() == QStringLiteral("FILE_CHANGED") && adoptLineEndingChange() && current())
-    result = attempt(false, {});
+  if (result.value("code").toString() == QStringLiteral("FILE_CHANGED")) {
+    const LineEndingAdopt adopted = adoptLineEndingChange();
+    if (!current()) return false;
+    if (adopted == LineEndingAdopt::Reloading) return !dirty_;
+    if (adopted == LineEndingAdopt::Adopted) result = attempt(false, {});
+  }
   if (!current()) return false;
   if (result.value("ok").toBool()) return !dirty_;
   // Nobody is asked while the session ends: the document stays unsaved.
@@ -2672,21 +2676,21 @@ void MainWindow::closeEvent(QCloseEvent* event) {
   saveWorkspace();
   recordCurrentReadingPosition();
   flushReadingPositions();
-  discardFreshFiles(false);
   revisions::flushPendingWrites();
   // Only once everything above is on disk: Setup and the relaunched AppImage
-  // wait a limited time for this process to exit.
+  // wait a limited time for this process to exit. Keep fresh files until the
+  // install succeeds so a failed install does not delete an open new document.
   if(installOnClose_) {
     installOnClose_=false;
-    const auto asset=installableUpdateAsset();
     const QString error=app_update::install(app_update::currentKind(),downloadedUpdate_,
-                                            asset?asset->sha256:QByteArray());
+                                            downloadedUpdateSha256_);
     if(!error.isEmpty()) {
-      downloadedUpdate_.clear(); updateFailure_=error;
+      downloadedUpdate_.clear(); downloadedUpdateSha256_.clear(); updateFailure_=error;
       ask(ui::tr("无法完成更新"),error,ui::tr("知道了"),QString());
       event->ignore(); return;
     }
   }
+  discardFreshFiles(false);
   event->accept();
 }
 

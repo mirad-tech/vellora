@@ -39,6 +39,7 @@ struct ImageReadResult {
 };
 
 QJsonObject openDocument(const QString& path);
+QJsonObject adoptLineEnding(const QString& path, const QString& expectedSaved);
 QJsonObject planFor(const QString& markdown);
 // Export as HTML: {ok, title, parts}; see vellora_export_html_n in bridge/src/lib.rs.
 QJsonObject exportHtml(const QString& markdown);

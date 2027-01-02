@@ -812,6 +812,9 @@ RecordStatus executeWriteTask(StoreState& s, const WriteTask& task) {
       haveCache = false;
       QMutexLocker lock(&s.mutex);
       if (task.rootGeneration == s.writeRootGeneration) s.buckets.remove(task.bucket);
+    } else if (bc.metaWritten) {
+      const QFileInfo metaInfo(QDir(bucketDir).filePath(QString(kMetaFileName)));
+      if (!metaInfo.exists() || !metaInfo.isFile() || metaInfo.isSymLink()) bc.metaWritten = false;
     }
   }
 
@@ -889,7 +892,11 @@ RecordStatus executeWriteTask(StoreState& s, const WriteTask& task) {
 
   const QString id = makeRevisionId(savedAtMs, seq, contentHash);
   const QString filePath = QDir(bucketDir).filePath(id + QLatin1String(".rev"));
-  if (!writeAtomicUtf8(filePath, bytes)) return RecordStatus::Failed;
+  if (!writeAtomicUtf8(filePath, bytes)) {
+    // Do not leave a brand-new empty bucket with only `.meta` behind.
+    if (bc.count == 0 && !bucketHasValidRevision(bucketDir)) removeMetaAndEmptyBucketDir(rootDir, task.bucket);
+    return RecordStatus::Failed;
+  }
   tightenFilePermissions(filePath);
 
   bc.latestId = id;
@@ -2926,7 +2933,8 @@ int clearForDirectory(const QString& dirPath) {
     const QString bucket = sub.fileName();
     if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
-    if (meta.exists && meta.ancestors.contains(tag)) toClear.insert(bucket);
+    if (meta.exists && meta.ancestors.contains(tag) && bucketHasValidRevision(sub.absoluteFilePath()))
+      toClear.insert(bucket);
   }
   if (toClear.isEmpty()) {
     deliverTaskCallbacks(cancelled, RecordStatus::Failed);
@@ -2983,7 +2991,7 @@ int rekeyForDirectory(const QString& oldDir, const QString& newDir) {
     const QString bucket = sub.fileName();
     if (!isValidBucketName(bucket) || sub.isSymLink() || sub.isJunction()) continue;
     const BucketMeta meta = readBucketMeta(sub.absoluteFilePath());
-    if (!meta.exists || !meta.ancestors.contains(tag)) continue;
+    if (!meta.exists || !meta.ancestors.contains(tag) || !bucketHasValidRevision(sub.absoluteFilePath())) continue;
     matches.insert(bucket);
     for (const QByteArray& ancestor : meta.ancestors) branches.insert(ancestor);
   }

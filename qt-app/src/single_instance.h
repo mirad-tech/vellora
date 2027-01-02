@@ -16,6 +16,7 @@
 #ifdef Q_OS_UNIX
 #include <cerrno>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -51,6 +52,10 @@ inline QString privateEndpointDirectory(const QString& preferred, const QString&
   if (::mkdir(QFile::encodeName(fallback).constData(), 0700) != 0 && errno != EEXIST) return {};
   return privateDirectory(fallback) ? fallback : QString();
 }
+inline bool fitsUnixSocketPath(const QString& path) {
+  constexpr qsizetype kLimit = static_cast<qsizetype>(sizeof(sockaddr_un::sun_path)) - 1;
+  return !path.isEmpty() && QFile::encodeName(path).size() <= kLimit;
+}
 #endif
 
 // The full endpoint for `name`. On Windows a named pipe's name is already
@@ -72,7 +77,13 @@ inline QString endpointName(const QString& name) {
   }
 #endif
   const QString dir = privateEndpointDirectory(preferred, QDir::tempPath());
-  return dir.isEmpty() ? QString() : QDir(dir).filePath(name);
+  const QString path = dir.isEmpty() ? QString() : QDir(dir).filePath(name);
+  if (fitsUnixSocketPath(path)) return path;
+  // Fall back to a short 0700 per-user directory under /tmp when a deep
+  // runtime/temp path exceeds sockaddr_un::sun_path (104 bytes on macOS).
+  const QString shortDir = privateEndpointDirectory(QString(), QStringLiteral("/tmp"));
+  const QString shortPath = shortDir.isEmpty() ? QString() : QDir(shortDir).filePath(name);
+  return fitsUnixSocketPath(shortPath) ? shortPath : QString();
 #else
   return name;
 #endif

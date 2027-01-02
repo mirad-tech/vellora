@@ -159,42 +159,41 @@ std::optional<QString> MainWindow::changedDiskText(bool* readFailed) const {
   return disk;
 }
 
-bool MainWindow::adoptLineEndingChange() {
+MainWindow::LineEndingAdopt MainWindow::adoptLineEndingChange() {
   // Another program rewrote only the line ends or the byte order mark (a Git
   // checkout with autocrlf, an editor saving CRLF). changedDiskText() calls
   // that no change, so nothing is asked; but the core compares bytes, and the
   // next save would report a conflict whose comparison shows no difference.
   // The disk version becomes the baseline instead, its line ends kept for the
   // text the user has not changed.
-  if (documentPath_.isEmpty() || isBusy() || modalOpen_) return false;
+  if (documentPath_.isEmpty() || isBusy() || modalOpen_) return LineEndingAdopt::None;
   const auto disk = diskMarkdown();
-  if (!disk || *disk == savedMarkdown_ || comparableText(*disk) != comparableText(savedMarkdown_)) return false;
-  if (!collectDraft(false)) return false;
+  if (!disk || *disk == savedMarkdown_ || comparableText(*disk) != comparableText(savedMarkdown_))
+    return LineEndingAdopt::None;
+  if (!collectDraft(false)) return LineEndingAdopt::None;
   const bool wasDirty = dirty_;
-  QJsonObject opened = bridge::openDocument(documentPath_);
-  opened.remove(QStringLiteral("plan"));
-  if (!opened.value("ok").toBool()) return false;
-  const QString content = opened.value("document").toObject().value("content").toString();
-  if (comparableText(content) != comparableText(savedMarkdown_)) {
-    // Written again meanwhile with other text: the core now holds that
-    // version, which the watcher reports as a change like any other.
-    externalChangeTimer_.start();
-    return false;
+  const QJsonObject adopted = bridge::adoptLineEnding(documentPath_, savedMarkdown_);
+  if (!adopted.value("ok").toBool()) {
+    // Written again meanwhile with other text: the core kept the previous
+    // baseline, and the watcher reports the change like any other.
+    if (adopted.value("code").toString() == QStringLiteral("CONTENT_CHANGED")) externalChangeTimer_.start();
+    return LineEndingAdopt::None;
   }
+  const QString content = adopted.value("document").toObject().value("content").toString();
   savedMarkdown_ = documentBaselineMarkdown_ = sourceBaselineMarkdown_ = content;
   if (!wasDirty) draftMarkdown_ = documentViewMarkdown_ = content;
   savedByAutoSave_ = false;
-  lineEnding_ = opened.value("lineEnding").toString(QStringLiteral("\n"));
+  lineEnding_ = adopted.value("lineEnding").toString(QStringLiteral("\n"));
   collectDraft(false);
   // A byte order mark added under the source view's unchanged text: the view
   // itself is read again, with nothing of the user's to lose.
   if (!wasDirty && dirty_) {
     dirty_ = false;
     reloadFromDisk();
-    return false;
+    return LineEndingAdopt::Reloading;
   }
   refreshIdentity();
-  return true;
+  return LineEndingAdopt::Adopted;
 }
 
 bool MainWindow::externalChangePromptPending() const {
@@ -503,6 +502,8 @@ void MainWindow::showUpdateResult(const update_check::Result& result, bool silen
     // A different release than the one downloaded (or no longer newer): start over.
     if (updateDownloader_) updateDownloader_->cancel();
     downloadedUpdate_.clear();
+    downloadedUpdateSha256_.clear();
+    downloadingUpdateSha256_.clear();
     updateFailure_.clear();
   }
   if (result.status != Status::Error) {
@@ -605,13 +606,19 @@ void MainWindow::startUpdateDownload() {
     });
     connect(updateDownloader_, &app_update::Downloader::finished, this,
             [this](bool ok, const QString& pathOrError) {
-              if (ok) downloadedUpdate_ = pathOrError;
-              else updateFailure_ = pathOrError;
+              if (ok) {
+                downloadedUpdate_ = pathOrError;
+                downloadedUpdateSha256_ = downloadingUpdateSha256_;
+              } else {
+                updateFailure_ = pathOrError;
+              }
+              downloadingUpdateSha256_.clear();
               syncUpdateState();
             });
   }
   updateFailure_.clear();
   updateProgress_ = 0;
+  downloadingUpdateSha256_ = asset->sha256;
   updateDownloader_->start(*asset, app_update::downloadPath(app_update::currentKind(), *asset));
   syncUpdateState();
 }

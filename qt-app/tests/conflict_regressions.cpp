@@ -1268,6 +1268,35 @@ class ConflictRegressions : public QObject {
     QTRY_VERIFY(!w.tabDirty(0));
   }
 
+  // Saving an unedited source-view document right after another program added a
+  // BOM (before the file watcher runs) adopts and reloads without raising a
+  // false conflict dialog.
+  void savingUneditedSourceViewAfterExternalBomRaisesNoConflict() {
+    test_helpers::ScopedIsolatedSettings isolated; QVERIFY(isolated.isValid());
+    const auto restore = qScopeGuard([this] { stopPrompts(); });
+    const QString path = fixture("# T\n\nbody\n");
+    answerPrompts({});
+    MainWindow w; w.show(); w.activateWindow();
+    w.openPath(path, true); waitIdle(w);
+    bool conflictShown = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&] {
+      auto* modal = conflict(w);
+      if (!modal || !modal->isVisible()) return;
+      conflictShown = true;
+      QTest::keyClick(modal, Qt::Key_Escape);
+    });
+    watch.start(20);
+    writeBytes(path, QByteArray("\xEF\xBB\xBF# T\n\nbody\n"));
+    save(w);
+    waitIdle(w);
+    QTest::qWait(200);
+    QVERIFY(!conflictShown);
+    QVERIFY2(promptsSeen_.isEmpty(), qPrintable(promptsSeen_.join("; ")));
+    QVERIFY(!w.tabDirty(0));
+    QCOMPARE(readBytes(path), QByteArray("\xEF\xBB\xBF# T\n\nbody\n"));
+  }
+
   // Log off or shutdown: with auto-save on, every edited tab is saved without
   // a prompt. With it off, nothing is asked unless the session manager allows
   // it, and the shutdown is asked to wait; an answer given then is not asked

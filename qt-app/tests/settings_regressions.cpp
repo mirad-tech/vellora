@@ -2990,9 +2990,13 @@ class SettingsRegressions : public QObject {
              ui::tr("下载的文件校验不一致，已删除。"));
     QVERIFY(!QFileInfo::exists(first));
     QVERIFY(!app_update::install(app_update::Kind::WindowsInstaller, second, QByteArray()).isEmpty());
+    // Missing expected checksum: refused without deleting an intact file.
+    QVERIFY(writeFile(second, payload));
+    QCOMPARE(app_update::install(app_update::Kind::WindowsInstaller, second, QByteArray()),
+             ui::tr("这个版本没有可校验的安装文件。"));
+    QVERIFY(QFileInfo::exists(second));
 
     // Leftovers of earlier updates go; unrelated files stay.
-    QVERIFY(writeFile(second, payload));
     QVERIFY(writeFile(second + QStringLiteral(".part"), payload));
     const QString unrelated = QDir(temp.path()).filePath(QStringLiteral("Vellora-Setup-9.0.0.exe"));
     QVERIFY(writeFile(unrelated, payload));
